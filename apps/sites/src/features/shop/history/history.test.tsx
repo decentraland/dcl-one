@@ -493,9 +493,13 @@ describe("the activity page", () => {
     afterEach(() => sessionStorage.clear());
 
     it.each([
-      ["processing", "Your payment is still being processed: there is no need to pay again."],
-      ["abandoned", "This checkout expired."],
-    ])("answered %s, opens no page and keeps saying why", async (status, text) => {
+      ["processing", "Your payment is still being processed: there is no need to pay again.", "initiated", "Unfinished"],
+      ["abandoned", "This checkout expired.", "abandoned", "Unfinished"],
+      ["failed", "This payment didn't go through.", "failed", "Failed"],
+      ["credited", "Already paid: the Credits are on the way.", "credited", "Completed"],
+      ["credited", null, "reversed", "Reversed"],
+      ["credited", null, "partially_reversed", "Partly reversed"],
+    ])("answered %s, opens no page and says %s of an order now %s", async (status, text, now, pill) => {
       const openExternal = vi.fn();
       let listed = "initiated";
       const reads = vi.fn(() => ({ orders: [{ id: "o-1", provider: "stripe", credits: 100, usdCents: 1199, status: listed, createdAt: 4, packId: "p" }], total: 1 }));
@@ -506,8 +510,7 @@ describe("the activity page", () => {
           userPurchases: () => ({ purchases: [], total: 0 }),
           userCreditOrders: reads,
           resumePackOrder: () => {
-            // The node ends an expired order as it answers.
-            if (status === "abandoned") listed = status;
+            listed = now;
             return { status: 409, body: { ok: false, error: "order is no longer payable", status } };
           },
           sales: () => ({ data: [], total: 0 }),
@@ -515,10 +518,11 @@ describe("the activity page", () => {
       });
       const row = await screen.findByTestId("credit-order");
       await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Continue" })));
-      expect(await screen.findByText(text)).toBeInTheDocument();
-      if (status === "processing") await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
-      await act(async () => {});
-      expect(screen.getByTestId("credit-order")).toHaveTextContent(text);
+      if (status !== "abandoned") await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      const card = () => screen.getByTestId("credit-order");
+      await waitFor(() => expect(within(card()).queryByRole("status")?.textContent ?? null).toBe(text));
+      expect(card()).toHaveTextContent(pill);
+      expect(within(card()).queryAllByRole("button")).toHaveLength(status === "processing" ? 1 : 0);
       expect(openExternal).not.toHaveBeenCalled();
     });
 
@@ -567,6 +571,7 @@ describe("the activity page", () => {
           <>
             <Link to="/shop/items">Leave</Link>
             <Link to="/shop/activity?section=listings">Listings</Link>
+            <Link to="/shop/activity">Activity</Link>
             <ActivityPage />
           </>,
           {
@@ -632,6 +637,27 @@ describe("the activity page", () => {
         await page.answer("o-a", { status: 409, body: { error: "order is no longer payable", status: "abandoned" } });
         await waitFor(() => expect(screen.getAllByTestId("credit-order")).toHaveLength(1));
         expect(page.card("o-b")).toHaveTextContent("Opening…");
+      });
+
+      it.each<[string, (page: Awaited<ReturnType<typeof twoOrders>>) => unknown]>([
+        ["the other is pressed", (page) => page.press("o-b")],
+        [
+          "the buyer leaves the list and comes back",
+          async () => {
+            await act(async () => fireEvent.click(screen.getByRole("link", { name: "Listings" })));
+            await act(async () => fireEvent.click(screen.getByRole("link", { name: "Activity" })));
+          },
+        ],
+      ])("one that expired stays, with no Continue, until %s", async (_, next) => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        page.status["o-a"] = "abandoned";
+        await page.answer("o-a", { status: 409, body: { error: "order is no longer payable", status: "abandoned" } });
+        expect(page.card("o-a")).toHaveTextContent("This checkout expired.");
+        expect(within(page.card("o-a")).queryByRole("button")).toBeNull();
+        await next(page);
+        await waitFor(() => expect(screen.getAllByTestId("credit-order")).toHaveLength(1));
+        expect(page.card("o-b")).toHaveTextContent("260");
       });
 
       it("one that opens drops the other's way back", async () => {

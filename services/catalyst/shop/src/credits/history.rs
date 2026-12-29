@@ -235,10 +235,11 @@ impl Credits {
                 let status: String = r.get("status");
                 let amount_cents: i64 = r.get("amount_cents");
                 let refunded: i64 = r.get("refunded_cents");
-                let status = if status == "pending" && session.is_some() && pi.is_none() {
-                    "initiated"
-                } else {
-                    order_status(&status, amount_cents, refunded)
+                let status = match status.as_str() {
+                    "pending" if session.is_some() && pi.is_none() => "initiated",
+                    // A card refund in part leaves the row `paid`.
+                    "paid" if refunded > 0 => "partially_reversed",
+                    status => order_status(status, amount_cents, refunded),
                 };
                 let (provider, id) = match transaction_id {
                     Some(t) if provider == "apple" => ("apple", format!("apple:{t}")),
@@ -397,7 +398,8 @@ pub fn releases_at_seconds(expires_at: NaiveDateTime) -> i64 {
 }
 
 /// Upstream's pack-order vocabulary over a `credits.purchases` row; the
-/// wallet's own list tells `initiated` from it ([`Credits::credit_orders_history`]).
+/// wallet's own list also tells an unpaid Checkout order and a card refund in
+/// part ([`Credits::credit_orders_history`]).
 pub fn order_status(status: &str, amount_cents: i64, refunded_cents: i64) -> &'static str {
     match status {
         "pending" => "processing",

@@ -7,7 +7,7 @@
 //       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
 //       marketplace.activity.tsx.
 import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -196,11 +196,12 @@ const RESUME_TEXT = {
   paid: "Already paid: the Credits are on the way.",
   processing: "Your payment is still being processed: there is no need to pay again.",
   expired: "This checkout expired.",
+  failed: "This payment didn't go through.",
   unavailable: "Couldn't reopen it right now.",
 };
 
-/** What the Continue pressed last is doing: opening the checkout, or why it couldn't. */
-type Continuing = { orderId: string; state: "busy" | { note: string } };
+/** What the Continue pressed last is doing: opening the checkout, or why it couldn't. `over`: there is none to go back to. */
+type Continuing = { orderId: string; state: "busy" | { note: string; over: boolean } };
 type ContinueOrder = { continuing: Continuing | null; onContinue: (orderId: string) => void };
 
 /**
@@ -213,11 +214,18 @@ function useContinueOrder(list: string | null): ContinueOrder {
   const qc = useQueryClient();
   const presses = useReviewAttempts();
   const [continuing, setContinuing] = useState<Continuing | null>(null);
+  // Read again, the list leaves an expired order out, and with it what its card says: it waits until the note goes.
+  const owed = useRef(false);
+  const reread = useCallback(() => {
+    owed.current = false;
+    void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
+  }, [qc]);
   // As the page commits, so no answer lands between another account's page and the end of this one's wait.
   useLayoutEffect(() => {
     const stop = () => {
       presses.end();
       setContinuing(null);
+      if (owed.current) reread();
     };
     const onShow = (e: PageTransitionEvent) => {
       if (e.persisted) stop();
@@ -227,17 +235,19 @@ function useContinueOrder(list: string | null): ContinueOrder {
       window.removeEventListener("pageshow", onShow);
       stop();
     };
-  }, [list, presses]);
+  }, [list, presses, reread]);
 
   async function resume(orderId: string) {
     const press = presses.begin();
+    if (owed.current) reread();
     setContinuing({ orderId, state: "busy" });
     const r = await resumeCreditOrder(orderId, client);
     const opens = r.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(r.url);
     const live = press.live();
-    // The order's status may have changed, whoever is still waiting for it. Read again, the list leaves an expired order out,
-    // and with it what its card is about to say.
-    if (!opens && !(live && r.kind === "expired")) void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
+    const over = r.kind === "expired";
+    // The order's status may have changed, whoever is still waiting for it.
+    if (live && over) owed.current = true;
+    else if (!opens) reread();
     if (!live) return;
     if (opens) {
       // This order finishes nothing another top-up left behind, only what its own did: Buy now's at the price the buyer
@@ -246,7 +256,7 @@ function useContinueOrder(list: string | null): ContinueOrder {
       openExternal(r.url);
       return;
     }
-    setContinuing({ orderId, state: { note: r.kind === "url" ? RESUME_TEXT.unavailable : RESUME_TEXT[r.kind] } });
+    setContinuing({ orderId, state: { note: r.kind === "url" ? RESUME_TEXT.unavailable : RESUME_TEXT[r.kind], over } });
   }
   return { continuing, onContinue: (orderId) => void resume(orderId) };
 }
@@ -255,6 +265,8 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
   const pill = creditOrderPill(order.status);
   const income = pill === "SETTLED" || pill === "PENDING";
   const state = continuing?.orderId === order.id ? continuing.state : null;
+  const said = state === "busy" ? null : state;
+  const undone = pill === "REVERSED" || pill === "PARTLY_REVERSED";
   return (
     <Card
       date={order.createdAt}
@@ -266,7 +278,7 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
         </span>
       }
       action={
-        order.status === "initiated" ? (
+        order.status === "initiated" && !said?.over ? (
           <Button variant="secondary" size="sm" onClick={() => onContinue(order.id)} disabled={state === "busy"} data-testid="resume-order">
             {state === "busy" ? "Opening…" : "Continue"}
           </Button>
@@ -280,9 +292,9 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
       }
       testId="credit-order"
     >
-      {state && state !== "busy" ? (
+      {said && !undone ? (
         <p className="shop-activity__note" role="status">
-          {state.note}
+          {said.note}
         </p>
       ) : null}
     </Card>

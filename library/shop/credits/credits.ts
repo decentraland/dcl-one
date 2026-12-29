@@ -400,8 +400,8 @@ export async function cancelCreditOrder(orderId: string, client: ShopClient): Pr
   }
 }
 
-/** Five different things to SAY about reopening a checkout, never collapsed into one. */
-export type ResumeResult = { kind: "url"; url: string } | { kind: "expired" } | { kind: "paid" } | { kind: "processing" } | { kind: "unavailable" };
+/** Six different things to SAY about reopening a checkout, never collapsed into one. */
+export type ResumeResult = { kind: "url"; url: string } | { kind: "expired" } | { kind: "paid" } | { kind: "processing" } | { kind: "failed" } | { kind: "unavailable" };
 
 /** Reopen a pack checkout the buyer left, or say why it cannot be (the 409 body carries the order's status). */
 export async function resumeCreditOrder(orderId: string, client: ShopClient): Promise<ResumeResult> {
@@ -414,7 +414,8 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
     if (status === "crediting" || status === "credited") return { kind: "paid" };
     // The checkout is complete, and its payment not confirmed yet.
     if (status === "processing") return { kind: "processing" };
-    return typeof status === "string" && status ? { kind: "expired" } : { kind: "unavailable" };
+    if (status === "failed") return { kind: "failed" };
+    return status === "abandoned" ? { kind: "expired" } : { kind: "unavailable" };
   }
 }
 

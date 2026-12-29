@@ -4518,6 +4518,31 @@ async fn the_credit_orders_tell_an_unpaid_checkout_from_a_payment_on_its_way() {
         assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
         assert_eq!(status().await, expected);
     }
+    // Refunded in part, then whole.
+    for (cents, expected) in [(100, "partially_reversed"), (500, "reversed")] {
+        state
+            .credits
+            .record_charge_refund(&format!("pi_{session}"), cents, &unique("evt_order_list"))
+            .await
+            .unwrap();
+        assert_eq!(status().await, expected);
+    }
+
+    // Charged at once, and not what the order asks.
+    for (cents, currency) in [(400, "usd"), (500, "eur")] {
+        let (_, session) = session_order_fixture(&state, &w.address).await;
+        assert_eq!(status().await, "initiated");
+        let event = session_event(
+            &unique("evt_order_list"),
+            "checkout.session.completed",
+            &session,
+            Some("paid"),
+            cents,
+            currency,
+        );
+        assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        assert_eq!(status().await, "processing");
+    }
 
     // No page to go back to: a payment without Checkout, and an order whose session never came back.
     for (order_id, payment_intent) in [(None, Some(unique("pi"))), (Some(unique("ord")), None)] {
@@ -8296,6 +8321,10 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
     let (_, out) = deliver(&app, &settled(&mismatched, 400)).await;
     assert_eq!(out["detail"], "processed");
     assert_eq!(session_order_row(&pool, &mismatched).await.0, "pending");
+    // Charged at once, and not its amount.
+    let (_, charged) = session_order_fixture(&state, &addr).await;
+    let (_, out) = deliver(&app, &settled(&charged, 400)).await;
+    assert_eq!(out["detail"], "processed");
     // Processing, its outcome never delivered.
     let lost = processing_order(&app, &state, &addr, "evt_stale").await;
     // Processing, but recent: its debit may still be on its way.
@@ -8308,6 +8337,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
 
     let aged = vec![
         mismatched.clone(),
+        charged.clone(),
         lost.clone(),
         unseen.clone(),
         credited.clone(),
@@ -8327,7 +8357,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
     assert_eq!(
         stale,
         super::orders::StaleProcessing {
-            count: 2,
+            count: 3,
             oldest_order: Some(order_of_session(&pool, &mismatched).await),
         }
     );
@@ -8347,7 +8377,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
     super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
-    for session in [&mismatched, &lost, &recent, &unseen] {
+    for session in [&mismatched, &charged, &lost, &recent, &unseen] {
         assert_eq!(session_order_row(&pool, session).await.0, "pending");
     }
 
