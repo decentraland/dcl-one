@@ -57,10 +57,27 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_clippy_split_keeps_both_passes_and_checks_sources_once(self):
+        job = jobs()['clippy']
+        self.assertIn('      fail-fast: false\n', job)
+        self.assertIn("""        mode: ${{ fromJSON(needs.changes.outputs.split-rust == 'true' && '["default","ts"]' || '["both"]') }}\n""", job)
+        conditions = {
+            'Rustfmt over the workspace': 'ts',
+            'Clippy over every workspace target': 'ts',
+            'Clippy with the TypeScript export types': 'default',
+            'No unused dependencies': 'ts',
+        }
+        for step, excluded in conditions.items():
+            with self.subTest(step=step):
+                self.assertIn(f"      - name: {step}\n        if: matrix.mode != '{excluded}'\n", job)
+        self.assertIn("          save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}\n", job)
+        self.assertIn('      CLIPPY: ${{ needs.clippy.result }}', jobs()['gate'])
+
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
         for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (WORKFLOW, 'gate', 'web'),
-                                      (WORKFLOW, 'gate', 'rust'), (CREATOR_HUB, 'result', 'lint'),
+                                      (WORKFLOW, 'gate', 'rust'), (WORKFLOW, 'gate', 'clippy'),
+                                      (CREATOR_HUB, 'result', 'lint'),
                                       (WORKFLOW.with_name('bevy-explorer-ci.yml'), 'gate', 'clippy')]:
             body = path.read_text().split(f'\n  {job}:\n', 1)[1]
             script = textwrap.dedent(re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', body).group(1))

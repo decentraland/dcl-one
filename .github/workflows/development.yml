@@ -291,6 +291,11 @@ jobs:
     needs: changes
     # Same selection as the Rust tests; Linux only, the lints do not depend on the platform.
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep both passes on one runner unless Changes selected the larger Linux matrix.
+        mode: ${{ fromJSON(needs.changes.outputs.split-rust == 'true' && '["default","ts"]' || '["both"]') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 60
     env:
@@ -316,6 +321,7 @@ jobs:
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
       - name: Rustfmt over the workspace
+        if: matrix.mode != 'ts'
         # Needs no build, so it runs before the cache restore and a difference fails the job at once.
         # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
         run: bash tooling/dev-fmt.sh --check
@@ -331,6 +337,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
       - name: Clippy over every workspace target
+        if: matrix.mode != 'ts'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         run: |
@@ -338,6 +345,7 @@ jobs:
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
             bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
       - name: Clippy with the TypeScript export types
+        if: matrix.mode != 'default'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
@@ -346,6 +354,7 @@ jobs:
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
             bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
       - name: No unused dependencies
+        if: matrix.mode != 'ts'
         # Reads sources only; services/catalyst covers cast-bot, and its gitignored target dirs are skipped.
         run: |
           nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete

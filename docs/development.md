@@ -478,7 +478,11 @@ concurrent binaries per runner. Shop then runs in three slices. The scheduler
 accounts for link work and the separate socket phase. Each platform otherwise
 uses three shards. A slow start or unavailable measurement keeps the usual matrix.
 A fast start can still precede congestion. With both splits a PR requests
-10 Web and Rust jobs in place of five.
+10 Web and Rust test jobs in place of five. On the same Linux PRs, Clippy
+runs its default and TypeScript export configurations on separate runners.
+Only the default job runs Rustfmt and checks unused dependencies. The
+standard plan runs all four checks on one runner. Only the first main
+attempt can save the Clippy dependency cache.
 
 Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
