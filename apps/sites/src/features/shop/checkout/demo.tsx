@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
+import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { createCartStore, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
@@ -141,11 +142,15 @@ export function createDemo(s: DemoScenario) {
     },
   });
 
-  // An email account signs with its in-app wallet, which checks what it signs as in the Shop; the fake wallet only answers
-  // the signature.
+  // An email account signs with its in-app wallet, which checks what it signs as in the Shop. The fake wallet only answers
+  // the signature, and the collection factories say every collection is theirs.
   const signer =
     session.kind === "web2"
-      ? managedShopProvider(BOOK.buyer, async (typed, from) => (await wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string)
+      ? managedShopProvider(
+          BOOK.buyer,
+          async (typed, from) => (await wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string,
+          managedTypedDataCheck(() => async () => `0x${"1".padStart(64, "0")}`),
+        )
       : wallet;
 
   const offersMode = s.offers ?? "live";
