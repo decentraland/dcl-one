@@ -176,6 +176,19 @@ describe("the network each of the store's amounts is paid on", () => {
   })
 
   it.each([
+    ['nothing for a total', undefined, []],
+    ["Polygon for a sale's", 'polygon' as const, ['MANA on Polygon']]
+  ])('should name %s on hover', async (_, network, named) => {
+    const { container } = render(
+      <CurrencyTips>
+        <StoreAmount wei={3n * MANA} usd={null} network={network} />
+      </CurrencyTips>
+    )
+    await userEvent.setup().hover(container.querySelector('svg')!)
+    expect(screen.queryAllByRole('tooltip').map(tip => tip.textContent)).toEqual(named)
+  })
+
+  it.each([
     ['ETHEREUM', 'ethereum'],
     ['MATIC', 'polygon'],
     [undefined, 'polygon']

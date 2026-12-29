@@ -301,7 +301,7 @@ area's schema is an edge in `[edges]` like any other.
 | `land_authz.token_right`, `land_authz.authz_event`, `land_authz.estate_land`, `shop.rental_event` | `signatures.check_rental_asset` | ownership insert or update, transfer time repair, estate membership removal or reassignment, rental event insert or delete |
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
-| `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
+| `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local`, `shop.moderated_assets` | `meta.advance_projection_revision` | each statement |
 
 See [Remote content deny lists](#remote-content-deny-lists) for the remote
 projection write measurements. Measure each affected write with and without
@@ -13335,10 +13335,18 @@ second scan of the token index per item. Each open Polygon order adds one
 index entry until its status changes or the row is deleted. On existing
 databases the object pass builds it concurrently after the migration
 transaction commits (`schema_migrate::CONCURRENT_INDEXES`).
-The rank uses the later of the first off-chain mint listing
-and the item's first listing for `newest`, and the item's sale time for
-`recently_sold`. The reader counts all qualifying items before pagination
-and fetches complete legacy listing values for the page keys.
+The reader counts all qualifying items before pagination and fetches
+complete legacy listing values for the page keys. The `recently_sold`
+rank uses the item's sale time.
+
+For v2 `newest` searches with an item ID list, the order in that list
+takes priority. The next sort key, or the first key for other `newest`
+requests, is the later of the first off-chain mint listing and the item's
+first listing. Ties, including items without either date, use
+`shop.items.created_at` descending, then contract, item ID and network ascending.
+The candidate and final sorts use the same keys so a page boundary
+preserves that order. The on-sale ranking carries
+the creation time from the item row it already reads.
 
 **Legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
@@ -14942,7 +14950,11 @@ builds it from its own indexes.
     and whether the LAND fold is fresh; live, `T.` and the SHA-256 of the
     open MANA trades exactly as the build reads them at the clock (the
     published open verdicts, the signer's published LAND/Estate ownership,
-    no same-token transfer past that publication). Orders and names leave, or take an older position, only in
+    no same-token transfer past that publication). Once an asset was flagged,
+    the marks also name the revision of the flags in the same snapshot
+    (`flags=`, `meta.projection_revisions`), since a flag hides or shows an
+    order whose row does not change; a pass whose held generation names
+    another revision reads the orders and names whole. Orders and names leave, or take an older position, only in
     a rewind, the rebuild's clear or the estate repair's refold, each of
     which raises a counter above in its transaction; otherwise the fold
     stamps every row it writes with a newer event, so the newest positions
@@ -18976,14 +18988,16 @@ mirrors, runs the display followers. Explorer flags, satellite regions and the
 world manifest are checked every 5 seconds. Read and installation share a
 domain mutex with startup and manual reload. The flags, satellite regions,
 local Content denylist, remote Content denylist (`content-denylist-remote`) and
-Explorer wallet denylist each have a row in `meta.projection_revisions`. The
+Explorer wallet denylist each have a row in `meta.projection_revisions`, and
+so do Shop's flags on assets (`moderated-assets`,
+["Shop flags on assets"](#shop-flags-on-assets-workload)). The
 deployment cache reads its own epoch from `content.deployment_cache_control`.
 Statement triggers advance the generation when the selected columns change,
 including directly issued SQL and TRUNCATE. Empty mutations and updates to
 mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener.
-Eleven readers can share the background probe, including the remote denylist,
-deployment epoch, operator switches, relay methods and banned World names. The
+Twelve readers can share the background probe, including the remote denylist,
+Shop's flags on assets, deployment epoch, operator switches, relay methods and banned World names. The
 banned names have no revision: the probe hashes the effective list (short
 rows in `explore_api.lists` and `lists_local`) and a replica reads
 it again only when the hash is not that of the list it holds. World index pages and active credit packs refresh on
@@ -19174,6 +19188,72 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Shop flags on assets workload
+
+`shop.moderated_assets` (`schemas/30_shop.sql`, `shop::market::moderation`)
+holds the assets an operator took off the market: a token, or a collection's
+item with every copy of it. It is keyed by network, contract, kind and id. An
+Ethereum item also keeps the wearable name, because its copies carry the name
+and not the item's id. The operator routes write it (`PUT` and `DELETE
+/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}`), each with its
+`shop.admin_audit` row, and the operator console calls the same handlers with
+its own `ops.admin_audit` row; nothing else does. An Ethereum item is refused
+(503) while the NFT index of Ethereum isn't published, because `shop.nft` is
+what tells its copies; so is a token that the node can't find while its
+network's index isn't. An Estate is an asset of its own, with its own flag: a
+flag on a parcel doesn't cover the Estate that holds it, nor the other way
+round.
+
+- **What it changes:** no read shows an open position on a flagged asset
+  (listing, signed trade, bid, mint offer, rental listing, bid or order of the
+  federation log), in rows, counts, prices or the map, and no route signs,
+  relays or prices a payment for one or accepts a logged bid on it. The
+  maker's own signed activity still lists the maker's positions, with the open
+  rental listings that only a flag hides, and a signed trade still answers by
+  its id. The federation's feeds for peers (`/federation/market/snapshot` and
+  `/changes`) carry `shop.fed_actions` whole: their cursor and digest count
+  every action. A collection is on sale while an item in stock that the store
+  may mint isn't flagged. Ownership, finished sales, history and
+  the chain indexes never read the table, so a sale made on the chain is
+  indexed and shown as any other.
+- **Stored summaries hold every position:** `shop.trade_listing_legs`,
+  `shop.item_offer`, `shop.land_listing` and `shop.account_listing_*` are
+  built without the check, and their readers apply it. Clearing a flag
+  rebuilds nothing.
+- **Volume:** a few rows; up to thousands. Written by hand, read by every
+  marketplace read.
+- **Reads:** a read names a position's table through `moderation::shown`, or
+  adds `Asset::and_shown` to its clauses. While no asset is flagged both add
+  nothing, so the statement and its plan are those of the plain table. With
+  flags the clause first compares the row's contract with the flagged
+  contracts, named in the statement (up to 256, then read from the table), and
+  only then probes the flagged keys, one hashed set a statement. While an
+  Ethereum item is flagged there is one more set, its copies in `shop.nft`,
+  read by contract once in a statement that meets a row of a flagged contract.
+  The clause holds no correlated subquery, so a scan still runs in parallel.
+  The trades list reads the hidden trades' ids once, for its page and its
+  count. A test reads the queries written in the crate's Rust files and fails
+  when one names a position's table itself. The rows of a subgraph (orders,
+  bids, NFTs, NAMEs, LAND) are looked up after they are read, by key, in one
+  statement for the rows of the flagged contracts, or for every open one while
+  a process doesn't know the flags. A page of orders or bids that lost rows to
+  a flag reads the subgraph on, in pages of 1000 and up to 25,000 rows, until
+  it is full. `/v1/collections` reads the items of the flagged contracts once a
+  statement, for the collections with nothing left to sell.
+- **What a process knows:** each `serve` keeps the flagged contracts, whether
+  an Ethereum item is flagged and the revision they were read at, and follows
+  `meta.projection_revisions('moderated-assets')` with the shared cache probe
+  ("Replica display projections and blob authority"). The writing process
+  drops its copy at the commit and the others on the write's hint, or within
+  the probe's 5 seconds when the hint is lost. A copy that no probe confirmed
+  for 15 seconds is not used: the statement then reads the table.
+- **Payments:** `moderation::refuse` always reads the table, by key. A credit
+  reservation and a relay reservation ask it inside their own transaction, so
+  a refused one leaves no row. A request repeated after its reservation
+  committed gets that reservation's answer.
+- **Kept answers:** the v1 catalogue cache keys its pages by the revision, and
+  the map's marks and held generation name it ("Map grid build workload").
 
 ## Thirty-day Shop creator standings
 

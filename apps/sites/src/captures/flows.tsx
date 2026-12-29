@@ -31,6 +31,12 @@ const READS: CaptureAnswer[] = [
 
 // A dialog of the page's own (role) or a native one.
 const DIALOG = '[role="dialog"], dialog';
+// The cart page, once the drawer that led to it, which lists the same items and total, is closed and the prices are
+// checked: until then Checkout can't be pressed.
+const CART_PAGE = "body:not(:has(dialog[open])) .shop-cart:has(.shop-cart__sidebody button:enabled)";
+// The Ethereum order's dialog, once Buy can be pressed: while it asks to switch networks it already says how the order is
+// paid.
+const ORDER_BUY = ':is([role="dialog"], dialog):has([data-testid="order-buy"]:enabled)';
 const ITEM_PAGE = `/shop/item/${COLLECTION}/${ITEM_ID}`;
 const TOKEN_PAGE = `/shop/token/${COLLECTION}/${TOKEN_ID}`;
 
@@ -184,9 +190,9 @@ export const FLOWS: BuyFlow[] = [
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), holds: ["relay"] }),
     steps: [
       OPEN,
-      { id: "added", title: "Add to cart keeps them on the page", act: ADD_TO_CART, shows: ["Nacho Hat"] },
-      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total: 1 item"] },
-      { id: "processing", title: "Checkout sends it", act: { click: { role: "button", name: { pattern: "^checkout", flags: "i" } } }, shows: ["Nacho Hat"], release: "relay" },
+      { id: "added", title: "Add to cart keeps them on the page", act: ADD_TO_CART, shows: ["Shopping Cart (1)", "Nacho Hat"], within: DIALOG },
+      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total: 1 item"], within: CART_PAGE },
+      { id: "processing", title: "Checkout sends it", act: { click: { role: "button", name: { pattern: "^checkout", flags: "i" } } }, shows: ["Completing transaction..."], within: DIALOG, release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Your purchase was successful! You can find your item in the My Items tab.", "Nacho Hat"] },
     ],
   },
@@ -363,7 +369,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy says the wallet is on another network", act: BUY_NOW, shows: ["Your wallet is on Polygon. This purchase runs on Ethereum."], within: DIALOG },
-      { id: "switched", title: "Switching to Ethereum lets them buy", act: { click: { role: "button", name: { pattern: "^switch to ethereum$", flags: "i" }, within: DIALOG } }, shows: ["Paid with"], within: DIALOG },
+      { id: "switched", title: "Switching to Ethereum lets them buy", act: { click: { role: "button", name: { pattern: "^switch to ethereum$", flags: "i" }, within: DIALOG } }, shows: ["Paid with"], within: ORDER_BUY },
     ],
   },
   {

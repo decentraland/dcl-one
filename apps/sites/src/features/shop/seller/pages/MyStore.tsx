@@ -36,8 +36,8 @@ const PERIODS: { key: StorePeriod; label: string }[] = [
 const SALES_PER_PAGE = 5;
 
 /** A total adds up both networks and takes Ethereum's mark; an amount on one network takes that one's. */
-function mana(wei: bigint, network: "ethereum" | "polygon" = "ethereum") {
-  return <ManaAmount wei={wei as ManaWei} network={network} />;
+function mana(wei: bigint, network: "ethereum" | "polygon" = "ethereum", tip?: boolean) {
+  return <ManaAmount wei={wei as ManaWei} network={network} tip={tip} />;
 }
 
 export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"]; period: StorePeriod }) {
@@ -53,9 +53,9 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
       <div className="mk-stat" data-testid="store-tile-earnings">
         <span className="mk-stat__label">Earnings</span>
         <span className="mk-stat__value">
-          {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
+          {mana(stats.earningsWei, "ethereum", false)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
-        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" /></>}</span>
+        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" tip={false} /></>}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
@@ -73,7 +73,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <div className="mk-stat">
           <span className="mk-stat__label">Resales of your items</span>
           <span className="mk-stat__value">{stats.royalties.resales}</span>
-          <span className="mk-stat__foot"><ShopManaText network="ethereum" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} /> traded</span>
+          <span className="mk-stat__foot"><ShopManaText network="ethereum" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} tip={false} /> traded</span>
         </div>
       ) : null}
     </div>

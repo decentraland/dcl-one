@@ -128,8 +128,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // A completion read with the dialog open marks its token gone in the caches, once. Not the one the dialog opened on, which
   // it reads again first (above), nor one that is unverified, learned after a reload from the account's records while
   // its token's owner couldn't be read: the token may have come back since, and marking it would drop it from the
-  // cached lists, My items › LAND included, which would then count as just read and not be read again. Those lists are
-  // read again for an unverified one instead.
+  // cached lists, My items › LAND included. Those lists are read again for an unverified one instead.
   const handledDone = useRef(view.done);
   useEffect(() => {
     if (!done || !view.done || handledDone.current === view.done) return;
