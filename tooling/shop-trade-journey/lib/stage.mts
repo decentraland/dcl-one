@@ -1,9 +1,9 @@
 // The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. Nothing staged
 // ever reaches the site.
 import type { Page, Route } from "playwright-core";
-import { encodeFunctionData, erc20Abi, toHex, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, erc721Abi, toHex, type Hex } from "viem";
 import { guarded } from "./browser.mts";
-import { AMOY_MANA } from "./contracts.mts";
+import { AMOY, type Place } from "./places.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
 import type { Item } from "./shop.mts";
@@ -56,16 +56,44 @@ export async function restage(page: Page, item: Item, to: "gone" | { tenths: num
 /** A request to a chain's RPC. */
 type Call = { id?: unknown; method?: string; params?: [{ to?: string; data?: string }?] };
 /** The answer to `call` when it asks for the MANA of `who`, as if that were `wei`, or null. */
-export function manaAnswer(call: Call | null, who: Hex, wei: bigint): Json | null {
+export function manaAnswer(call: Call | null, who: Hex, wei: bigint, { mana }: Pick<Place, "mana"> = AMOY): Json | null {
   const { to, data } = call?.params?.[0] ?? {};
   const asks = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [who] });
-  if (call?.method !== "eth_call" || to?.toLowerCase() !== AMOY_MANA || data?.toLowerCase() !== asks.toLowerCase()) return null;
+  if (call?.method !== "eth_call" || to?.toLowerCase() !== mana || data?.toLowerCase() !== asks.toLowerCase()) return null;
   return { jsonrpc: "2.0", id: call.id, result: toHex(wei, { size: 32 }) };
 }
-/** The page sees `who` hold `wei` of MANA on Amoy, whatever it holds. */
-export async function seesMana(page: Page, who: Hex, wei: bigint): Promise<void> {
-  await page.route((url) => url.pathname.endsWith("/amoy"), guarded((route) => {
-    const answer = route.request().method() === "POST" ? manaAnswer(route.request().postDataJSON() as Call | null, who, wei) : null;
+/** The page of `x` reads what `says` answers a call to `to` with `data` there, where it answers, whatever the chain holds:
+ * from the chain's RPC, and through `x`'s wallet. */
+export async function seesOnChain(x: Person, at: Place, says: (to: string, data: Hex) => Hex | null): Promise<void> {
+  if (!x.wallet.holds) throw new Error("what a chain holds is only staged in a run that sends nothing");
+  x.wallet.reads.push((chainId, to, data) => (chainId === at.chain.id ? says(to, data) : null));
+  await x.page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const call = route.request().method() === "POST" ? (route.request().postDataJSON() as Call | null) : null;
+    const [asked] = call?.params ?? [];
+    const result = call?.method === "eth_call" && asked?.to && asked.data ? says(asked.to.toLowerCase(), asked.data as Hex) : null;
+    return result ? route.fulfill({ json: { jsonrpc: "2.0", id: call!.id, result } }) : route.fallback();
+  }));
+}
+/** The page of `x` sees that it lets `spender` spend `wei` of its MANA. */
+export const seesAllowance = (x: Person, spender: string, wei: bigint, at: Place): Promise<void> => {
+  const asked = encodeFunctionData({ abi: erc20Abi, functionName: "allowance", args: [x.address, spender as Hex] }).toLowerCase();
+  return seesOnChain(x, at, (to, data) => (to === at.mana && data.toLowerCase() === asked ? toHex(wei, { size: 32 }) : null));
+};
+/** The page of `x` sees that `owner` lets `operator` move its tokens of `contract`. */
+export const seesApproval = (x: Person, at: Place, { contract, owner, operator }: { contract: string; owner: Hex; operator: string }): Promise<void> => {
+  const asked = encodeFunctionData({ abi: erc721Abi, functionName: "isApprovedForAll", args: [owner, operator as Hex] }).toLowerCase();
+  return seesOnChain(x, at, (to, data) => (to === contract.toLowerCase() && data.toLowerCase() === asked ? toHex(1, { size: 32 }) : null));
+};
+/** The page sees none of the testnet's coins in any wallet. */
+export const seesNoCoins = (page: Page, at: Place): Promise<void> =>
+  page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const call = route.request().method() === "POST" ? (route.request().postDataJSON() as (Call & { id: unknown }) | null) : null;
+    return call?.method === "eth_getBalance" ? route.fulfill({ json: { jsonrpc: "2.0", id: call.id, result: "0x0" } }) : route.fallback();
+  })).then(() => {});
+/** The page sees `who` hold `wei` of MANA there, whatever it holds. */
+export async function seesMana(page: Page, who: Hex, wei: bigint, at: Place = AMOY): Promise<void> {
+  await page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
+    const answer = route.request().method() === "POST" ? manaAnswer(route.request().postDataJSON() as Call | null, who, wei, at) : null;
     return answer ? route.fulfill({ json: answer }) : route.fallback();
   }));
 }

@@ -6,8 +6,8 @@ import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
 import { waitUntil } from "../../../library/async/index.ts";
 import type { Actor } from "./actor.mts";
-import { onAmoy, type Asked } from "./asked.mts";
-import { acts, duration, maskAddresses, plainError, renderReport, spendOf, totalPol, type RunRecord, type StepRecord, type Tx } from "./report.mts";
+import { onlyAt, type Asked } from "./asked.mts";
+import { acts, coins, duration, maskAddresses, plainError, renderReport, spendOf, testnetOf, totalGas, type RunRecord, type StepRecord, type Tx } from "./report.mts";
 import type { Wanted } from "./wallet.mts";
 
 const SHOT_TIMEOUT_MS = 30_000;
@@ -56,6 +56,11 @@ export type Stops = (asked: Asked) => string;
 export type Maybe = { maybe: Stops };
 /** What a wallet may be asked in a step, and agree to: each of these, once and in this order, or whatever the step sends itself. */
 export type Asks = (Stops | Maybe)[] | "any";
+/** For "any": whatever binds on the run's testnet. A login binds nothing, and is no part of what a step may ask for. */
+const anyAt = (place: Parameters<typeof onlyAt>[0]) => (asked: Asked): void => {
+  if (!asked.by) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
+  onlyAt(place)(asked);
+};
 /** Judges a step's requests by `asks`, one by one: `left` is how many of the ones that must come haven't yet. */
 export function expecting(asks: (Stops | Maybe)[]): { allows(asked: Asked): void; left(): number } {
   let next = 0;
@@ -140,6 +145,8 @@ export type StepTools = {
   permission(): void;
   /** How many it asked for in this step. */
   permissions(): number;
+  /** The Shop stopped the person before the wallet had to be asked, which is right in this step. */
+  unasked(): void;
 };
 
 export class Evidence {
@@ -153,14 +160,14 @@ export class Evidence {
   #judged = new Map<Actor, number>();
 
   readonly #readFees: ReadFees;
-  readonly #maxPol: number;
+  readonly #maxGas: number;
 
-  /** `dir`: the run's own folder, from newFolder. `maxPol`: the gas, whoever pays it, past which no further step starts. */
-  constructor(dir: string, run: RunRecord, readFees: ReadFees, maxPol: number) {
+  /** `dir`: the run's own folder, from newFolder. `maxGas`: the gas, whoever pays it, past which no further step starts. */
+  constructor(dir: string, run: RunRecord, readFees: ReadFees, maxGas: number) {
     this.dir = dir;
     this.run = run;
     this.#readFees = readFees;
-    this.#maxPol = maxPol;
+    this.#maxGas = maxGas;
   }
 
   async #price(): Promise<void> {
@@ -245,7 +252,7 @@ export class Evidence {
     const acting = named.length ? named : this.#actors;
     const expected = expecting(asks === "any" ? [] : asks);
     // A step of the harness's own has no page that should ask for anything.
-    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? onAmoy : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
+    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? anyAt(testnetOf(this.run)) : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
     let capturing = 0;
     // The pictures taken on the way are not the step's own time.
     const timed = (work: () => Promise<void>) =>
@@ -272,6 +279,7 @@ export class Evidence {
           await looked([a]);
         }).catch(() => {});
     }
+    let unasked = false;
     const tools: StepTools = {
       wait: async (what, probe, timeoutMs) => {
         const from = Date.now();
@@ -310,13 +318,14 @@ export class Evidence {
       sent: (hash, by) => void record.tx.push({ hash, by }),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
+      unasked: () => void (unasked = true),
     };
     const started = Date.now();
     let failure: unknown;
     try {
-      const spent = totalPol(spendOf(this.run, []));
+      const spent = totalGas(spendOf(this.run, []));
       // What was left open costs more later than its cancelling does now.
-      if (spent > this.#maxPol && !cleans) throw new Error(`stopped before this step: the run already spent ${spent.toFixed(3)} POL on gas, over its limit of ${this.#maxPol}`);
+      if (spent > this.#maxGas && !cleans) throw new Error(`stopped before this step: the run already spent ${coins(spent, testnetOf(this.run))} on gas, over its limit of ${this.#maxGas}`);
       record.detail = (await run(tools)) ?? undefined;
       record.ok = true;
     } catch (e) {
@@ -356,14 +365,16 @@ export class Evidence {
           if (!stops || !acting.includes(a)) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
           return stops(asked);
         });
+        // One is where the step stops. Another has to be another of the things that it takes, and not the same again.
+        if (declined.length > 1) for (const { w } of declined) expected.allows(w.asked);
         record.detail = said[0]!;
         record.stopped = true;
         failure = new Held(record.detail);
       } catch (e) {
         fails(plainError(e));
       }
-    } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
-    else if (record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    } else if (stops && !unasked && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
+    else if (!unasked && record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });

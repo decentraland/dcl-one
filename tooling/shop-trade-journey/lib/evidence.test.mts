@@ -50,6 +50,11 @@ describe("Evidence", () => {
     await assert.rejects(spendy(evidence, "two"), /over its limit of 0.2/);
     assert.deepEqual(evidence.run.steps[1]!.tx, []);
   });
+  it("says that limit in the coin of its testnet", async () => {
+    const evidence = new Evidence(newFolder(join(root, "limit-sepolia")), { ...record(["one", "two"]), on: "Sepolia" as const }, priced(0.03), 0.02);
+    await spendy(evidence, "one");
+    await assert.rejects(spendy(evidence, "two"), /already spent 0.03000000 ETH on gas, over its limit of 0.02/);
+  });
   it("still cleans up then, since what is left open costs more later", async () => {
     const cleans = { ...record(["one", "two"]), planned: [{ name: "one", part: "when" as const }, { name: "two", part: "after" as const }] };
     const evidence = new Evidence(newFolder(join(root, "limit-cleans")), cleans, priced(0.3), 0.2);
@@ -155,6 +160,14 @@ describe("Evidence", () => {
     await assert.rejects(evidence.step("one", "A", (s) => (decline("to buy"), s.wait("the receipt", async () => undefined, 60_000)), "ends", wantsBuy), Held);
     assert.equal(evidence.run.steps[0]!.stopped, true);
   });
+  it("fails a run whose page asks for the same again once the wallet declined, unless the step takes both", async () => {
+    const again = await holding("held-again");
+    await assert.rejects(again.evidence.step("one", "A", async () => (again.decline("to buy"), again.decline("to buy")), "ends", wantsBuy), /asked to buy, which this step does not expect after the one before/);
+    assert.deepEqual([again.evidence.run.steps[0]!.stopped, outcome(again.evidence.run)], [undefined, "failed"]);
+    const both = await holding("held-both");
+    await assert.rejects(both.evidence.step("one", "A", async () => (both.decline("to buy"), both.decline("to buy")), "ends", wantsBuy, [wantsBuy, wantsBuy]), Held);
+    assert.equal(both.evidence.run.steps[0]!.stopped, true);
+  });
   it("keeps what the page said once the wallet declined as a note, not as the step's failure", async () => {
     const { evidence, decline } = await holding("held-said");
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), Promise.reject(new Error("You cancelled"))), "ends", wantsBuy), Held);
@@ -167,6 +180,9 @@ describe("Evidence", () => {
     await assert.rejects(none.evidence.step("one", "A", async () => none.decline("to buy")), /does not expect/);
     const quiet = await holding("held-never");
     await assert.rejects(quiet.evidence.step("one", "A", async () => {}, "ends", wantsBuy), /never asked/);
+    const told = await holding("held-unasked");
+    await told.evidence.step("one", "A", async (s) => (s.unasked(), "The Shop says why"), "ends", wantsBuy);
+    assert.deepEqual([told.evidence.run.steps[0]!.ok, told.evidence.run.steps[0]!.detail], [true, "The Shop says why"]);
     for (const { evidence } of [other, none, quiet]) assert.deepEqual([evidence.run.steps[0]!.stopped, outcome(evidence.run)], [undefined, "failed"]);
   });
   it("fails a run whose page tried to send something all the same", async () => {
@@ -278,8 +294,17 @@ describe("Evidence", () => {
     });
     it("agrees to nothing on the other testnet, even in a step that sends what it likes", async () => {
       const { evidence, actors, asks } = await asking("other-testnet", false);
-      await assert.rejects(evidence.step("one", "A", async () => asks(11155111), "ends", undefined, "any"), /on chain 11155111, and the Shop settles on Amoy/);
+      await assert.rejects(evidence.step("one", "A", async () => asks(11155111), "ends", undefined, "any"), /on chain 11155111, and this run is on Amoy/);
       assert.deepEqual(actors[0]!.wallet.bound, []);
+    });
+    it("agrees on Sepolia alone in a run that is there", async () => {
+      const { evidence, actors, asks } = await asking("on-sepolia", false);
+      evidence.run.on = "Sepolia";
+      await evidence.step("one", "A", async () => asks(11155111), "ends", undefined, "any");
+      const amoy = await asking("on-sepolia-not-amoy", false);
+      amoy.evidence.run.on = "Sepolia";
+      await assert.rejects(amoy.evidence.step("one", "A", async () => amoy.asks(80002), "ends", undefined, "any"), /on chain 80002, and this run is on Sepolia/);
+      assert.deepEqual([actors[0]!.wallet.bound.length, amoy.actors[0]!.wallet.bound.length], [1, 0]);
     });
     it("fails the first step when it comes before it, and agrees to nothing there", async () => {
       const { evidence, actors, asks } = await asking("before-the-first", false);
@@ -328,11 +353,12 @@ describe("Evidence", () => {
   });
   describe("with wallets that send", () => {
     /** Asks a window's wallet as a page would, and says whether it agreed. */
-    const asks = ({ wallet }: Actor, what: string) => {
-      const one: Wanted = { asked: { what }, answered: Promise.resolve() };
+    const asks = ({ wallet }: Actor, what: string, binds = true) => {
+      const asked = { what, ...(binds ? { by: { from: "0x0000000000000000000000000000000000000001", chain: 80002 } } : {}) } as Asked;
+      const one: Wanted = { asked, answered: Promise.resolve() };
       wallet.wanted.push(one);
       try {
-        return (wallet.allows?.({ what }), "agreed");
+        return (wallet.allows?.(asked), "agreed");
       } catch (e) {
         Object.assign(one, { declined: true, why: (e as Error).message });
         return "declined";
@@ -362,6 +388,10 @@ describe("Evidence", () => {
       const free = await filmed("any", {});
       await free.evidence.step("one", "A", async () => [1, 2].map(() => asks(free.actors[0]!, "to tidy up")).join(), "ends", undefined, "any");
       assert.equal(free.evidence.run.steps[0]!.detail, "agreed,agreed");
+    });
+    it("fails even a step that may ask for anything when it asks for a login that no sign-in is waiting for", async () => {
+      const { evidence, actors } = await filmed("any-login", {});
+      await assert.rejects(evidence.step("one", "A", async () => void asks(actors[0]!, "to sign “Decentraland Login”", false), "ends", undefined, "any"), /asked to sign “Decentraland Login”, which this step does not expect/);
     });
     it("lets only the window that acts agree to what it likes", async () => {
       const { evidence, actors } = await filmed("any-whose", {});

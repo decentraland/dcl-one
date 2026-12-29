@@ -27,7 +27,9 @@ describe("issued", () => {
 describe("saleIn", () => {
   const token = { contract: COLLECTION, tokenId: "7" };
   it("adds up all the buyer paid and what reached the seller", () =>
-    assert.deepEqual(saleIn([receipt(mana(B, A, 975n), mana(B, FEES, 25n), nft(COLLECTION, A, B, 7n))], token, A, B), { hash: HASH, paid: 1000n, received: 975n }));
+    assert.deepEqual(saleIn([receipt(mana(B, A, 975n), mana(B, FEES, 25n), nft(COLLECTION, A, B, 7n))], token, A, B, AMOY_MANA), { hash: HASH, paid: 1000n, received: 975n }));
   it("is nothing for another token, or one that went the other way", () =>
-    assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 8n)), receipt(nft(COLLECTION, B, A, 7n))], token, A, B), undefined));
+    assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 8n)), receipt(nft(COLLECTION, B, A, 7n))], token, A, B, AMOY_MANA), undefined));
+  it("counts no other contract's amounts as MANA", () =>
+    assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 7n))], token, A, B, OTHER as Hex)?.paid ?? 0n, 0n));
 });

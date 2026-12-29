@@ -42,7 +42,8 @@ createRoot(document.getElementById("root")!).render(
           <div style={{ height: 3000 }} />
           <aside className="shop-cart__side">
             <h2 className="shop-cart__subtitle">Purchase Summary</h2>
-            <div style={{ height: 2000 }} />
+            <div style={{ height: 2000, flex: "none" }} />
+            <button type="button">Checkout</button>
           </aside>
         </div>
       ) : (
