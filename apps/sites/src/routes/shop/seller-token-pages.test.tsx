@@ -117,10 +117,14 @@ const book = (row?: ReturnType<typeof nftRow>): FakeRoute => ({
 });
 
 /** From here on the wallet answers as another account, though the page still shows the one signed in. */
-const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>) => {
+const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>) => answersAs(wallet, [BOOK.reseller]);
+/** From here on it names no account, as a locked one does. */
+const locks = (wallet: ReturnType<typeof fakeWallet>) => answersAs(wallet, []);
+const answersAs = (wallet: ReturnType<typeof fakeWallet>, accounts: string[]) => {
   const answer = wallet.request.bind(wallet);
-  wallet.request = (request) => (request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+  wallet.request = (request) => (request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve(accounts) : answer(request));
 };
+const UNLOCK = "Your wallet did not allow this request. Unlock it, reconnect this site and try again.";
 const ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
 
 describe("List a token for sale: a resale, MANA only", () => {
@@ -1661,18 +1665,20 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
   });
 
-  it.each<[string, string, string]>([
-    ["a new listing", "105313", "Nothing was listed."],
-    ["a change of price", "105312", "Its current listing wasn't taken down."],
-  ])("should say that the wallet is on another account, and list nothing, for %s", async (_what, tokenId, left) => {
+  it.each<[string, typeof locks, string, string, string]>([
+    ["say that the wallet is on another account, and list nothing, for a new listing", answersAsAnother, ANOTHER_ACCOUNT, "105313", "Nothing was listed."],
+    ["say that the wallet is on another account, and list nothing, for a change of price", answersAsAnother, ANOTHER_ACCOUNT, "105312", "Its current listing wasn't taken down."],
+    ["say to unlock the wallet, and list nothing, for a new listing", locks, UNLOCK, "105313", "Nothing was listed."],
+    ["say to unlock the wallet, and list nothing, for a change of price", locks, UNLOCK, "105312", "Its current listing wasn't taken down."],
+  ])("should %s", async (_what, answers, why, tokenId, left) => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
     mountShop({ path: page(tokenId), who: "web3", wallet, routes: tokenId === "105312" ? await repriced(wallet, [publish(posted)]) : [book(), boots(wallet), publish(posted)] });
     await price("5");
     wallet.signed.length = 0;
-    answersAsAnother(wallet);
+    answers(wallet);
     await sell("5");
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} ${left}`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${why} ${left}`);
     expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
   });
@@ -1831,14 +1837,17 @@ describe("Remove from sale", () => {
   const dialog = () => within(screen.getByTestId("shop-remove"));
   const remove = async () => fireEvent.click(within(await screen.findByTestId("shop-remove-confirm")).getByRole("button", { name: "Remove listing" }));
 
-  it("should say that the wallet is on another account, and not that its owner said no", async () => {
+  it.each([
+    ["say that the wallet is on another account, and not that its owner said no", answersAsAnother, ANOTHER_ACCOUNT],
+    ["say to unlock a wallet that names no account", locks, UNLOCK],
+  ])("should %s", async (_what, answers, why) => {
     const wallet = fakeWallet();
     mountShop({ path: page("105312"), who: "web3", wallet, routes: await listing(wallet) });
     await screen.findByTestId("shop-remove-confirm");
     wallet.signed.length = 0;
-    answersAsAnother(wallet);
+    answers(wallet);
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(ANOTHER_ACCOUNT);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(why);
     expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
   });

@@ -496,6 +496,23 @@ describe("the NAME buy dialog", () => {
     expect(await within(dialog).findByText("My Credits Balance:", { exact: false })).toHaveTextContent(/^My Credits Balance:\s*1,000/);
   });
 
+  it.each([
+    ["an email account to sign in again", "web2", "Your sign-in can't confirm purchases right now. Sign in again to continue.", "Sign in"],
+    ["an account whose wallet isn't here to connect one", "web3", "This purchase needs a wallet to confirm it. Connect your wallet and try again.", "Connect a wallet"],
+  ] as const)("asks %s when nothing here signs the purchase, in place of trying again", async (_case, session, text, action) => {
+    const goes = { "Sign in": vi.fn(), "Connect a wallet": vi.fn() };
+    const { wallet } = setup({ session, host: { provider: null, onSignIn: goes["Sign in"], onConnectWallet: goes["Connect a wallet"] } });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    expect(failed).toHaveTextContent(text);
+    expect(within(failed).queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(within(failed).getByRole("button", { name: action }));
+    expect(goes[action]).toHaveBeenCalledTimes(1);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("short on Credits while Ethereum MANA can pay: the Credits row is disabled and BUY pays with MANA", async () => {
     setup({ session: "web3", balanceCents: 1_000 });
     const dialog = await open();
