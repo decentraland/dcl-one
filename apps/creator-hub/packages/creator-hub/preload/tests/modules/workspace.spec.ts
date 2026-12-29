@@ -301,6 +301,48 @@ describe('initializeWorkspace', () => {
       });
       expect(copyInfo.setAll).toHaveBeenCalledWith({ uiDesignerOpen: true });
     });
+
+    describe('when the workspace is read again after duplicating', () => {
+      let storedConfig: { workspace: { paths: string[] }; settings: object };
+
+      beforeEach(() => {
+        storedConfig = {
+          workspace: { paths: [sourcePath] },
+          settings: { scenesPath: mockAppHome },
+        };
+        services.config.getConfig.mockImplementation(async () => storedConfig as any);
+        services.config.setConfig.mockImplementation(async drafter => {
+          drafter(storedConfig as any);
+        });
+        services.pkg.hasDependency.mockResolvedValue(true);
+        services.fs.exists.mockImplementation(async path => path === sourcePath);
+        vi.mocked(FileSystemStorage.getOrCreate).mockResolvedValue({
+          getAll: vi.fn().mockResolvedValue({}),
+          setAll: vi.fn().mockResolvedValue(undefined),
+        } as any);
+      });
+
+      it('should list both the source and the copy', async () => {
+        const workspace = initializeWorkspace(services);
+
+        await workspace.duplicateProject(sourcePath);
+        services.fs.exists.mockResolvedValue(true);
+        const { projects } = await workspace.getWorkspace();
+
+        expect(projects.map($ => $.path)).toEqual([sourcePath, `${sourcePath} 2`]);
+      });
+
+      it('should list the copy once when its path was still stored from a deleted folder', async () => {
+        storedConfig.workspace.paths.push(`${sourcePath} 2`);
+        const workspace = initializeWorkspace(services);
+
+        await workspace.duplicateProject(sourcePath);
+        services.fs.exists.mockResolvedValue(true);
+        const { projects } = await workspace.getWorkspace();
+
+        expect(projects.map($ => $.path)).toEqual([sourcePath, `${sourcePath} 2`]);
+      });
+    });
   });
 
   describe('renameProject', () => {

@@ -18,6 +18,7 @@ import { APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import type { ShopSigner } from "@shop/api/signer";
 import { ShopHarness, type SessionKind } from "../land/testkit-react";
+import { ShopServicesProvider } from "../checkout/services";
 import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
 import { controllerAbi, NAME_PRICE_WEI, registrarAbi, resetNameApprovalsForTests, useCreditsAbi } from "./names";
@@ -29,6 +30,7 @@ import { takeTopUpReturn } from "../credits/returns";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { nameRegistration } from "@shop/payment/fixtures";
+import { encodePurchaseOffer } from "@shop/model/wire";
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { createFakeChain, createFakeRelay } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -291,7 +293,7 @@ describe("NAME registration search", () => {
       </ShopHarness>,
     );
     type("Nacho");
-    expect(await screen.findByText("We couldn’t check that NAME right now.")).toBeInTheDocument();
+    expect(await screen.findByText("We couldn’t check whether this NAME is available. Try again in a moment.")).toBeInTheDocument();
     expect(screen.queryByText("5/15")).toBeNull();
     // TRY AGAIN sits between the field and CLAIM NAME, which can't be reached while it shows.
     expect(screen.getByTestId("names-claim")).toBeDisabled();
@@ -300,6 +302,56 @@ describe("NAME registration search", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("This NAME is taken. Choose another NAME.")).toBeInTheDocument();
     expect(offerSource.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  /** The page with no offer source of its own: it asks the node's quote route, which gives the NAME `answer()`. */
+  const askingTheNode = (answer: () => object | Promise<object>) => {
+    onTestFinished(marketplaceOn());
+    const session = { kind: "web3", wallet: BUYER as EvmAddress } as const;
+    const client = stubClient({
+      "POST /shop-api/v1/credit-quotes": { body: { items: [], amounts: ["500"] } },
+      "POST /shop-api/v1/purchase-offers": async () => ({ body: { offers: [await answer()] } }),
+    });
+    render(
+      <ShopHarness session="web3" account={BUYER} path="/shop/names" route="/shop/names">
+        <ShopServicesProvider value={{ client }}>
+          <NamesHub client={client} loadBanned={async () => []} debounceMs={0} />
+        </ShopServicesProvider>
+      </ShopHarness>,
+    );
+    type("Nacho");
+    return { free: encodePurchaseOffer({ ...nameRegistration(session), quotedAt: 1_800_000_000_000 }) };
+  };
+
+  it.each([
+    ["it couldn't handle the request", { error: "Bad Request", message: "the chain has no NAME registrar" }],
+    ["it refuses it for another reason", { error: "payment_rule_refused", message: "the quote is not positive", refusal: { code: "nonPositiveQuote" } }],
+    ["it can't read who has it", { error: "Service Unavailable", message: "the NAME registry cannot answer yet", refusal: { code: "incomplete" } }],
+  ])("never says that a NAME is taken when the server says that %s: TRY AGAIN checks it again", async (_, refusal) => {
+    let answer: object | Promise<object> = { index: 0, ...refusal };
+    const { free } = askingTheNode(() => answer);
+    expect(await screen.findByText("We couldn’t check whether this NAME is available. Try again in a moment.")).toBeInTheDocument();
+    expect(screen.queryByText(/is taken/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Make offer" })).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    let settle!: (offer: object) => void;
+    answer = new Promise<object>((resolve) => (settle = resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // While it checks again the failure is gone, so nobody reads it as the new answer.
+    expect(await screen.findByText("Checking availability…")).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn’t check/)).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    await act(async () => settle(free));
+    expect(await screen.findByText("Nacho is available!")).toBeInTheDocument();
+    expect(screen.getByTestId("names-claim")).toBeEnabled();
+  });
+
+  it("says that a NAME is taken when the server says that someone has it", async () => {
+    askingTheNode(() => ({ index: 0, error: "payment_rule_refused", message: "the NAME is already registered", refusal: { code: "nameTaken" } }));
+    expect(await screen.findByText("This NAME is taken. Choose another NAME or make an offer to the owner.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Make offer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
   });
 
   it("shows a banned NAME as an error with no action", async () => {
@@ -1386,7 +1438,7 @@ describe("the NAME buy dialog", () => {
   });
 
   const creditRoute = (answer?: Answer) => {
-    const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
+    const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: requireContracts(CHAIN.POLYGON).creditsManager!.address as string };
     // As the node answers: the authorization's credit unsigned, and the route carrying it signed.
     const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", credit } };
     const { signature: _withheld, ...unsigned } = credit;
