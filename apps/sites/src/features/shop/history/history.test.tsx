@@ -460,6 +460,11 @@ describe("the activity page", () => {
       async function twoOrders() {
         const openExternal = vi.fn();
         const answers: Record<string, (answer: unknown) => void> = {};
+        const orders = [
+          { id: "o-b", credits: 260, usdCents: 2999, status: "initiated", createdAt: 5 },
+          { id: "o-a", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 },
+        ];
+        const listOrders = vi.fn(() => ({ orders, total: 2 }));
         const { signInAs } = renderAt(
           <>
             <Link to="/shop/items">Leave</Link>
@@ -471,13 +476,7 @@ describe("the activity page", () => {
             openExternal,
             handlers: {
               userPurchases: () => ({ purchases: [], total: 0 }),
-              userCreditOrders: () => ({
-                orders: [
-                  { id: "o-b", credits: 260, usdCents: 2999, status: "initiated", createdAt: 5 },
-                  { id: "o-a", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 },
-                ],
-                total: 2,
-              }),
+              userCreditOrders: listOrders,
               resumePackOrder: ({ params }) => new Promise((resolve) => (answers[params.orderId!] = resolve)),
               sales: () => ({ data: [], total: 0 }),
             },
@@ -487,6 +486,7 @@ describe("the activity page", () => {
         const card = (id: "o-a" | "o-b") => screen.getAllByTestId("credit-order")[id === "o-b" ? 0 : 1]!;
         return {
           openExternal,
+          listOrders,
           signInAs,
           card,
           async press(id: "o-a" | "o-b") {
@@ -528,6 +528,39 @@ describe("the activity page", () => {
         expect(page.openExternal.mock.calls).toEqual([[stripe("o-a")]]);
         expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).toBeNull();
         expect(backOfB()).toBeUndefined();
+      });
+
+      it("once one opens, no other can be pressed until the browser's Back", async () => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.answer("o-a");
+        expect(within(page.card("o-a")).getByRole("button", { name: "Opening…" })).toBeDisabled();
+        expect(within(page.card("o-b")).getByRole("button", { name: "Continue" })).toBeDisabled();
+        await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+        for (const id of ["o-a", "o-b"] as const) expect(within(page.card(id)).getByRole("button", { name: "Continue" })).toBeEnabled();
+      });
+
+      it("one overtaken by another says nothing when it turns out to be paid, but the orders are read again", async () => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.press("o-b");
+        const reads = page.listOrders.mock.calls.length;
+        await page.answer("o-a", { status: 409, body: { status: "credited" } });
+        await waitFor(() => expect(page.listOrders.mock.calls.length).toBeGreaterThan(reads));
+        expect(page.card("o-a")).not.toHaveTextContent("Already paid");
+        expect(within(page.card("o-b")).getByRole("button", { name: "Opening…" })).toBeDisabled();
+      });
+
+      it("only a Stripe page opens", async () => {
+        leaveB();
+        const page = await twoOrders();
+        for (const url of ["https://example.com/pay", "https://checkout.stripe.com.example.com/pay", "http://checkout.stripe.com/pay"]) {
+          await page.press("o-a");
+          await page.answer("o-a", { url });
+          expect(page.card("o-a")).toHaveTextContent("Couldn't reopen it right now.");
+        }
+        expect(page.openExternal).not.toHaveBeenCalled();
+        expect(backOfB()).toBe(ITEM);
       });
 
       it.each([

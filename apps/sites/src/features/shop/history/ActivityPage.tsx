@@ -191,7 +191,7 @@ function Mana({ wei, chainId }: { wei: string; chainId: number | null }) {
 }
 
 /** What the Continue pressed last is doing: opening the checkout, or why it couldn't. */
-type Continuing = { orderId: string; state: "busy" | { note: string } };
+type Continuing = { orderId: string; state: "busy" | "leaving" | { note: string } };
 type ContinueOrder = { continuing: Continuing | null; onContinue: (orderId: string) => void };
 
 /**
@@ -232,6 +232,7 @@ function useContinueOrder(list: string | null): ContinueOrder {
       // This order finishes nothing another top-up left behind, only what its own did: Buy now's at the price the buyer
       // confirmed, the cart's waiting for a press. Dropped only now: an order that doesn't open takes nobody's way back.
       keepHandoffsOf(orderId);
+      setContinuing({ orderId, state: "leaving" });
       openExternal(r.url);
       return;
     }
@@ -243,6 +244,9 @@ function useContinueOrder(list: string | null): ContinueOrder {
 function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder } & ContinueOrder) {
   const pill = creditOrderPill(order.status);
   const state = continuing?.orderId === order.id ? continuing.state : null;
+  // Once a checkout opens, no other may: the page is on its way out, and what the others left behind is already dropped.
+  const leaving = continuing?.state === "leaving";
+  const opening = state === "busy" || state === "leaving";
   return (
     <Card
       date={order.createdAt}
@@ -255,8 +259,8 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
       }
       action={
         order.status === "initiated" ? (
-          <Button variant="secondary" size="sm" onClick={() => onContinue(order.id)} disabled={state === "busy"} data-testid="resume-order">
-            {state === "busy" ? "Opening…" : "Continue"}
+          <Button variant="secondary" size="sm" onClick={() => onContinue(order.id)} disabled={opening || leaving} data-testid="resume-order">
+            {opening ? "Opening…" : "Continue"}
           </Button>
         ) : null
       }
@@ -268,7 +272,7 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
       }
       testId="credit-order"
     >
-      {state && state !== "busy" ? (
+      {state && typeof state === "object" ? (
         <p className="shop-activity__note" role="status">
           {state.note}
         </p>
