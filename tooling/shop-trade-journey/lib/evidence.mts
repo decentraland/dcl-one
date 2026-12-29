@@ -182,7 +182,9 @@ export class Evidence {
     this.#agreeToNothing();
     for (const a of actors) this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
     // No film strip: the video has it, and it is nearly all of a trace's size.
-    await Promise.all(actors.map((a) => a.context.tracing.start({ snapshots: true })));
+    // A trace is on the disk from its start, so one already known not to be kept is never begun. A page that a step
+    // adds to them later has its own dropped at the end.
+    await Promise.all(actors.filter((a) => !untraced.has(a.page)).map((a) => a.context.tracing.start({ snapshots: true })));
   }
 
   save(): void {

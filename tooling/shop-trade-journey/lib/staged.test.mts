@@ -103,12 +103,13 @@ describe("a listing that only the run's windows see", () => {
     assert.equal(rows[0].order.issuedId, "12");
     assert.equal(rows[1].order, null, "another token isn't on sale");
     assert.deepEqual([(await ask(`/shop-api/v1/orders?owner=${s.by}`)).total, (await ask("/shop-api/v1/orders?owner=0x02")).total], ["1", "0"]);
-    assert.equal((await ask(`/shop-api/v1/trades/${s.id}`)).data.id, s.id);
+    const byId = async () => (({ id, status }) => [id, status])((await ask(`/shop-api/v1/trades/${s.id}`)).data);
+    assert.deepEqual(await byId(), [s.id, "open"]);
     assert.equal((await ask("/shop-api/v1/bids")).data.total, 0, "a listing is no offer");
     await off();
     assert.equal((await ask("/shop-api/v1/nfts?first=50")).data[0].order, null);
     assert.equal((await ask(`/shop-api/v1/orders?owner=${s.by}`)).total, "0");
-    assert.equal((await ask(`/shop-api/v1/trades/${s.id}`)).data.id, s.id, "the site still answers for it by its id");
+    assert.deepEqual(await byId(), [s.id, "cancelled"], "the site still answers for it by its id");
   });
   it("can be bought at its price, and changes nothing about the rest of the cart", async () => {
     const { page, ask } = fakePage(EMPTY);
@@ -254,13 +255,18 @@ describe("Credits that only the run's window sees", () => {
   };
   it("are what that account has, and nobody else", async () => {
     const { x: a, ask } = window();
-    await seesCredits(a, 3);
+    await seesCredits(a, 3, true);
     const own = `/shop-api/v1/users/${x.address.toLowerCase()}/credits`;
     has = 700;
     assert.deepEqual(await ask(own), { usd: { balanceCents: 30 }, more: 1 });
     assert.deepEqual(await ask(`/shop-api/v1/users/0x0b/credits`), { usd: { balanceCents: 700 }, more: 1 });
     has = 1200;
     assert.deepEqual(await ask(own), { usd: { balanceCents: 530 }, more: 1 }, "and what it gets later");
+  });
+  it("stay the same whatever the account gets, unless they are to grow", async () => {
+    const { x: a, ask } = window();
+    await seesCredits(a, 1);
+    for (has of [0, 700]) assert.deepEqual(await ask(`/shop-api/v1/users/${x.address.toLowerCase()}/credits`), { usd: { balanceCents: 10 }, more: 1 });
   });
   it("are given for the whole price of each item, or for the part that they pay", async () => {
     const { x: a, ask } = window();

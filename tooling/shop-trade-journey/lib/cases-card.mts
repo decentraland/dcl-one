@@ -22,6 +22,8 @@ export const cardsPaused = (c: Context): Step => ({
 });
 /** A pack that one run buys for it shows in the page of another. */
 const ITS_CREDITS = "the Credits of the email account";
+/** The Shop asks for a pack's Credits for a minute once it is back from the card page, and then says that they are on their way. */
+const POLLED_MS = 90_000;
 const GRANT_MS = 3 * 60_000;
 const NEW = "a new account, with no Credits and no MANA";
 const TESTED = "The card is one that Stripe publishes for tests, on its own page in test mode: nothing is charged. That page isn't pictured, since it shows the address of the receipts.";
@@ -75,7 +77,11 @@ const notInActivity = (c: Context): Step => ({
     const packs = await packsOf(c.a.key, c.a.address, c.sites);
     if (packs.join() !== "abandoned") throw new Error(`the site has its packs as: ${packs.join(", ") || "none"}`);
     const { page } = c.a;
-    await page.goto(`${c.sites}/shop/activity`);
+    // Another of its lists may fail, and then it says so: what counts here is that it read the packs.
+    const read = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname.endsWith("/credit-orders") && r.ok(), { timeout: PAGE_MS });
+    const [got] = await Promise.all([read, page.goto(`${c.sites}/shop/activity`)]);
+    const { orders } = (await got.json()) as { orders: { status: string }[] };
+    if (orders.map((o) => o.status).join() !== "abandoned") throw new Error("Activity wasn't told of the abandoned pack");
     const listed = page.getByTestId("credit-order");
     // What it says once it has read all that it lists, or as much as it can.
     await appears(page, s, listed.or(page.locator('[data-testid^="activity-empty-"], [data-testid="activity-error"], [data-testid="activity-partial"]')).first());
@@ -83,13 +89,48 @@ const notInActivity = (c: Context): Step => ({
     return "The site: abandoned. Activity: no pack";
   },
 });
+/**
+ * Waits for what the Shop does with the Credits once they are there. `late`: it stopped asking for them first. It is over
+ * when the Shop says that something went wrong, with its words.
+ */
+async function granted(c: Context, s: StepTools, what: Locator): Promise<{ late: string | undefined }> {
+  const { page } = c.a;
+  const [pending, error] = [page.getByTestId("credits-pending"), page.getByTestId("credits-error")];
+  await appears(page, s, what.or(pending).or(error).first(), POLLED_MS);
+  const words = async (at: Locator) => (await at.innerText()).replace(/\s+/g, " ");
+  if (await error.isVisible()) throw new Error(`the Shop says “${await words(error)}”`);
+  return { late: (await pending.isVisible()) ? await words(pending) : undefined };
+}
 const arrives = (c: Context, had: () => number, pack: () => number): Step => ({
-  name: "The Credits arrive, once", part: "then",
+  name: "The Credits arrive", part: "then",
   actor: "A",
   async run(s) {
-    await appears(c.a.page, s, c.a.page.getByTestId("credits-success"), GRANT_MS);
-    await s.wait("the top bar to show them", async () => ((await balance(c)) === had() + pack() ? true : undefined), PAGE_MS);
-    return `From ${had()} to ${had() + pack()}`;
+    const { late } = await granted(c, s, c.a.page.getByTestId("credits-success"));
+    if (late) s.note(`The Shop stopped waiting for them, and said “${late}”`);
+    await s.wait("the top bar to show them", async () => {
+      // A page that gave up asks no more by itself.
+      if (late) await c.a.page.goto(`${c.sites}/shop/credits`);
+      return (await balance(c)) === had() + pack() ? true : undefined;
+    }, late ? GRANT_MS : PAGE_MS);
+    return `From ${had()} to ${had() + pack()}${late ? ", after the Shop had stopped waiting for them" : ""}`;
+  },
+});
+/** The Shop goes back to what the pack was for, which it does only if the Credits are there while it asks for them. */
+async function goesBack(c: Context, s: StepTools, what: Locator): Promise<void> {
+  const { late } = await granted(c, s, what);
+  if (late) throw new Error(`the Shop stopped waiting for the Credits, so the purchase doesn't go on by itself: “${late}”`);
+}
+/** A second grant of the same pack would show in a page that loads later. */
+const onlyOnce = (c: Context, had: () => number, pack: () => number): Step => ({
+  name: "A has the Credits of one pack, and no more", part: "then",
+  actor: "A",
+  async run(s) {
+    await c.a.page.goto(`${c.sites}/shop/credits`);
+    let has = NaN;
+    await s.wait("the top bar to show one pack more", async () => ((has = await balance(c)) === had() + pack() ? true : undefined), PAGE_MS).catch(() => {
+      throw new Error(`A had ${had()} Credits and bought ${pack()}, and has ${has}`);
+    });
+    return `${has} Credits`;
   },
 });
 const nothingBought = (c: Context, had: () => number): Step => ({
@@ -115,10 +156,10 @@ const pack = (v: string, title: string, steps: (c: Context, had: () => number, b
   },
 });
 export const PACK_BY_CARD: Variant[] = [
-  pack("c", "a Stripe test card", (c, had, bought, order) => [order, pays(c), arrives(c, had, bought), inActivity(c, /Completed/i, 1)]),
+  pack("c", "a Stripe test card", (c, had, bought, order) => [order, pays(c), arrives(c, had, bought), inActivity(c, /Completed/i, 1), onlyOnce(c, had, bought)]),
   pack("d", "cancelled at the card page", (c, had, _, order) => [order, leaves(c), nothingBought(c, had), notInActivity(c)]),
   pack("e", "a card that is declined", (c, had, _, order) => [order, pays(c, "declined"), leaves(c), nothingBought(c, had)]),
-  pack("f", "an email account", (c, had, bought, order) => [order, pays(c), arrives(c, had, bought), inActivity(c, /Completed/i)], true),
+  pack("f", "an email account", (c, had, bought, order) => [order, pays(c), arrives(c, had, bought), inActivity(c, /Completed/i), onlyOnce(c, had, bought)], true),
 ];
 export const PACK_LATER: Variant = pack("g", "an order left halfway goes on from Activity", (c, had, bought, order) => [
   order,
@@ -134,6 +175,7 @@ export const PACK_LATER: Variant = pack("g", "an order left halfway goes on from
   pays(c),
   arrives(c, had, bought),
   inActivity(c, /Completed/i, 1),
+  onlyOnce(c, had, bought),
 ]);
 
 /** A is short of Credits for the item, and orders the pack that the Buy dialog picks for it. */
@@ -170,13 +212,14 @@ const goesOn = (c: Context, name: string, items: () => Item[], shown: () => numb
       await asksForCredits(c, c.a);
       const { minted } = await purchase(c, s, items().length, async () => {
         await paysByCard(c.a, s, "pays");
+        await goesBack(c, s, c.a.page.getByRole("dialog").or(c.a.page.getByTestId(done ?? "buy-modal-complete")).first());
         await followPurchase(c.a.page, s, done);
       });
       got(minted);
     },
   };
 };
-const starts = (c: Context, email: boolean): Step[] => (email ? [holdsCredits(c, c.a, 1)] : []);
+const starts = (c: Context, email: boolean): Step[] => (email ? [holdsCredits(c, c.a, 1, true)] : []);
 const short = (v: string, title: string, steps: (c: Context) => Step[], email = false): Variant => ({
   v, title, note: TESTED, unfilmed: true, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, staged: email ? `${STAGED_CREDITS} ${STAGED_CREDIT}` : STAGED_CREDIT,
   ...(email ? { email: true, shares: ITS_CREDITS } : { newcomer: true }), steps: (c) => [...starts(c, email), ...steps(c)],
@@ -199,7 +242,7 @@ export const ITEM_BY_CARD: Variant[] = [
         name: "The item waits for a new Buy, and says that the price changed", part: "then",
         actor: "A",
         async run(s) {
-          await appears(c.a.page, s, c.a.page.getByTestId("price-changed"), GRANT_MS);
+          await goesBack(c, s, c.a.page.getByTestId("price-changed"));
           await payButton(c.a.page).waitFor({ timeout: PAGE_MS });
           if ((await balance(c)) !== bought) throw new Error(`A bought ${bought} Credits, and has ${await balance(c)}`);
           return mustSay(await text(c.a.page, "price-changed"), /price .*changed/i);

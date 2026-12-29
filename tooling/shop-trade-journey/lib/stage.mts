@@ -136,13 +136,13 @@ export async function seesMana(page: Page, who: Hex, wei: bigint, at: Place = AM
   }));
 }
 
-/** The page of `x` sees that it has this many Credits, whatever it has, and what it gets from then on. */
-export async function seesCredits(x: Person, credits: number): Promise<void> {
-  let more: number | undefined;
+/** The page of `x` sees that it has this many Credits, whatever it has. `grows`: and what it gets from then on. */
+export async function seesCredits(x: Person, credits: number, grows = false): Promise<void> {
+  let hidden: number | undefined;
   await stage(x.page, (url) => url.pathname.toLowerCase().endsWith(`/users/${x.address.toLowerCase()}/credits`), (body) => {
     const has = Number((body.usd as { balanceCents?: number | string } | undefined)?.balanceCents ?? 0);
-    more ??= has - credits * CREDIT;
-    return { ...body, usd: { balanceCents: has - more } };
+    hidden ??= has - credits * CREDIT;
+    return { ...body, usd: { balanceCents: grows ? has - hidden : credits * CREDIT } };
   });
 }
 

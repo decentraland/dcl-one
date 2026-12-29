@@ -93,8 +93,8 @@ const saleOf = (s: Staged) => ({
 
 /**
  * Adds `s` to what the site answers this page, wherever the site itself would name it. The function it returns takes it
- * away again, as if it had been taken down: the site then lists it nowhere, and still answers for it by its id, with nothing
- * that says so. A page can have several.
+ * away again, as if it had been taken down: the site then lists it nowhere, and still answers for it by its id, as one that
+ * was cancelled. A page can have several.
  */
 export async function showStaged(page: Page, s: Staged): Promise<() => Promise<void>> {
   untraced.add(page);
@@ -104,7 +104,7 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
   let up = true;
   const handler = guarded(async (route) => {
     const url = new URL(route.request().url());
-    if (route.request().method() === "GET" && url.pathname.endsWith(`/v1/trades/${s.id}`)) return route.fulfill({ json: { ok: true, data: s.trade } });
+    if (route.request().method() === "GET" && url.pathname.endsWith(`/v1/trades/${s.id}`)) return route.fulfill({ json: { ok: true, data: { ...s.trade, status: up ? "open" : "cancelled" } } });
     if (!up) return route.fallback();
     if (route.request().method() === "POST" && url.pathname.endsWith("/purchase-offers")) {
       const lines = (route.request().postDataJSON() as { lines: { listing?: { tradeId?: string } }[] }).lines;

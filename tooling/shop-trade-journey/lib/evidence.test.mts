@@ -204,6 +204,14 @@ describe("Evidence", () => {
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), void actors[0]!.cut.push("/transactions")), "ends", wantsBuy), /cut off/);
     assert.equal(outcome(evidence.run), "failed");
   });
+  it("begins no trace of a window that is to have none", async () => {
+    const { evidence, actors } = await filmed("no-trace", {});
+    const begun: string[] = [];
+    for (const a of actors) Object.assign(a.context, { tracing: { start: async () => void begun.push(a.name) } });
+    untraced.add(actors[0]!.page);
+    await evidence.film(actors);
+    assert.deepEqual(begun, ["B"]);
+  });
   describe("with something the wallet is asked and no step expects", () => {
     const typed = (chainId: number) => ({ domain: { name: "Any", version: "1", chainId, verifyingContract: "0x0000000000000000000000000000000000000001" }, types: { Note: [{ name: "text", type: "string" }] }, primaryType: "Note", message: { text: "any" } });
     /** A window with the real test wallet, which holds, and a page that asks it to sign for a chain, and waits for nothing. */

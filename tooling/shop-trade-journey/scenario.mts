@@ -17,7 +17,7 @@ import { allSent, leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
+import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
 import { inboxFrom } from "./lib/inbox.mts";
@@ -193,6 +193,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
       steps: [],
     };
     const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
+    if (scenario.unfilmed) for (const x of people) untraced.add(x.page);
     await evidence.film(people);
     try {
       // Every window on the Shop before the first step, so its pictures show them all.
