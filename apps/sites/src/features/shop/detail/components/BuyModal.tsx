@@ -414,9 +414,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // Why Buy waits (HELD). Not while a new price is what Buy waits for: pressing it agrees to that price. A price that rose
   // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
   // its own line.
-  const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
-  // An email account whose sign-in can't sign: signing in again takes the place of Buy.
-  const signInAgain = held?.kind === "reconnect" && co.session.kind === "web2" && !changed ? co.wallet.host?.onSignIn : undefined;
+  const reason = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
+  // An email account whose sign-in can't sign: signing in again takes the place of Buy. A listing that changed can't be
+  // bought from here even so, and its notice is all there is to say.
+  const signedOff = reason?.kind === "reconnect" && co.session.kind === "web2";
+  const held = signedOff && changed ? null : reason;
+  const signInAgain = signedOff && !changed ? co.wallet.host?.onSignIn : undefined;
   const pay = () => {
     if (changed) return;
     if (reviewRepriced) {

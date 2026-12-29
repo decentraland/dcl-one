@@ -1950,6 +1950,17 @@ describe("the token route (one existing copy)", () => {
       expect(manage).not.toHaveTextContent("You own this copy.");
     });
 
+    it("its actions show together once the Marketplace's switch is read, and none before", async () => {
+      window.__SHOP_FLAGS__ = { ...window.__SHOP_FLAGS__, marketplaceFeatures: undefined };
+      onTestFinished(() => primeRemoteFlags(null));
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => (String(input).endsWith("/dapps.json") ? new Promise(() => {}) : Promise.resolve(new Response("[]", { status: 200 })))));
+      tokenPage({ session: "web3", host: fixtureHost("web3", RESELLER), contract: REGISTRAR, overrides: nameOf(RESELLER, false), remoteFlags: null });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(within(manage).queryAllByRole("link")).toEqual([]);
+      act(() => primeRemoteFlags({ "dapps-shop-marketplace-features": true }));
+      expect(within(manage).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([SELL, TRANSFER, HUB]);
+    });
+
     it("anyone else has none of them", async () => {
       tokenPage({ session: "web3", contract: REGISTRAR, overrides: nameOf(RESELLER, false) });
       await screen.findByTestId("detail-tags");

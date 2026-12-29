@@ -1,0 +1,150 @@
+"""Only a complete draft run of this exact merge can replace a second Web run."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / 'tooling/ci-draft-web.py'
+MARKER = f"Select web unit coverage for PR 42 at {'a' * 40} (draft)"
+
+
+def passed(name, *steps):
+    return dict(name=name, conclusion='success', steps=[dict(name=s, conclusion='success') for s in steps])
+
+
+def web(app, *steps):
+    return passed(f'Web tests and contracts ({app})', *steps)
+
+
+class DraftWebTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        gh = self.root / 'gh'
+        gh.write_text(r"""#!/bin/sh
+echo "$2" >> calls
+case "$2" in
+  repos/org/project/actions/workflows/development.yml/runs\?*head_sha=* ) cat runs ;;
+  repos/org/project/actions/runs/90/attempts/1/jobs\?per_page=100 ) cat jobs ;;
+  *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o700)
+        self.env = dict(GITHUB_REPOSITORY='org/project', GITHUB_SHA='a' * 40, PR_HEAD_SHA='b' * 40,
+                        PR_NUMBER='42', GITHUB_RUN_ID='91', WEB_UNITS='true', GITHUB_OUTPUT='out')
+        run = dict(head_sha='b' * 40, head_repository={'full_name': 'org/project'},
+                   workflow_id=3, path='.github/workflows/development.yml', event='pull_request',
+                   pull_requests=[{'number': 42}], run_attempt=1)
+        self.current = dict(run, id=91, run_number=11, status='in_progress')
+        self.previous = dict(run, id=90, run_number=10, status='completed', conclusion='success')
+        self.runs = [self.current, self.previous]
+        self.jobs = [passed('Changes', MARKER), passed('CI gate'),
+                     web('sites', 'Run Sites unit tests', 'Check Sites types and generated artifacts'),
+                     web('play', 'Run the /play web host unit tests', 'Run the /play web host browser tests',
+                         'Run Sites browser tests', 'Check the /play web host types')]
+
+    def invoke(self, broken=None):
+        (self.root / 'runs').write_text(json.dumps(dict(workflow_runs=self.runs)))
+        (self.root / 'jobs').write_text(json.dumps(dict(total_count=len(self.jobs), jobs=self.jobs)))
+        if broken:
+            (self.root / broken).write_text('incomplete response')
+        out = self.root / 'out'
+        out.write_text('')
+        (self.root / 'calls').write_text('')
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", **self.env)
+        subprocess.run([sys.executable, str(SCRIPT)], cwd=self.root, env=env, check=True, capture_output=True)
+        self.assertLessEqual(len((self.root / 'calls').read_text().splitlines()), 2)
+        return out.read_text()
+
+    def test_exact_draft_then_changed_merge(self):
+        self.assertEqual(self.invoke(), 'run=90\n')
+        self.env['GITHUB_SHA'] = 'c' * 40
+        self.assertEqual(self.invoke(), '')
+
+    def test_previous_run_must_be_the_immediate_green_draft(self):
+        for change in (dict(status='in_progress'), dict(conclusion='failure'), dict(conclusion='cancelled'),
+                       dict(run_attempt=2), dict(head_sha='d' * 40), dict(pull_requests=[{'number': 43}]),
+                       dict(head_repository={'full_name': 'fork/project'}), dict(workflow_id=5),
+                       dict(event='push'), dict(run_number=12), dict(id=None)):
+            with self.subTest(change=change):
+                self.runs = [self.current, dict(self.previous, **change), self.previous]
+                self.assertEqual(self.invoke(), '')
+        self.runs = [self.previous]
+        self.assertEqual(self.invoke(), '')
+
+    def test_missing_or_incomplete_evidence_runs_web(self):
+        for broken in ('runs', 'jobs'):
+            self.assertEqual(self.invoke(broken), '')
+        original = self.jobs
+        for job in original:
+            self.jobs = [j for j in original if j != job]
+            self.assertEqual(self.invoke(), '')
+            self.jobs.append(dict(job, conclusion='skipped'))
+            self.assertEqual(self.invoke(), '')
+        self.jobs = original
+        self.jobs[0] = passed('Changes', MARKER.replace('draft', 'ready'))
+        self.assertEqual(self.invoke(), '')
+        self.jobs[0] = passed('Changes', MARKER)
+        self.jobs[-1]['steps'][0]['conclusion'] = 'skipped'
+        self.assertEqual(self.invoke(), '')
+
+    def test_contracts_cannot_replace_full_tests_or_the_reverse(self):
+        self.env['WEB_UNITS'] = 'false'
+        self.assertEqual(self.invoke(), '')
+        self.jobs[2:] = [web('contracts', 'Check the /play web host types', 'Check Sites types and generated artifacts')]
+        self.assertEqual(self.invoke(), 'run=90\n')
+        for value in ('true', '', 'unknown'):
+            self.env['WEB_UNITS'] = value
+            self.assertEqual(self.invoke(), '')
+
+    def test_split_requires_both_sites_parts_and_play_units(self):
+        self.jobs[2:] = [web('sites', 'Run Sites unit tests'), web('sites-unit-2', 'Run Sites unit tests'),
+                         web('play-unit', 'Run the /play web host unit tests', 'Check Sites types and generated artifacts'),
+                         web('play', 'Run the /play web host browser tests', 'Run Sites browser tests',
+                             'Check the /play web host types')]
+        self.assertEqual(self.invoke(), 'run=90\n')
+        self.jobs[3]['steps'].clear()
+        self.assertEqual(self.invoke(), '')
+        self.jobs.pop(3)
+        self.jobs.pop(3)
+        self.assertEqual(self.invoke(), '')
+
+    def test_only_ready_can_reuse_and_reruns_restore_the_work(self):
+        workflow = (ROOT / '.github/workflows/development.yml').read_text()
+        changes = workflow.split('\n  changes:\n')[1].split('\n  rust:\n')[0]
+        step = changes.split('        id: draft-web\n')[1].split('\n      - ')[0]
+        for condition in ["github.event_name == 'pull_request'", "github.event.action == 'ready_for_review'",
+                          "github.run_attempt == '1'", "steps.plan.outputs.run == 'true'",
+                          "github.event.pull_request.head.repo.full_name == github.repository",
+                          "!contains(github.event.pull_request.labels.*.name, 'ci:macos')"]:
+            self.assertIn(condition, step)
+        self.assertIn('run: python3 tooling/ci-draft-web.py', step)
+        self.assertIn('draft-web: ${{ steps.draft-web.outputs.run }}', changes)
+        self.assertIn("Select web unit coverage for PR ${{ github.event.pull_request.number }} at ${{ github.sha }} "
+                      "(${{ github.event.pull_request.draft && 'draft' || 'ready' }})", changes)
+        web, rest = workflow.split('\n  web:\n')[1].split('\n  index-verification:\n')
+        self.assertIn("(github.run_attempt != '1' || needs.changes.outputs.draft-web == '')", web)
+        self.assertIn("DRAFT_WEB: ${{ needs.changes.outputs.draft-web }}", rest)
+        self.assertEqual(workflow.count('needs.changes.outputs.draft-web'), 2)
+
+    def test_gate_links_the_run_without_masking_failures(self):
+        workflow = (ROOT / '.github/workflows/development.yml').read_text()
+        command = textwrap.dedent(workflow.split('\n  gate:\n')[1].split('        run: |\n')[1])
+        summary = self.root / 'summary'
+        env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', GITHUB_STEP_SUMMARY=str(summary),
+                   GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='org/project', CHANGES='success',
+                   RUST='success', CLIPPY='success', TOOLING='success', SMOKE='success', WEB='skipped',
+                   INDEX_REQUIRED='false', INDEX_RESULT='skipped', DRAFT_WEB='90')
+        for changes, code, linked in [({}, 0, True), ({'DRAFT_WEB': ''}, 0, False),
+                                      ({'SMOKE': 'failure'}, 1, True), ({'WEB': 'failure'}, 1, False)]:
+            summary.write_text('')
+            result = subprocess.run(['bash', '-e', '-c', command], env=dict(env, **changes), capture_output=True)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual('https://github.com/org/project/actions/runs/90' in summary.read_text(), linked)

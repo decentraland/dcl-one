@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { stringToHex } from "viem";
-import { allSent, leaked, openActor, passLogin, relayFull, switchAccount } from "./actor.mts";
+import { allSent, leaked, lockWallet, openActor, passLogin, relayFull, switchAccount } from "./actor.mts";
 import { untraced } from "./evidence.mts";
-import { WalletRefusal } from "./wallet.mts";
+import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
 
 const KEY = `0x${"11".repeat(32)}` as const;
 const SITE = "https://testnet.example.com";
@@ -55,6 +55,20 @@ describe("who reaches a window's wallet", () => {
   });
 });
 
+describe("a window whose browser loses its wallet", () => {
+  it("has none in the pages that it opens next", async () => {
+    const [added, removed] = [[] as string[], [] as string[]];
+    const context = {
+      setDefaultNavigationTimeout: () => {}, exposeBinding: async () => {}, route: async () => {}, newPage: async () => ({ on: () => {} }),
+      addInitScript: async (script: string) => (added.push(script), { dispose: async () => void removed.push(script) }),
+    };
+    const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, initScript: "covers", holds: true });
+    assert.deepEqual([added, removed], [[PAGE_PROVIDER, "covers"], []]);
+    await actor.losesWallet!();
+    assert.deepEqual(removed, [PAGE_PROVIDER]);
+  });
+});
+
 describe("a window of an account that signs in by email", () => {
   const account = { address: `0x${"ab".repeat(20)}` as const, storage: { cookies: [], origins: [] } };
   const mail = { address: "tests+buyer@example.com", watch: () => Promise.reject(new Error("not here")) };
@@ -67,6 +81,7 @@ describe("a window of an account that signs in by email", () => {
   }
   it("has no wallet for the page to find, answers for the site's signer, and leaves no trace", async () => {
     const { got, actor } = await byEmail({ account, signedIn: true });
+    assert.equal(actor.losesWallet, undefined);
     assert.deepEqual([got.binding, got.scripts, actor.mail, actor.wallet.address, untraced.has(actor.page)], [0, 0, mail, account.address, true]);
     assert.equal(got.routes.some((matches) => matches(new URL("/internal/thirdweb-sign", SITE))), true);
     assert.equal(got.context.storageState, account.storage);
@@ -193,6 +208,16 @@ describe("the account a wallet is switched to", () => {
     assert.equal(actor.wallet.signsIn, true);
     await switchAccount(actor);
     assert.deepEqual([actor.wallet.signsIn, actor.wallet.switchedTo], [undefined, undefined]);
+  });
+});
+
+describe("a wallet that locks", () => {
+  it("tells the page that it names no account", async () => {
+    const { actor } = await opened(false);
+    const told: unknown[] = [];
+    actor.page = { evaluate: async (_: unknown, accounts: unknown) => void told.push(accounts) } as never;
+    await lockWallet(actor);
+    assert.deepEqual([actor.wallet.locked, told], [true, [[]]]);
   });
 });
 

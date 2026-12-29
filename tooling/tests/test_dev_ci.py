@@ -263,6 +263,19 @@ class DevCiTest(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertFalse(self.rust(*changed))
 
+    def test_shop_market_sources_keep_web_for_the_files_the_tests_read(self):
+        root = 'services/catalyst/shop/src/'
+        references = dev.frontend_backend_references('HEAD')
+        for reader in ('reported.rs', 'market/moderation.rs', 'market/lists.rs', 'market/items.rs'):
+            self.assertIn(root + reader, references)
+        catalog = root + 'market/catalog.rs'
+        self.assertTrue(dev.backend_source(catalog))
+        self.assertFalse(any(catalog == ref or catalog.startswith(ref + '/') for ref in references))
+        self.assertTrue(self.rust(catalog))
+        for other in ('credits/handlers/orders.rs', 'evm/tests.rs', 'mana/quote.rs', 'lib.rs', 'market/data.sql'):
+            with self.subTest(other=other):
+                self.assertFalse(dev.backend_source(root + other))
+
     def test_rust_inputs_run_the_rust_tests(self):
         for path in ('services/catalyst/db/src/lib.rs', 'services/catalyst/docs/events.md',
                      'services/catalyst/tests/fixtures/a.json', 'services/catalyst/rust-toolchain.toml',
