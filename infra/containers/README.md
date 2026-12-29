@@ -1183,7 +1183,7 @@ The APIs image carries the data behind the `region` label of Pulse's
 hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
 at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
 says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
-4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+4.0, attribution to GeoNames) from the checked-in snapshot in `infra/containers/geo/`. The folder also holds
 `NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
 how to move the pins.
 
