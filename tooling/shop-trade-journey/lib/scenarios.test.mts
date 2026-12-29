@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { CASES } from "./cases.mts";
-import { SEPOLIA_LAND } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
+import { eachOf, EMOTES, hearsOfLand, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -44,7 +44,7 @@ describe("the use cases in a run that sends", () => {
   });
   it("wait for the notice of every LAND that arrives", () => {
     const told = sending.flatMap((s) => onPaper(s, true).filter((x) => x.name.endsWith("it received the land")).map((x) => `${s.id} ${x.actor}`));
-    assert.deepEqual(told, ["UC-25a B", "UC-25b B", "UC-25c B", "UC-27a B", "UC-30a A", "UC-31a B", "UC-44e B"]);
+    assert.deepEqual(told, ["UC-25a B", "UC-25b B", "UC-25c B", "UC-27a B", "UC-30a A", "UC-31a B", "UC-44e B", "UC-44e A"]);
   });
   it("turn on the permission to rent a LAND out again, which an earlier batch may have put back to off", () => {
     const names = (sends: boolean) => onPaper(CASES.find((s) => s.id === "UC-30b")!, sends).map((x) => x.name);
@@ -185,4 +185,72 @@ describe("My items", () => {
     assert.equal(await opened(SEPOLIA_LAND), "?section=land");
     assert.equal(await opened("0x0a", EMOTES), "?section=emotes");
   });
+});
+
+describe("an Estate that changed hands", () => {
+  const [a, b] = ["aa", "bb"].map((x, n) => ({ name: "AB"[n], key: `0x${"12"[n]!.repeat(64)}`, address: `0x${x.repeat(20)}` })) as unknown as [Person, Person];
+  const estate: Token = { contract: SEPOLIA_ESTATES, tokenId: "18" };
+  const got = (id: string, tokenId = "18") => ({ id, type: "land_transfer_received", metadata: { tokenId, category: "estate" } });
+  const waits = { wait: async (what: string, probe: () => Promise<unknown>) => {
+    for (let n = 0; n < 5; n++) {
+      const x = await probe();
+      if (x !== undefined) return x;
+    }
+    throw new Error(`timed out: ${what}`);
+  } } as never;
+  const context = (known: string[] = []) => ({ sites: "https://testnet.example.com", known: new Set(known), chain: { getBlockNumber: async () => 100n } }) as unknown as Context;
+  /** The site at `read` first, and at one more block each time that it is asked. */
+  const site = (t: TestContext, read: number, notices: object[]) => {
+    const asked: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+      const { pathname } = new URL(url);
+      asked.push(pathname);
+      if (pathname.includes("land-authz")) return Response.json({ cursor: { foldedBlock: read++ } });
+      return Response.json(pathname.includes("notifications") ? { notifications: notices } : { data: [{ nft: { name: "", owner: a.address }, order: null }] });
+    });
+    return asked;
+  };
+  it("leaves no notice of it for a later use case, and touches no other", async (t) => {
+    site(t, 100, [got("setup"), got("return"), got("other", "19")]);
+    const c = context();
+    await hearsOfLand(c, waits, a, estate);
+    assert.deepEqual([...c.known], ["setup", "return"]);
+    await assert.rejects(hearsOfLand(c, waits, a, estate), /timed out: A's notification that it got/);
+  });
+  it("asks for no notice of anything else", async (t) => {
+    const asked = site(t, 100, []);
+    await hearsOfLand(context(), waits, a, { contract: `0x${"cc".repeat(20)}`, tokenId: "1" });
+    assert.deepEqual(asked, []);
+  });
+  it("is back only once the site has read that far, even if it names the owner before", async (t) => {
+    const asked = site(t, 98, [got("return")]);
+    const c = context();
+    await siteCaughtUp(c, waits, estate, a, [a]);
+    assert.deepEqual([asked.filter((p) => p.includes("land-authz")).length, [...c.known]], [3, ["return"]]);
+    site(t, 10, [got("return")]);
+    await assert.rejects(siteCaughtUp(context(), waits, estate, a, [a, b]), /up to block 100/);
+  });
+});
+
+it("a use case about an Estate's parcels compares them with those it started with", async () => {
+  for (const [id, now, says] of [["UC-25b", 5n, null], ["UC-25b", 4n, /it has 4, and it had 5/], ["UC-44e", 5n, null], ["UC-44e", 4n, /it has 4, and it had 5/]] as const) {
+    let size = 5n;
+    const owner = `0x${"aa".repeat(20)}` as const;
+    const x = (name: string) => ({ name, address: owner, wallet: { sent: [], reads: [], lost: 0 } });
+    const chain = { chain: { id: 11155111 }, readContract: async ({ functionName }: { functionName: string }) => (functionName === "getEstateSize" ? size : functionName === "ownerOf" ? owner : 1n) };
+    const c = { gas: true, sites: "https://testnet.example.com", price: "1", item: {}, known: new Set(), a: x("A"), b: x("B"), chain } as unknown as Context;
+    const steps = CASES.find((s) => s.id === id)!.steps(c);
+    const run = async (name: string) => steps.find((s) => s.name === name)!.run({} as never);
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => Response.json(url.includes("/bids") ? { data: { results: [] } } : { data: [{ nft: { contractAddress: SEPOLIA_ESTATES, tokenId: "18", owner }, order: null }] })) as never;
+    try {
+      await steps[0]!.run({} as never);
+    } finally {
+      globalThis.fetch = real;
+    }
+    assert.equal(await run("It has parcels"), "It has 5", id);
+    size = now;
+    if (says) await assert.rejects(run("It still has all of its parcels"), says, id);
+    else assert.equal(await run("It still has all of its parcels"), "It has 5", id);
+  }
 });

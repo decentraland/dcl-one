@@ -12,7 +12,7 @@ import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
 import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { accepted, landReceived, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { accepted, landReceived, noOffersLeft, notified, ownedAfter, PAGE_MS, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { acceptOffer, appears, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
@@ -77,11 +77,13 @@ const STAGED_OFFER = "Staged: B's offer. B signs it for real, for an hour, and o
 /** B buys what A has on sale, with the permission for the MANA that it is asked for on the way. */
 const buysFromA = (c: Context, holding: typeof ownsLand, pages: Pages, before: Step, asks: Asks, more: (land: () => Token) => Step[] = () => []): Step[] => {
   let land!: Token;
+  // Once: a step may read what another one of them set.
+  const extra = more(() => land);
   return [
     holding(c, c.a, (t) => (land = t)),
     ...onSale(c, c.a, () => land, c.price, undefined, pages),
     before,
-    ...more(() => land).filter((x) => x.part === "given"),
+    ...extra.filter((x) => x.part === "given"),
     ...sale(c, { from: c.a, to: c.b }, () => land, {
       name: "B allows the MANA to be spent, and buys it", by: c.b,
       stops: (asked) => (asks as Stops[])[0]!(asked),
@@ -89,7 +91,7 @@ const buysFromA = (c: Context, holding: typeof ownsLand, pages: Pages, before: S
       run: (s) => buyLand(c, c.b, land, c.price, s),
     }),
     landReceived(c, c.b, () => land),
-    ...more(() => land).filter((x) => x.part === "then"),
+    ...extra.filter((x) => x.part === "then"),
   ];
 };
 const buyer = { b: "buys the LAND" };
@@ -1100,10 +1102,26 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
     steps(c) {
       let estate: Token | undefined;
       const its = () => estate!;
+      // Who gets it on the way, until the site has told them.
+      const untold = new Set<Person>();
+      const isTold = (x: Person): Step => {
+        const step = landReceived(c, x, its);
+        return { ...step, run: async (s) => {
+          const before = c.known.size;
+          // It takes the notice first, so a later part of it may still fail.
+          return Promise.resolve(step.run(s)).finally(() => c.known.size > before && untold.delete(x));
+        } };
+      };
       const sends = (from: Person, to: Person) => async (s: StepTools) => {
-        await opensTransfer(c, from, its(), s);
-        await sendTo(from.page, to.address, s);
-        await finishSending(from.page, s);
+        const sent = () => from.wallet.sent.length + from.wallet.lost;
+        const before = sent();
+        try {
+          await opensTransfer(c, from, its(), s);
+          await sendTo(from.page, to.address, s);
+          await finishSending(from.page, s);
+        } finally {
+          if (sent() > before) untold.add(to);
+        }
       };
       return [
         ownsEstate(c, c.a, (t) => (estate = t)),
@@ -1115,7 +1133,7 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
             run: sends(c.a, c.b),
           },
           ...ownedAfter(c, its, { from: c.a, to: c.b }),
-          landReceived(c, c.b, its),
+          isTold(c.b),
         ]),
         {
           name: "B sends it back to A, which the other use cases need to own one", part: "when",
@@ -1123,12 +1141,18 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
           stops: (asked) => transfers(its(), c.b.address, c.a.address, true, SEPOLIA)(asked),
           run: sends(c.b, c.a),
         },
-        ...ownedAfter(c, its, { from: c.b, to: c.a }).slice(0, 1),
+        ...ownedAfter(c, its, { from: c.b, to: c.a }).slice(0, 2),
+        isTold(c.a),
         ...(c.gas ? [{
           name: "A has its Estate back", part: "after", always: true,
           actor: "Chain",
           onFailure: "goes on",
-          run: async (s) => (estate ? givenBack(c, s, c.a, c.b, estate) : "It had none to send"),
+          async run(s) {
+            if (!estate) return "It had none to send";
+            const said = await givenBack(c, s, c.a, c.b, estate, () => untold.add(c.a));
+            if (untold.size) await siteCaughtUp(c, s, estate, c.a, untold);
+            return said;
+          },
         } satisfies Step] : []),
       ];
     },

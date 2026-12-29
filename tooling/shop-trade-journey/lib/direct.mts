@@ -114,8 +114,8 @@ export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise
   call(c, x, token.contract, encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address, address, uint256)"]), args: [x.address, to, BigInt(token.tokenId)] }));
 /** Gives `x` its token back when `other` has it, however far the use case got. The owner is read once what they sent is mined, or
  * a transfer on its way would be missed. While nobody knows what became of something that `other` sent, which may be this very
- * return, it sends nothing. */
-export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Person, other: Person, token: Token): Promise<string> {
+ * return, it sends nothing. `sends`: told right before it sends. */
+export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Person, other: Person, token: Token, sends = () => {}): Promise<string> {
   const [its, others] = await Promise.all([x, other].map(async (p) => {
     const mined = await Promise.all((await allSent(p, LATE_MS)).map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
     return { last: mined.reduce((last, r) => (r && r.blockNumber > last ? r.blockNumber : last), 0n), unknown: mined.some((r) => !r) };
@@ -134,6 +134,7 @@ export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Perso
     return `${x.name} has it`;
   }
   if (others.unknown) throw new Error(`${other.name} has it, and nobody knows what became of something that it sent, which may be its return: nothing else is sent`);
+  sends();
   const { blockNumber } = await moveToken(c, other, token, x.address);
   await s.wait(`ownerOf to be ${x.name}, after ${other.name} sent it back`, async () => ((await ownerSince(blockNumber)) === x ? true : undefined), MINED_MS);
   return `${other.name} had it, and gave it back`;

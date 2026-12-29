@@ -324,6 +324,26 @@ export const accepted = (token: () => Token) => (): Expected => ({ type: "bid_ac
 /** On Ethereum the site also tells whoever gets a LAND or an Estate, however it came, once it has read that it did. */
 export const landReceived = (c: Context, x: Person, land: () => Token): Step => notified(c, x, "it received the land", () => landArrived(land(), SEPOLIA_ESTATES), LAND_MS);
 
+/** Takes the notice of a LAND or an Estate that `x` got with no step about it, so that no later step finds it. Nothing for any other token. */
+export async function hearsOfLand(c: Context, s: Pick<StepTools, "wait">, x: Person, token: Token): Promise<void> {
+  if (!isLand(token)) return;
+  const { type, about } = landArrived(token, SEPOLIA_ESTATES);
+  const news = await s.wait(`${x.name}'s notification that it got ${named(token)}`, async () => {
+    const found = (await inbox(x.key, c.sites).catch(() => [])).filter((n) => !c.known.has(n.id) && n.type === type && about(n));
+    return found.length ? found : undefined;
+  }, NOTICE_MS);
+  for (const { id } of news) c.known.add(id);
+}
+
+/** Waits until the site has read that `x` has its LAND or Estate back, and has told each of `untold` of the one it got: the
+ * next use case would start from the old owner, or find those notices. It may name `x` for not having read that it left. */
+export async function siteCaughtUp(c: Context, s: StepTools, token: Token, x: Person, untold: Iterable<Person>): Promise<void> {
+  const block = await c.chain.getBlockNumber({ cacheTime: 0 });
+  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (((await landReadTo(c.sites)) ?? -1) >= block ? true : undefined), LAND_MS);
+  await shownAsOwner(c, s, token, x);
+  for (const p of untold) await hearsOfLand(c, s, p, token);
+}
+
 /** After every scenario: neither A nor B was told of anything the scenario didn't expect. */
 export const nothingElse = (c: Context): Step => ({
   name: "Nobody gets any other notification", part: "then",
