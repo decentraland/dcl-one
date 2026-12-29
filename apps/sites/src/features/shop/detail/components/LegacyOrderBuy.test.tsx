@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { focusManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -842,6 +842,24 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true"));
     expect(screen.getByTestId("order-buy")).toBeEnabled();
     expect(screen.getByTestId("legacy-order-buy-status")).toBeEmptyDOMElement();
+  });
+
+  it("keeps Buy as it was while the fee is read again once the page is back in view", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValueOnce(fee(10n ** 17n)).mockImplementation(() => new Promise(() => {}));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    try {
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("legacy-order-buy-status")).toBeEmptyDOMElement();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
   });
 
   it("reads nothing for an order on Polygon", async () => {
