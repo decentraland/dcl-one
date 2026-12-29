@@ -313,6 +313,10 @@ describe("an item that changes while someone is buying it", () => {
 });
 
 it("the last trade about a token is the newest that its owner signed, or that was staged as its own", async () => {
+  // One with no window: here its listing can only be staged.
+  const seller = { ...x };
+  assert.equal(lastOf(seller, token), undefined);
+  assert.equal((await stagedTrade(c, "listing", seller, token, "1.5")).trade.signature, lastOf(seller, token)?.trade.signature);
   const signed: { signature: string; message: object }[] = [];
   const own = { ...x, wallet: { holds: true, signed } } as unknown as Person;
   assert.equal(lastOf(own, token), undefined);
