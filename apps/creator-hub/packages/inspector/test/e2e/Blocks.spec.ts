@@ -8,7 +8,18 @@ import { expect, navUrl, test } from './fixtures';
 /** A box's triangles: 12 drawn and 12 in its collider. */
 const BOX = 24;
 
+/** The window the other specs run in. */
+let fullSize: ReturnType<typeof page.viewportSize> = null;
+
+test.beforeAll(async () => {
+  // CI draws every pixel without a GPU. These tests wait on many frames of the viewport, and at
+  // CI's full window size they alone take half of the suite's time limit.
+  fullSize = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 720 });
+});
+
 test.afterAll(async () => {
+  if (fullSize) await page.setViewportSize(fullSize);
   // Whatever a failure here left, later specs get a fresh scene.
   await page.goto(navUrl, { timeout: 90_000 });
   await App.waitUntilReady();
