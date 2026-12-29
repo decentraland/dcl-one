@@ -72,9 +72,6 @@ pub struct RendererSceneContext {
     pub scene_bounds: SceneBounds,
     pub spawn_points: Vec<SpawnPoint>,
     pub priority: f32,
-    /// The most ticks a second the scene loop sends this scene (`scene_tick_rate`), refreshed
-    /// each frame; `None` at the full rate.
-    pub(crate) tick_rate_cap: Option<f32>,
     /// This scene's `featureToggles.portableExperiences`, applied to portables while the
     /// player stands in it.
     pub portable_experiences: PortableExperiencesToggle,
@@ -201,10 +198,6 @@ impl RendererSceneContext {
         matches!(self.state, SceneState::Broken)
     }
 
-    pub(crate) fn schedulable(&self, is_super: bool) -> bool {
-        !self.broken() && (self.blocked.is_empty() || is_super)
-    }
-
     /// Whether the player is asked (`SendLocalFilePaths`) before what the scene plays on them goes
     /// out to other players: it is a portable served by a local dev server. Any other scene of such
     /// a server is the realm's own, and the players in that realm have it from the same server,
@@ -306,7 +299,6 @@ impl RendererSceneContext {
             last_update_frame: 0,
             state: SceneState::Init,
             priority,
-            tick_rate_cap: None,
             crdt_store: Default::default(),
             initial_crdt: None,
             blocked: Default::default(),

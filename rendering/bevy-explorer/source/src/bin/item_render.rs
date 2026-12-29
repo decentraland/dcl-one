@@ -110,6 +110,7 @@ use common::{
     runtime_analytics::RuntimeAnalytics,
     structs::{
         AppConfig, EmoteCommand, EmoteMask, GraphicsSettings, PrimaryCamera, SceneImposterBake,
+        SceneUpdateLimit,
     },
     sync::MutexExt,
     util::DespawnWith,
@@ -771,6 +772,7 @@ fn main() -> AppExit {
             ..base_config.graphics
         },
         scene_imposter_bake: SceneImposterBake::Off,
+        scene_update_limit: SceneUpdateLimit::Off,
         // a negative distance turns loading by position and by ring off; `no_scenes` ends the
         // process if a scene still spawns, so none runs beside a hostile item
         scene_load_distance: -1.0,

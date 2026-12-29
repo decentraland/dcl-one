@@ -61,8 +61,8 @@ use crate::{
     asset_preload::plugin::AssetPreloadPlugin,
     initialize_scene::{CurrentImposterScene, PointerResult, SuperUserScene},
     scene_partition::{
-        publish_download_priorities, queue_age, scene_tick_rate, tick_rate_allows,
-        tick_rate_caps_lifted, update_scene_partitions, Partition, BEHIND_SCENE_TICK_PENALTY,
+        max_tick_key, publish_download_priorities, tick_limit_lifted, update_scene_partitions,
+        Partition, BEHIND_SCENE_TICK_PENALTY, MAX_TICK_HOLD_SECS, TICK_HOLD_MIN_SQR_DISTANCE,
     },
 };
 use common::partition::PartitionData;
@@ -127,11 +127,8 @@ pub struct SceneUpdates {
     pub skipped_in_flight: u64,
     /// Scene-frames lost because the scene had already been dispatched this frame.
     pub skipped_already_sent: u64,
-    /// Scene-frames skipped because the scene's distance band allowed no tick yet
-    /// (`scene_tick_rate`).
-    pub(crate) skipped_rate_capped: u64,
-    /// Whether `/scene_tick_rate_caps false` turned the distance bands off.
-    pub(crate) tick_rate_caps_off: bool,
+    /// Scene-frames skipped because the Scene Update Limit held the scene (`tick_held`).
+    pub held_scene_frames: u64,
     /// Named scene entities that must be scheduled every frame (e.g. the
     /// movement controller). These scenes bypass the `scene_threads` limit
     /// but still occupy slots, preventing non-priority scenes from running.
@@ -451,8 +448,7 @@ impl Plugin for SceneRunnerPlugin {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
-            skipped_rate_capped: 0,
-            tick_rate_caps_off: false,
+            held_scene_frames: 0,
         });
 
         app.add_event::<LoadSceneEvent>();
@@ -647,6 +643,7 @@ fn update_scene_priority(
     player: Query<Entity, With<PrimaryUser>>,
     rendering_camera: Query<(&PrimaryCamera, Has<PhotoMode>), With<Camera>>,
     imposter_scene: Res<CurrentImposterScene>,
+    config: Res<AppConfig>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
     containing_scene: ContainingScene,
@@ -663,30 +660,14 @@ fn update_scene_priority(
         &updates.priority_scenes,
     );
 
+    // mark scenes that have been in-flight past the timeout as broken and free their
+    // slot, so a wedged scene worker can't hold a scene thread forever
     let elapsed = time.elapsed_secs_f64();
-    let caps_lifted =
-        tick_rate_caps_lifted(rendering_camera.single().ok(), updates.tick_rate_caps_off);
-    let rate_capped = caps_lifted.is_none();
-    let imposter_hash = match &imposter_scene.0 {
-        Some((PointerResult::Exists { hash, .. }, _)) => Some(hash.as_str()),
-        _ => None,
-    };
-    for (ent, maybe_partition, mut context, maybe_super) in scenes.iter_mut() {
+    for (ent, _, mut context, maybe_super) in scenes.iter_mut() {
         // before this frame's dispatch
         if let Some(wake) = context.wake() {
             wake.set(wake_scenes.contains(&ent));
         }
-        let full_rate = !rate_capped
-            || active_scenes.contains(&ent)
-            || wake_scenes.contains(&ent)
-            || maybe_super.is_some()
-            || context.inspected
-            || imposter_hash == Some(&*context.hash)
-            || context.tick_number < SCENE_LOADED_TICK;
-        let partition = maybe_partition.map_or(PartitionData::NEAREST, |p| p.0);
-        context.tick_rate_cap = (!full_rate).then(|| scene_tick_rate(&partition));
-        // mark scenes that have been in-flight past the timeout as broken and free their
-        // slot, so a wedged scene worker can't hold a scene thread forever
         if not_responding(
             context.in_flight(),
             context.inspected,
@@ -714,14 +695,26 @@ fn update_scene_priority(
     // both borrow `updates` mutably at once.
     let mut skipped_in_flight = 0u64;
     let mut skipped_already_sent = 0u64;
-    let mut skipped_rate_capped = 0u64;
+    let mut held_scene_frames = 0u64;
+
+    let frame_max_tick_key = if tick_limit_lifted(rendering_camera.single().ok()) {
+        f32::INFINITY
+    } else {
+        max_tick_key(config.scene_update_limit)
+    };
+    let imposter_hash = match &imposter_scene.0 {
+        Some((PointerResult::Exists { hash, .. }, _)) => Some(hash.as_str()),
+        _ => None,
+    };
 
     // sort eligible scenes
     updates.scene_queue = scenes
         .iter_mut()
         .filter(|(ent, _, context, maybe_super)| {
             missing_in_flight.remove(ent);
-            let allow = !context.in_flight() && context.schedulable(maybe_super.is_some());
+            let allow = !context.in_flight()
+                && !context.broken()
+                && (context.blocked.is_empty() || maybe_super.is_some());
             if context.in_flight() {
                 skipped_in_flight += 1;
             }
@@ -739,7 +732,7 @@ fn update_scene_priority(
             }
             allow
         })
-        .filter_map(|(ent, maybe_partition, mut context, _)| {
+        .filter_map(|(ent, maybe_partition, mut context, maybe_super)| {
             let partition = maybe_partition.map_or(PartitionData::NEAREST, |p| p.0);
             let active = active_scenes.contains(&ent);
             context.priority = if active { 0.0 } else { partition.sqr_distance };
@@ -753,21 +746,29 @@ fn update_scene_priority(
                 return None;
             }
             let age = time.elapsed_secs_f64() - context.last_sent;
-            if context
-                .tick_rate_cap
-                .is_some_and(|rate| !tick_rate_allows(rate, age, time.delta_secs_f64()))
-            {
-                skipped_rate_capped += 1;
+            // while the player arrives out of world, their scene and the portables are in
+            // `wake_scenes` but not in `active_scenes`
+            let exempt = wake_scenes.contains(&ent)
+                || maybe_super.is_some()
+                || context.inspected
+                || imposter_hash == Some(&*context.hash)
+                || context.tick_number < SCENE_LOADED_TICK;
+            let max_tick_key = if exempt {
+                f32::INFINITY
+            } else {
+                frame_max_tick_key
+            };
+            if tick_held(partition, active, age, max_tick_key) {
+                held_scene_frames += 1;
                 return None;
             }
             updates.eligible_jobs += 1;
-            let age = queue_age(context.tick_rate_cap, age, time.delta_secs_f64());
             Some((ent, scene_tick_key(partition, active, age)))
         })
         .collect();
     updates.skipped_in_flight += skipped_in_flight;
     updates.skipped_already_sent += skipped_already_sent;
-    updates.skipped_rate_capped += skipped_rate_capped;
+    updates.held_scene_frames += held_scene_frames;
     updates
         .scene_queue
         .make_contiguous()
@@ -807,10 +808,9 @@ fn player_scenes(
     scenes
 }
 
-/// The queue key of a scene due this frame: its distance over its queue age (`queue_age`), 0
-/// for the player's scenes. A scene behind the camera counts as
-/// `BEHIND_SCENE_TICK_PENALTY` times farther: it still ticks, and yields first when frame time
-/// runs short.
+/// The queue key of a scene due this frame: its distance over the time since it was last
+/// sent, 0 for the player's scenes. A scene behind the camera counts as
+/// `BEHIND_SCENE_TICK_PENALTY` times farther.
 fn scene_tick_key(partition: PartitionData, active: bool, age: f64) -> FloatOrd {
     if active {
         return FloatOrd(0.0);
@@ -821,6 +821,17 @@ fn scene_tick_key(partition: PartitionData, active: bool, age: f64) -> FloatOrd 
         1.0
     };
     FloatOrd(partition.sqr_distance / age as f32 * penalty)
+}
+
+/// Whether a scene last sent `age` seconds ago waits this frame under `max_tick_key`.
+fn tick_held(partition: PartitionData, active: bool, age: f64, max_tick_key: f32) -> bool {
+    let near = partition.sqr_distance < TICK_HOLD_MIN_SQR_DISTANCE;
+    let floored = PartitionData {
+        sqr_distance: partition.sqr_distance.max(TICK_HOLD_MIN_SQR_DISTANCE),
+        is_behind: partition.is_behind && !near,
+        ..partition
+    };
+    age < MAX_TICK_HOLD_SECS && scene_tick_key(floored, active, age).0 > max_tick_key
 }
 
 // TODO: work out how to set this intelligently
@@ -1157,7 +1168,7 @@ mod player_scenes_tests {
     use super::*;
     use crate::initialize_scene::PointerResult;
     use bevy::ecs::system::RunSystemOnce;
-    use common::structs::CameraOverride;
+    use common::structs::{CameraOverride, SceneUpdateLimit};
 
     // parcel (2,2) is x 32..48, z -48..-32; (3,2) is x 48..64
     const HERE: Vec3 = Vec3::new(40.0, 0.0, -40.0);
@@ -1332,6 +1343,57 @@ mod player_scenes_tests {
         world.insert_resource(crate::scene_spawn_slice::tests::scene_updates(None));
         world.init_resource::<Time>();
         world.init_resource::<CurrentImposterScene>();
+        world.init_resource::<AppConfig>();
+    }
+
+    /// The scene loop's resources with the Scene Update Limit on High.
+    fn high_limit_resources(world: &mut World) {
+        scene_loop_resources(world);
+        world.resource_mut::<AppConfig>().scene_update_limit = SceneUpdateLimit::High;
+    }
+
+    fn loaded_scene(world: &mut World, scene: Entity, parcel: IVec2) {
+        live_scene(world, scene, parcel);
+        world
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .tick_number = SCENE_LOADED_TICK;
+    }
+
+    fn far_in_front() -> Partition {
+        Partition(PartitionData {
+            sqr_distance: 100.0 * 100.0,
+            parcel_distance: 6,
+            is_behind: false,
+        })
+    }
+
+    fn rendering_camera(world: &mut World) -> Entity {
+        world
+            .spawn((
+                PrimaryCamera::default(),
+                Camera::default(),
+                GlobalTransform::default(),
+            ))
+            .id()
+    }
+
+    fn frame(world: &mut World, seconds: f32) {
+        world
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(seconds));
+        world.run_system_once(update_scene_priority).unwrap();
+    }
+
+    /// Every queued scene is sent this frame.
+    fn send_queued(world: &mut World) {
+        let now = world.resource::<Time>().elapsed_secs_f64();
+        for scene in queued(world) {
+            world
+                .get_mut::<RendererSceneContext>(scene)
+                .unwrap()
+                .last_sent = now;
+        }
     }
 
     fn queued(world: &World) -> HashSet<Entity> {
@@ -1343,10 +1405,10 @@ mod player_scenes_tests {
             .collect()
     }
 
-    /// With a rendering camera, a loaded scene beyond the last band waits out its interval; the
-    /// player's scene and the portable are queued every frame.
+    /// On High a far scene waits out its hold, counted from when it was last sent; the player's
+    /// scene and the portable are queued every frame.
     #[test]
-    fn a_far_scene_waits_for_its_band_while_the_players_scenes_tick() {
+    fn a_far_scene_waits_out_its_hold_while_the_players_scenes_tick() {
         let mut world = World::new();
         let Scenes {
             here,
@@ -1354,191 +1416,130 @@ mod player_scenes_tests {
             portable,
             ..
         } = scenes(&mut world);
-        for (scene, parcel) in [
-            (here, IVec2::new(2, 2)),
-            (east, IVec2::new(3, 2)),
-            (portable, IVec2::ZERO),
-        ] {
-            live_scene(&mut world, scene, parcel);
+        loaded_scene(&mut world, here, IVec2::new(2, 2));
+        loaded_scene(&mut world, east, IVec2::new(3, 2));
+        loaded_scene(&mut world, portable, IVec2::ZERO);
+        world.entity_mut(east).insert(far_in_front());
+        rendering_camera(&mut world);
+        high_limit_resources(&mut world);
+
+        for _ in 0..2 {
+            for _ in 0..3 {
+                frame(&mut world, 0.125);
+                assert_eq!(queued(&world), HashSet::from_iter([here, portable]));
+                assert_eq!(world.resource::<SceneUpdates>().eligible_jobs, 2);
+                send_queued(&mut world);
+            }
+            frame(&mut world, 0.125);
+            assert_eq!(queued(&world), HashSet::from_iter([here, portable, east]));
+            send_queued(&mut world);
+        }
+        assert_eq!(world.resource::<SceneUpdates>().held_scene_frames, 6);
+    }
+
+    /// Out of the world on arrival, the destination scene and the portables are not the player's
+    /// active scenes yet, and tick every frame all the same.
+    #[test]
+    fn on_arrival_the_destination_and_the_portables_are_never_held() {
+        let mut world = World::new();
+        let Scenes {
+            here,
+            east,
+            portable,
+            player,
+        } = scenes(&mut world);
+        loaded_scene(&mut world, here, IVec2::new(2, 2));
+        loaded_scene(&mut world, east, IVec2::new(3, 2));
+        loaded_scene(&mut world, portable, IVec2::ZERO);
+        world.entity_mut(east).insert(far_in_front());
+        world.entity_mut(player).insert(OutOfWorld::default());
+        rendering_camera(&mut world);
+        high_limit_resources(&mut world);
+
+        for _ in 0..10 {
+            frame(&mut world, 1.0 / 60.0);
+            assert_eq!(queued(&world), HashSet::from_iter([here, portable]));
+            send_queued(&mut world);
+        }
+    }
+
+    /// Whether a far scene last sent a frame ago is held on High, after `setup` marks the scene
+    /// or the camera.
+    fn far_scene_held(setup: impl FnOnce(&mut World, Entity, Entity)) -> bool {
+        let mut world = World::new();
+        let Scenes { east, .. } = scenes(&mut world);
+        loaded_scene(&mut world, east, IVec2::new(3, 2));
+        world.entity_mut(east).insert(far_in_front());
+        let camera = rendering_camera(&mut world);
+        high_limit_resources(&mut world);
+        setup(&mut world, east, camera);
+        frame(&mut world, 1.0 / 60.0);
+        !queued(&world).contains(&east)
+    }
+
+    #[test]
+    fn a_far_scene_is_held_unless_exempt() {
+        assert!(far_scene_held(|_, _, _| {}));
+        assert!(!far_scene_held(|world, _, _| {
+            world.resource_mut::<AppConfig>().scene_update_limit = SceneUpdateLimit::Off;
+        }));
+        assert!(!far_scene_held(|world, scene, _| {
             world
                 .get_mut::<RendererSceneContext>(scene)
                 .unwrap()
-                .tick_number = SCENE_LOADED_TICK;
-        }
-        world.entity_mut(east).insert(Partition(PartitionData {
-            sqr_distance: 100.0 * 100.0,
-            parcel_distance: 6,
-            is_behind: false,
+                .inspected = true;
         }));
-        world.spawn((
-            PrimaryCamera::default(),
-            Camera::default(),
-            GlobalTransform::default(),
-        ));
-        scene_loop_resources(&mut world);
-        let frame = |world: &mut World, seconds: f32| {
+        assert!(!far_scene_held(|world, scene, _| {
+            world.entity_mut(scene).insert(SuperUserScene);
+        }));
+        assert!(!far_scene_held(|world, scene, _| {
             world
-                .resource_mut::<Time>()
-                .advance_by(Duration::from_secs_f32(seconds));
-            world.run_system_once(update_scene_priority).unwrap();
-        };
-
-        frame(&mut world, 0.1);
-        assert_eq!(queued(&world), HashSet::from_iter([here, portable]));
-        assert_eq!(world.resource::<SceneUpdates>().skipped_rate_capped, 1);
-        for scene in [here, portable] {
-            assert_eq!(
-                world
-                    .get::<RendererSceneContext>(scene)
-                    .unwrap()
-                    .tick_rate_cap,
-                None
-            );
-        }
-        assert_eq!(
-            world
-                .get::<RendererSceneContext>(east)
+                .get_mut::<RendererSceneContext>(scene)
                 .unwrap()
-                .tick_rate_cap,
-            Some(scene_partition::FAR_SCENE_TICK_RATE)
-        );
-
-        frame(&mut world, 2.0);
-        assert!(queued(&world).contains(&east));
-
-        // dispatched this frame: the next tick waits its interval from here
-        let sent = world.resource::<Time>().elapsed_secs_f64();
-        world
-            .get_mut::<RendererSceneContext>(east)
-            .unwrap()
-            .last_sent = sent;
-        // quarter-second frames pin the 2 s interval: its tolerance is a sixteenth of a second
-        for _ in 0..7 {
-            frame(&mut world, 0.25);
-            assert!(!queued(&world).contains(&east));
-        }
-        frame(&mut world, 0.25);
-        assert!(queued(&world).contains(&east));
-    }
-
-    /// A far scene's cap with a rendering camera, after `setup` marks the scene or the camera.
-    fn far_scene_cap(setup: impl FnOnce(&mut World, Entity, Entity)) -> Option<f32> {
-        let mut world = World::new();
-        let Scenes { east, .. } = scenes(&mut world);
-        live_scene(&mut world, east, IVec2::new(3, 2));
-        world
-            .get_mut::<RendererSceneContext>(east)
-            .unwrap()
-            .tick_number = SCENE_LOADED_TICK;
-        world.entity_mut(east).insert(Partition(PartitionData {
-            sqr_distance: 100.0 * 100.0,
-            parcel_distance: 6,
-            is_behind: false,
+                .tick_number = SCENE_LOADED_TICK - 1;
         }));
-        let camera = world
-            .spawn((
-                PrimaryCamera::default(),
-                Camera::default(),
-                GlobalTransform::default(),
-            ))
-            .id();
-        scene_loop_resources(&mut world);
-        setup(&mut world, east, camera);
-        world.run_system_once(update_scene_priority).unwrap();
-        world
-            .get::<RendererSceneContext>(east)
-            .unwrap()
-            .tick_rate_cap
-    }
-
-    #[test]
-    fn a_far_scene_is_capped_unless_exempt() {
-        assert_eq!(
-            far_scene_cap(|_, _, _| {}),
-            Some(scene_partition::FAR_SCENE_TICK_RATE)
-        );
-        assert_eq!(
-            far_scene_cap(|world, scene, _| {
-                world
-                    .get_mut::<RendererSceneContext>(scene)
-                    .unwrap()
-                    .inspected = true;
-            }),
-            None
-        );
-        assert_eq!(
-            far_scene_cap(|world, scene, _| {
-                world.entity_mut(scene).insert(SuperUserScene);
-            }),
-            None
-        );
-        assert_eq!(
-            far_scene_cap(|world, scene, _| {
-                world
-                    .get_mut::<RendererSceneContext>(scene)
-                    .unwrap()
-                    .tick_number = SCENE_LOADED_TICK - 1;
-            }),
-            None
-        );
-        // a scene's cinematic camera may frame scenes far from the player
-        assert_eq!(
-            far_scene_cap(|world, scene, camera| {
-                world
-                    .get_mut::<PrimaryCamera>(camera)
-                    .unwrap()
-                    .scene_override = Some(CameraOverride::Cinematic(
-                    common::structs::CinematicSettings {
-                        origin: scene,
-                        allow_manual_rotation: false,
-                        yaw_range: None,
-                        pitch_range: None,
-                        roll_range: None,
-                        look_at_entity: None,
-                        transition: None,
-                        fov: 1.0,
+        // the scene being baked into an imposter, and not another one
+        let bake = |hash: &'static str| {
+            move |world: &mut World, scene: Entity, _: Entity| {
+                world.get_mut::<RendererSceneContext>(scene).unwrap().hash = "east".into();
+                world.resource_mut::<CurrentImposterScene>().0 = Some((
+                    PointerResult::Exists {
+                        hash: hash.to_owned(),
+                        urn: None,
                     },
+                    false,
                 ));
-            }),
-            None
-        );
+            }
+        };
+        assert!(!far_scene_held(bake("east")));
+        assert!(far_scene_held(bake("here")));
     }
 
-    /// While the photo camera frames the shot, no scene is capped: it may be far from the player.
     #[test]
-    fn photo_mode_ticks_every_scene_at_the_full_rate() {
-        let mut world = World::new();
-        let Scenes { east, .. } = scenes(&mut world);
-        live_scene(&mut world, east, IVec2::new(3, 2));
-        world
-            .get_mut::<RendererSceneContext>(east)
-            .unwrap()
-            .tick_number = SCENE_LOADED_TICK;
-        world.entity_mut(east).insert(Partition(PartitionData {
-            sqr_distance: 100.0 * 100.0,
-            parcel_distance: 6,
-            is_behind: true,
+    fn no_scene_is_held_without_a_camera_that_follows_the_player() {
+        assert!(!far_scene_held(|world, _, camera| {
+            world.despawn(camera);
         }));
-        world.spawn((
-            PrimaryCamera::default(),
-            Camera::default(),
-            GlobalTransform::default(),
-            PhotoMode,
-        ));
-        scene_loop_resources(&mut world);
-        world
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(0.1));
-        world.run_system_once(update_scene_priority).unwrap();
-
-        assert!(queued(&world).contains(&east));
-        assert_eq!(
+        assert!(!far_scene_held(|world, _, camera| {
+            world.entity_mut(camera).insert(PhotoMode);
+        }));
+        assert!(!far_scene_held(|world, scene, camera| {
             world
-                .get::<RendererSceneContext>(east)
+                .get_mut::<PrimaryCamera>(camera)
                 .unwrap()
-                .tick_rate_cap,
-            None
-        );
+                .scene_override = Some(CameraOverride::Cinematic(
+                common::structs::CinematicSettings {
+                    origin: scene,
+                    allow_manual_rotation: false,
+                    yaw_range: None,
+                    pitch_range: None,
+                    roll_range: None,
+                    look_at_entity: None,
+                    transition: None,
+                    fov: 1.0,
+                },
+            ));
+        }));
     }
 
     fn wakes(world: &World, scene: Entity) -> bool {

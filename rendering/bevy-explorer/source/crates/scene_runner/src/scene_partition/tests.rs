@@ -137,8 +137,8 @@ fn distance_from_the_player_facing_from_the_camera() {
 
 #[test]
 fn a_steeply_pitched_camera_puts_no_scene_behind_for_ticks_and_downloads_alike() {
-    // the camera of the test above, now looking steeply down: one partition feeds the tick key,
-    // the download key and the tick rate cap, so none of them treats the scene as behind
+    // the camera of the test above, now looking steeply down: one partition feeds the tick key and
+    // the download key, so neither treats the scene as behind
     let mut world = world_with_player(None);
     let down = Vec3::new(1.0, -2.0, 0.0).normalize();
     spawn_rendering_camera(&mut world, Vec3::new(40.0, 0.0, -8.0), down);
@@ -149,7 +149,6 @@ fn a_steeply_pitched_camera_puts_no_scene_behind_for_ticks_and_downloads_alike()
     let partition = world.get::<Partition>(scene).unwrap().0;
     assert!(!partition.is_behind);
     assert!(!partition.load_priority(Tier::Scene).is_behind);
-    assert_eq!(scene_tick_rate(&partition), SCENE_TICK_RATE_BANDS[1].1);
 }
 
 #[test]

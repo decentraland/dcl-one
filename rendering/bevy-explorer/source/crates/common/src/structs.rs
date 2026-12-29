@@ -869,6 +869,7 @@ pub struct AppConfig {
     pub audio: AudioSettings,
     pub cache_bytes: u64,
     pub scene_threads: usize,
+    pub scene_update_limit: SceneUpdateLimit,
     /// Scenes within this many metres go live, with those of the live ring. No setting changes
     /// it: preview mode, the server and `/scene_distance` set their own.
     pub scene_load_distance: f32,
@@ -1170,6 +1171,7 @@ impl Default for AppConfig {
             audio: Default::default(),
             cache_bytes: 1024 * 1024 * 1024 * 10, // 10gb
             scene_threads: 4,
+            scene_update_limit: Default::default(),
             scene_load_distance: 10.0,
             scene_unload_extra_distance: 10.0,
             live_scene_ring: 1,
@@ -2803,6 +2805,16 @@ pub const PRIMARY_AVATAR_LIGHT_LAYER: RenderLayers =
 pub const PROFILE_UI_RENDERLAYER: RenderLayers = RenderLayers::layer(3);
 // layer for ground
 pub const GROUND_RENDERLAYER: RenderLayers = RenderLayers::layer(4);
+
+/// How far the scene loop holds back the ticks of the scenes around the player
+/// (`scene_runner::scene_partition`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SceneUpdateLimit {
+    #[default]
+    Off,
+    Normal,
+    High,
+}
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
 pub enum SceneImposterBake {
