@@ -151,7 +151,7 @@ CREATE TABLE land_authz.estate_land (
     updated_log integer NOT NULL
 );
 
--- The parcels of an estate (parcels_updatable_by's estate branch, estate size).
+-- The parcels of an estate (estate size).
 CREATE INDEX estate_land_estate_idx ON land_authz.estate_land (estate_token_id);
 
 -- Estate data documents, appended with the log they came from: the Estate
@@ -189,9 +189,10 @@ CREATE TABLE land_authz.account_right (
     CONSTRAINT account_right_kind_known CHECK (kind IN ('update_manager', 'approved_for_all'))
 );
 
--- The grant legs (account_grants) and their reverse.
+-- The grant legs (account_grants) and their reverse, which also lists an
+-- operator's revoked rights (lands_access).
 CREATE INDEX account_right_account_idx ON land_authz.account_right (account, token_address, kind) WHERE is_approved;
-CREATE INDEX account_right_operator_idx ON land_authz.account_right (operator, kind) WHERE is_approved;
+CREATE INDEX account_right_operator_idx ON land_authz.account_right (operator, kind);
 
 -- Durable progress per network: `last_block` advances per inserted chunk,
 -- `folded_block` is the publish marker (set only after the three folds

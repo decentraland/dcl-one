@@ -2,7 +2,7 @@
 // permission over the collection when it is missing (AllowMarketplace, with a fee), then the listing, which costs nothing to
 // sign. The in-app wallet asks nobody, so the review here is the only one. A token already on sale is taken down first
 // (RemoveEthereumListing): there is no new price for a listing without its cancellation, which is a transaction of its own.
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaAction, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { reportedText } from "@shop/checkout/lib/errors";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -20,7 +21,7 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { AllowMarketplace } from "../../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
@@ -33,12 +34,14 @@ import { ethereumWalletNow, holdWallet } from "../../market/ethereum/capability"
 import { SendRefusedError } from "../../market/ethereum/sender";
 import { liveTradeId } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
+import { refuseReported } from "../../market/lib/reported";
 import { createManaListing, hasApproval } from "../../market/lib/trades";
-import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { fetchOwnListings, listingOf, liveOrders, orderRef, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, emailTradingNow } from "../lib/resaleAuthority";
+import { LowPriceBeforeFee, SellPriceWarning, useBelowRecentSales } from "./SellPriceWarning";
 import styles from "../pages/TokenSell.module.css";
 
 const DAY = 86_400_000;
@@ -60,8 +63,10 @@ const NOT_NOW = "Selling from this account isn't available right now.";
 /** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
 function whyNot(error: unknown, sent: boolean): string {
   if (error instanceof ListingStoppedError) return `${error.message} ${NOTHING}`;
+  const reported = reportedText(error);
+  if (reported) return `${reported} ${NOTHING}`;
   if (error instanceof EstateCheckError) return `${error.why} ${NOTHING}`;
-  if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : "The Shop didn't accept the listing."} ${NOTHING}`;
+  if (sent) return `${legacyConflict(error) ? "This item still has an on-chain listing." : (dateRefused(error) ?? "The Shop didn't accept the listing.")} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or selling from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
 }
@@ -78,6 +83,8 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
+  // This dialog asked for the permission first, so the listing is the second step.
+  const [authorized, setAuthorized] = useState(false);
   const moved = useKeptScreen(keep, stage.kind !== "form");
   const attempts = useReviewAttempts(moved || !owner);
   const busy = stage.kind === "working";
@@ -99,6 +106,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         kind: "action" as const,
         chainId,
         action: { name: "allowSales" as const, args: { owner: (seller ?? "").toLowerCase(), collection, marketplace } },
+        token: { contractAddress: token.contractAddress, tokenId: token.tokenId },
         item: { name, kind: tokenKind(token), image: token.image || undefined },
       },
     }),
@@ -132,9 +140,10 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     retry: false,
   }).data;
   const amount = useMemo(() => parseTypedMana(price), [price]);
+  const low = useBelowRecentSales(token.contractAddress, amount, estate.parcels);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateOpen();
+  const invalidDate = dateProblem(expiresAt, now());
   const overCeiling = amount !== null && amount > OFFERS_CEILING;
   // The permission is read again on the press, so a read that fails under the review doesn't hold it back.
   const ready = amount !== null && !overCeiling && !invalidDate && estate.ready && approval.data !== undefined;
@@ -180,9 +189,17 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   async function stillNeeded(): Promise<boolean> {
     try {
       const mayMove = await standing(seller!);
+      if (mayMove) qc.setQueryData(approvalKey, true);
+      else await refuseReported(token);
+      // After every read: the date can pass during any of them.
       if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
+      // On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!dateAfterToday(expiresAt, now())) {
+        setStage({ kind: "form" });
+        return false;
+      }
       if (!mayMove) return true;
-      qc.setQueryData(approvalKey, true);
+      setAuthorized(true);
       setStage({ kind: "review" });
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });
@@ -194,7 +211,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   async function check(self: string): Promise<`0x${string}` | undefined> {
     if (!(await standing(self))) {
       qc.setQueryData(approvalKey, false);
-      throw new ListingStoppedError("The Marketplace isn't allowed to move this item yet. Try again to allow it.");
+      throw new ListingStoppedError("The Marketplace isn't authorized to move this item yet. Try again to authorize it.");
     }
     const fingerprint = await estate.fingerprint({ tries: 3 });
     if (!dateOpen()) throw new ListingStoppedError(DATE_PASSED);
@@ -202,6 +219,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
   }
 
   async function list() {
+    if (stage.kind === "review" && !dateAfterToday(expiresAt, now())) return setStage({ kind: "form" });
     if (!provider || !seller || !ready || amount === null || busy || block) return;
     // Held to its date and to the switch from here to each time it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
@@ -263,9 +281,14 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         reviewed={allow}
         title="Sell item"
         blocked={stopped}
+        warning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} />}
+        feeWarning={low === null || amount === null ? null : <LowPriceBeforeFee low={low} price={amount} cancels />}
+        onBack={() => setStage({ kind: "form" })}
         beforeAllow={stillNeeded}
+        holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
+          setAuthorized(true);
           setStage({ kind: "review" });
         }}
         onClose={onClose}
@@ -275,7 +298,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
 
   const usd = manaInUsd(amount, rate);
   const label = amount === null ? "" : formatMana(amount, { group: true });
-  const title = stage.kind === "done" ? "Your item is on sale!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" ? "Check the price" : "Sell item";
+  const title = stage.kind === "done" ? "Your item is on sale!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" && !authorized ? "Check the price" : "Sell item";
   const toMyItems = () => navigate(myItemsRouteFor([token.category]));
   return (
     <DialogShell
@@ -286,6 +309,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       busy={busy}
       onClose={onClose}
       tall={busy}
+      titled={stage.kind === "review" && authorized}
       phase={stage.kind}
       status={stage.kind === "working" ? stage.text : stage.kind === "done" ? `${name} is now on sale.` : stage.kind === "unknown" ? "We couldn't tell how it ended." : ""}
     >
@@ -300,7 +324,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
           ) : null}
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Marketplace&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Marketplace is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
@@ -326,13 +350,14 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
                 type="date"
                 value={expiresAt}
                 min={dateInputValue(tomorrow(now()))}
-                error={expiresAt === "" ? "Choose an expiration date." : invalidDate ? "Choose a date after today." : undefined}
+                max={lastDateInput(now())}
+                error={invalidDate}
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
-            <DialogNote>
-              Buyers pay in MANA on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first allow the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
-            </DialogNote>
+            <Alert tone="info" role="note">
+              Buyers pay in <ShopManaText network={network} /> on Ethereum, and it goes to your account. {approval.data === undefined ? "" : approval.data ? "Listing is free. " : "You first authorize the Marketplace to sell it, which has a network fee. Listing it is free. "}Removing the listing before its date has a network fee.
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
                 Cancel
@@ -345,9 +370,20 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
         </DialogBody>
       ) : null}
 
+      {stage.kind === "review" && authorized && amount !== null ? (
+        <ShopAuthorizeSteps
+          label="The sale's steps"
+          action="Sign"
+          settingsHref={null}
+          at="action"
+          title="Sign your listing"
+          lead={<>Authorized. Sign to put {named} on sale for <ShopManaText network={network} amount={label} /> until {formatDate(expiresAtMs)}.</>}
+          unless="sign this listing"
+        />
+      ) : null}
       {stage.kind === "review" && amount !== null ? (
         <DialogBody testId="shop-sell-confirm">
-          <TokenAsset token={token} detail={estate.detail} />
+          {authorized ? null : <TokenAsset token={token} detail={estate.detail} />}
           <dl className={styles.terms}>
             <div>
               <dt className={styles.label}>Price</dt>
@@ -363,13 +399,13 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               </dd>
             </div>
           </dl>
-          <DialogWarning testId="shop-sell-warning">Anyone can buy it at this price, so check it before you go on.</DialogWarning>
+          <SellPriceWarning low={low} />
           <DialogHint>Fees and royalties, if any, are taken from the price before it reaches your account.</DialogHint>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready}>
+            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready && !invalidDate}>
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>

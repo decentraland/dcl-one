@@ -11,7 +11,7 @@ const FLAG = "dapps-shop-email-trading";
 describe("what the email trading switch holds", () => {
   afterEach(() => primeRemoteFlags(null));
 
-  it.each(["allowSales", "acceptOffer"])("should send %s only while it is on", (name) => {
+  it.each(["allowSales", "allowRentals", "acceptOffer"])("should send %s only while it is on", (name) => {
     primeRemoteFlags({ [FLAG]: true });
     expect(tradingAllowed(action(name))).toBe(true);
     primeRemoteFlags({ [FLAG]: false });
@@ -25,10 +25,10 @@ describe("what the email trading switch holds", () => {
     expect(tradingAllowed(action("unlist"))).toBe(true);
   });
 
-  it("should sign a listing only while it is on, and an offer either way", () => {
+  it("should sign a listing, for sale or for rent, only while it is on, and an offer either way", () => {
     for (const [on, lists] of [[true, true], [false, false], [undefined, false]] as const) {
       primeRemoteFlags(on === undefined ? {} : { [FLAG]: on });
-      expect([tradingAllowed({ kind: "listing" }), tradingAllowed({ kind: "bid" })]).toEqual([lists, true]);
+      expect([tradingAllowed({ kind: "listing" }), tradingAllowed({ kind: "rentalListing" }), tradingAllowed({ kind: "bid" })]).toEqual([lists, lists, true]);
     }
   });
 

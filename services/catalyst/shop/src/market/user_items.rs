@@ -13,6 +13,7 @@
 //! owning nothing.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Request, State};
@@ -418,8 +419,10 @@ pub async fn user_names(
     };
     let total = names.len();
     let (start, end) = js_slice_range(total, p.offset, p.limit);
+    let mut elements = names[start..end].to_vec();
+    super::moderation::hide_name_prices(&state.pool, &mut elements).await;
     Json(json!({
-        "elements": names[start..end],
+        "elements": elements,
         "totalAmount": total,
         "pageNum": p.page_num,
         "pageSize": p.page_size,
@@ -497,12 +500,14 @@ async fn items_by_owner(
         include_definitions,
         publications,
     );
-    let body = super::readers::shared_response(&state.by_owner_cache, key, || {
+    let body = super::readers::shared_response(&state.by_owner_cache, key, || async {
         owned_items_body(state, &copies, include_definitions, extract)
+            .await
+            .map(Arc::new)
     })
     .await;
     match body {
-        Ok(body) => Json(body).into_response(),
+        Ok(body) => Json(&*body).into_response(),
         Err(response) => response,
     }
 }

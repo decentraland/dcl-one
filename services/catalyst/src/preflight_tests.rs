@@ -53,6 +53,24 @@ fn serve_keeps_the_shared_posture_refusals() {
     assert!(err.contains("SYNC_ENABLED=true"), "{err}");
 }
 
+#[test]
+fn serve_refuses_a_trial_for_every_buyer_whose_relay_is_closed_before_it_starts() {
+    let trial = ("CREDITS_TRIAL_MODE", "true");
+    let everyone = ("CREDITS_TRIAL_ALL_BUYERS", "true");
+    let err = run(&[DB, STANDALONE, trial, everyone])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("CREDITS_TRIAL_RELAY_ALL_WALLETS"), "{err}");
+    run(&[
+        DB,
+        STANDALONE,
+        trial,
+        everyone,
+        ("CREDITS_TRIAL_RELAY_ALL_WALLETS", "true"),
+    ])
+    .unwrap();
+}
+
 /// A single brokerless process, so the messaging check has nothing to refuse.
 const STANDALONE: (&str, &str) = ("SERVE_STANDALONE", "true");
 

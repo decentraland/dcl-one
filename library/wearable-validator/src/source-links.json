@@ -9,7 +9,7 @@
   },
   "animation-clips": {
     "file": "src/checks/emote/animation-clips/index.ts",
-    "line": 6
+    "line": 11
   },
   "audio": {
     "file": "src/checks/emote/audio/index.ts",
@@ -33,7 +33,7 @@
   },
   "props": {
     "file": "src/checks/emote/props/index.ts",
-    "line": 8
+    "line": 9
   },
   "root-motion": {
     "file": "src/checks/emote/root-motion/index.ts",
@@ -41,7 +41,7 @@
   },
   "social-outcomes": {
     "file": "src/checks/emote/social-outcomes/index.ts",
-    "line": 6
+    "line": 7
   },
   "category": {
     "file": "src/checks/files/category/index.ts",

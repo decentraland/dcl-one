@@ -10,7 +10,7 @@ import type { CartListingRef, PurchaseOffer, PurchaseState } from "@shop/model/p
 import type { Session } from "@shop/model/settlement";
 import { BOOK, SIGNED_OUT, web2, web3 } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import type { SettlementResolvers } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { ShopServicesProvider, type ShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 
@@ -98,6 +98,7 @@ export function createDemo(s: DemoScenario) {
   if (seeded) cart.replaceCheckout(seeded);
 
   const chain = createFakeChain();
+  const evidence = createFakeEvidence(chain);
   let clock = 0;
   const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success" });
   const balanceCents = s.balanceCents ?? 100_000;
@@ -110,8 +111,8 @@ export function createDemo(s: DemoScenario) {
       ...(s.cardPurchases ? { cardPurchases: s.cardPurchases } : {}),
     }),
     authorizeCreditBatch: ({ body }) => {
-      if (s.authorize === "insufficient") return { status: 402, body: { error: "Insufficient USD credits", balanceCents, requiredCents: balanceCents + 250 } };
-      if (s.authorize === "disabled") return { status: 404, body: { error: "USD credits are not enabled" } };
+      if (s.authorize === "insufficient") return { status: 402, body: { ok: false, error: "Insufficient credits", message: "Insufficient credits", balanceCents, requiredCents: balanceCents + 250 } };
+      if (s.authorize === "disabled") return { status: 404, body: { ok: false, error: "USD credits are not enabled" } };
       return batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
     },
     cancelCreditAuthorizations: ({ body }) => ({ released: (body as { salts: string[] }).salts.length, retired: 0, spendableAtSeconds: null }),
@@ -156,7 +157,14 @@ export function createDemo(s: DemoScenario) {
         };
 
   const resolvers: SettlementResolvers = {
-    trade: async (line) => (line.listing.tradeId === "trade-resale-1" ? resaleTrade() : line.listing.tradeId ? creatorTrade({ id: line.listing.tradeId }) : null),
+    trade: async (line) => {
+      const id = line.listing.tradeId;
+      if (!id) return null;
+      if (id === "trade-resale-1") return resaleTrade();
+      const trade = creatorTrade({ id });
+      // A bundle: one order that sends another item too.
+      return id === "trade-bundle-1" ? { ...trade, sent: [trade.sent[0]!, { ...trade.sent[0]!, itemId: "8" }] } : trade;
+    },
     // A store item re-priced (`bump`) asks its new price: settlement holds the mint to the MANA quote the buyer accepted.
     store: async () => ({ priceWei: ((offersMode === "repriced" ? 2_400n : 2_300n) * 10n ** 15n).toString(), available: 10 }),
     coupon: async () => undefined,
@@ -166,6 +174,7 @@ export function createDemo(s: DemoScenario) {
   const services: Partial<ShopServices> = {
     client: shop.client,
     reader: chain,
+    manaEvidence: evidence,
     cart,
     fetchOffers,
     resolvers,
@@ -195,7 +204,7 @@ export function createDemo(s: DemoScenario) {
     resolving: s.resolving,
   };
 
-  return { session, cart, lines: lines.map((l) => l.line), shop, chain, relay, wallet, services, host };
+  return { session, cart, lines: lines.map((l) => l.line), shop, chain, evidence, relay, wallet, services, host };
 }
 
 export type Demo = ReturnType<typeof createDemo>;
@@ -215,13 +224,13 @@ export function DemoShell({
   children: ReactNode;
   routes?: Record<string, ReactNode>;
 }) {
-  const [pathname, search = ""] = path.split("?");
+  const { pathname, search, hash } = new URL(path, "http://shop.test");
   const qc = useMemo(() => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }), []);
   return (
     <QueryClientProvider client={qc}>
       <ShopServicesProvider value={demo.services}>
         <ShopWalletProvider host={demo.host} cart={demo.cart}>
-          <MemoryRouter initialEntries={[{ pathname, search: search ? `?${search}` : "", state }]}>
+          <MemoryRouter initialEntries={[{ pathname, search, hash, state }]}>
             <Routes>
               <Route path={pattern ?? pathname} element={children} />
               {Object.entries(routes ?? {}).map(([p, el]) => (

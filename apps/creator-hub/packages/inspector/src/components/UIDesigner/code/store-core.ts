@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import { getCodeParser } from '../../../lib/logic/code-parser';
 import { markOwnWrite } from '../../../lib/logic/own-writes';
 import { getStorage } from '../../../lib/data-layer/client/storage';
+import type { Storage } from '../../../lib/logic/storage/types';
 import { store as reduxStore } from '../../../redux/store';
 import {
   getSelectedNodes,
@@ -14,7 +15,9 @@ import {
   DEFAULT_SCREEN_INSET,
   generateRootComponent,
   generateUiIndex,
+  isGeneratedUiIndex,
   readRootInsets,
+  SETUP_GUIS,
   type UiScreenInset,
 } from './aggregator';
 import { type CodeAction, migrateActionsToArgsObject, readActions } from './actions';
@@ -24,16 +27,25 @@ import {
   buildResolveMap,
   extractBindingSurface,
 } from './bindings';
-import { collectNamedImports, resolveModuleCandidates } from './imports';
+import { collectNamedImports, importsFile, resolveModuleCandidates } from './imports';
 import { readStateVariables } from './state-convention';
-import { type PropVar, readPropsVariables } from './props-convention';
+import { canUseProps, type PropVar, readPropsVariables } from './props-convention';
 import { referencesRoot, renameComponentRefEdits } from './component-graph';
 import { hasComponentMarker } from './component-marker';
 import { applyEdits, type Edit } from './emit-adapter';
+import {
+  exportsSetupUi,
+  type ParsedModule,
+  type ParseModule,
+  type WiredEntry,
+  wireSetupGuis,
+  wireSetupUi,
+} from './entry-wiring';
 import { formatUiSource } from './formatting';
-import { codeToUINodes, findComponentIdSpan } from './parse-adapter';
-import { toComponentName, uniqueName } from './root-naming';
+import { codeToUINodes, findComponentIdSpan, findComponentName } from './parse-adapter';
+import { toComponentName, uniqueFileName } from './root-naming';
 import type { CodeUINode, ParsedUI } from './types';
+import { discoverUiFiles, type UiFile, uiFilesKey } from './ui-files';
 
 export interface CodeRoot {
   name: string;
@@ -53,6 +65,10 @@ export interface CodeState {
   source: string;
   parsed: ParsedUI | null;
   roots: CodeRoot[];
+  /** react-ecs files outside the managed `src/ui/<Name>.tsx` roots; see `ui-files.ts`. */
+  uiFiles: UiFile[];
+  /** The scene has more `.tsx` files than a scan reads, so `uiFiles` may miss some. */
+  uiFilesTruncated: boolean;
   componentTrees: Record<string, ResolvedComponent | null>;
   bindingSurface: BindingSurface;
   actions: CodeAction[];
@@ -69,6 +85,8 @@ export let state: CodeState = {
   source: '',
   parsed: null,
   roots: [],
+  uiFiles: [],
+  uiFilesTruncated: false,
   componentTrees: {},
   bindingSurface: { variables: [], actions: [] },
   actions: [],
@@ -105,9 +123,7 @@ export function useCodeState(): CodeState {
 export const UI_DIR = 'src/ui';
 export const UI_INDEX = 'src/ui/index.tsx';
 export const UI_INTERACTION = 'src/ui/interaction.tsx';
-export const UI_INTERACTION_IMPORT = './interaction';
 export const UI_PLATFORM = 'src/ui/platform.tsx';
-export const UI_PLATFORM_IMPORT = './platform';
 export const UI_HELPERS = new Set([UI_INTERACTION, UI_PLATFORM]);
 export const SCENE_ENTRY = 'src/index.ts';
 export const LEGACY_UI_FILE = 'src/ui.tsx';
@@ -126,17 +142,20 @@ export function warnNoStorage(op: string, path: string): void {
   console.warn(`[code-mode] cannot ${op} ${path}: no scene storage on this data layer`);
 }
 
-export async function writeToDisk(path: string, source: string): Promise<void> {
+/** Write the file; false when it could not be written. */
+export async function writeToDisk(path: string, source: string): Promise<boolean> {
   const storage = getStorage();
   if (!storage) {
     warnNoStorage('write', path);
-    return;
+    return false;
   }
   markOwnWrite(path);
   try {
     await storage.writeFile(path, new TextEncoder().encode(source) as unknown as Buffer);
+    return true;
   } catch (e) {
     console.error('[code-mode] failed to write', path, e);
+    return false;
   }
 }
 
@@ -167,7 +186,9 @@ export function buildBindingSurface(
     value: v.value,
   }));
   const seenState = new Set(stateVars.map(v => v.name));
-  const propVars: BindVariable[] = componentName
+  // `props.x` reaches an input only through a parameter named `props`.
+  const reachesProps = !!componentName && canUseProps(program as any, componentName);
+  const propVars: BindVariable[] = reachesProps
     ? readPropsVariables(program as any, componentName)
         .filter(v => !seenState.has(v.name))
         .map(v => ({ name: v.name, type: v.type, expr: `props.${v.name}` }))
@@ -371,6 +392,18 @@ export function reanchorNodeState(prev: ParsedUI | null, next: ParsedUI | null):
   if (changed) reduxStore.dispatch(selectNodes({ nodes: reanchored }));
 }
 
+/** What `state` holds for a file whose source has no parse: nothing of the file open before it, whose nodes would place edits by the wrong offsets. */
+const UNPARSED = {
+  parsed: null,
+  program: undefined,
+  bindingSurface: { variables: [], actions: [] },
+  actions: [],
+  componentTrees: {},
+  emptyRoot: false,
+  parsing: false,
+} satisfies Partial<CodeState>;
+
+/** Parse `source` as the open file. With `persist: false` the source is what the disk holds; otherwise it is an edit, saved once it parses. */
 export async function loadAndParse(
   filename: string,
   source: string,
@@ -379,9 +412,9 @@ export async function loadAndParse(
   const parser = getCodeParser();
   if (!parser) {
     set({
+      ...UNPARSED,
       filename,
       source,
-      parsing: false,
       error: 'Code parser unavailable (Creator Hub / Electron only)',
     });
     return;
@@ -390,11 +423,26 @@ export async function loadAndParse(
   try {
     const result = await parser.parse(filename, source);
     if (result.errors && result.errors.length > 0) {
-      set({ filename, parsing: false, error: 'Syntax error — change not saved' });
+      if (opts.persist === false) {
+        lastComments = [];
+        set({
+          ...UNPARSED,
+          filename,
+          source,
+          error: 'This file has a syntax error. Fix it in the code to edit it here.',
+        });
+        reduxStore.dispatch(resetNodeState());
+        // An undo would write an older text over the one being worked on.
+        clearHistory(filename);
+      } else {
+        set({ parsing: false, error: 'Syntax error — change not saved' });
+      }
       return;
     }
     const program = result.program as Parameters<typeof codeToUINodes>[0];
     const activeName = state.roots.find(r => r.filename === filename)?.name;
+    // In a UI file outside the roots, the bindings are those of the component the canvas shows.
+    const componentName = activeName ?? findComponentName(program);
     const knownComponents = state.roots.map(r => r.name).filter(n => n !== activeName);
     if (activeName && opts.persist !== false) {
       const migration = migrateActionsToArgsObject(
@@ -410,7 +458,12 @@ export async function loadAndParse(
     }
     const parsed = codeToUINodes(program, source, { knownComponents });
     lastComments = (result.comments as unknown[]) ?? [];
-    const bindingSurface = buildBindingSurface(program, result.comments as any, source, activeName);
+    const bindingSurface = buildBindingSurface(
+      program,
+      result.comments as any,
+      source,
+      componentName,
+    );
     const actions = readActions(
       program as any,
       result.comments as any,
@@ -418,13 +471,14 @@ export async function loadAndParse(
       callbackVars(bindingSurface.variables),
     );
     const sameFile = state.filename === filename;
+    ownText.set(filename, source);
     const prevParsed = state.parsed;
     const emptyRoot = !parsed && !!activeName && findComponentIdSpan(program, activeName) !== null;
     set({
       filename,
       source,
       parsing: false,
-      parsed: parsed ?? (emptyRoot ? null : state.parsed),
+      parsed,
       bindingSurface,
       actions,
       program,
@@ -432,7 +486,7 @@ export async function loadAndParse(
       emptyRoot,
     });
     if (sameFile && parsed) reanchorNodeState(prevParsed, parsed);
-    else if (!sameFile) reduxStore.dispatch(resetNodeState());
+    else if (!sameFile || (!parsed && !emptyRoot)) reduxStore.dispatch(resetNodeState());
     publishHistory();
     void augmentWithImports(filename, source, program, result.comments);
     void augmentComponentRefs(filename, source);
@@ -486,6 +540,14 @@ export function clearHistory(filename: string): void {
   undoStacks.delete(filename);
   redoStacks.delete(filename);
   publishHistory();
+}
+
+/** The text the editor last had for each file it opened, which is what the file's history leads up to. */
+const ownText = new Map<string, string>();
+
+/** Record that the editor turned `before` into `after` in a file that isn't open. A `before` the editor didn't know came from elsewhere, and stays unknown. */
+export function noteOwnText(filename: string, before: string, after: string): void {
+  if (ownText.get(filename) === before) ownText.set(filename, after);
 }
 
 export async function undoCodeUnlocked(): Promise<boolean> {
@@ -577,45 +639,183 @@ export async function refreshRoots(): Promise<CodeRoot[]> {
     roots.push({ name, filename, topLevel, screenInset });
   }
   roots.sort((a, b) => a.name.localeCompare(b.name));
-  if (rootsKey(roots) !== rootsKey(state.roots)) set({ roots });
+  if (rootsKey(roots) !== rootsKey(state.roots)) {
+    const managed = new Set(roots.map(r => r.filename));
+    set({ roots, uiFiles: state.uiFiles.filter(f => !managed.has(f.filename)) });
+  }
   return roots;
 }
 
+export const UI_INDEX_BACKUP = `${UI_INDEX}.bak`;
+
+/** List the react-ecs files the editor doesn't manage. Call after `refreshRoots`, which says which ones it does. */
+export async function refreshUiFiles(): Promise<UiFile[]> {
+  const storage = getStorage();
+  if (!storage) {
+    if (state.uiFiles.length || state.uiFilesTruncated) {
+      set({ uiFiles: [], uiFilesTruncated: false });
+    }
+    return [];
+  }
+  const { files, truncated } = await discoverUiFiles(storage, (filename, source) => {
+    if (UI_HELPERS.has(filename)) return true;
+    return filename === UI_INDEX && isGeneratedUiIndex(source);
+  });
+  // Read after the scan: a root made while it ran must not also be listed as a file.
+  const managed = new Set(state.roots.map(r => r.filename));
+  const next = files.filter(
+    f => !managed.has(f.filename) && !(f.filename === UI_INDEX && managed.size > 0),
+  );
+  if (uiFilesKey(next) !== uiFilesKey(state.uiFiles) || truncated !== state.uiFilesTruncated) {
+    set({ uiFiles: next, uiFilesTruncated: truncated });
+  }
+  return next;
+}
+
+/** The base names (no extension) of everything in `src/ui/` except `exceptFilename`: what a new root's file must not collide with. */
+async function takenUiNames(exceptFilename?: string): Promise<string[]> {
+  const names = state.roots.filter(r => r.filename !== exceptFilename).map(r => r.name);
+  try {
+    for (const e of (await getStorage()?.list(UI_DIR)) ?? []) {
+      if (e.isDirectory || `${UI_DIR}/${e.name}` === exceptFilename) continue;
+      names.push(e.name.replace(/\.[^.]*$/, ''));
+    }
+  } catch {
+    return names;
+  }
+  return names;
+}
+
+/** Whether the scene has a `src/ui.tsx` of its own, which holds the `./ui` module path and usually the main UI renderer. */
+export async function hasSceneUiModule(): Promise<boolean> {
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    return (await readIfExists(storage, LEGACY_UI_FILE)).trim() !== '';
+  } catch {
+    // It is there and can't be read: not blank as far as anyone can tell.
+    return true;
+  }
+}
+
+/** The file's text, `''` when it does not exist. Throws when it exists and can't be read, which `readFromDisk` reports as `''` too: a caller about to delete or overwrite the file must tell the two apart. */
+async function readIfExists(storage: Storage, path: string): Promise<string> {
+  if (!(await storage.exists(path))) return '';
+  return decodeUtf8(await storage.readFile(path));
+}
+
+/** Keep a copy of a hand-written `src/ui/index.tsx` under a name no other copy has; null when it could not be kept. */
+async function backUpUiIndex(storage: Storage, content: string): Promise<string | null> {
+  try {
+    for (let n = 1; ; n++) {
+      const path = n === 1 ? UI_INDEX_BACKUP : `${UI_INDEX_BACKUP}${n}`;
+      if (!(await storage.exists(path))) return (await writeToDisk(path, content)) ? path : null;
+      if ((await readFromDisk(path)) === content) return path;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** The form the aggregator and the entry were last left in, both of them; see `generateUiIndex`. */
+let besideSceneUi: boolean | undefined;
+
 export async function regenerateAggregator(roots: CodeRoot[]): Promise<void> {
   const top = roots.filter(r => r.topLevel);
+  const storage = getStorage();
+  if (!storage) return;
+  const beside = await hasSceneUiModule();
   const src = generateUiIndex(
     top.map(r => ({ component: r.name, from: `./${r.name}`, screenInset: r.screenInset })),
+    { besideSceneUi: beside },
   );
-  await writeToDisk(UI_INDEX, src);
-  await removeLegacySingleFile();
+  let existing: string;
+  try {
+    existing = await readIfExists(storage, UI_INDEX);
+  } catch {
+    console.warn(`[code-mode] ${UI_INDEX} can't be read; left as it is`);
+    return;
+  }
+  if (existing !== src) {
+    if (!isGeneratedUiIndex(existing)) {
+      // Someone wrote this `src/ui/index.tsx`; the aggregator needs its path, so their code is kept beside it.
+      const backup = await backUpUiIndex(storage, existing);
+      if (!backup) {
+        console.warn(
+          `[code-mode] ${UI_INDEX} was written by hand and could not be copied; left as it is`,
+        );
+        return;
+      }
+      console.warn(`[code-mode] ${UI_INDEX} was written by hand; kept a copy at ${backup}`);
+    }
+    if (!(await writeToDisk(UI_INDEX, src))) return;
+  }
+  if (!beside) await removeBlankSceneUiModule();
+  // The aggregator changed form (`src/ui.tsx` appeared or went away), so the entry calls the wrong export.
+  // Until both files are in the new form the change stays due, and the next call makes it.
+  if (besideSceneUi !== beside && !(await ensureMainWired())) return;
+  besideSceneUi = beside;
 }
 
-export async function ensureMainWired(): Promise<void> {
-  const source = await readFromDisk(SCENE_ENTRY);
-  if (!source) return;
-  let next = source;
+const parseModule =
+  (filename: string): ParseModule =>
+  async source => {
+    const result = await getCodeParser()?.parse(filename, source);
+    if (!result || (result.errors && result.errors.length > 0)) return null;
+    return {
+      program: result.program as ParsedModule['program'],
+      comments: (result.comments as ParsedModule['comments']) ?? [],
+    };
+  };
 
-  if (!/(^|\n)[ \t]*setupUi\s*\(\s*\)/.test(next)) {
-    next = next.replace(/\/\/[ \t]*setupUi\s*\(\s*\)/, 'setupUi()');
-  }
-  const callsSetup = /(^|\n)[ \t]*setupUi\s*\(\s*\)/.test(next);
-  const importsSetup = /import\s*\{[^}]*\bsetupUi\b[^}]*\}\s*from\s*['"]\.\/ui['"]/.test(next);
-  if (callsSetup && !importsSetup) {
-    next = `import { setupUi } from './ui'\n${next}`;
-  }
-
-  if (next !== source) await writeToDisk(SCENE_ENTRY, next);
+/** Make the scene entry call the aggregator's setup function, in the form the aggregator has. False when that has to be tried again: the entry can't be read, parsed or written now. */
+export async function ensureMainWired(): Promise<boolean> {
+  const done = await wireMain();
+  // Forget the form the entry was last wired for, so the poll's next scan tries again.
+  if (!done) besideSceneUi = undefined;
+  return done;
 }
 
-export async function removeLegacySingleFile(): Promise<void> {
+async function wireMain(): Promise<boolean> {
+  const storage = getStorage();
+  if (!storage) return false;
+  let source: string;
+  try {
+    source = await readIfExists(storage, SCENE_ENTRY);
+  } catch {
+    return false;
+  }
+  if (!source) return true;
+  const beside = await hasSceneUiModule();
+  let entry: WiredEntry | null;
+  try {
+    if (beside) {
+      const sceneUi = await parseModule(LEGACY_UI_FILE)(await readFromDisk(LEGACY_UI_FILE));
+      // A `src/ui.tsx` that can't be read or parsed says nothing about its exports: the scene's own import stays.
+      const keepsSetupUi = !sceneUi?.program.body.length || exportsSetupUi(sceneUi.program);
+      entry = await wireSetupGuis(source, parseModule(SCENE_ENTRY), keepsSetupUi);
+    } else {
+      entry = await wireSetupUi(source, parseModule(SCENE_ENTRY));
+    }
+  } catch {
+    return false;
+  }
+  if (!entry) return false;
+  if (beside && !entry.used) {
+    console.warn(
+      `[code-mode] no \`main\` found in ${SCENE_ENTRY}; call ${SETUP_GUIS}() from './ui/index' there to show the editor's GUIs`,
+    );
+  }
+  return entry.source === source || (await writeToDisk(SCENE_ENTRY, entry.source));
+}
+
+/** A blank `src/ui.tsx` has nothing to keep and would shadow the aggregator as `./ui`, so it is removed. */
+export async function removeBlankSceneUiModule(): Promise<void> {
   const storage = getStorage();
   if (!storage) return;
   try {
     if (!(await storage.exists(LEGACY_UI_FILE))) return;
-    const content = await readFromDisk(LEGACY_UI_FILE);
-    if (content.trim() !== '') {
-      await writeToDisk(`${LEGACY_UI_FILE}.bak`, content);
-    }
+    if ((await readIfExists(storage, LEGACY_UI_FILE)).trim() !== '') return;
     await storage.delete(LEGACY_UI_FILE);
   } catch {
     return;
@@ -645,10 +845,7 @@ export async function restoreOrphanedUiImport(): Promise<void> {
 }
 
 export async function createRootUnlocked(desiredName?: string): Promise<string> {
-  const name = uniqueName(
-    toComponentName(desiredName ?? 'MainUI'),
-    state.roots.map(r => r.name),
-  );
+  const name = uniqueFileName(toComponentName(desiredName ?? 'MainUI'), await takenUiNames());
   const filename = `${UI_DIR}/${name}${TSX}`;
   const source = generateRootComponent(name);
   await writeToDisk(filename, source);
@@ -662,27 +859,41 @@ export async function createRootUnlocked(desiredName?: string): Promise<string> 
 export async function selectRootFile(filename: string): Promise<void> {
   const source = await readFromDisk(filename);
   if (!source) return;
+  // The file was changed elsewhere: an undo would write an older text over that change.
+  if (ownText.get(filename) !== source) clearHistory(filename);
   await loadAndParse(filename, source, { persist: false });
 }
 
-export async function findReferrers(
-  name: string,
-  exceptFilename: string,
-): Promise<{ root: CodeRoot; source: string; program: unknown }[]> {
+export interface Referrer {
+  filename: string;
+  /** A root's name, or a UI file's path below `src/`. */
+  label: string;
+  source: string;
+  program: unknown;
+}
+
+/** The roots and UI files that use root `name`. */
+export async function findReferrers(name: string, exceptFilename: string): Promise<Referrer[]> {
   const parser = getCodeParser();
   if (!parser) return [];
-  const out: { root: CodeRoot; source: string; program: unknown }[] = [];
-  for (const root of state.roots) {
-    if (root.filename === exceptFilename) continue;
-    const source =
-      root.filename === state.filename ? state.source : await readFromDisk(root.filename);
+  const out: Referrer[] = [];
+  const target = `${UI_DIR}/${name}${TSX}`;
+  // A UI file outside the roots may have a component of its own by this name: only its import of the root's file counts.
+  const candidates = [
+    ...state.roots.map(r => ({ filename: r.filename, label: r.name, isRoot: true })),
+    ...state.uiFiles.map(f => ({ filename: f.filename, label: f.label, isRoot: false })),
+  ];
+  for (const { filename, label, isRoot } of candidates) {
+    if (filename === exceptFilename) continue;
+    const source = filename === state.filename ? state.source : await readFromDisk(filename);
     if (!source) continue;
     try {
-      const result = await parser.parse(root.filename, source);
+      const result = await parser.parse(filename, source);
       if (result.errors && result.errors.length > 0) continue;
-      if (referencesRoot(result.program as any, name)) {
-        out.push({ root, source, program: result.program });
-      }
+      const refers = isRoot
+        ? referencesRoot(result.program as any, name)
+        : importsFile(result.program as any, filename, target);
+      if (refers) out.push({ filename, label, source, program: result.program });
     } catch {
       continue;
     }
@@ -697,7 +908,7 @@ export async function removeRootUnlocked(filename: string): Promise<string[] | n
   if (name) {
     const referrers = await findReferrers(name, filename);
     if (referrers.length > 0) {
-      const names = referrers.map(r => r.root.name);
+      const names = referrers.map(r => r.label);
       set({ error: `Can't delete ${name} — used by ${names.join(', ')}` });
       return names;
     }
@@ -726,10 +937,7 @@ export async function removeRootUnlocked(filename: string): Promise<string[] | n
 export async function renameRootUnlocked(filename: string, desiredName: string): Promise<void> {
   const root = state.roots.find(r => r.filename === filename);
   if (!root) return;
-  const newName = uniqueName(
-    toComponentName(desiredName),
-    state.roots.filter(r => r.filename !== filename).map(r => r.name),
-  );
+  const newName = uniqueFileName(toComponentName(desiredName), await takenUiNames(filename));
   if (newName === root.name) return;
 
   const source = filename === state.filename ? state.source : await readFromDisk(filename);
@@ -747,17 +955,22 @@ export async function renameRootUnlocked(filename: string, desiredName: string):
 
   const renamed = source.slice(0, idSpan.start) + newName + source.slice(idSpan.end);
   const newFilename = `${UI_DIR}/${newName}${TSX}`;
-  await writeToDisk(newFilename, renamed);
-
   const storage = getStorage();
-  if (storage) await storage.delete(filename).catch(() => undefined);
+  // `Hud` -> `HUD` is one file on a case-insensitive disk: deleting the old name after the write would delete the new file.
+  if (newName.toLowerCase() === root.name.toLowerCase()) {
+    if (storage) await storage.delete(filename).catch(() => undefined);
+    await writeToDisk(newFilename, renamed);
+  } else {
+    await writeToDisk(newFilename, renamed);
+    if (storage) await storage.delete(filename).catch(() => undefined);
+  }
   clearHistory(filename);
 
   for (const ref of referrers) {
     const edits = renameComponentRefEdits(ref.program as any, root.name, newName);
     if (!edits.length) continue;
     const next = applyEdits(ref.source, edits);
-    await writeToDisk(ref.root.filename, next);
+    await writeToDisk(ref.filename, next);
   }
 
   const roots = await refreshRoots();
@@ -779,10 +992,7 @@ export async function duplicateRootUnlocked(filename: string): Promise<void> {
     root.name,
   );
   if (!idSpan) return;
-  const newName = uniqueName(
-    toComponentName(root.name),
-    state.roots.map(r => r.name),
-  );
+  const newName = uniqueFileName(toComponentName(root.name), await takenUiNames());
   const copied = source.slice(0, idSpan.start) + newName + source.slice(idSpan.end);
   const newFilename = `${UI_DIR}/${newName}${TSX}`;
   await writeToDisk(newFilename, copied);
@@ -792,6 +1002,9 @@ export async function duplicateRootUnlocked(filename: string): Promise<void> {
 }
 
 export let watchTimer: ReturnType<typeof setInterval> | null = null;
+// A scan reads every `.tsx` under `src/`, so it runs on every fifth poll, not each second.
+export const UI_FILES_SCAN_EVERY = 5;
+let pollCount = 0;
 export let polling = false;
 export let pendingWrites = 0;
 
@@ -810,6 +1023,13 @@ export async function pollDisk(): Promise<void> {
     const prev = rootsKey(state.roots);
     const roots = await refreshRoots();
     if (rootsKey(roots) !== prev) await regenerateAggregator(roots);
+    if (++pollCount % UI_FILES_SCAN_EVERY === 0) {
+      await refreshUiFiles();
+      // `src/ui.tsx` appeared or went away: the aggregator and its wiring take the other form.
+      if (roots.length > 0 && besideSceneUi !== (await hasSceneUiModule())) {
+        await regenerateAggregator(roots);
+      }
+    }
     if (state.filename && pendingWrites === 0) {
       await augmentComponentRefs(state.filename, state.source);
     }
@@ -837,6 +1057,10 @@ export function bootstrapCodeMode(): void {
     } else {
       await restoreOrphanedUiImport();
     }
+    const uiFiles = await refreshUiFiles();
+    const first = uiFiles.find(f => f.editable);
+    // The scan takes a while: a GUI made or picked meanwhile keeps the canvas.
+    if (first && state.roots.length === 0 && !state.filename) await selectRootFile(first.filename);
     startWatching();
   })();
 }

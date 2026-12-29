@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
+import { RENTALS_ABI } from "../../land/rentalsAbi";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { actionCall, actionGasCeiling, ETHEREUM_ACTIONS, type EthereumAction, type EthereumActionArgs, type EthereumActionName } from "./ethereumActions";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
@@ -30,6 +31,7 @@ const removing = (trade: Partial<OnChainTrade>) => removal({ trade: listing(trad
 
 const NET = landNetwork(CHAIN_ID);
 const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): EthereumAction => ({ name: "allowSales", args: { owner: ACCOUNT, collection: LAND, marketplace: LATEST, ...over } });
+const renting = (over: Partial<EthereumActionArgs["allowRentals"]> = {}): EthereumAction => ({ name: "allowRentals", args: { owner: ACCOUNT, collection: LAND, ...over } });
 const offer = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
   ...listing(),
   signer: OTHER,
@@ -42,6 +44,20 @@ const acceptance = (over: Partial<EthereumActionArgs["acceptOffer"]> = {}): Ethe
 const accepting = (trade: Partial<OnChainTrade>) => acceptance({ trade: offer(trade) });
 const pays = offer().sent[0]!;
 const takes = offer().received[0]!;
+
+const RENTED = { lessor: ACCOUNT, contract: LAND, tokenId: 7n, until: 1_799_000_000n };
+const withdrawing = (over: Partial<EthereumActionArgs["withdrawRental"]> = {}): EthereumAction => ({ name: "withdrawRental", args: { ...RENTED, index: 2n, expiresAt: 1_801_000_000n, ...over } });
+const takingBack = (over: Partial<EthereumActionArgs["takeBack"]> = {}): EthereumAction => ({ name: "takeBack", args: { ...RENTED, ...over } });
+/** What both refuse of a LAND: `make` is the action with it. */
+const notOwn = (make: (over: Partial<typeof RENTED>) => EthereumAction): (readonly [string, EthereumAction, MismatchReason])[] => [
+  ["somebody else's LAND", make({ lessor: OTHER }), "from"],
+  ["no lessor", make({ lessor: "0x" }), "from"],
+  ["a NAME", make({ contract: NET.nameRegistrar }), "venue"],
+  ["MANA", make({ contract: MANA }), "venue"],
+  ["a token id below zero", make({ tokenId: -1n }), "intent"],
+  ["a token id past the contract's", make({ tokenId: 1n << 256n }), "intent"],
+  ["a date below zero", make({ until: -1n }), "intent"],
+];
 
 /** One row set per action: this doesn't compile while an entry of the table has none. */
 const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; elsewhere: EthereumAction; refused: readonly (readonly [string, EthereumAction, MismatchReason])[] } } = {
@@ -63,6 +79,18 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["one with two prices", removing({ received: [listing().received[0]!, listing().received[0]!] }), "received"],
     ],
   },
+  withdrawRental: {
+    good: withdrawing(),
+    call: encodeFunctionData({ abi: RENTALS_ABI, functionName: "bumpAssetIndex", args: [LAND, 7n] }),
+    elsewhere: withdrawing({ contract: landNetwork(CHAIN.SEPOLIA).land }),
+    refused: [...notOwn(withdrawing), ["an index below zero", withdrawing({ index: -1n }), "intent"], ["a listing with no end", withdrawing({ expiresAt: 0n }), "intent"]],
+  },
+  takeBack: {
+    good: takingBack(),
+    call: encodeFunctionData({ abi: RENTALS_ABI, functionName: "claim", args: [[LAND], [7n]] }),
+    elsewhere: takingBack({ contract: landNetwork(CHAIN.SEPOLIA).land }),
+    refused: [...notOwn(takingBack), ["one that was never rented", takingBack({ until: 0n }), "intent"]],
+  },
   allowSales: {
     good: permission(),
     call: encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [LATEST as Hex, true] }),
@@ -75,6 +103,17 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["a marketplace of another chain", permission({ marketplace: deployedOffChainMarketplaces(CHAIN.POLYGON)[0]!.address }), "approve"],
       ["NAMEs", permission({ collection: NET.nameRegistrar }), "venue"],
       ["MANA", permission({ collection: MANA }), "venue"],
+    ],
+  },
+  allowRentals: {
+    good: renting(),
+    call: encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [NET.rentals as Hex, true] }),
+    elsewhere: renting({ collection: landNetwork(CHAIN.SEPOLIA).land }),
+    refused: [
+      ["somebody else's LAND", renting({ owner: OTHER }), "from"],
+      ["NAMEs", renting({ collection: NET.nameRegistrar }), "venue"],
+      ["another collection", renting({ collection: OTHER }), "venue"],
+      ["MANA", renting({ collection: MANA }), "venue"],
     ],
   },
   acceptOffer: {
@@ -206,6 +245,18 @@ describe("taking a listing down", () => {
   it("should take one priced in USD, and one that ran out", () => {
     expect(reason(() => actionCall(removing({ received: [{ ...listing().received[0]!, assetType: 2n }] }), CHAIN_ID, ACCOUNT))).toBe("passed");
     expect(reason(() => actionCall(removing({ checks: { ...listing().checks, expiration: 1n } }), CHAIN_ID, ACCOUNT))).toBe("passed");
+  });
+});
+
+describe("a LAND in the Rentals contract", () => {
+  it.each([["withdraw the listings of", withdrawing], ["take back", takingBack]] as const)("should %s an Estate as a parcel", (_, make) => {
+    const estate = make({ contract: NET.estate });
+    expect(actionCall(estate, CHAIN_ID, ACCOUNT).to).toBe(NET.rentals.toLowerCase());
+    expect(actionCall(estate, CHAIN_ID, ACCOUNT).data).toContain(NET.estate.slice(2).toLowerCase());
+  });
+
+  it("should withdraw the listings of one that was never rented", () => {
+    expect(reason(() => actionCall(withdrawing({ until: 0n, index: 0n }), CHAIN_ID, ACCOUNT))).toBe("passed");
   });
 });
 

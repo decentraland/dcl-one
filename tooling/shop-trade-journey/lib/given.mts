@@ -1,0 +1,176 @@
+// What the use cases about trading start from, and what must be so after them. In a run that sends nothing, a listing or an
+// offer of an earlier day is staged. In one that sends, its owner makes it, in the Shop, and a permission is turned on or
+// off to be as the case needs it.
+import { erc721Abi, parseEther, type Hex } from "viem";
+import { sentFromNow } from "./actor.mts";
+import { manaPermission, startsWith } from "./case.mts";
+import { issued } from "./chain.mts";
+import { moveToken } from "./direct.mts";
+import type { Asks, Stops, StepTools } from "./evidence.mts";
+import { inbox, newNotice } from "./notifications.mts";
+import { aboutNow, checkSale, holdsOffer, INDEXED_MS, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
+import { buyButton, idleToken, idleTokens, listToken, makeOffer, offersOn, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { showStaged, stagedTrade, type Staged } from "./staged.mts";
+import { MARKETPLACE, signs } from "./stops.mts";
+
+/** How long the owner's notification of an offer is waited for, where the case isn't about it. */
+const NOTICE_MS = 60_000;
+export const people = (c: Context) => [c.a, c.b].filter((x) => x?.page);
+export const otherThan = (c: Context, x: Person) => (x.name === c.a.name ? c.b : c.a);
+
+/** For a run that sends: a token of `x`'s that nobody has an offer on either, which would be taken for one of the run's.
+ * When it has none, the other one gives it one of its own. */
+async function freeToken(c: Context, s: StepTools, x: Person): Promise<Token | undefined> {
+  const free = async (who: Person) => {
+    for (const t of await idleTokens(c.sites, lower(c.item.contract), who.address)) if ((await offersOn(c.sites, t))?.length === 0) return t;
+    return undefined;
+  };
+  const [own, other] = [await free(x), otherThan(c, x)];
+  const theirs = own || !other.wallet ? undefined : await free(other);
+  if (!theirs) return own;
+  await moveToken(c, other, theirs, x.address);
+  await s.wait(`the Shop to show that ${x.name} holds it`, async () => ((await tokenRecord(c.sites, theirs))?.owner === lower(x.address) ? true : undefined), INDEXED_MS);
+  s.note(`${x.name} had none, so ${other.name} gave it one`);
+  return theirs;
+}
+/** A token of the harness's collection that `x` holds and isn't on sale. */
+export const holds = (c: Context, x: Person, got: (t: Token) => void): Step => ({
+  name: `${x.name} holds a token that isn't on sale`, part: "given",
+  actor: "Chain",
+  async run(s) {
+    const token = await (c.gas ? freeToken(c, s, x) : idleToken(c.sites, lower(c.item.contract), x.address));
+    if (!token) throw new Error(`${x.name} holds none`);
+    const owner = await c.amoy.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
+    if (lower(owner) !== lower(x.address)) throw new Error(`the Shop says that ${x.name} holds token ${issued(token)}, and the chain says someone else does`);
+    got(token);
+    return `Token ${issued(token)}`;
+  },
+});
+
+export const sellPermission = (c: Context, x: Person, on: boolean): Step => ({
+  name: `${x.name} ${on ? "lets" : "doesn't let"} the marketplace sell its items of the collection`, part: "given",
+  actor: "Chain",
+  run: () => startsWith(c, x, { what: "items", for: MARKETPLACE }, on),
+});
+export const allowsMarketplace = (c: Context, x: Person, on: boolean) => manaPermission(c, x, MARKETPLACE, "the marketplace", on);
+
+/** `x` has it on sale. `got`: how the windows are told that it no longer is, where it is staged. */
+export const onSale = (c: Context, x: Person, token: () => Token, price: string, got: (off: () => Promise<void>) => void = () => {}): Step[] => {
+  const name = `${x.name} has it on sale for ${price} MANA`;
+  if (!c.gas) {
+    return [{
+      name, part: "given",
+      actor: "Staged",
+      async run() {
+        const trade = await stagedTrade(c, "listing", x, token(), price);
+        const offs = await Promise.all(people(c).map((p) => showStaged(p.page, trade)));
+        got(async () => void (await Promise.all(offs.map((off) => off()))));
+        return "Only this run's windows see it";
+      },
+    }];
+  }
+  return [
+    sellPermission(c, x, true),
+    {
+      name, part: "given",
+      actor: x.name,
+      asks: [(asked) => signs("listing", token(), price)(asked)],
+      async run(s) {
+        await ownerAction(x.page, c.sites, token(), "owner-resell", s);
+        await listToken(x.page, price, s);
+        await listedAt(c, s, token(), parseEther(price));
+      },
+    },
+  ];
+};
+
+/** `x` has an open offer on someone else's token. `ended`: one that ended, which only a staged one can be on the same day. */
+export const offered = (c: Context, x: Person, owner: Person, token: () => Token, price: string, { ended = false, got = () => {} }: { ended?: boolean; got?: (s: Staged) => void } = {}): Step[] => {
+  const name = `${x.name} has ${ended ? "an offer that ended" : "an open offer"} of ${price} MANA on it`;
+  if (!c.gas) {
+    return [{
+      name, part: "given",
+      actor: "Staged",
+      async run() {
+        const trade = await stagedTrade(c, "offer", x, token(), price, { owner: owner.address, ended });
+        await Promise.all(people(c).map((p) => showStaged(p.page, trade)));
+        got(trade);
+        return "Only this run's windows see it";
+      },
+    }];
+  }
+  return [
+    allowsMarketplace(c, x, true),
+    {
+      name, part: "given",
+      actor: x.name,
+      asks: [(asked) => signs("offer", token(), price)(asked)],
+      async run(s) {
+        const from = aboutNow();
+        await makeOffer(x.page, c.sites, token(), price, s);
+        await holdsOffer(c, s, x, token(), price);
+        // UC-16 is about this notification. Here it's only told from the ones that nobody expects.
+        const told = await s.wait(`${owner.name}'s notification of it`, async () => newNotice(await inbox(owner.key, c.sites).catch(() => []), c.known, offerOf(price, from)), NOTICE_MS).catch(() => null);
+        if (told) c.known.add(told.id);
+        else s.note(`${owner.name} wasn't notified of it in a minute`);
+      },
+    },
+  ];
+};
+
+/** `x`, who doesn't own it, sees it on sale at `price`. */
+export const canBuy = (c: Context, x: Person, token: () => Token, price: string): Step => ({
+  name: `${x.name} can buy it for ${price} MANA`, part: "then",
+  actor: x.name,
+  async run(s) {
+    await listedAt(c, s, token(), parseEther(price));
+    await x.page.goto(tokenUrl(c.sites, token()));
+    await buyButton(x.page).waitFor({ timeout: PAGE_MS });
+    const shown = await text(x.page, "item-price");
+    if (shown.match(/\d[\d.,]*/)?.[0] !== price) throw new Error(`the token's page shows a price of “${shown}”, not ${price} MANA`);
+  },
+});
+/** `x`, who doesn't own it, sees that it isn't on sale any more. */
+export const cantBuy = (c: Context, x: Person, token: () => Token): Step => ({
+  name: `${x.name} can no longer buy it`, part: "then",
+  actor: x.name,
+  async run(s) {
+    await listedAt(c, s, token(), null);
+    await x.page.goto(tokenUrl(c.sites, token()));
+    await notForSale(x);
+  },
+});
+
+/** Whether `x`'s own wallet paid any gas since `from` was called: what the harness sends from it before that is no part of it. */
+export function noGas(x: Person): { from(): void; step: Step } {
+  let before = 0;
+  return {
+    from: () => void (before = x.wallet.sent.length),
+    step: {
+      name: `${x.name}'s wallet paid no gas`, part: "then",
+      actor: x.name,
+      onFailure: "goes on",
+      async run() {
+        const sent = x.wallet.sent.length - before;
+        if (sent) throw new Error(`${x.name}'s wallet sent ${sent} transactions of its own`);
+      },
+    },
+  };
+}
+
+/** The step in which a token passes from one to the other for its price, and all that must follow. `by`: who acts in it. */
+export const sale = (c: Context, sides: Sides, token: () => Token, how: { name: string; by: Person; stops: Stops; asks?: Asks; run(s: StepTools): Promise<void> }): Step[] => [
+  {
+    name: how.name, part: "when",
+    actor: how.by.name,
+    stops: how.stops,
+    ...(how.asks ? { asks: how.asks } : {}),
+    async run(s) {
+      const sent = sentFromNow(how.by);
+      await how.run(s);
+      return checkSale(c, s, token(), sent, sides);
+    },
+  },
+  ...ownedAfter(c, token, sides),
+  notified(c, sides.from, "the token sold", sold(token)),
+];

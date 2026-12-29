@@ -118,6 +118,66 @@ describe("the collectibles grid", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/shop/events?page=2");
   });
 
+  it("filters by network from Advanced filters, and its chip clears it", async () => {
+    const client = catalogClient();
+    items("/shop/items", { client });
+    await screen.findAllByTestId("card");
+    const section = screen.getByRole("button", { name: "Advanced filters" });
+    expect(section).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(section);
+    const pick = (name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: "Network" })).getByRole("radio", { name }));
+    pick("Ethereum");
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/items"));
+    expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM");
+    expect(screen.getByTestId("where")).toHaveTextContent("/shop/items?network=ethereum");
+    pick("Polygon");
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+    expect(lastUrl(client).searchParams.get("network")).toBe("MATIC");
+    fireEvent.click(screen.getByRole("button", { name: "Remove Polygon filter" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("network"));
+    expect(within(screen.getByRole("radiogroup", { name: "Network" })).getByRole("radio", { name: "All Networks" })).toBeChecked();
+  });
+
+  it("goes back to On Sale when Clear all removes Ethereum", async () => {
+    const client = catalogClient();
+    items("/shop/items?network=ethereum", { client });
+    await screen.findAllByTestId("card");
+    expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+    expect(lastUrl(client).searchParams.get("network")).toBeNull();
+    expect(screen.getByTestId("where").textContent).not.toMatch(/network|status/);
+  });
+
+  it("keeps All, picked by hand on Ethereum, when the network changes, until Clear all", async () => {
+    const client = catalogClient();
+    items("/shop/items?network=ethereum", { client });
+    await screen.findAllByTestId("card");
+    const pick = (group: string, name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }));
+    fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+    pick("Status", "Not for Sale");
+    await waitFor(() => expect(lastUrl(client).searchParams.get("isOnSale")).toBe("false"));
+    pick("Status", "All");
+    pick("Network", "Polygon");
+    await waitFor(() => expect(lastUrl(client).searchParams.get("network")).toBe("MATIC"));
+    expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
+    expect(lastUrl(client).searchParams.get("isOnSale")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+    expect(screen.getByTestId("where").textContent).not.toMatch(/network|status/);
+  });
+
+  it("explains an empty On Sale grid on Ethereum and shows every item from it", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": { data: [], total: 0 } });
+    items("/shop/items?network=ethereum&status=on_sale", { client });
+    const empty = await screen.findByTestId("browse-empty");
+    expect(empty).toHaveTextContent("On Sale doesn't include items resold by their owners on Ethereum.");
+    fireEvent.click(within(empty).getByRole("button", { name: "Show all items" }));
+    expect(await screen.findAllByTestId("card")).not.toHaveLength(0);
+    expect(lastUrl(client).pathname).toContain("/v3/catalog/items");
+    expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM");
+  });
+
   it("loading: skeleton cards and a count shimmer, never zero", () => {
     items("/shop/items", { scenario: "loading" });
     expect(screen.getAllByTestId("skeleton-card").length).toBe(15);
@@ -136,7 +196,10 @@ describe("the collectibles grid", () => {
     expect(within(byName("Unpriced Cape")[0]!).getByTestId("card-price-unavailable")).toHaveTextContent("Credits price unavailable");
     const resale = byName("Nacho Hat").find((c) => within(c).queryByTestId("card-resale"))!;
     expect(resale.textContent).not.toMatch(/Credit/);
-    expect(within(byName("Genesis Boots")[0]!).getByTestId("card-price")).toHaveTextContent("12 MANA");
+    // On Ethereum, where nothing sells it new, whatever its row says.
+    const boots = byName("Genesis Boots")[0]!;
+    expect(boots).toHaveTextContent("Not for Sale");
+    expect(within(boots).queryByTestId("card-price")).toBeNull();
     expect(screen.getByTestId("browse-count")).toHaveTextContent("5 Items");
   });
 
@@ -293,6 +356,13 @@ describe("the collectibles grid", () => {
     expect(screen.getByRole("button", { name: "Hat" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("keeps the Lands row for signed-in visitors, as the Shop's LAND tab", async () => {
+    onTestFinished(marketplaceOn());
+    items("/shop/items", { session: "signedOut" });
+    await screen.findAllByTestId("card");
+    expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
+  });
+
   it("offers the Lands row with the Marketplace, and not in the app's web view, as the Shop's LAND tab", async () => {
     const view = items("/shop/items", { marketplace: true });
     await screen.findAllByTestId("card");
@@ -306,8 +376,6 @@ describe("the collectibles grid", () => {
     });
     items("/shop/items", { marketplace: true });
     await screen.findAllByTestId("card");
-    // The Marketplace is on here (its Sale type filter shows): only the web view keeps the row out.
-    expect(await screen.findByRole("button", { name: /^Sale type/ })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
   });
 
@@ -315,14 +383,13 @@ describe("the collectibles grid", () => {
     const head = (name: RegExp) => screen.getAllByRole("button").find((b) => name.test(b.textContent ?? ""))!;
     const view = items("/shop/items?category=wearable", { marketplace: true });
     await screen.findAllByTestId("card");
-    for (const name of [/^Body shape/, /^Sale type/]) expect(head(name)).toHaveAttribute("aria-expanded", "false");
+    expect(head(/^Body shape/)).toHaveAttribute("aria-expanded", "false");
     expect(head(/^Price/)).toHaveAttribute("aria-expanded", "true");
     view.unmount();
 
     items(`/shop/items?category=wearable&bodyShape=female&creators=${CREATOR}`, { marketplace: true });
     await screen.findAllByTestId("card");
     expect(head(/^Body shape/)).toHaveAttribute("aria-expanded", "true");
-    expect(head(/^Sale type/)).toHaveAttribute("aria-expanded", "false");
   });
 
   it("while a filter's results load, holds as many skeletons as cards were showing, not one", async () => {
@@ -396,19 +463,16 @@ describe("the collectibles grid", () => {
     expect(screen.getByTestId("where").textContent).not.toContain("emoteSound");
   });
 
-  it("filters primary offers before sorting, and hides sale type outside On Sale", async () => {
+  it("sorts what is on sale, offers no sale type, and reads the catalogue outside On Sale", async () => {
     const client = catalogClient();
     items("/shop/items", { client, marketplace: true });
     await screen.findAllByTestId("card");
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Sale type" })).getByRole("radio", { name: "From the creator" }));
+    expect(screen.queryByText("Sale type")).toBeNull();
     fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
     fireEvent.click(within(screen.getByTestId("sort-select")).getByRole("option", { name: /cheapest/i }));
     await waitFor(() => expect(lastUrl(client).searchParams.get("sortBy")).toBe("cheapest"));
-    expect(lastUrl(client).searchParams.get("listingType")).toBe("primary");
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Status" })).getByRole("radio", { name: /^Not for Sale$/ }));
     await waitFor(() => expect(lastUrl(client).pathname).toBe("/shop-api/v3/catalog/items"));
-    expect(lastUrl(client).searchParams.has("listingType")).toBe(false);
-    expect(screen.queryByRole("radiogroup", { name: "Sale type" })).toBeNull();
   });
 
   it("empty with a query says what was searched", async () => {

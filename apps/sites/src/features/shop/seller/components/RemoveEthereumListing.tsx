@@ -2,17 +2,17 @@
 // signed, sent by the purchase store (market/ethereum) as the action `unlist`. The listing is read and matched to
 // the account's list before the button can be pressed; what the store sends is that one signed trade, whatever a later
 // read says. It is done once the chain says nobody can buy it any more.
-import { GeneralVerified } from "@dcl/one-ui";
+import { Alert, GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
-import { parseManaWei } from "@shop/model/money";
+import { isMyLand } from "@shop/land/my-land";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
-import { listingLabel } from "../../market/components/AssetTile";
+import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useRelaysOnly } from "../../market/components/kit";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
@@ -22,6 +22,7 @@ import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurch
 import type { EthereumPurchase } from "../../market/ethereum/venue";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, type SellerOrder } from "../../market/purchase/ownListing";
+import { preparedPrice } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
 import { usePreparedListing } from "../lib/usePreparedListing";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
@@ -32,7 +33,8 @@ export function useRemovesOnEthereum(token: TokenRecord): boolean {
   return useSendsOnEthereum(token) && relaysOnly;
 }
 
-type Removal = { purchase: EthereumPurchase; order: SellerOrder };
+/** `price`: as the trade was signed, which says whether it is in MANA or in dollars. */
+type Removal = { purchase: EthereumPurchase; order: SellerOrder; price: NonNullable<ReturnType<typeof preparedPrice>> };
 
 export function RemoveEthereumListing({ token, keep, onClose, env }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
@@ -53,8 +55,9 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   // The one read for the listing chosen now: a choice just changed has none yet.
   const listing = prepared.kind === "ready" && prepared.listing.id === selected?.tradeId ? prepared.listing : null;
   const reviewed = useMemo<Removal | null>(() => {
-    const action = listing && selected && account ? listingRemoval(listing.trade, token, account) : null;
-    return action && selected ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected } : null;
+    const action = listing?.trade && selected && account ? listingRemoval(listing.trade, token, account) : null;
+    const price = listing && preparedPrice(listing);
+    return action && selected && price ? { purchase: { kind: "action", chainId: token.chainId, action, item: { name: tokenName(token), kind: tokenKind(token), image: token.image } }, order: selected, price } : null;
     // The same removal while the prepared listing is: its list or its token read again reuses it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listing, account, token.chainId, token.contractAddress, token.tokenId]);
@@ -68,6 +71,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
     markListingCancelled(qc, removedId);
     if (only) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
     for (const queryKey of [["token", token.contractAddress, token.tokenId], ["my-assets", account], ["owned-token", token.contractAddress, token.tokenId], ["secondary-sale-state"]]) void qc.invalidateQueries({ queryKey });
+    void qc.invalidateQueries({ predicate: isMyLand });
     // Once, as it ends: `only` is what the list said then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [removedId]);
@@ -107,10 +111,12 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
               : null;
   const choices = multiple ? <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} /> : null;
   // The price of the listing being removed. The token's own may be another one's, until the Shop catches up.
-  const removing = removal ? parseManaWei(removal.order.price) : null;
+  const removing = !removal ? null : removal.price.kind === "mana" ? <ManaAmount wei={removal.price.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(removal.price.usdWei);
+  const unmatched = book.isError || gone || prepared.kind === "changed" || prepared.kind === "unread" || (!!listing && !reviewed);
+  // The token's own price doesn't say its currency: it shows only for an on-chain listing, always in MANA.
   const shown = listingOf(token, () => false);
-  const tokens = token.isOnSale && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
-  const asset = <TokenAsset token={token} price={multiple ? null : removing !== null ? <ManaAmount wei={removing} network={manaNetworkOf(token.chainId)} /> : tokens} />;
+  const tokens = shown?.kind === "order" && (!selected || sameListing(orderRef(selected), shown)) ? listingLabel(token) : null;
+  const asset = <TokenAsset token={token} price={multiple ? removing : (removing ?? tokens ?? (unmatched ? "Price unavailable" : null))} />;
   const shell = { title: "Remove listing", subject: name, testId: "shop-remove", onClose: close, phase: "review", status: "" };
   if (block)
     return (
@@ -135,7 +141,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
       <DialogBody testId="shop-remove-confirm">
         {asset}
         {choices}
-        <DialogNote>{multiple ? "Only the selected listing will be removed. Other listings will stay active." : <>Remove this listing for {named}?</>}</DialogNote>
+        {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd"><ShopManaLine network={manaNetworkOf(token.chainId)}>{USD_PRICE_TEXT}</ShopManaLine></DialogHint> : null}
+        {multiple ? <Alert tone="info" role="note">Only the selected listing will be removed. Other listings will stay active.</Alert> : <DialogNote>Remove this listing for {named}?</DialogNote>}
         {fee}
         {removal?.order.expiresAt ? <DialogHint testId="shop-remove-expires">If you do nothing, the listing ends by itself on {formatDate(removal.order.expiresAt)}, at no cost.</DialogHint> : null}
         <DialogCtas stack>

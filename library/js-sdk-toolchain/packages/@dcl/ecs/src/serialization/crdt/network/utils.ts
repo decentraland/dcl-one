@@ -84,5 +84,6 @@ export function fixTransformParent(
   const newTransform = { ...transform, parent }
 
   TransformSchema.serialize(newTransform, buffer)
-  return buffer.toBinary()
+  // a copy, as a message keeps it until it is sent, and the buffer is every Transform's
+  return buffer.toCopiedBinary()
 }

@@ -11,7 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
-import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
+import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal, ShopManaText } from "@dcl/one-ui";
 import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
@@ -41,6 +41,7 @@ import {
 } from "../lib/import";
 import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, watchDown, type MovingListing } from "../lib/movingListings";
 import { reportShopFailure } from "../../market/lib/failureReport";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import styles from "./SellerForms.module.css";
 
 /** An email account is asked nothing: its in-app signer signs each step as it comes. */
@@ -80,7 +81,7 @@ const ENDED_ROW = "Your sign-in changed before this listing was moved, so nothin
 function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string {
   const cause = e instanceof GaslessCancelFailedError ? e.original : e;
   if (inApp && mayBeSent) return UNSURE_ROW;
-  if (cause instanceof ReviewEndedError) return ENDED_ROW;
+  if (cause instanceof ReviewEndedError || (inApp && cause instanceof WalletAccountChangedError)) return ENDED_ROW;
   if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
   return writeFailureText(cause);
 }
@@ -276,6 +277,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           prepared: cancel,
           wallet: inApp ? undefined : provider,
           review,
+          account,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
           relayOnly,
@@ -424,7 +426,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
             <h3 className={styles.legend} id={resalesTitle}>
               Resales stay in MANA
             </h3>
-            <p className={styles.note}>These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in MANA.</p>
+            <p className={styles.note}>These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in <ShopManaText network="polygon" />.</p>
             <ul className={styles.importList}>
               {resales.map((o) => {
                 const wei = parseManaWei(o.manaWei);
