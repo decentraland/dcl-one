@@ -182,9 +182,14 @@ export type AiWindowState = { open: boolean };
 // NOT mirrored: the detached window subscribes to the main-process debugger directly.
 export const CONSOLE_MIRROR_STATE = 'console.mirrorState';
 export const CONSOLE_WINDOW_STATE = 'console.windowState';
+// What the scene played inside the editor logs (main window → main → detached). Main keeps the
+// current run's lines, so a window opened mid-run starts with them.
+export const CONSOLE_SCENE_LOGS = 'console.sceneLogs';
 
 export type ConsoleWindowState = { open: boolean };
 export type ConsoleMirrorState = { previewRunning: boolean };
+// `newRun`: the lines replace those of the last run.
+export type ConsoleSceneLogs = { logs: string[]; newRun: boolean };
 
 // AI sign-in without a pre-installed CLI (#1531). Users with a Claude/ChatGPT subscription
 // who never installed a CLI can sign in from the setup panel: main installs the official CLI
@@ -397,6 +402,8 @@ export interface Ipc {
   'console.closeWindow': () => Promise<void>;
   'console.isWindowOpen': () => Promise<boolean>;
   'console.mirrorPush': (state: ConsoleMirrorState) => void;
+  'console.pushSceneLogs': (output: ConsoleSceneLogs) => void;
+  'console.getSceneLogs': () => Promise<string[]>;
   'mobileDebug.getSessions': () => Promise<MobileDebugSessionInfo[]>;
   'mobileDebug.subscribeEntries': () => Promise<void>;
   'mobileDebug.unsubscribeEntries': () => Promise<void>;

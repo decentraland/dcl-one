@@ -39,6 +39,7 @@ import { useSceneMcpDiscovery } from '/@/hooks/useSceneMcpDiscovery';
 import { useSceneOpBridge } from '/@/hooks/useSceneOpBridge';
 import { useDebugLogForwarding } from '/@/hooks/useDebugLogForwarding';
 import { useConsoleSession } from '/@/hooks/useConsoleSession';
+import { useSceneConsole } from '/@/hooks/useSceneConsole';
 import { useMobileDebugForwarding } from '/@/hooks/useMobileDebugForwarding';
 import { usePreviewCleanup } from '/@/hooks/usePreviewCleanup';
 import { ConnectionStatus } from '/@/lib/connection';
@@ -263,6 +264,7 @@ export function EditorPage() {
   // The console can be popped out into its own window (#1272); while it is, the inspector's
   // inline console tab shows a placeholder instead of the logs.
   const { detachedOpen: consoleDetached } = useConsoleSession(showDebugPanel, isPreviewRunning);
+  const { editorRuns, onSceneConsole, resetSceneConsole } = useSceneConsole();
   useDebugLogForwarding(
     iframeRef,
     isPreviewRunning,
@@ -270,6 +272,7 @@ export function EditorPage() {
     project?.path,
     consoleDetached,
     inspectorReadyNonce,
+    editorRuns,
   );
   useMobileDebugForwarding(iframeRef, isPreviewRunning, project?.path, inspectorReadyNonce);
   useBevyBuildForwarding(iframeRef, useBevy ? project?.path : undefined);
@@ -356,8 +359,10 @@ export function EditorPage() {
           {
             writeFile: updateScene,
             onSceneEdited: markSceneEdited,
+            onSceneConsole,
             onReady: ({ scene }) => {
               void scene.setFeatureFlags(featureFlags).catch(console.error);
+              resetSceneConsole();
               setInspectorReadyNonce(nonce => nonce + 1);
             },
           },
@@ -367,7 +372,15 @@ export function EditorPage() {
         iframeRef.current = rpc;
       }
     },
-    [project, updateScene, featureFlags, markSceneEdited, useBevy],
+    [
+      project,
+      updateScene,
+      featureFlags,
+      markSceneEdited,
+      onSceneConsole,
+      resetSceneConsole,
+      useBevy,
+    ],
   );
 
   const handleRefresh = useCallback(() => {

@@ -9,7 +9,7 @@ import {
   notifyActiveSceneReady,
   setActiveSceneClient,
 } from './active-scene';
-import { SceneRpcServer } from './scene/server';
+import { SceneRpcServer, type SceneConsoleOutput } from './scene/server';
 import { type Method, type Params, type Result, StorageRPC } from './storage';
 import { CodeParserRPC } from './code';
 import { AuthenticatedMessageTransport } from './transport';
@@ -30,6 +30,7 @@ export interface Callbacks {
   // boots asynchronously after load, and a push sent before it exists times out and is lost.
   onReady?: (rpcInfo: RPCInfo) => void;
   onSceneEdited?: () => void;
+  onSceneConsole?: (output: SceneConsoleOutput) => void;
 }
 
 /**
@@ -92,6 +93,7 @@ export function initRpc(
       cbs.onReady?.(params);
     },
     onSceneEdited: () => cbs.onSceneEdited?.(),
+    onSceneConsole: output => cbs.onSceneConsole?.(output),
   });
   const storage = new StorageRPC(transport, cbs, params, storageOptions);
   setActiveSceneClient(sceneClient);

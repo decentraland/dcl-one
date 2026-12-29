@@ -4,6 +4,7 @@ import type { SceneBuildEvent } from '/shared/types/ipc';
 import type { CreateEntitiesEntry } from '/shared/types/scene-entities';
 
 export enum AssetsTab {
+  DebugConsole = 'DebugConsole',
   FileSystem = 'FileSystem',
   AssetsPack = 'AssetsPack',
   Import = 'Import',

@@ -391,7 +391,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
     });
 
     this.handle('clear_debug_logs', async () => {
-      debugLogStore.clear();
+      debugLogStore.clear('preview');
     });
 
     this.handle('set_feature_flags', async ({ flags }) => {
