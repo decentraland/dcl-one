@@ -190,6 +190,34 @@ describe("a page an email account may open while it can send on Ethereum", () =>
   });
 });
 
+describe("a page an email account may open to sign in again, while its signer isn't here (managing a LAND)", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  const ON = { "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": true };
+  it.each([
+    ["draws it", true, ON, "/shop/page"],
+    ["sends it to the overview where the page doesn't ask for that", false, ON, "/shop/overview"],
+    ["sends it to the overview with the Ethereum switch off", true, { ...ON, "dapps-shop-ethereum-by-email": false }, "/shop/overview"],
+    ["sends it to the overview with the Marketplace off", true, { ...ON, "dapps-shop-marketplace-features": false }, "/shop/overview"],
+  ])("%s", (_, signsInAgain, flags, at) => {
+    primeRemoteFlags(flags);
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail signsInAgain={signsInAgain}><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const view = render(<ShopWalletProvider host={{ ...fixtureHost("web2"), provider: null, signerAway: () => "managed" }}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    expect(router.state.location.pathname).toBe(at);
+  });
+});
+
 describe("a page a signed-out visitor opens too (renting a LAND)", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
   afterEach(() => vi.unstubAllGlobals());

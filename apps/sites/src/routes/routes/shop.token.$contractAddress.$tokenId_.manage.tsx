@@ -22,7 +22,7 @@ export default function ShopTokenManageRoute() {
   if (!landCategoryOf(contractAddress)) return <Navigate to={shopPath("tokenDetail", { contractAddress, tokenId })} replace />;
   return (
     <ShopPage>
-      <MarketplaceGate audience="web3" ethereumByEmail>
+      <MarketplaceGate audience="web3" ethereumByEmail signsInAgain>
         <Page />
       </MarketplaceGate>
     </ShopPage>

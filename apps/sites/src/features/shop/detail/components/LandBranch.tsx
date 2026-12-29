@@ -77,7 +77,7 @@ import { EnsureQueryClient } from "../../market/components/kit";
 import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
-import { useSignerAway } from "../../market/signerAway";
+import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -756,8 +756,11 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
   // What it can manage from there: a rental listing to remove, a LAND to claim back, and its LAND to put up for sale or for rent.
+  // One whose signer isn't here reaches them too, and signs in again there.
   const tradesHere = useTradesOnEthereum(nft);
-  const manages = tradesHere || (offersHere && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset)));
+  const tradesLater = useTradesAfterSignIn(nft);
+  const sendsLater = useEthereumAfterSignIn() && nft.chainId === landChainId();
+  const manages = tradesHere || tradesLater || ((offersHere || sendsLater) && !!rental && !!account && (rentalOpen || canBeClaimed(account, rental, asset)));
   const onEthereum = useEthereumPay({
     reported,
     token: web3 ? null : { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId },

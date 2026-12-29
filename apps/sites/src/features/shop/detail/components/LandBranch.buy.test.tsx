@@ -388,10 +388,10 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
 });
 
 describe("an email account on a LAND for sale", () => {
-  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = [], remoteFlags?: Record<string, boolean>) => {
+  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = [], remoteFlags?: Record<string, boolean>, host?: ReturnType<typeof fixtureHost>) => {
     const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: bids, total: bids.length } });
     render(
-      <ShopHarness session="web2" client={client} remoteFlags={remoteFlags}>
+      <ShopHarness session="web2" client={client} remoteFlags={remoteFlags} host={host}>
         <QueryClientProvider client={new QueryClient()}>
           <LandBranch contractAddress={contractAddress} tokenId={BOUGHT} viewer={BOOK.buyer} />
         </QueryClientProvider>
@@ -514,6 +514,22 @@ describe("an email account on a LAND for sale", () => {
     else expect(screen.queryByTestId("land-manage")).toBeNull();
     // What sells it is there.
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+  });
+
+  it.each([
+    ["to put it up for sale or for rent", false, true, true],
+    ["to claim it back", true, false, true],
+    ["not with the email trading switch off and nothing rented", false, false, false],
+  ])("sends an owner whose signer isn't here to its manage page %s", async (_, lent, trading, shown) => {
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { land, rentals } = landNetwork(1);
+    const rental = lent ? rentalListing({ status: "executed", tenant: RESELLER, startedAt: Date.UTC(2026, 0, 1), rentedDays: 7, tokenId: BOUGHT, contractAddress: land, lessor: BOOK.buyer } as never) : null;
+    const host = fixtureHost("web2", BOOK.buyer, { provider: null, signerAway: () => "managed" });
+    page({ ...own, order: null, rental, nft: { ...own.nft, contractAddress: land, owner: lent ? rentals : BOOK.buyer } }, land, [], { "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": trading }, host);
+    await screen.findByTestId("land-sale-box");
+    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/manage`);
+    else expect(screen.queryByTestId("land-manage")).toBeNull();
   });
 
   it.each([
