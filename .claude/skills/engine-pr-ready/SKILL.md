@@ -43,7 +43,7 @@ The description is the record that survives the squash merge. Read it against th
 ## 6. Structure and prose (R17, R23)
 
 - Name every `Cargo.lock` change, new feature, dependency and public item, with its reason; make public items with no outside caller private.
-- Run the pre-publication search in [public prose](../../../rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose) and remove what it does not allow.
+- Run the pre-publication search in [public prose](../../../rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose) and remove what it does not allow from the lines the pull request adds or changes and from the pull request's text.
 
 ## 7. Request the review
 
