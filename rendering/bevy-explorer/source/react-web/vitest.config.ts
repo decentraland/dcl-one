@@ -7,9 +7,9 @@ import { SHARED_ALIASES, SHARED_DEDUPE, SHARED_TREES } from './vite.shared.ts'
 const TESTS = ['src/**/*.test.{ts,tsx}', '../../../../library/ui/apps/hud/**/*.test.{ts,tsx}', '../../../../library/explorer-core/**/*.test.{ts,tsx}']
 // Tests that need what a context of its own does not have: Node's Web Crypto and streams, a package Node loads as
 // CommonJS, or the classes of Node's own objects (in a context, an error from `fetch` is not `instanceof TypeError`
-// and parsed JSON does not pass `toStrictEqual`). Each runs in a process of its own; a file under library/ is listed
-// by its path from here.
-const NODE_REALM = ['src/test/bridgeHashing.test.ts', 'src/test/editorScene.test.ts', 'src/test/engineDownloadReports.test.ts', 'src/test/serviceWorkerContentCache.test.ts']
+// and parsed JSON does not pass `toStrictEqual`), or that set a time zone, which a worker thread cannot. Each runs in a
+// process of its own; a file under library/ is listed by its path from here.
+const NODE_REALM = ['src/test/bridgeHashing.test.ts', 'src/test/editorScene.test.ts', 'src/test/engineDownloadReports.test.ts', 'src/test/serviceWorkerContentCache.test.ts', '../../../../library/ui/apps/hud/test/hosted/eventsStore.test.ts']
 
 // Deterministic integration tests (tier 1): render the real session/components with a
 // fake bridge driver, assert every domain's wire API calls + response handling. No engine.

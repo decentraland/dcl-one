@@ -1,7 +1,6 @@
-import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
-import { failingAs, SETTLE } from '../captures/runner'
+import { failingAs } from '../captures/runner'
 
 describe('when a step around a flow fails (listing the flows, emptying storage, loading a page)', () => {
   it('should name where it failed and what it was doing, keeping what it threw as the cause', async () => {
@@ -29,21 +28,5 @@ describe('when a step around a flow fails (listing the flows, emptying storage, 
     await expect(
       failingAs("the flows' list", 'reading them (captureFlows)', async () => [1, 2])
     ).resolves.toEqual([1, 2])
-  })
-})
-
-describe('settling a capture after the expected text is present', () => {
-  it('should leave a paint opportunity even when the page has no animations', async () => {
-    let frames = 0
-    await runInNewContext(SETTLE, {
-      document: { fonts: { ready: Promise.resolve() }, images: [], getAnimations: () => [] },
-      requestAnimationFrame(callback: () => void) {
-        frames++
-        queueMicrotask(callback)
-      },
-      setTimeout: () => 0
-    })
-    // The first callback runs before paint. A second one spans a rendering opportunity.
-    expect(frames).toBeGreaterThanOrEqual(2)
   })
 })

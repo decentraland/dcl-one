@@ -42,11 +42,12 @@ use super::wire::{
 };
 use super::{SharedState, calls, verify};
 use crate::evm::rpc::Reads;
+use crate::market::moderation;
 use crate::policy::{
     Authoritative, CartLine, MissingFact, Quote, Refusal, eligibility, partition, quote,
 };
 use crate::types::{
-    AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
+    AssetId, AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
     SettlementGroupKey, TokenRef,
 };
 
@@ -504,6 +505,21 @@ fn sold_tokens(resolved: &Resolved) -> Vec<crate::reported::Token> {
     tokens
 }
 
+/// Every asset a line's purchase moves, minted items included.
+fn sold_assets(resolved: &Resolved) -> Vec<AssetId> {
+    let mut assets = vec![resolved.asset];
+    if let Listing::Trade { trade, .. } = &resolved.listing {
+        assets.extend(
+            trade
+                .sent
+                .iter()
+                .chain(&trade.received)
+                .filter_map(|a| a.asset(resolved.chain.chain_id)),
+        );
+    }
+    assets
+}
+
 /// One line's offer, or why there is none.
 pub(super) async fn quote_line(
     state: &SharedState,
@@ -533,6 +549,18 @@ pub(super) async fn quote_line(
             message: refusal.to_string(),
             refusal: None,
             source,
+        });
+    }
+    if let Err(refusal) = moderation::refuse_on_pool(&state.pool, sold_assets(&resolved)).await {
+        return OfferAnswer::Error(LineError {
+            index,
+            error: match refusal {
+                moderation::Refusal::Flagged => "Forbidden",
+                moderation::Refusal::Unchecked(_) => "Service Unavailable",
+            },
+            message: refusal.to_string(),
+            refusal: None,
+            source: None,
         });
     }
     // Only a NAME's price and registration are read from the chain; any other

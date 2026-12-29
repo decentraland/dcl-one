@@ -191,9 +191,9 @@ describe("putting an Estate up again at another price", () => {
   });
 
   it.each([
-    ["its parcels changed", "changed", "order", "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was listed."],
-    ["the registry stopped answering", "unread", "order", "We couldn't read this Estate's parcels. Nothing was listed."],
-    ["its parcels changed (a signed listing)", "changed", "trade", "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was listed."],
+    ["its parcels changed", "changed", "order", "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now."],
+    ["the registry stopped answering", "unread", "order", "We couldn't read this Estate's parcels."],
+    ["its parcels changed (a signed listing)", "changed", "trade", "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now."],
   ] as const)("should leave its listing up when %s while the wallet gave the permission", async (_what, then, listed, says) => {
     const { wallet, dialog } = await review(PARCELS, listed);
     approvalNeeded(wallet);
@@ -201,7 +201,10 @@ describe("putting an Estate up again at another price", () => {
     await sell();
     await authorize();
     await signIt();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} The Marketplace stays authorized for your Estates.`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} Its current listing wasn't taken down. The Marketplace stays authorized for your Estates.`);
+    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
+    // Its signed listing was for the parcels it had: it may be no offer any more.
+    expect(dialog().queryByText(/still for sale/)).toBeNull();
     expect(dialog().queryByText(/earlier listing was taken down/)).toBeNull();
     expect(sentCalls(wallet)).toEqual(["setApprovalForAll"]);
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);

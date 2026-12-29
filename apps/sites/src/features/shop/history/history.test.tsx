@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
 import { BOOK } from "@shop/payment/fixtures";
+import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takePressedCart, takeTopUpReturn } from "../credits/returns";
 import ActivityPage from "./ActivityPage";
 import BuyStatusPage from "./BuyStatusPage";
 import { saveReceipt, type SuccessNavState } from "./receipt";
 import SuccessPage from "./SuccessPage";
 
-function renderAt(node: React.ReactNode, s: Partial<DemoScenario> & { path: string; pattern?: string }) {
+function renderAt(node: React.ReactNode, { openExternal, ...s }: Partial<DemoScenario> & { path: string; pattern?: string; openExternal?: (url: string) => void }) {
   const demo = createDemo({ session: "web3", ...s });
+  if (openExternal) demo.services.openExternal = openExternal;
   render(
     <DemoShell demo={demo} path={s.path} routes={{ "/shop/items": <p>ITEMS PAGE</p> }}>
       {node}
@@ -390,6 +392,50 @@ describe("the activity page", () => {
     expect(soldCard.textContent).not.toMatch(/credit/i);
     await within(soldCard).findByText("Vintage Jacket");
     expect(within(screen.getByTestId("credit-order")).getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  describe("continuing a Credit purchase nobody paid", () => {
+    /** Continue pressed on that order, up to the hand-off to Stripe. */
+    async function continueOrder() {
+      const openExternal = vi.fn();
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        openExternal,
+        handlers: {
+          userPurchases: () => ({ purchases: [], total: 0 }),
+          userCreditOrders: () => ({ orders: [{ id: "o-1", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 }], total: 1 }),
+          resumePackOrder: () => ({ url: "https://checkout.stripe.com/c/pay/again" }),
+          sales: () => ({ data: [], total: 0 }),
+        },
+      });
+      const order = await screen.findByTestId("credit-order");
+      expect(order).toHaveTextContent("Unfinished");
+      await act(async () => fireEvent.click(within(order).getByRole("button", { name: "Continue" })));
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://checkout.stripe.com/c/pay/again"));
+    }
+    afterEach(() => sessionStorage.clear());
+
+    it("finishes nothing another top-up left: crediting it doesn't send the buyer to pay the cart", async () => {
+      stashTopUpReturn("/shop/cart");
+      await continueOrder();
+      expect(takeTopUpReturn()).toBeNull();
+    });
+
+    it("the cart's own: the way back stays, and the cart waits for a press", async () => {
+      stashCartTopUp({ cart: "a x1", account: BOOK.buyer });
+      bindTopUpReturn("o-1");
+      await continueOrder();
+      expect(takePressedCart(BOOK.buyer)).toBeNull();
+      expect(takeTopUpReturn(Date.now(), "o-1")).toMatchObject({ path: "/shop/cart", confirmAgain: true });
+    });
+
+    it("Buy now's own: the way back to the item stays, with what the buyer confirmed", async () => {
+      const attempt = stashBuyNowTopUp({ path: "/shop/item/0xc0/7", account: BOOK.buyer, lineId: "line-7", credits: 12 });
+      bindBuyNowTopUp(attempt, "o-1");
+      await continueOrder();
+      expect(takeTopUpReturn(Date.now(), "o-1")?.path).toBe("/shop/item/0xc0/7?buy=resume");
+      expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).not.toBeNull();
+    });
   });
 });
 
