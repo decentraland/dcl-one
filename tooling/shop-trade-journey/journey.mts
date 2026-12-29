@@ -23,6 +23,8 @@ import { launch, waitForDiscountedPrice } from "./lib/browser.mts";
 import { openActor, signIn, type Actor } from "./lib/actor.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseDiscount, parseItem, parseToken, parseTopup } from "./lib/env.mts";
+import { capAmoy, gweiNow } from "./lib/fees.mts";
+import { maxGweiIn, tooDear } from "./lib/mode.mts";
 import { signedPost } from "./lib/signed.mts";
 import { chargedMana, collectionInRoot, couponData, couponProofs, settledCall, soldItem } from "./lib/settlement.mts";
 import { DEFAULT_RPC, keyFrom } from "./lib/wallet.mts";
@@ -48,6 +50,8 @@ const MY_STORE_ON = "window.__SHOP_FLAGS__ = { ...(window.__SHOP_FLAGS__ || {}),
 const env = journeyEnv();
 const preflightOnly = process.argv.includes("--preflight");
 const primaryLoop = process.argv.includes("--primary");
+const { maxGwei } = maxGweiIn(process.argv.slice(2));
+capAmoy(maxGwei);
 const sites = (env.E2E_SITES_URL ?? env.FOUNDATION_DEV_SITES_URL ?? "").replace(/\/$/, "");
 if (!sites) throw new Error("Set E2E_SITES_URL, or run under eval \"$(foundation-dev env)\" so FOUNDATION_DEV_SITES_URL names the stack");
 // Trades signed here are written to the stack's database, so it must be a testnet stack's. The profile
@@ -257,18 +261,24 @@ async function trade(seller: Actor, buyer: Actor, s: Funds, b: Funds, token: { c
 /** Confirms the cart and walks its steps (approvals, the credits authorization, the purchase) to the receipt. */
 async function checkout(page: Page): Promise<void> {
   await page.getByTestId("confirm-checkout").click();
-  // The step's button is disabled while its approval runs (AuthorizeStep's `busy`), and the modal goes away
-  // once the cart moves on, so each pass waits for an enabled button, the receipt or the step's error.
-  const ready = page.locator('[data-testid="authorize-step-action"]:not([disabled])');
-  const busy = page.locator('[data-testid="authorize-step-action"][disabled]');
+  // The step's button is busy while its approval runs (`disabled`, or only `aria-disabled`, by the version of the
+  // dialog), and the modal goes away once the cart moves on, so each pass waits for a button that can be pressed, the
+  // receipt or the step's error.
+  const ready = page.locator('[data-testid="authorize-step-action"]:not([disabled]):not([aria-disabled="true"])');
+  const busy = page.locator('[data-testid="authorize-step-action"]:is([disabled], [aria-disabled="true"])');
   // Errors show in the approval modal or, for a refused authorization, a revert or a declined approval, in the group.
-  const failed = page.getByTestId("authorize-step").getByRole("alert").or(page.locator(".shop-group__status[role=alert]"));
+  // Later versions name both: the step's own error, and one notice over the cart, red only when a payment failed.
+  const failed = page
+    .getByTestId("authorize-step").getByRole("alert")
+    .or(page.getByTestId("authorize-step-error"))
+    .or(page.locator(".shop-group__status[role=alert]"))
+    .or(page.locator('[data-testid="cart-unfinished"][data-tone="error"]'));
   const done = page.getByTestId("success-done");
   for (let n = 0; n < 6; n++) {
     await ready.or(done).or(failed).first().waitFor({ timeout: RELAYED });
     if (await done.isVisible()) return;
     // A failed approval re-enables its button: report it rather than clicking it again.
-    if (await failed.isVisible()) throw new Error(`the cart's step failed: ${(await failed.first().innerText()).trim()}`);
+    if (await failed.first().isVisible()) throw new Error(`the cart's step failed: ${(await failed.first().innerText()).trim()}`);
     await ready.first().click();
     await busy.waitFor({ timeout: 5_000 }).catch(() => {});
   }
@@ -637,6 +647,9 @@ async function primary(seller: Actor, buyer: Actor, buyerKey: Hex, s: Funds, b: 
 }
 
 async function main(): Promise<void> {
+  // Over the limit its first transaction would wait and then not be sent, with the journey part done.
+  const dear = preflightOnly ? null : tooDear(await gweiNow(polygonAmoy.id, amoy), maxGwei);
+  if (dear) throw new Error(`it doesn't start: ${dear}`);
   const sellerKey = preflightOnly && !env.E2E_SELLER_KEY ? generatePrivateKey() : keyFrom(env, "E2E_SELLER_KEY");
   const buyerKey = preflightOnly && !env.E2E_BUYER_KEY ? generatePrivateKey() : keyFrom(env, "E2E_BUYER_KEY");
   const token = primaryLoop || (preflightOnly && !env.E2E_TOKEN) ? null : parseToken(env.E2E_TOKEN);

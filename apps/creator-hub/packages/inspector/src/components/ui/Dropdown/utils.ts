@@ -30,6 +30,13 @@ export function isNavigable(option: OptionProp) {
   return !option.disabled && !option.header;
 }
 
+/** Indexes of the options the keyboard can reach among those matching `search`. */
+export function navigableMatches(options: OptionProp[], search: string) {
+  return options.flatMap((option, index) =>
+    isNavigable(option) && matchesSearch(option, search) ? [index] : [],
+  );
+}
+
 export function optionId(listId: string, index: number) {
   return `${listId}-option-${index}`;
 }

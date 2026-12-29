@@ -371,10 +371,13 @@ const Renderer: React.FC = () => {
     }
 
     const position = await getDropPosition();
+    const fillsGround = isGround(asset) && !placeSingleTile;
 
     setIsLoading(true);
     const result = await importCatalogAssetToFilesystem(asset, {
       renameContent: await getCompositeRename(asset),
+      // Filling the ground reports `Set Ground`, so the import still reports the item.
+      willPlace: !fillsGround,
     });
     if (!isMounted()) return;
     setIsLoading(false);
@@ -390,7 +393,7 @@ const Renderer: React.FC = () => {
       },
       composite: asset.composite,
     };
-    if (isGround(asset) && !placeSingleTile) {
+    if (fillsGround) {
       await setGround(model, result.basePath);
     } else {
       if (isGround(asset)) {
@@ -421,6 +424,7 @@ const Renderer: React.FC = () => {
     const result = await importCatalogAssetToFilesystem(template, {
       skipContent: path => isTemplateMedia(kind, path),
       renameContent,
+      willPlace: true,
     });
     if (!isMounted()) return;
     setIsLoading(false);

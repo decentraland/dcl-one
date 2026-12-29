@@ -2,9 +2,21 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { ShopCollectionMosaic } from './ShopCollection'
+import { ShopCollectionBadge, ShopCollectionMosaic } from './ShopCollection'
 
 afterEach(cleanup)
+
+describe('ShopCollectionBadge', () => {
+  it('should mark its line to be shown whole only when asked to', () => {
+    const line = (wrap?: boolean) => {
+      cleanup()
+      render(<ShopCollectionBadge href="/collection/a" linkComponent={(props) => <a {...props} />} name="neon nights" wrap={wrap} />)
+      return screen.getByRole('link', { name: 'Neon nights' })
+    }
+    expect(line()).not.toHaveAttribute('data-wrap')
+    expect(line(true)).toHaveAttribute('data-wrap', 'true')
+  })
+})
 
 describe('ShopCollectionMosaic', () => {
   it('should draw each item thumbnail over its rarity, and an empty cell for an item without one', () => {

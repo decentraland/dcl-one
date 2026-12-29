@@ -69,6 +69,8 @@ describe.each([
   ["large desktop", 1920, 1080, 113, 48, 16],
   ["desktop", 1280, 800, 113, 48, 16],
   ["phone", 390, 844, 201, 56, 20],
+  // At this width the error of a NAME that couldn't be checked takes a line more than a taken NAME's.
+  ["small phone", 334, 720, null, 56, 20],
   ["narrowest phone", 320, 640, null, 56, 20],
 ] as const)("the NAME field at %s (%i px)", (_, width, height, figmaBlock, ctaHeight, coin) => {
   it("keeps the field and CLAIM NAME in place in every state, and CLAIM NAME disabled while a control is under the field", async () => {

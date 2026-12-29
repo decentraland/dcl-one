@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { presentPayment, setSplitPaymentForTests } from "@shop/payment/present";
 
+import { shortAddress } from "@shop/model/address";
 import { manaFromWhole, usdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
@@ -194,7 +195,7 @@ describe("an eligible primary wearable (a store mint)", () => {
     expect(screen.getByTestId("payment-outage").textContent).toMatch(/Credits price is unavailable right now: the MANA price feed/);
     expect((screen.getByTestId("cta-buy") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId("pay-mana")).toBeTruthy();
-    fireEvent.click(screen.getByText("Retry"));
+    fireEvent.click(screen.getByText("Try again"));
     expect(onRetry).toHaveBeenCalled();
   });
 
@@ -418,6 +419,7 @@ describe("a MANA-only purchase", () => {
     const switchAccount = vi.fn();
     show(wearableResale(web3()), web3(), { wallet: { accountMismatch: true, walletAccount: BOOK.reseller, onSwitchAccount: switchAccount } });
     expect((screen.getByTestId("cta-buy") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("account-mismatch")).toHaveTextContent(`Your wallet is on ${shortAddress(BOOK.reseller)}, but you're signed in as ${shortAddress(BOOK.buyer)}.`);
     fireEvent.click(screen.getByText("Switch account"));
     expect(switchAccount).toHaveBeenCalled();
   });
@@ -473,7 +475,7 @@ describe("before the server answers", () => {
     show(null, session, { status: "failed", listing: { eligibility, credits: null, mana: manaFromWhole(2), chainId: 1 } });
     const panel = screen.getByTestId("payment-panel");
     expect(panel.textContent).toContain("could not be loaded");
-    expect(within(panel).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(panel.textContent).not.toMatch(/Credit/);
   });
 });

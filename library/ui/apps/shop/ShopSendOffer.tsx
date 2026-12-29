@@ -108,6 +108,8 @@ export type ShopSendOfferStep =
       ethereum?: ShopSendOfferEthereum
       /** The write's failure, or what the form still waits for, under the fields. */
       status?: ReactNode
+      /** Sending it failed, which `status` says. */
+      failed?: boolean
       /** The offer is being sent: this takes the fields' place, and the dialog can't be closed. */
       sending?: ShopSendOfferSending
       /** The MANA offered, whole, such as "2,500", which a line over the button says; left out while there is none. */
@@ -260,6 +262,10 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   const [warned, setWarned] = useState(false)
   const beyond = (step.kind === 'form' && !!step.beyondBalance) || (checking && warned)
   if (beyond !== warned) setWarned(beyond)
+  // On a phone, what to do with the form leaves its place to why it wasn't sent. It doesn't come back: the fields under it
+  // would move while they are typed in.
+  const [tried, setTried] = useState(false)
+  if (step.kind === 'form' && step.failed && !tried) setTried(true)
   if (step.kind === 'sent')
     return (
       <Modal
@@ -325,7 +331,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance, network: step.network } : null
   const body = (
     <div className={styles.body}>
-      {sending || step.kind === 'message' ? null : <p className={styles.lead}>Set your offer amount and expiration date for {item.whole ?? item.name}.</p>}
+      {sending || step.kind === 'message' ? null : <p className={tried ? `${styles.lead} ${styles.tried}` : styles.lead}>Set your offer amount and expiration date for {item.whole ?? item.name}.</p>}
       {notice}
       <CartItem
         art={<ItemThumb image={item.image} rarity={item.rarity} size={137} />}

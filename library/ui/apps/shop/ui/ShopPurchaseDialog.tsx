@@ -31,7 +31,7 @@ import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
 import { PAYS_ALONE } from '@shop/model/payment'
-import { Button, GeneralDecentralandColor, GeneralPolygonMana, GeneralPolygonManaColor, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
+import { Button, GeneralDecentralandColor, GeneralPolygonMana, GeneralPolygonManaColor, ScrollThumb, ShopManaMark, ShopManaText, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
@@ -158,6 +158,8 @@ export type ShopPurchaseStep =
       step: 'authorize'
       venue: string
       network: string
+      /** The mark before `required`: `ethereum` for an allowance on Ethereum, else Polygon's (the relay's and the Credits manager's). */
+      manaNetwork?: 'ethereum'
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
@@ -516,7 +518,10 @@ export function ShopPurchaseDialog({
           <div className={styles.texts}>
             <p className={styles.text}>
               To buy with MANA, allow <strong>{view.venue}</strong> on {view.network} to spend MANA from your wallet. This purchase needs{' '}
-              <strong>{formatMana(view.required as ManaWei, { group: true })} MANA</strong>.
+              <strong>
+                <ShopManaText network={view.manaNetwork ?? 'polygon'} amount={formatMana(view.required as ManaWei, { group: true })} />
+              </strong>
+              .
             </p>
             {view.allowance === 'exact' ? (
               <p className={styles.text}>

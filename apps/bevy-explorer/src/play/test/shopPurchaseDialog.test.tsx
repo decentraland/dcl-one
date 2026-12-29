@@ -766,11 +766,22 @@ describe('the purchase dialog', () => {
 
     afterEach(() => vi.useRealTimers())
 
+    const marks = (text: HTMLElement): (string | null)[] => [...text.querySelectorAll('svg[data-network]')].map((mark) => mark.getAttribute('data-network'))
+
+    it('marks the amount with Ethereum\'s MANA for an allowance on Ethereum', () => {
+      show({ ...view, network: 'Ethereum', manaNetwork: 'ethereum', state: 'ready' })
+      const text = screen.getByText(/^To buy with MANA/)
+      expect(text).toHaveTextContent('To buy with MANA, allow the Marketplace on Ethereum to spend MANA from your wallet. This purchase needs 12.5 MANA.')
+      expect(marks(text)).toEqual(['ethereum'])
+    })
+
     it('names what may spend the MANA, where, and how much this purchase needs, and that the allowance is unlimited and stays', () => {
       vi.useFakeTimers()
       const h = show({ ...view, state: 'ready' })
       const text = screen.getByRole('dialog', { name: 'Authorize MANA' }).textContent
       expect(text).toContain('To buy with MANA, allow the Marketplace on Polygon to spend MANA from your wallet. This purchase needs 12.5 MANA.')
+      // The amount takes its network's mark; the permission's own "MANA" stays a word.
+      expect(marks(screen.getByText(/^To buy with MANA/))).toEqual(['polygon'])
       expect(text).toContain('The allowance is unlimited and stays after this purchase, so buying there again won’t ask for it.')
       // It appears where BUY was: a click meant for that one doesn't authorize.
       fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
