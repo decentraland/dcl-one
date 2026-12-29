@@ -23,6 +23,7 @@ import { BOOK, cheapMint, cheapResale, ITEM, serverOffer, storeMint, storePrice 
 import { itemAsset } from '@shop/model/asset'
 import { exactGrantLock, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
+import { noteMined } from '@web-core/shop-rpc'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -2338,6 +2339,19 @@ describe('the in-world purchase with MANA', () => {
       expect(relayedTo(w)).toEqual([MANA, STORE])
       expect(w.wallet.sent).toHaveLength(0)
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
+    })
+
+    it('asks for no other allowance when the first node to answer is still behind the one this page saw mined', async () => {
+      noteMined(CHAIN.POLYGON, 1n)
+      const w = world({ allowance: maxUint256 })
+      // At latest, a node from before the approval; as of its block, the approval is there.
+      const call: typeof w.chain.call = async (chainId, to, data) => (data.startsWith('0xdd62ed3e') ? (`0x${'0'.repeat(64)}` as Hex) : w.chain.call(chainId, to, data))
+      const p = page(w, { services: { reader: () => ({ ...w.chain, call, callAt: (chainId, to, data) => w.chain.call(chainId, to, data) }) } })
+      await p.payMana()
+      await p.until('success')
+      expect(p.shown.some((s) => s.view.step === 'authorize')).toBe(false)
+      expect(relayedTo(w)).toEqual([STORE])
+      expect(signatures(w)).toHaveLength(1)
     })
 
     it('says to confirm in the wallet while it asks for each signature, then shows the step it showed before', async () => {
