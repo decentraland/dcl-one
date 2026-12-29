@@ -24,7 +24,6 @@ type Action = {
   page(c: Context, token: Token): string;
   button(page: Page): Locator;
   on: string;
-  /** Its dialog, once A can go on in it. */
   /** Its page is only for who is signed in: the Shop's first page opens in its place for anyone else. */
   signedInOnly?: true;
 };

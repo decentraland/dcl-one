@@ -1,6 +1,6 @@
 // The catalogue's purchases with Credits: a new item, alone or with MANA for the rest. The cart takes its own from here.
 import { formatEther, parseEther } from "viem";
-import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, variants, waits } from "./case.mts";
+import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
 import { creditsOf, creditsOff, purchasesOf } from "./credits.mts";
@@ -8,7 +8,7 @@ import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, buyButton, figure, followPurchase, itemUrl, payButton, reviewItem, text, type Token } from "./shop.mts";
 import { fakeCredits, fakeRelay, seesCredits } from "./stage.mts";
-import { buysWithCredits, either, letsSpendMana, whenRelayIsDown } from "./stops.mts";
+import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
 export const STAGED_CREDIT = "Staged: the site's answer when the page asks it for the Credits, so none are held.";
 export const STAGED_CREDITS = "Staged: the Credits of the email account, which has none. Only this run's window sees them.";
@@ -123,7 +123,8 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
             const end = await s.wait("the site to know how it ended", async () => (await purchases()).find((p) => !known.includes(p.id) && p.status !== "PENDING"), HELD_MS);
             const spent = end.status === "SETTLED";
             // From the chain: the site names no transaction for a purchase whose Credits it gave back.
-            const got = (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).length;
+            const minted = async () => (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).length;
+            const got = spent ? await s.wait("the item to be A's on the chain too", async () => (await minted()) || undefined, PAGE_MS) : await minted();
             const left = await creditsOf(c.a.key, c.a.address, c.sites);
             if (got !== (spent ? 1 : 0) || Math.abs(had - left - (spent ? price : 0)) > 0.01) throw new Error(`the site says ${end.status}, A got ${got} of the item, and its Credits went from ${had} to ${left}, at a price of ${price}`);
             return spent ? `Spent: from ${had} to ${left}, and A has the item` : `Back: A has its ${left} Credits, and no item`;
@@ -158,12 +159,15 @@ const hasOneCredit = (c: Context): Step => ({
 const TOGETHER = "the switch that lets Credits and MANA pay for one item, which is off there";
 export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credits and MANA together", [
   {
-    v: "a", title: "a wallet account", roles: { a: one }, missing: CREATOR_NOTICE, staged: `Staged: A's Credits, fewer than it has. ${STAGED_CREDIT}`,
+    v: "a", title: "a wallet account", roles: { a: one }, missing: CREATOR_NOTICE, staged: `Staged: A's Credits, fewer than it has, its MANA, and its permission to spend it. ${STAGED_CREDIT}`,
     steps(c) {
       let mana!: string;
       let token!: Token;
       return [
         hasOneCredit(c),
+        seesFunds(c, c.a, String(2 * Number(c.price))),
+        // Without it the page asks for the permission first, and a run that sends nothing would end there, before the payment.
+        seesPermission(c, c.a, AMOY_CREDITS_MANAGER, "the Credits manager"),
         {
           name: "A opens the purchase, where both come ticked", part: "when",
           actor: "A",
@@ -182,7 +186,7 @@ export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credit
         {
           name: "A pays with all its Credits, and the rest in MANA", part: "when",
           actor: "A",
-          stops: (asked) => either(letsSpendMana(AMOY_CREDITS_MANAGER, "0.01"), buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], { mana }))(asked),
+          stops: (asked) => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], { mana })(asked),
           async run(s) {
             await asksForCredits(c, c.a);
             // From the dialog that is open: another one would be left with a single way to pay.
