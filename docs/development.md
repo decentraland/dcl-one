@@ -459,10 +459,10 @@ Changes reads its creation and start times for the current attempt. A missing
 timestamp or a failed read keeps the two full jobs. A short initial wait
 cannot rule out a later queue, particularly when many PRs arrive at once.
 
-On a qualifying run, Sites splits its unit
-tests into three shards and Play runs its unit tests separately from the browser
-tests. This uses five Linux jobs instead of two, repeating setup on three more
-runners. Both browser suites stay together. Each type check runs once. Other
+On a qualifying run, two Linux jobs split the Sites unit tests, with three
+workers per job. A third runs the Play units and the Sites type and generator
+checks. A fourth runs both browser suites and checks Play types. This repeats
+setup on two additional runners. Each type check runs once. Other
 full runs keep two web jobs, including when selection is unavailable. A
 contracts-only run still uses one job.
 
