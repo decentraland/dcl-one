@@ -268,7 +268,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   // send and reads again, as the notice would over nothing sent.
   const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   if (usedName && account && view.send?.kind === "complete")
-    return <BoughtName bought={view.send} txUrl={view.txUrl} usd={view.usd} token={token} account={account} item={item} confirmed={view.recordMax} wallet={pressedWith.current} onMyItems={onMyItems} onClose={onClose} env={env} />;
+    return <BoughtName bought={view.send} txUrl={view.txUrl} usd={view.usd} token={token} account={account} item={item} confirmed={view.recordMax} pressedWith={pressedWith} onMyItems={onMyItems} onClose={onClose} env={env} />;
   if (view.send)
     return (
       <ShopEthereumSend

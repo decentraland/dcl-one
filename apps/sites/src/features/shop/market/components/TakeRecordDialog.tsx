@@ -103,14 +103,29 @@ function Blocked({ item, block, onClose }: { item: ShopEthereumItem; block: Bloc
 
 type DialogProps = { token: Token; item: ShopEthereumItem; account: string | null; onClose(): void; env?: EthereumPurchaseEnv };
 
-/** From an email account's own address (`market/ethereum`'s `takeRecord`). */
-export function TakeRecordByEmail({ token, item, account, onClose, env }: DialogProps) {
+/** An email account that can't send on Ethereum now: it signs in again, or it isn't offered. */
+function CantSend({ item, onClose }: Pick<DialogProps, "item" | "onClose">) {
+  const later = useEthereumAfterSignIn();
+  const signIn = useSignInBlock();
+  return later ? <Blocked item={item} block={signIn} onClose={onClose} /> : <ShopEthereumNotice reason="off" onClose={onClose} />;
+}
+
+/** From an email account's own address (`market/ethereum`'s `takeRecord`), from when it can send: until then nothing of it is read. */
+export function TakeRecordByEmail(props: DialogProps) {
+  const capable = useEthereumByEmail();
+  const [starts, setStarts] = useState(capable);
+  if (capable && !starts) setStarts(true);
+  return starts ? <SendTakeRecord {...props} capable={capable} /> : <CantSend item={props.item} onClose={props.onClose} />;
+}
+
+/** It opens with the sender here, so what an earlier one left in the page's store is read again first. */
+function SendTakeRecord({ token, item, account, onClose, env, capable }: DialogProps & { capable: boolean }) {
   const purchase = useTakeRecord(token, account, item);
   const reviewed = useMemo(() => (purchase ? { purchase } : null), [purchase]);
   const { record, check, took } = useNameRecord(token, account);
   const { view, done, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "take-record", done: "record-taken", feeTestId: `${TEST_ID}-fee`, onClose, env, retries: true, record });
   const failed = view.send?.kind === "failed";
-  // The first render can hold how an earlier one ended, which is read again before the paint: it says nothing of the record now.
+  // The first render still holds how that one ended: it says nothing of the record now.
   const [opened, setOpened] = useState(false);
   useLayoutEffect(() => setOpened(true), []);
   useEffect(() => {
@@ -119,12 +134,9 @@ export function TakeRecordByEmail({ token, item, account, onClose, env }: Dialog
     if (done) took();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it ends
   }, [opened, failed, done]);
-  const capable = useEthereumByEmail();
-  const later = useEthereumAfterSignIn();
-  const signIn = useSignInBlock();
   if (done) return <Taken item={item} txUrl={view.txUrl} onClose={close} />;
   if (screen) return screen;
-  if (!capable) return later ? <Blocked item={item} block={signIn} onClose={onClose} /> : <ShopEthereumNotice reason="off" onClose={onClose} />;
+  if (!capable) return <CantSend item={item} onClose={onClose} />;
   return <Review item={item} fee={fee} ready={ready} busy={view.busy} onConfirm={() => void view.confirm()} onClose={close} />;
 }
 

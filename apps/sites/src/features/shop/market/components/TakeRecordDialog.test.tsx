@@ -15,14 +15,15 @@ import { fakeChain, fakeWallet, noWait } from "../testing";
 const s = vi.hoisted(() => ({ on: false, later: false, view: {} as Record<string, unknown>, record: "open" }));
 vi.mock("../ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => s.on }));
 vi.mock("../signerAway", async (original) => ({ ...(await original<object>()), useEthereumAfterSignIn: () => s.later }));
-vi.mock("../ethereum/useEthereumPurchase", async (original) => ({ ...(await original<object>()), useEthereumPurchase: () => s.view }));
+vi.mock("../ethereum/useEthereumPurchase", async (original) => ({ ...(await original<object>()), useEthereumPurchase: () => (s.on ? s.view : IDLE_VIEW) }));
+/** The hook's, for an account that can't send. */
+const IDLE_VIEW = vi.hoisted(() => ({ funds: "checking", review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, waitsForAnother: null, refresh: async () => false }));
 const check = vi.hoisted(() => vi.fn());
 const took = vi.hoisted(() => vi.fn());
 vi.mock("../../detail/lib/useNameRecord", async (original) => ({ ...(await original<object>()), useNameRecord: () => ({ record: s.record, checking: false, check, took }) }));
 
 const { default: TakeRecordDialog } = await import("./TakeRecordDialog");
 
-const IDLE_VIEW = { funds: "checking", review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, waitsForAnother: null, refresh: async () => false };
 const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 const ELSEWHERE = "The NAME is still yours, but another account decides where it points.";
@@ -128,6 +129,32 @@ describe("from an email account's own address", () => {
     again();
     expect(screen.getByTestId("shop-take-record-done")).toHaveTextContent("You now decide where pepin.dcl.eth points.");
     expect(took).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["with the sender here", true],
+    ["when the sender comes back over a dialog that opened without it", false],
+  ])("should read again what an earlier one left in the page, and take it over only once confirmed, %s", async (_when, capable) => {
+    did.confirm.mockClear();
+    did.refresh.mockClear();
+    // As the store does: the old end goes at once, and who has it now comes later.
+    did.refresh.mockImplementationOnce(async () => (show({ review: null, funds: "checking", busy: true }), false));
+    show({ review: null, done: { kind: "record-taken", steps: [] } });
+    s.on = capable;
+    const { again } = mount({ email: true });
+    if (!capable) {
+      expect(screen.getByRole("dialog")).toHaveTextContent("isn't available right now");
+      s.on = true;
+      again();
+    }
+    expect(did.refresh).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("shop-take-record-done")).toBeNull();
+    show();
+    again();
+    expect(took).not.toHaveBeenCalled();
+    expect(did.confirm).not.toHaveBeenCalled();
+    await confirm();
+    expect(did.confirm).toHaveBeenCalledOnce();
   });
 
   it("should say what a refusal leaves, and review it again", () => {

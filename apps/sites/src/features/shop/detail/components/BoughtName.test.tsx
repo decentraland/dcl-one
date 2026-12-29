@@ -34,11 +34,11 @@ const base: Props = {
   account: ACCOUNT,
   item: { name: "nacho.dcl.eth", kind: "NAME" },
   confirmed: 10n,
-  wallet: WALLET,
+  pressedWith: { current: null },
   onClose: vi.fn(),
 };
 function mount(over: Partial<Props> = {}) {
-  const props = { ...base, onClose: vi.fn(), ...over };
+  const props = { ...base, pressedWith: { current: WALLET }, onClose: vi.fn(), ...over };
   const view = render(<BoughtName {...props} />);
   return { onClose: props.onClose, again: (next: Record<string, unknown>) => (show(next), view.rerender(<BoughtName {...props} />)) };
 }
@@ -83,7 +83,7 @@ describe("when the NAME was just bought", () => {
 
   it.each<[string, Partial<Props>, Record<string, unknown>]>([
     ["its fee went past what was confirmed", {}, { review: { ...REVIEW, fee: { likely: 5n, max: 11n } } }],
-    ["nothing was confirmed for it, as after a reload", { confirmed: null, wallet: null }, {}],
+    ["nothing was confirmed for it, as after a reload", { confirmed: null, pressedWith: { current: null } }, {}],
     ["the ETH left doesn't cover it", {}, { funds: { mana: { needed: 0n, balance: 0n }, eth: { ...ETH, balance: 1n } } }],
   ])("should ask first when %s", (_when, props, view) => {
     show(view);
@@ -177,7 +177,7 @@ describe("when the page holds how an earlier purchase of the same NAME ended", (
   it("should not say that the account decides where it points until it is read, with nothing confirmed for it", () => {
     reads();
     show(OLD);
-    mount({ confirmed: null, wallet: null });
+    mount({ confirmed: null, pressedWith: { current: null } });
     expect(took).not.toHaveBeenCalled();
     expect(screenNow()).not.toHaveTextContent("you decide where it points");
   });
@@ -193,7 +193,7 @@ describe("when the page holds how an earlier purchase of the same NAME ended", (
 describe("when taking its record over didn't go through", () => {
   it("should say what is left, and try again from here", () => {
     show({ review: null, send: FAILED });
-    const { again } = mount({ confirmed: null, wallet: null });
+    const { again } = mount({ confirmed: null, pressedWith: { current: null } });
     expect(screen.getByRole("dialog", { name: /Purchase complete!/ })).toBeInTheDocument();
     expect(screenNow()).toHaveTextContent(/nacho\.dcl\.eth is yours\..*ENS record turned down.*Another account still decides.*On Ethereum the fee is paid even when a step fails\./);
     expect(check).toHaveBeenCalled();
@@ -205,14 +205,14 @@ describe("when taking its record over didn't go through", () => {
 
   it.each(["fee-moved", "unconfirmed"])("should leave one that ended %s to its own dialog, which closes it all", (kind) => {
     show({ review: null, send: { kind } });
-    const { onClose } = mount({ confirmed: null, wallet: null });
+    const { onClose } = mount({ confirmed: null, pressedWith: { current: null } });
     fireEvent.click(screen.getByText("its own dialog"));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("should read again who has it when that couldn't be read", () => {
     s.record = "unread";
-    mount({ confirmed: null, wallet: null });
+    mount({ confirmed: null, pressedWith: { current: null } });
     expect(screen.queryByRole("button", { name: "Take over ENS record" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(check).toHaveBeenCalledOnce();
