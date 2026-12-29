@@ -11,7 +11,8 @@ import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
 import { isMyLand, myLandKey } from "@shop/land/my-land";
 import type { ListingPrice, MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 
-export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string };
+/** `category`: the token's, which tells which list it joins when no list read so far holds it. */
+export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string; category?: string };
 
 /** listed: on sale at `price` (a fresh listing or a new price); removed: delisted; gone: transferred away. */
 export type ManagePatch = { kind: "listed"; price: ListingPrice; tradeId?: string } | { kind: "removed" } | { kind: "gone" };
@@ -87,11 +88,10 @@ function stopReads(qc: QueryClient, keys: QueryKey[]): () => void {
  * read again the next time they open: the items after one that left moved one place up. The page on screen of a list it leaves
  * is read again at once when that moves another item onto it.
  */
-function patchMyAssets(qc: QueryClient, { address, contractAddress, tokenId }: ManageTarget & { tokenId: string }, patch: ManagePatch): void {
+function patchMyAssets(qc: QueryClient, { address, contractAddress, tokenId, category }: ManageTarget & { tokenId: string }, patch: ManagePatch): void {
   const lists = address ? ["my-assets", address] : ["my-assets"];
   const is = (asset: MyAsset) => same(asset, contractAddress, tokenId);
   const [leaves, joins] = { listed: ["not_for_sale", "on_sale"], removed: ["on_sale", "not_for_sale"], gone: [] }[patch.kind];
-  let category = qc.getQueriesData<MyAsset | null>({ queryKey: ["owned-token", contractAddress, tokenId] }).find(([, token]) => token)?.[1]?.category;
   const holding = new Set<string>();
   const listOf = (queryKey: QueryKey) => hashKey(queryKey.slice(0, -1));
   for (const { queryKey, state } of qc.getQueryCache().findAll({ queryKey: lists })) {
@@ -127,12 +127,12 @@ export function invalidateManageCaches(qc: QueryClient, { address, contractAddre
 
 /** Upstream `patchManageCaches`, over the owned-token, my-assets, My items' LAND and secondary-sale-state query keys. */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
-  const { address, contractAddress, tokenId } = target;
+  const { address, contractAddress, tokenId, category } = target;
   if (!contractAddress || !tokenId) return;
   const key = `${contractAddress.toLowerCase()}-${tokenId}`;
   const gone = patch.kind === "gone";
   const readOn = stopReads(qc, [["owned-token", contractAddress, tokenId], ["secondary-sale-state"], ...(address ? [["my-assets", address]] : [])]);
-  patchMyAssets(qc, { address, contractAddress, tokenId }, patch);
+  patchMyAssets(qc, { address, contractAddress, tokenId, category }, patch);
 
   qc.setQueriesData<MyAsset | null>({ queryKey: ["owned-token", contractAddress, tokenId] }, (prev) => {
     if (!prev) return prev;

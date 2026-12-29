@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { Evidence, Held, newFolder, runFolder, toldFrom, untraced, type Screen } from "./evidence.mts";
+import { Evidence, Held, newFolder, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
@@ -75,6 +75,17 @@ describe("Evidence", () => {
     await evidence.step("one", "A", () => Promise.reject(new Error("too late")), "aside");
     await spendy(evidence, "two");
     assert.deepEqual(evidence.run.steps.map((s) => [s.ok, s.aside]), [[false, true], [true, undefined]]);
+  });
+  it("ends blocked, and not failed, when the site isn't there yet, whatever the step does on a failure", async () => {
+    const waited = async (name: string, before: () => Promise<void>) => {
+      const evidence = new Evidence(newFolder(join(root, name)), record(["one", "two", "three"]), priced(0), 0.2);
+      await evidence.step("one", "A", before, "goes on");
+      await assert.rejects(evidence.step("two", "A", () => Promise.reject(new Waiting("read up to block 7")), "goes on"), Waiting);
+      const run = { ...evidence.run, endedAt: "2026-12-29T10:00:00.000Z" };
+      return [outcome(run), run.blocked, run.steps.length];
+    };
+    assert.deepEqual(await waited("waiting", async () => {}), ["blocked", "read up to block 7", 2]);
+    assert.deepEqual(await waited("waiting-failed", () => Promise.reject(new Error("no sale"))), ["failed", "read up to block 7", 2]);
   });
   /** Two windows whose dialogs show what `shows` says, and that count their pictures. */
   const filmed = async (folder: string, shows: Record<string, string | null>) => {
@@ -180,9 +191,6 @@ describe("Evidence", () => {
     await assert.rejects(none.evidence.step("one", "A", async () => none.decline("to buy")), /does not expect/);
     const quiet = await holding("held-never");
     await assert.rejects(quiet.evidence.step("one", "A", async () => {}, "ends", wantsBuy), /never asked/);
-    const told = await holding("held-unasked");
-    await told.evidence.step("one", "A", async (s) => (s.unasked(), "The Shop says why"), "ends", wantsBuy);
-    assert.deepEqual([told.evidence.run.steps[0]!.ok, told.evidence.run.steps[0]!.detail], [true, "The Shop says why"]);
     for (const { evidence } of [other, none, quiet]) assert.deepEqual([evidence.run.steps[0]!.stopped, outcome(evidence.run)], [undefined, "failed"]);
   });
   it("fails a run whose page tried to send something all the same", async () => {

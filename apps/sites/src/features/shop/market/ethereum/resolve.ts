@@ -7,6 +7,7 @@
 import type { Hex } from "viem";
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { orderTakenDown } from "./actions";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
 import { rivals, transferredToken, waitsForNobody } from "./venue";
@@ -16,9 +17,10 @@ export const DROPPED_DEPTH = 5n;
 /** How long after it was sent a step the node doesn't know may still be reaching it. After that it counts as lost. */
 export const LOST_AFTER_MS = 2 * 60 * 1000;
 
-/** `record` as its receipt says it ended, learned `now`. */
-export function minedRecord(record: SendRecord, receipt: Receipt, now: number): SendRecord {
-  return { ...record, outcome: receipt.status, settledAt: now, block: receipt.blockNumber.toString(), ...(receipt.fee !== null ? { fee: receipt.fee.toString() } : {}) };
+/** `account`'s `record` as its receipt says it ended, learned `now`. */
+export function minedRecord(record: SendRecord, receipt: Receipt, account: string, now: number): SendRecord {
+  const removed = receipt.status === "success" ? orderTakenDown(record.purchase, account, receipt.logs) : null;
+  return { ...record, outcome: receipt.status, settledAt: now, block: receipt.blockNumber.toString(), ...(receipt.fee !== null ? { fee: receipt.fee.toString() } : {}), ...(removed ? { removed } : {}) };
 }
 
 /** `record` once another transaction is known to have taken its nonce, learned `now`. */
@@ -38,7 +40,7 @@ export async function resolveRecords(chainId: EthereumChainId, account: string, 
   };
   const readReceipts = async (of: readonly SendRecord[]) => {
     const receipts = await Promise.all(of.map((r) => receiptOf(chainId, r.hash)));
-    const mined = of.flatMap((r, i) => (receipts[i] ? [minedRecord(r, receipts[i], now)] : []));
+    const mined = of.flatMap((r, i) => (receipts[i] ? [minedRecord(r, receipts[i], account, now)] : []));
     for (const r of mined) ends.set(r.hash, r);
     for (const r of mined) drop(r.nonce);
   };

@@ -1,7 +1,7 @@
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
-import { deployedOffChainMarketplaces } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 
 import type { RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract } from "../creators/chain/contracts";
@@ -106,6 +106,11 @@ describe("the typed data an email account's in-app wallet signs", () => {
       const execute = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nftAddress, uint256 assetId, uint256 price)"]), args: [COLLECTION, 1n, 1n] });
       for (const call of [execute, MANA_PRICE, "0x"]) await expect(check(metaTx(first, SALTED, call))).rejects.toEqual(refused(/only for Decentraland's contracts/));
       expect(asked).toEqual([]);
+    });
+
+    it("doesn't sign that call for Ethereum, where the account sends it from its own address", async () => {
+      const ethereum = { name: "Decentraland Marketplace", version: "1", verifyingContract: LEGACY_MARKETPLACE[1]!.address, salt: salt(1) };
+      await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx(ethereum, SALTED, cancelOrder))).rejects.toMatchObject({ name: "WalletError", code: 4100 });
     });
 
     it("refuses that call on any other contract", async () => {

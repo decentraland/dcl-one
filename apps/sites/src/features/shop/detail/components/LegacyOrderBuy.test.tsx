@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -20,6 +20,7 @@ import { tokenAsset } from "@shop/model/asset";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LegacyOrderBuy from "./LegacyOrderBuy";
+import { readEthereumFee } from "../../market/ethereum/purchase";
 import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
 
@@ -32,6 +33,11 @@ vi.mock("../../market/purchase/executeOrder", () => ({
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
+/** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
+vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
+beforeEach(() => {
+  vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
+});
 
 /** The page's query client, as the dialog's own page holds it. */
 let pageQueries: QueryClient | null = null;
@@ -845,6 +851,141 @@ describe("LegacyOrderBuy on an order that changes", () => {
     await user.click(screen.getByTestId("order-buy"));
     await screen.findByTestId("order-complete");
     expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee", () => {
+  const FINGERPRINT = `0x${"cd".repeat(32)}` as const;
+  /** About 0.002 ETH, up to 0.006, against `balance`. */
+  const fee = (balance: bigint | null) => ({ likelyFee: 2n * 10n ** 15n, maxFee: 6n * 10n ** 15n, balance });
+  const onEthereum = { ...ORDER, chainId: 1 };
+
+  /** A wallet on Ethereum with enough MANA there, buying `contractAddress` #`tokenId` (an Estate shows `parcels`). */
+  function openOnEthereum({ contractAddress = BOOK.collection, tokenId = "42", parcels, mana = PRICE }: { contractAddress?: string; tokenId?: string; parcels?: { x: number; y: number }[]; mana?: bigint } = {}) {
+    vi.mocked(executeLegacyOrder).mockClear();
+    const demo = buyerDemo({ walletChainId: 1 });
+    demo.chain.manaBalances.set(`1:${BOOK.buyer.toLowerCase()}`, mana);
+    asked = demo.wallet;
+    render(
+      <DemoShell demo={demo} path={`/shop/token/${contractAddress}/${tokenId}`}>
+        <LegacyOrderBuy name="Vintage Jacket" contractAddress={contractAddress} tokenId={tokenId} order={onEthereum} quoted={null} parcels={parcels} onClose={() => {}} watchMs={5} />
+      </DemoShell>,
+    );
+    return screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" });
+  }
+
+  it("keeps Buy off and says why when the ETH doesn't cover the fee, reading the order as an email account would buy it", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 14n));
+    const dialog = openOnEthereum();
+    const short = await within(dialog).findByTestId("wallet-fee-short");
+    expect(short).toHaveTextContent("You don't have enough ETH for the network fee");
+    expect(dialog).toHaveTextContent("About 0.002 ETH · you have 0.0001");
+    expect(dialog).not.toHaveTextContent("Paid with MANA");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).not.toHaveBeenCalled();
+    expect(readEthereumFee).toHaveBeenCalledExactlyOnceWith(
+      { kind: "legacy", order: { contractAddress: BOOK.collection, tokenId: "42", price: ORDER.price, chainId: 1, marketplaceAddress: ORDER.marketplaceAddress }, fingerprint: null, item: expect.anything() },
+      BOOK.buyer.toLowerCase(),
+      1,
+      expect.any(Function),
+    );
+  });
+
+  it("buys once the ETH covers it", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).toHaveBeenCalledOnce();
+  });
+
+  it("reads an Estate's fee only once its parcels are read, with the fingerprint they give", async () => {
+    let read!: (now: EstateAsShown) => void;
+    vi.mocked(readEstateAsShown).mockReset().mockReturnValue(new Promise((resolve) => (read = resolve)));
+    openOnEthereum({ contractAddress: landNetwork(1).estate, tokenId: "7", parcels: [{ x: 1, y: 1 }] });
+    expect(await screen.findByText("Reading this Estate's parcels…")).toBeInTheDocument();
+    expect(readEthereumFee).not.toHaveBeenCalled();
+    await act(async () => read({ fingerprint: FINGERPRINT, asShown: true }));
+    await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "legacy", fingerprint: FINGERPRINT }), BOOK.buyer.toLowerCase(), 1, expect.any(Function)));
+  });
+
+  it("says once that the MANA falls short, and keeps the ETH row under it, when both fall short", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 14n));
+    const dialog = openOnEthereum({ mana: PRICE / 2n });
+    expect(await within(dialog).findByTestId("mana-short")).toBeInTheDocument();
+    await vi.waitFor(() => expect(dialog).toHaveTextContent("About 0.002 ETH · you have 0.0001"));
+    expect(within(dialog).queryByTestId("wallet-fee-short")).toBeNull();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("reads the fee again once the approval lands, and holds Buy if the ETH left no longer covers it", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+    const dialog = openOnEthereum();
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval", false));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true"));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 15n));
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect((await screen.findAllByText(APPROVAL_CONFIRMED)).length).toBeGreaterThan(0);
+    await within(dialog).findByTestId("wallet-fee-short");
+    expect(readEthereumFee).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("reads the fee again once a purchase fails, which may have paid for an approval, so Try again, or the dialog opened again, holds Buy if the ETH left no longer covers it", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    const dialog = openOnEthereum();
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 15n));
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    // Read on the failure itself, before Try again: Close and opening the dialog again find no reading from before.
+    await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledTimes(2));
+    await act(async () => fireEvent.click(again));
+    await within(dialog).findByTestId("wallet-fee-short");
+    expect(readEthereumFee).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it("Buy waits while the fee is read, says so to a screen reader, and asks the wallet for nothing", async () => {
+    const answers: ((told: ReturnType<typeof fee>) => void)[] = [];
+    vi.mocked(readEthereumFee).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true"));
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Checking the network fee…"));
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).not.toHaveBeenCalled();
+    await act(async () => answers.forEach((answer) => answer(fee(10n ** 17n))));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    expect(screen.getByTestId("legacy-order-buy-status")).toBeEmptyDOMElement();
+  });
+
+  it("keeps Buy as it was while the fee is read again once the page is back in view", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValueOnce(fee(10n ** 17n)).mockImplementation(() => new Promise(() => {}));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    try {
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("legacy-order-buy-status")).toBeEmptyDOMElement();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("reads nothing for an order on Polygon", async () => {
+    open();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(readEthereumFee).not.toHaveBeenCalled();
   });
 });
 

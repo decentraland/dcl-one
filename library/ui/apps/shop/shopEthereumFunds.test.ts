@@ -190,4 +190,35 @@ describe('shopEthereumChecks', () => {
     const checks = shopEthereumChecks(funds({ mana: { needed: 120n * MANA + 1n, balance: MANA / 1000n } }))
     expect(checks.mana.detail).toBe('120.01 needed · you have < 0.01')
   })
+
+  describe('when a connected wallet sends it', () => {
+    const wallet = { walletFee: true }
+
+    it('should be ready with the fee it is likely to cost, below the most, and show that fee alone', () => {
+      const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }), wallet)
+      expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH · you have 0.002' })
+      expect(checks.ready).toBe(true)
+    })
+
+    it('should be ready with exactly the likely fee, and short one wei below it', () => {
+      expect(shopEthereumChecks(funds({ eth: { likelyFee: 5n, maxFee: 9n, balance: 5n } }), wallet).eth.state).toBe('ready')
+      expect(shopEthereumChecks(funds({ eth: { likelyFee: 5n, maxFee: 9n, balance: 4n } }), wallet).eth.state).toBe('short')
+    })
+
+    it('should keep a short balance reading below the fee', () => {
+      const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.00101), maxFee: milli(0.003), balance: milli(0.00099) } }), wallet)
+      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0011 ETH · you have 0.0009' })
+      expect(checks.ready).toBe(false)
+    })
+
+    it('should read a covering balance as covering where the figures would round past each other', () => {
+      const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.00101), maxFee: milli(0.003), balance: milli(0.00105) } }), wallet)
+      expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.00101 ETH · you have 0.00105' })
+    })
+
+    it('should still show what it could not read as not checked', () => {
+      expect(shopEthereumChecks(funds({ eth: null }), wallet).eth.state).toBe('unknown')
+      expect(shopEthereumChecks(funds({ eth: { likelyFee: 1n, maxFee: 2n, balance: null } }), wallet).eth.state).toBe('unknown')
+    })
+  })
 })

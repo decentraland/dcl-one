@@ -2,7 +2,7 @@
 import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
-import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, needsGas, owned, pick, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
+import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
 import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { noGas } from "./given.mts";
 import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
@@ -10,27 +10,27 @@ import { buysNew, letsSpendMana, payment, STORE, whenRelayIsDown } from "./stops
 import { fakeRelay, OFFERS, realRelay, restage, stage, type Relayed } from "./stage.mts";
 
 /** `relayOnly`: the wallet may not pay when the relay takes nothing, which is what one of the variants is about. */
-const FIRST = (c: Context, relayOnly = false, starts = () => {}): Step[] => {
+const FIRST = (c: Context, relayOnly = false, starts = () => {}, x = c.b): Step[] => {
   let token!: Token;
-  const pays = (gas: boolean) => buysNew(c.b.address, [{ item: c.item, price: c.price }], gas);
-  const bar = topBar(c, c.b);
+  const pays = (gas: boolean) => buysNew(x.address, [{ item: c.item, price: c.price }], gas);
+  const bar = topBar(c, x);
   return [
-    manaPermission(c, c.b, STORE, "the Collection Store", false),
+    manaPermission(c, x, STORE, "the Collection Store", false),
     {
-      name: "B buys a new item with MANA, and is asked for a permission first", part: "when",
-      actor: "B",
+      name: `${x.name} buys a new item with MANA, and is asked for a permission first`, part: "when",
+      actor: x.name,
       stops: letsSpendMana(STORE, c.price),
       asks: [letsSpendMana(STORE, c.price), ...(relayOnly ? [pays(false)] : payment(pays))],
       async run(s) {
         starts();
-        const bought = await buyOne(c, s, "mana", bar.during, c.b);
+        const bought = await buyOne(c, s, "mana", bar.during, x);
         token = bought.token;
         if (s.permissions() !== 1) throw new Error(`the Shop asked for ${s.permissions()} permissions, not one`);
         return bought.detail;
       },
     },
     bar.step,
-    owned(c, c.b, () => token),
+    owned(c, x, () => token),
   ];
 };
 
@@ -255,8 +255,32 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
       },
     ],
   },
-  byEmail("i", "an email account that holds MANA", INBOX, ["A signs in with the code from the email", "A buys the item with MANA, with no wallet window and no gas", "A owns the token"]),
-  byEmail("j", "an email account, and the relay refuses", INBOX, ["A signs in with the code from the email", "A buys the item, and the relay refuses to send it", "Nothing is charged, and the Shop says so"]),
+  {
+    v: "i", title: "an email account that holds MANA", roles: { a: `${one} with an email account` }, email: true, signedOut: ["a"], missing: CREATOR_NOTICE, staged: STAGED_FUNDS,
+    steps: (c) => [signsInByEmail(c), seesFunds(c, c.a, "5"), ...FIRST(c, true, undefined, c.a)],
+  },
+  {
+    v: "j", title: "an email account, and the relay refuses", roles: { a: `${one} with an email account` }, email: true,
+    note: `Staged: the relay's answer. The site's own relay is never asked. ${STAGED_FUNDS} ${STAGED_PERMISSION}`,
+    steps: (c) => [
+      seesFunds(c, c.a, "5"),
+      seesPermission(c, c.a, STORE, "the Collection Store"),
+      {
+        name: "A buys the item, the relay refuses to send it, and the Shop says that nothing was charged", part: "when",
+        actor: "A",
+        asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
+        async run(s) {
+          const got = await fakeRelay(c.a, "refuses");
+          await reviewItem(c.a.page, c.sites, c.item, "mana", s);
+          await payButton(c.a.page).click({ timeout: PAGE_MS });
+          const words = await errorSaid(c.a, s);
+          await s.shot("what the Shop says");
+          if (got.length !== 1) throw new Error(`the page sent it ${got.length} times`);
+          return mustSay(words, /nothing was (charged|sent)|not (been )?charged|weren['’]t charged/i);
+        },
+      },
+    ],
+  },
   byEmail("k", "a social account that holds MANA", "a social account the tests can use", ["A signs in with Google", "A buys the item with MANA, with no wallet window and no gas", "A owns the token"]),
   {
     v: "l", title: "an emote", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone",

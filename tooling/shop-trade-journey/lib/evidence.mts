@@ -20,10 +20,10 @@ const ASKED_MS = 500;
 const DECLINED_MS = 1_500;
 /** A dialog that keeps rewriting itself fills no report. */
 const MOST_SCREENS = 20;
-/** For a page's init script: covers each address it writes whole, or that someone types in a field, before it is drawn, so
- * no picture or video shows one. */
+/** For a page's init script: covers each address it writes whole, of a wallet or of the tests' inbox, or that someone types in
+ * a field, before it is drawn, and the code of a sign-in, so no picture or video shows one. */
 export const COVER_ADDRESSES = `(() => {
-  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])/;
+  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@]+[+][^\\s@]+@[^\\s@]+/;
   const field = (node) => node.matches?.("input, textarea") && node.toggleAttribute("data-e2e-address", whole.test(node.value));
   const cover = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -39,7 +39,7 @@ export const COVER_ADDRESSES = `(() => {
   }).observe(document, { childList: true, characterData: true, subtree: true });
   addEventListener("DOMContentLoaded", () => {
     const style = document.createElement("style");
-    style.textContent = "[data-e2e-address]{color:transparent!important;background:#8a8494!important}";
+    style.textContent = "[data-e2e-address],[data-testid^=otp-input]{color:transparent!important;background:#8a8494!important}";
     document.head.append(style);
   });
 })()`;
@@ -49,6 +49,8 @@ export const untraced = new WeakSet<Page>();
 
 /** The run ends here: a wallet that holds declined what the scenario would have sent. */
 export class Held extends Error {}
+/** The run ends here too, and nothing failed: the site hasn't got as far as what the step checks. The run is blocked, with this as why. */
+export class Waiting extends Error {}
 /** What a step expects its wallet to be asked, where a run that sends nothing ends: it throws unless the request is the
  * right one, and says what it was. */
 export type Stops = (asked: Asked) => string;
@@ -145,8 +147,6 @@ export type StepTools = {
   permission(): void;
   /** How many it asked for in this step. */
   permissions(): number;
-  /** The Shop stopped the person before the wallet had to be asked, which is right in this step. */
-  unasked(): void;
 };
 
 export class Evidence {
@@ -279,7 +279,6 @@ export class Evidence {
           await looked([a]);
         }).catch(() => {});
     }
-    let unasked = false;
     const tools: StepTools = {
       wait: async (what, probe, timeoutMs) => {
         const from = Date.now();
@@ -318,7 +317,6 @@ export class Evidence {
       sent: (hash, by) => void record.tx.push({ hash, by }),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
-      unasked: () => void (unasked = true),
     };
     const started = Date.now();
     let failure: unknown;
@@ -331,6 +329,7 @@ export class Evidence {
     } catch (e) {
       failure = e;
       record.error = plainError(e);
+      if (e instanceof Waiting) record.aside = true;
     }
     // What a page asks for until the last picture is taken is still this step's.
     await this.#settled();
@@ -373,8 +372,9 @@ export class Evidence {
       } catch (e) {
         fails(plainError(e));
       }
-    } else if (stops && !unasked && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
-    else if (!unasked && record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
+    else if (record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    if (failure instanceof Waiting && record.aside) this.run.blocked = record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
@@ -386,7 +386,7 @@ export class Evidence {
     await this.#price();
     this.save();
     console.log(`${this.run.uc} • ${name} … ${record.ok ? "ok" : record.stopped ? "stopped before sending" : record.aside ? "side check failed" : "FAILED"} (${duration(record.ms)})${record.detail ? ` ${maskAddresses(record.detail)}` : ""}${record.error ? `\n  ${maskAddresses(record.error.split("\n")[0]!)}` : ""}`);
-    if (failure && (onFailure === "ends" || record.stopped)) throw failure;
+    if (failure && (onFailure === "ends" || record.stopped || failure instanceof Waiting)) throw failure;
   }
 
   /** Makes the planned step called `name` the next one: what a run that broke still has to clean up. */

@@ -1,20 +1,23 @@
 // What an email account's actions on Ethereum send (`actions.ts`), through the real store and sender. Over a chain whose
 // cancelled signatures change only when a transaction is mined.
-import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Abi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { actionGasCeiling, type EthereumAction } from "@shop/market/lib/ethereumActions";
 import { landNetwork } from "@shop/land/contracts";
 import { RENTALS_ABI } from "@shop/land/rentalsAbi";
-import { deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { EthereumPurchaseStore } from "./purchase";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender } from "./sender";
 import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
-import { actionState, listingRemoval } from "./actions";
+import { actionState, listingRemoval, orderRemoval } from "./actions";
 import { purchaseKey, venueOf, waitsForNobody, type EthereumPurchase } from "./venue";
 import type { Trade } from "../lib/trades";
+import type { ReceiptLog } from "../lib/tx";
+import { orderCancelledLog } from "../testing";
+import type { SendRecord } from "./records";
 import { setShopClient } from "@shop/api/document-client";
 import type { ShopClient } from "@shop/api/shop";
 
@@ -36,7 +39,7 @@ const STATE = parseAbi([
 const ITEM = { name: "Parcel", kind: "LAND" };
 const never = async () => Promise.reject(new Error("not read"));
 /** The reads a rental's action never makes. */
-const NEVER = { signed: never, allowed: never, offer: never };
+const NEVER = { signed: never, allowed: never, offer: never, order: never };
 
 describe("an account's listing taken down on Ethereum", () => {
   let chain: FakeChain;
@@ -253,6 +256,229 @@ describe("an account's listing taken down on Ethereum", () => {
       expect(await s.confirm()).toBe(false);
       expect(chain.sent).toEqual([]);
     });
+  });
+});
+
+describe("an account's older listing taken down on Ethereum", () => {
+  const BOOK = LEGACY_MARKETPLACE[TEST_CHAIN]!.address.toLowerCase();
+  const TOKEN_7 = { contractAddress: net.land.toLowerCase(), tokenId: "7" };
+  const [ORDER, NEWER] = [`0x${"7a".repeat(32)}`, `0x${"8b".repeat(32)}`] as const;
+  const EMPTY = { id: `0x${"00".repeat(32)}`, seller: `0x${"00".repeat(20)}`, expiresAt: 0n };
+  const HASH: Hex = `0x${"ab".repeat(32)}`;
+  const ORDER_OF = parseAbi(["function orderByAssetId(address, uint256) view returns (bytes32, address, address, uint256, uint256)", "function ownerOf(uint256) view returns (address)"]);
+  let chain: FakeChain;
+  let restore: () => void;
+  let account: string;
+  let signer: ReturnType<typeof testSigner>;
+  let records: ReturnType<typeof memoryRecords>;
+  let clock: number;
+  /** The order the marketplace holds for the token, and who holds the token. */
+  let slot: { id: string; seller: string; expiresAt: bigint };
+  let owner: string;
+  let mined: string[];
+  let status: 0 | 1;
+  /** What a call that goes through logs. */
+  let logged: () => ReceiptLog[];
+  /** Whether the marketplace still holds the order once the call went through. */
+  let stays: boolean;
+  /** Runs as a call reaches the chain, before it is mined. */
+  let before: () => void;
+
+  const purchase = (order: string = ORDER): EthereumPurchase => ({ kind: "action", chainId: TEST_CHAIN, action: orderRemoval({ marketplace: BOOK, order }, TOKEN_7, account), item: ITEM });
+  const store = (of: EthereumPurchase = purchase()) => {
+    const provider = { request: async () => Promise.reject(new Error("plain request")) };
+    const lock = queueLock();
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, held: () => true });
+    registerBoundSender(provider, (tx, intent, step, live) => send(account, tx, intent, step, live), () => TEST_CHAIN);
+    return new EthereumPurchaseStore(of, { chainId: TEST_CHAIN, account, provider: () => provider, records, lock, turn: pageTurn(), signedIn: () => true, now: () => clock, sleep: async (ms) => void (clock += ms) });
+  };
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 0));
+    expect(done()).toBe(true);
+  };
+  const kept = (over: Partial<SendRecord> = {}): SendRecord => ({ purchase: purchaseKey(purchase(), TEST_CHAIN), step: "buy", attempt: "a1", hash: HASH, nonce: 4, maxFee: "1", sentAt: clock, ...over });
+
+  beforeEach(() => {
+    chain = fakeChain();
+    restore = installChain(chain);
+    signer = testSigner();
+    account = signer.address;
+    records = memoryRecords();
+    clock = NOW;
+    slot = { id: ORDER, seller: account, expiresAt: chain.time + 3_600n };
+    owner = account;
+    mined = [];
+    status = 1;
+    logged = () => [orderCancelledLog(BOOK, slot.id, account, TOKEN_7)];
+    stays = false;
+    before = () => undefined;
+    const answer = (to: string, abi: Abi, functionName: string, result: () => unknown) =>
+      chain.calls.set(`${to.toLowerCase()}:${toFunctionSelector((abi as readonly { name?: string }[]).find((f) => f.name === functionName) as never)}`, () => encodeFunctionResult({ abi, functionName, result: result() } as never));
+    answer(MANA, TOKEN, "balanceOf", () => 0n);
+    answer(MANA, TOKEN, "allowance", () => 0n);
+    answer(BOOK, ORDER_OF, "orderByAssetId", () => [slot.id, slot.seller, net.land, 5n * M, slot.expiresAt]);
+    answer(net.land, ORDER_OF, "ownerOf", () => owner);
+    chain.estimate = () => 60_000n;
+    chain.broadcast = (raw) => {
+      const tx = parseTransaction(raw);
+      const hash = keccak256(raw);
+      before();
+      const { functionName, args } = decodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, data: tx.data! });
+      mined.push([functionName, tx.to!.toLowerCase(), ...(args as readonly unknown[]).map((arg) => String(arg).toLowerCase())].join(" "));
+      chain.pendingNonce += 1;
+      chain.minedNonce += 1n;
+      chain.receipts.set(hash, { status, gasUsed: 40_000n, price: 1n, block: chain.block, logs: status ? logged() : [] });
+      if (status && !stays) slot = EMPTY;
+      return hash;
+    };
+  });
+  afterEach(() => restore());
+
+  it("should send one call for the token to its marketplace, with no MANA, and end unlisted", async () => {
+    const s = store();
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ funds: { mana: { needed: 0n } }, review: { price: 0n, approve: null, steps: ["unlist"], fee: { likely: 60_000n * 11_000_000_000n } } });
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toEqual([`cancelOrder ${BOOK} ${TOKEN_7.contractAddress} 7`]);
+    expect(s.snapshot()).toMatchObject({ send: null, done: { kind: "unlisted", steps: [{ step: "unlist", state: "confirmed", fee: 40_000n }] }, busy: false, mustStayOpen: false });
+    expect(s.snapshot().done?.another).toBeUndefined();
+    expect(records.read(account)).toEqual([expect.objectContaining({ step: "buy", purchase: purchaseKey(purchase(), TEST_CHAIN), outcome: "success", removed: ORDER })]);
+  });
+
+  it("should take it down for its seller once the token is somebody else's", async () => {
+    owner = SELLER;
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(true);
+    expect(s.snapshot().done).toMatchObject({ kind: "unlisted" });
+  });
+
+  it("should say that another listing of the token came down, when a newer one took its place as it was sent", async () => {
+    before = () => void (slot = { ...slot, id: NEWER });
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(true);
+    expect(s.snapshot().done).toMatchObject({ kind: "unlisted", another: true });
+    expect(records.read(account)[0]).toMatchObject({ outcome: "success", removed: NEWER });
+  });
+
+  it("should read the marketplace again when its receipt doesn't say what came down", async () => {
+    logged = () => [];
+    const s = store();
+    await s.refresh();
+    await s.confirm();
+    await until(() => s.snapshot().done !== null);
+    expect(s.snapshot().done).toMatchObject({ kind: "unlisted" });
+    expect(records.read(account)[0]).toMatchObject({ outcome: "success" });
+    expect(records.read(account)[0]).not.toHaveProperty("removed");
+  });
+
+  it.each<[string, () => ReceiptLog[]]>([
+    ["names nothing", () => []],
+    ["names it from another contract", () => [orderCancelledLog(MARKET, ORDER, account, TOKEN_7)]],
+  ])("should not say that it came down, and review it again, when its receipt %s and the marketplace still holds it", async (_, logs) => {
+    logged = logs;
+    stays = true;
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(false);
+    await until(() => s.snapshot().review !== null && !s.snapshot().busy);
+    expect(s.snapshot()).toMatchObject({ done: null, review: { steps: ["unlist"] } });
+    expect(mined).toHaveLength(1);
+    expect(records.read(account)[0]).not.toHaveProperty("removed");
+  });
+
+  it.each<[string, () => unknown]>([
+    ["there is none", () => (slot = EMPTY)],
+    ["there is a newer one", () => (slot = { ...slot, id: NEWER })],
+  ])("should have nothing to send when %s and the account still has the token", async (_, change) => {
+    change();
+    const s = store();
+    expect(await s.refresh()).toBe(true);
+    expect(s.snapshot()).toMatchObject({ done: { kind: "unlisted", steps: [] }, review: null });
+    expect(chain.sent).toEqual([]);
+  });
+
+  it.each<[string, string, () => unknown]>([
+    ["it is gone and so is the token, which may have been sold", "moved", () => ([slot, owner] = [EMPTY, SELLER])],
+    ["it ran out", "listing-ended", () => (slot = { ...slot, expiresAt: chain.time })],
+  ])("should send nothing when %s, before the review or after it", async (_, cause, change) => {
+    const s = store();
+    await s.refresh();
+    expect(s.snapshot().review).not.toBeNull();
+    change();
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot()).toMatchObject({ done: null, send: { kind: "failed", reason: "rejected", cause } });
+    const late = store();
+    await late.refresh();
+    expect(late.snapshot()).toMatchObject({ done: null, send: { kind: "failed", reason: "rejected", cause } });
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should review nothing for an order of somebody else's", async () => {
+    slot = { ...slot, seller: SELLER };
+    const s = store();
+    await s.refresh();
+    expect(s.snapshot().review).toBeNull();
+    expect(await s.confirm()).toBe(false);
+    expect(chain.sent).toEqual([]);
+  });
+
+  it("should tell that the network turned it down, with what it cost", async () => {
+    status = 0;
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(false);
+    expect(s.snapshot()).toMatchObject({ done: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "unlist", state: "failed", fee: 40_000n }] } });
+  });
+
+  describe("and told after a reload", () => {
+    const reload = async (logs: ReceiptLog[]) => {
+      records.write(account, [kept()]);
+      chain.receipts.set(HASH, { status: 1, gasUsed: 3n, price: 1n, block: chain.block, logs });
+      const s = store();
+      s.start();
+      await until(() => s.snapshot().done !== null || s.snapshot().review !== null);
+      return s.snapshot();
+    };
+
+    it("should say it came down, with what it cost", async () => {
+      slot = EMPTY;
+      const { done } = await reload([orderCancelledLog(BOOK, ORDER, account, TOKEN_7)]);
+      expect(done).toMatchObject({ kind: "unlisted", steps: [{ step: "unlist", state: "confirmed", fee: 3n }] });
+      expect(done?.another).toBeUndefined();
+    });
+
+    it("should say that another one came down", async () => {
+      slot = EMPTY;
+      expect((await reload([orderCancelledLog(BOOK, NEWER, account, TOKEN_7)])).done).toMatchObject({ kind: "unlisted", another: true });
+    });
+
+    it.each<[string, () => ReceiptLog[]]>([
+      ["nothing", () => []],
+      ["one of another contract", () => [orderCancelledLog(MARKET, ORDER, account, TOKEN_7)]],
+      ["one of another token", () => [orderCancelledLog(BOOK, ORDER, account, { ...TOKEN_7, tokenId: "8" })]],
+      ["one of another seller", () => [orderCancelledLog(BOOK, ORDER, SELLER, TOKEN_7)]],
+    ])("should review it again while the marketplace still has it, when its receipt names %s", async (_, logs) => {
+      const now = await reload(logs());
+      expect(now).toMatchObject({ done: null, review: { steps: ["unlist"] } });
+    });
+
+    it("should keep what came down from one page to the next", async () => {
+      records.write(account, [kept({ outcome: "success", settledAt: clock, block: "100", fee: "3", removed: NEWER })]);
+      const s = store();
+      s.start();
+      await until(() => s.snapshot().done !== null);
+      expect(s.snapshot().done).toMatchObject({ kind: "unlisted", another: true });
+    });
+  });
+
+  it("should tell one order of the token from the next", () => {
+    expect(purchaseKey(purchase(NEWER), TEST_CHAIN)).not.toBe(purchaseKey(purchase(), TEST_CHAIN));
+  });
+
+  it("should hold no other send, nor wait for one", () => {
+    expect(waitsForNobody(purchaseKey(purchase(), TEST_CHAIN))).toBe(true);
   });
 });
 
