@@ -250,7 +250,8 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   return hash;
 }
 
-type Receipt = { status?: string; transactionHash?: string; blockNumber?: string } | null;
+export type ReceiptLog = { address: string; topics: `0x${string}`[]; data: `0x${string}` };
+export type Receipt = { status?: string; transactionHash?: string; blockNumber?: string; logs?: ReceiptLog[] } | null;
 
 /** The block a receipt says its transaction mined in, or null when it names none that can be read. */
 export const minedBlock = (receipt: { blockNumber?: unknown }): bigint | null =>
@@ -272,8 +273,8 @@ export async function waitForReceipt(chainId: ChainId, txHash: string, what = "T
   return (await waitForMined(chainId, txHash, what, opts)).hash;
 }
 
-/** `waitForReceipt`, also with the block the receipt says it mined in (null when it says none that can be read). */
-export async function waitForMined(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<{ hash: string; block: bigint | null }> {
+/** `waitForReceipt`, also with the block the receipt says it mined in (null when it says none that can be read), and what it logged. */
+export async function waitForMined(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<{ hash: string; block: bigint | null; logs: ReceiptLog[] }> {
   const timeoutMs = opts.timeoutMs ?? 180_000;
   const pollMs = opts.pollMs ?? 3_000;
   const sleep = opts.sleep ?? realSleep;
@@ -286,7 +287,7 @@ export async function waitForMined(chainId: ChainId, txHash: string, what = "The
     } catch {
       // A failed (or unanswered) read is not a revert: keep waiting until the deadline.
     }
-    if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt) };
+    if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt), logs: receipt.logs ?? [] };
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
     void learnNonce((method, params) => rpc(chainId, method, params), txHash);
     if (now() - started >= timeoutMs) throw new TxPendingError(txHash, what);

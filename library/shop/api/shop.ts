@@ -3,10 +3,8 @@
 // Shop URL. Response types are the frozen generated v2 types where v2 serves the route today, the
 // pinned fixture shapes in ./types for the credits routes, and `unknown` where neither pins one yet.
 
-import type { CreditsProgramProgressResponse } from "@catalyst-api/credits/CreditsProgramProgressResponse";
 import type { PackIntentOut } from "@catalyst-api/credits/PackIntentOut";
 import type { PriceQuotesOut } from "@catalyst-api/credits/PriceQuotesOut";
-import type { SeasonsData } from "@catalyst-api/credits/SeasonsData";
 import type { UnityCreditPacksResponse } from "@catalyst-api/credits/UnityCreditPacksResponse";
 import type { UserCreditsResponse } from "@catalyst-api/credits/UserCreditsResponse";
 import type { Account } from "@catalyst-api/market/Account";
@@ -148,22 +146,10 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     },
     credits: {
       balance: <T = UserCreditsResponse>(address: string, o?: Opts) => get<T>(E.userCredits, { params: { address: address.toLowerCase() }, ...o }),
-      /** The SSE endpoint's URL (an EventSource cannot send auth headers; the caller signs a fetch stream). */
-      streamUrl: (address: string) => api.url(E.userCreditsStream, { params: { address: address.toLowerCase() } }),
       creditOrders: <T = unknown>(address: string, query?: Q, o?: Opts) =>
         get<T>(E.userCreditOrders, { params: { address: address.toLowerCase() }, query, ...o }),
       purchases: <T = unknown>(address: string, query?: Q, o?: Opts) =>
         get<T>(E.userPurchases, { params: { address: address.toLowerCase() }, query, ...o }),
-      progress: <T = CreditsProgramProgressResponse>(address: string, o?: Opts) =>
-        get<T>(E.userProgress, { params: { address: address.toLowerCase() }, ...o }),
-      status: <T = unknown>(address: string, o?: Opts) => get<T>(E.userStatus, { params: { address: address.toLowerCase() }, ...o }),
-      register: <T = unknown>(body: unknown = {}, o?: Opts) => get<T>(E.registerUser, { body, ...o }),
-      unregister: <T = unknown>(address: string, o?: Opts) => get<T>(E.unregisterUser, { params: { address: address.toLowerCase() }, ...o }),
-      captcha: <T = unknown>(o?: Opts) => get<T>(E.captcha, { ...o }),
-      verifyCaptcha: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.verifyCaptcha, { body, ...o }),
-      season: <T = unknown>(o?: Opts) => get<T>(E.creditSeason, { ...o }),
-      seasons: <T = SeasonsData>(o?: Opts) => get<T>(E.creditSeasons, { ...o }),
-      seasonsV2: <T = unknown>(o?: Opts) => get<T>(E.creditSeasonsV2, { ...o }),
       nameRoute: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.nameCreditRoute, { query, ...o }),
       quotes: <T = PriceQuotesOut>(body: { items?: { itemId: string; collection: string }[]; amounts?: string[] }, o?: Opts) =>
         get<T>(E.creditQuotes, { body, ...o }),

@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
-import { createDemo, DemoShell } from "../../checkout/demo";
+import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
@@ -18,6 +18,9 @@ import { landNetwork } from "@shop/land/contracts";
 import { myLandKey } from "@shop/land/my-land";
 import { latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
+import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
@@ -41,7 +44,16 @@ function QueryProbe() {
   return null;
 }
 
+/** The selector of ERC-20's `balanceOf`. */
+const BALANCE_OF = "0x70a08231";
 const PRICE = 10n ** 18n;
+
+/** A web3 buyer whose wallet holds `mana` on Polygon, enough for the price unless a test says otherwise. */
+function buyerDemo(scenario: Partial<Parameters<typeof createDemo>[0]> = {}, mana = 10n ** 21n) {
+  const demo = createDemo({ session: "web3", ...scenario });
+  demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, mana);
+  return demo;
+}
 /** The LAND on sale, as its page keys it (contract in lowercase). */
 const LAND = { contractAddress: `0x${"ab".repeat(20)}`, tokenId: "77" };
 /** What a listing gives: that one token. */
@@ -72,28 +84,35 @@ const untouched = {
 /** The wallet's node knows what it sent, unless a test says otherwise. */
 const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
 
+/** It, saved in a cart before the cart stopped selling tokens. */
+const SAVED = { asset: tokenAsset(137, evmAddress(LAND.contractAddress), LAND.tokenId), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } };
+
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
 
 /** Opens the dialog over a page holding those queries, and presses Buy. */
-async function buy(land?: typeof LAND, listed = trade) {
+async function buy(land?: typeof LAND, listed = trade, { saved = false } = {}) {
   onPending = vi.fn();
-  const demo = createDemo({ session: "web3" });
-  render(
-    <DemoShell demo={demo} path="/shop/lands">
+  const demo = buyerDemo();
+  if (saved) demo.cart.add(SAVED);
+  const page = (shown: typeof demo) => (
+    <DemoShell demo={shown} path="/shop/lands">
       <QueryProbe />
       <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
-    </DemoShell>,
+    </DemoShell>
   );
+  const { rerender } = render(page(demo));
   act(() => {
-    for (const key of [...Object.values(stale), ...Object.values(untouched)]) pageQueries!.setQueryData(key, null);
+    for (const key of [...Object.values(stale), ...Object.values(untouched)]) pageQueries!.setQueryData(key, key === stale.balance ? 10n ** 21n : null);
   });
   invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   // Enabled once the listing and the wallet's network are read.
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-  return demo;
+  /** Another account signs in with the dialog open. */
+  const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
+  return { ...demo, signIn };
 }
 
 /** The page's invalidations since Buy's dialog opened over those queries. */
@@ -147,6 +166,41 @@ describe("LandTradeBuy", () => {
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
       // It was sent once, for the signed-in account: checking asks nothing of the wallet.
       expect(buyTradeWithMana).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: buyerOf }));
+    });
+
+    it("the token leaves the cart it was saved in once the sale is sent, so closing the dialog before it confirms leaves nothing behind", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const { cart } = await buy(LAND, trade, { saved: true });
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toEqual([]);
+    });
+
+    it.each([
+      ["with only its approval sent", approvalStillConfirming, "still confirming"],
+      ["declined in the wallet", async () => Promise.reject(new Error("User rejected the request.")), "went wrong"],
+    ])("%s, the token stays in the cart", async (_, end, shown) => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(end);
+      const { cart } = await buy(LAND, trade, { saved: true });
+      await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(new RegExp(shown, "i")));
+      expect(cart.getSnapshot().lines).toHaveLength(1);
+    });
+
+    it.each(["before the sale is sent", "while it confirms"])("another account that signs in %s keeps its own cart", async (when) => {
+      let send = () => {};
+      const asked = new Promise<void>((resolve) => (send = resolve));
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
+        if (when === "before the sale is sent") await asked;
+        return saleStillConfirming(opts);
+      });
+      const { cart, signIn } = await buy(LAND, trade);
+      signIn(BOOK.reseller);
+      expect(cart.getSnapshot().account).toBe(BOOK.reseller.toLowerCase());
+      act(() => void cart.add(SAVED));
+      await act(async () => send());
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
     });
 
     it("is told what the trade sells, and which marketplace takes the MANA, when the page names no LAND", async () => {
@@ -207,7 +261,7 @@ describe("LandTradeBuy", () => {
   });
 
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {
-    const demo = createDemo({ session: "web3" });
+    const demo = buyerDemo();
     const trade2 = { ...trade, id: "trade-2" } as unknown as Trade;
     let answerTrade2 = (_: Trade): void => {};
     const loadTrade = (id: string) => (id === "trade-1" ? Promise.resolve(trade) : new Promise<Trade>((r) => (answerTrade2 = r)));
@@ -236,7 +290,7 @@ describe("LandTradeBuy", () => {
       sent.push(opts.trade.id);
       return `0x${"e".repeat(64)}`;
     });
-    const demo = createDemo({ session: "web3" });
+    const demo = buyerDemo();
     const closed = vi.fn();
     const loadTrade = (id: string) => (id === "trade-1" ? Promise.resolve(trade) : new Promise<Trade>(() => {}));
     const dialog = (tradeId: string, changed: boolean) => (
@@ -340,6 +394,14 @@ function held<T>() {
   return { promise, settle };
 }
 
+/** The wallet of the dialog last opened. */
+let asked: ReturnType<typeof createDemo>["wallet"] | null = null;
+/** Nothing was asked of the wallet: no purchase started, and no transaction or signature. */
+function asksNothing() {
+  expect(buyTradeWithMana).not.toHaveBeenCalled();
+  expect(asked!.sent).toEqual([]);
+}
+
 /** Where the page is: what My items navigates to. */
 let here = "";
 function LocationProbe() {
@@ -350,15 +412,24 @@ function LocationProbe() {
 
 /**
  * The dialog over a LAND page that has a control of its own, which Tab must never reach while the dialog is open.
- * `quoted` is the price the page showed; `walletChainId` the network the wallet is on.
+ * `quoted` is the price the page showed; `walletChainId` the network the wallet is on; `mana`
+ * its balance, or what each read of it waits for.
  */
-function open({ quoted = PRICE, walletChainId, category = "parcel" }: { quoted?: bigint; walletChainId?: number; category?: string } = {}) {
-  const demo = createDemo({ session: "web3", ...(walletChainId ? { walletChainId } : {}) });
+function open({ quoted = PRICE, walletChainId, category = "parcel", mana, listed = trade }: { quoted?: bigint; walletChainId?: number; category?: string; mana?: bigint | (() => Promise<void>); listed?: Trade } = {}) {
+  const demo = buyerDemo({ ...(walletChainId ? { walletChainId } : {}) }, typeof mana === "function" ? undefined : mana);
+  asked = demo.wallet;
+  if (typeof mana === "function") {
+    const call = demo.chain.call.bind(demo.chain);
+    demo.chain.call = async (on, to, data) => {
+      if (data.startsWith(BALANCE_OF)) await mana();
+      return call(on, to, data);
+    };
+  } else if (mana !== undefined) demo.chain.manaBalances.set(`${listed.chainId}:${BOOK.buyer.toLowerCase()}`, mana);
   render(
     <DemoShell demo={demo} path="/shop/lands" routes={{ "/shop/my-items": <LocationProbe /> }}>
       <QueryProbe />
       <button type="button">Page action</button>
-      <LandTradeBuy name="Parcel 1,2" display={{ name: "Parcel 1,2", category }} tradeId="trade-1" quoted={quoted as ManaWei} onClose={() => {}} loadTrade={async () => trade} />
+      <LandTradeBuy name="Parcel 1,2" display={{ name: "Parcel 1,2", category }} tradeId="trade-1" quoted={quoted as ManaWei} onClose={() => {}} loadTrade={async () => listed} />
     </DemoShell>,
   );
   return screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" });
@@ -506,6 +577,235 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(await screen.findByTestId("order-price-moved")).toHaveAttribute("role", "alert");
   });
 
+  it("too little MANA says what the wallet holds, in place of how it is paid, and keeps Buy off", async () => {
+    const dialog = open({ mana: PRICE / 2n });
+    expect(await screen.findByTestId("mana-short")).toHaveTextContent(/^You have 0\.5 MANA on Polygon, which doesn't cover this price\.$/);
+    expect(screen.getByTestId("mana-short").querySelector("[data-network='polygon']")).toBeTruthy();
+    expect(dialog).not.toHaveTextContent("Paid with");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
+  it.each([
+    [1, "Ethereum", "ethereum"],
+    [137, "Polygon", "polygon"],
+  ])("says how it is paid, and that its price moved, with its own network's mark (chain %i)", async (chainId, network, mark) => {
+    const listed = { ...trade, chainId, received: [{ ...trade.received[0]!, contractAddress: manaToken(chainId as 1 | 137).address }] } as Trade;
+    const dialog = open({ listed, walletChainId: chainId, quoted: PRICE * 2n, mana: PRICE });
+    const moved = await within(dialog).findByTestId("order-price-moved");
+    expect(dialog).toHaveTextContent(`Paid with MANA from your wallet on ${network}.`);
+    const marks = (part: Element) => [...part.querySelectorAll("[data-network]")].map((shown) => shown.getAttribute("data-network"));
+    expect(marks(within(dialog).getByText(/^Paid with/))).toEqual([mark]);
+    expect(marks(moved)).toEqual([mark, mark]);
+  });
+
+  it("Buy waits while the MANA balance is read, and asks the wallet for nothing", async () => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    let answer!: () => void;
+    const dialog = open({ mana: () => new Promise<void>((resolve) => (answer = resolve)) });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Checking your MANA balance…"));
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    asksNothing();
+
+    await act(async () => answer());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.getByTestId("land-trade-buy-status")).toBeEmptyDOMElement();
+    asksNothing();
+  });
+
+  it("a MANA balance that can't be read keeps Buy off and asks the wallet for nothing, until Try again reads it", async () => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    let busy = true;
+    let refuse!: () => void;
+    let reads = 0;
+    const dialog = open({
+      mana: () => {
+        reads++;
+        if (!busy) return Promise.resolve();
+        // The second read, the first Try again's, waits for the test to refuse it.
+        return new Promise<void>((_, reject) => {
+          refuse = () => reject(new Error("The network is busy."));
+          if (reads === 1) refuse();
+        });
+      },
+    });
+    const unread = await screen.findByTestId("mana-unread");
+    expect(unread).toHaveAttribute("role", "alert");
+    expect(unread).toHaveAttribute("data-tone", "warning");
+    expect(unread).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
+    // Never told as too little, nor as how it is paid.
+    expect(screen.queryByTestId("mana-short")).toBeNull();
+    expect(dialog).not.toHaveTextContent("Paid with");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    asksNothing();
+
+    // Reading again: the notice goes and Buy waits, until it is still unread: the same, again.
+    await act(async () => fireEvent.click(within(unread).getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.queryByTestId("mana-unread")).toBeNull());
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    await act(async () => refuse());
+    expect(await screen.findByTestId("mana-unread")).toBeInTheDocument();
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    busy = false;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.queryByTestId("mana-unread")).toBeNull();
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    // The lost button's focus came back to the dialog.
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    asksNothing();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(buyTradeWithMana).toHaveBeenCalledOnce();
+  });
+
+  it("a MANA balance the network never answers ends as one that can't be read, not in a Buy that waits for good", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    let stuck = true;
+    open({ mana: () => (stuck ? new Promise<void>(() => {}) : Promise.resolve()) });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true"));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS)));
+    const unread = await screen.findByTestId("mana-unread");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    asksNothing();
+    stuck = false;
+    await act(async () => fireEvent.click(within(unread).getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  });
+
+  it("reads no MANA balance before the listing says which network it is paid on", async () => {
+    const demo = buyerDemo();
+    const reads: number[] = [];
+    const call = demo.chain.call.bind(demo.chain);
+    demo.chain.call = async (on, to, data) => {
+      if (data.startsWith(BALANCE_OF)) reads.push(on);
+      return call(on, to, data);
+    };
+    const listing = held<Trade>();
+    render(
+      <DemoShell demo={demo} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={() => listing.promise} />
+      </DemoShell>,
+    );
+    await act(async () => {});
+    expect(reads).toEqual([]);
+    await act(async () => listing.settle(trade));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(new Set(reads)).toEqual(new Set([137]));
+  });
+
+  it("an old balance that covers the price waits for its new read before Buy can start", async () => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    let answer = () => Promise.resolve();
+    const dialog = open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    const again = held<void>();
+    answer = () => again.promise;
+    // As a balance read more than half a minute ago is when the dialog opens: still shown, and being read again.
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE * 2n, { updatedAt: Date.now() - 31_000 }));
+    act(() => void pageQueries!.refetchQueries({ queryKey: stale.balance }));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Checking your MANA balance…"));
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    asksNothing();
+    await act(async () => again.settle());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(buyTradeWithMana).toHaveBeenCalledOnce();
+  });
+
+  it("only an old balance being read again holds Buy", async () => {
+    let answer = () => Promise.resolve();
+    open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    // Old, with nothing reading it: the dialog has been open for a while.
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE * 2n, { updatedAt: Date.now() - 31_000 }));
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-balance")).toHaveTextContent(/\b2\b/));
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    // Fresh, and read again all the same.
+    const again = held<void>();
+    answer = () => again.promise;
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE * 3n));
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-balance")).toHaveTextContent(/\b3\b/));
+    act(() => void pageQueries!.refetchQueries({ queryKey: stale.balance }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(pageQueries!.isFetching({ queryKey: stale.balance })).toBe(1);
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    await act(async () => again.settle());
+  });
+
+  it("an old balance that falls short keeps saying so while it is read again", async () => {
+    let answer = () => Promise.resolve();
+    open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    const again = held<void>();
+    answer = () => again.promise;
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE / 2n, { updatedAt: Date.now() - 31_000 }));
+    act(() => void pageQueries!.refetchQueries({ queryKey: stale.balance }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(pageQueries!.isFetching({ queryKey: stale.balance })).toBe(1);
+    expect(screen.getByTestId("mana-short")).toHaveTextContent("You have 0.5 MANA on Polygon");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    await act(async () => again.settle());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  });
+
+  it("offline, says at once that the balance can't be read, and reads it once back online", async () => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    onTestFinished(() => {
+      online.mockRestore();
+      onlineManager.setOnline(true);
+    });
+    onlineManager.setOnline(false);
+    open({ mana: PRICE });
+    expect(await screen.findByTestId("mana-unread")).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    asksNothing();
+    online.mockReturnValue(true);
+    act(() => void window.dispatchEvent(new Event("online")));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.queryByTestId("mana-unread")).toBeNull();
+  });
+
+  it("a balance read before, then failing to be read again, stops covering the price", async () => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    let answer = () => Promise.resolve();
+    const dialog = open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    const head = () => within(dialog).getByTestId("land-trade-buy-balance");
+    expect(head()).not.toHaveTextContent("—");
+    answer = () => Promise.reject(new Error("The network is busy."));
+    await act(async () => pageQueries!.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.manaBalance] }));
+    const unread = await screen.findByTestId("mana-unread");
+    // An amount read before says nothing of what the wallet holds now.
+    expect(head()).toHaveTextContent("—");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    asksNothing();
+    // Reading it again: Buy waits, with no notice of the read before.
+    const again = held<void>();
+    answer = () => again.promise;
+    await act(async () => fireEvent.click(within(unread).getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.queryByTestId("mana-unread")).toBeNull());
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    await act(async () => again.settle());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  });
+
+  it("just enough MANA buys it", async () => {
+    const dialog = open({ mana: PRICE });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    expect(screen.queryByTestId("mana-short")).toBeNull();
+  });
+
   it("My items after a LAND bought on a trade opens the LAND shelf, a parcel's or an Estate's", async () => {
     for (const category of ["parcel", "estate"]) {
       here = "";
@@ -537,7 +837,7 @@ function Page({ changed = false, reported = false }: { changed?: boolean; report
 
 /** Opens the dialog from the page's own button, as a buyer does, and waits for its Buy. */
 async function openFromPage(user: ReturnType<typeof userEvent.setup>) {
-  const demo = createDemo({ session: "web3" });
+  const demo = buyerDemo();
   const page = (now: { changed?: boolean; reported?: boolean }) => (
     <DemoShell demo={demo} path="/shop/lands">
       <QueryProbe />
@@ -693,7 +993,7 @@ describe("LandTradeBuy on a trade that isn't this LAND for one MANA price", () =
   ])("says so and keeps Buy off when it %s", async (_what, listed, message) => {
     vi.mocked(buyTradeWithMana).mockClear();
     render(
-      <DemoShell demo={createDemo({ session: "web3" })} path="/shop/lands">
+      <DemoShell demo={buyerDemo()} path="/shop/lands">
         <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed as unknown as Trade} land={LAND} />
       </DemoShell>,
     );
@@ -714,7 +1014,7 @@ describe("LandTradeBuy of an Estate", () => {
     const parcels = [{ x: 12, y: -4 }];
     const estate = landNetwork(1).estate;
     render(
-      <DemoShell demo={createDemo({ session: "web3" })} path="/shop/lands">
+      <DemoShell demo={buyerDemo()} path="/shop/lands">
         <LandTradeBuy name="Riverside" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: estate, tokenId: "7" }) }) as unknown as Trade} land={{ contractAddress: estate, tokenId: "7" }} parcels={parcels} />
       </DemoShell>,
     );

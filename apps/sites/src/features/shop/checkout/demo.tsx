@@ -111,8 +111,8 @@ export function createDemo(s: DemoScenario) {
       ...(s.cardPurchases ? { cardPurchases: s.cardPurchases } : {}),
     }),
     authorizeCreditBatch: ({ body }) => {
-      if (s.authorize === "insufficient") return { status: 402, body: { error: "Insufficient USD credits", balanceCents, requiredCents: balanceCents + 250 } };
-      if (s.authorize === "disabled") return { status: 404, body: { error: "USD credits are not enabled" } };
+      if (s.authorize === "insufficient") return { status: 402, body: { ok: false, error: "Insufficient credits", message: "Insufficient credits", balanceCents, requiredCents: balanceCents + 250 } };
+      if (s.authorize === "disabled") return { status: 404, body: { ok: false, error: "USD credits are not enabled" } };
       return batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
     },
     cancelCreditAuthorizations: ({ body }) => ({ released: (body as { salts: string[] }).salts.length, retired: 0, spendableAtSeconds: null }),
@@ -157,7 +157,14 @@ export function createDemo(s: DemoScenario) {
         };
 
   const resolvers: SettlementResolvers = {
-    trade: async (line) => (line.listing.tradeId === "trade-resale-1" ? resaleTrade() : line.listing.tradeId ? creatorTrade({ id: line.listing.tradeId }) : null),
+    trade: async (line) => {
+      const id = line.listing.tradeId;
+      if (!id) return null;
+      if (id === "trade-resale-1") return resaleTrade();
+      const trade = creatorTrade({ id });
+      // A bundle: one order that sends another item too.
+      return id === "trade-bundle-1" ? { ...trade, sent: [trade.sent[0]!, { ...trade.sent[0]!, itemId: "8" }] } : trade;
+    },
     // A store item re-priced (`bump`) asks its new price: settlement holds the mint to the MANA quote the buyer accepted.
     store: async () => ({ priceWei: ((offersMode === "repriced" ? 2_400n : 2_300n) * 10n ** 15n).toString(), available: 10 }),
     coupon: async () => undefined,

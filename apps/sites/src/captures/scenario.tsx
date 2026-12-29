@@ -37,6 +37,7 @@ import { ShopProviders, ShopTopBar } from "@/routes/shop/host";
 import ShopChromeHost from "@/routes/shop/frames/ShopChrome";
 import { ItemDetailRoute } from "@/features/shop/detail/ItemDetail";
 import CartPage from "@/features/shop/checkout/CartPage";
+import SuccessPage from "@/features/shop/history/SuccessPage";
 import { createDemo, type DemoScenario } from "@/features/shop/checkout/demo";
 import { catalogTransport, type CatalogAnswers, type SessionKind } from "@/features/shop/discovery/fixtures";
 
@@ -75,23 +76,9 @@ export type BuyScenario = {
    * for, `relayed` an address inside the call the relay is given.
    */
   tamper?: { to?: readonly [string, string]; chain?: number; relayed?: readonly [string, string] };
-  /**
-   * The flow ends on the cart with nothing on screen to say what its last press did (a checkout that sends nothing): its
-   * effects also read the cart off the page, the lines it still lists and whether it still shows the repricing notice
-   * that a Checkout press clears.
-   */
-  endsOnCart?: boolean;
   /** The effects' negative controls only: the `press`th press of the control named `button` never reaches the page. */
   swallow?: { button: RegExp; press: number };
 };
-
-/** What the page shows of the cart: the lines it lists, and whether its repricing notice is up. */
-function cartShown() {
-  return {
-    lines: [...document.querySelectorAll(".shop-cartline")].map((line) => line.getAttribute("aria-label")),
-    repriced: document.querySelector('[data-testid="cart-repriced"]') !== null,
-  };
-}
 
 // The listener the last mounted scenario's `swallow` added, removed when the next one mounts.
 let swallowing: AbortController | null = null;
@@ -134,8 +121,12 @@ function loud(transport: ShopTransport, fake: string): ShopTransport {
   };
 }
 
-/** What the catalogue answers beyond the fixtures: nobody has saved the item, and the buyer has saved nothing. */
+/**
+ * What the catalogue answers beyond the fixtures: nobody has saved the item, the buyer has saved nothing, and the item's
+ * owners, which its page may ask for while an email account's MANA is still being read (they show alone until then).
+ */
 const PAGE_READS: CatalogAnswers = {
+  "/v1/owners": { data: [], total: 0 },
   "/v1/picks/stats": [],
   [`/v1/lists/${DEFAULT_LIST_ID}/picks`]: { results: [], total: 0 },
 };
@@ -388,6 +379,7 @@ export function buyWorld(scenario: BuyScenario) {
                 <Route path="/shop/token/:contractAddress/:tokenId" element={<ItemDetailRoute />} />
                 {/* Where Buy goes for a line the page does not buy over itself: the cart's checkout. */}
                 <Route path="/shop/cart" element={<CartPage />} />
+                <Route path="/shop/success" element={<SuccessPage />} />
                 <Route path="*" element={<Elsewhere />} />
               </Routes>
             </ShopChromeHost>
@@ -423,7 +415,6 @@ export function buyWorld(scenario: BuyScenario) {
       }),
       receipts: [...demo.chain.receipts.values()],
       node: demo.shop.log.filter((request) => request.req.method !== "GET").map((request) => request.name),
-      ...(scenario.endsOnCart ? { cart: cartShown() } : {}),
     }),
   };
 }

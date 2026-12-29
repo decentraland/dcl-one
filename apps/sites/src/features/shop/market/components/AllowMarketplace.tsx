@@ -16,7 +16,7 @@ import { useEthereumAction } from "./useEthereumAction";
 
 type Token = Parameters<typeof tokenName>[0] & { category: string };
 
-export function AllowMarketplace({ token, reviewed, title, action = "Sign", blocked = null, warning = null, feeWarning, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
+export function AllowMarketplace({ token, reviewed, title, action = "Sign", item, blocked = null, warning = null, feeWarning, onBack, beforeAllow, holds, onAllowed, onClose, env }: {
   token: Token;
   /** The same object while it is the same permission. */
   reviewed: { purchase: { kind: "action"; chainId: number; action: { name: "allowSales"; args: SalesPermission } | { name: "allowRentals"; args: RentalsPermission }; /** What it is asked for. */ token: { contractAddress: string; tokenId: string }; item: { name: string; kind: string } } };
@@ -24,6 +24,8 @@ export function AllowMarketplace({ token, reviewed, title, action = "Sign", bloc
   title: string;
   /** The step after it, in a word. */
   action?: "Sign" | "Accept";
+  /** The item's name, when no screen before this one showed it. */
+  item?: ReactNode;
   /** What takes its place while it can't be asked for; never one already on its way. */
   blocked?: ReactNode;
   /** What to know before paying for it. */
@@ -80,13 +82,12 @@ export function AllowMarketplace({ token, reviewed, title, action = "Sign", bloc
   if (done)
     return (
       <DialogShell {...shell} busy={false}>
-        <ProcessingBody text={`The ${rents ? "Rentals contract" : "Marketplace"} is allowed. Getting the next step ready…`} />
+        <ProcessingBody text={`The ${rents ? "Rentals contract" : "Marketplace"} is authorized. Getting the next step ready…`} />
       </DialogShell>
     );
   if (blocked) return blocked;
   return (
     <DialogShell {...shell} busy={view.busy} titled>
-      {/* Outside the body, which scrolls and would cut the steps where they reach up to the title bar. */}
       {/* Outside the body, which scrolls and would cut the steps where they reach up to the title bar. */}
       <ShopAuthorizeSteps
         label={rents ? "The rental's steps" : "The sale's steps"}
@@ -95,7 +96,7 @@ export function AllowMarketplace({ token, reviewed, title, action = "Sign", bloc
         at="authorize"
         permission={
           asked.name === "allowSales"
-            ? salePermission({ category: token.category, chainId }, { name: "Decentraland Marketplace", address: asked.args.marketplace })
+            ? salePermission({ category: token.category, chainId }, { name: "Decentraland Marketplace", address: asked.args.marketplace }, item)
             : rentalPermission({ category: token.category, chainId })
         }
       />

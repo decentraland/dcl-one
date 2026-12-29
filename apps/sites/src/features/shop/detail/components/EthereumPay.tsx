@@ -7,7 +7,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { useShopServices } from "../../checkout/services";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { readOpenOffers } from "../../market/purchase/offerAllowance";
 import { landCategoryOf } from "@shop/land/contracts";
@@ -92,6 +94,11 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
     if (open && left) onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per account that leaves it open
   }, [open, left]);
+  // Only the session on screen closes the dialog: a Dismiss that ends late (it waited for another tab) speaks for the
+  // session it was pressed in, which another opening, or another account's, may have replaced since.
+  const onScreen = useRef(session.id);
+  onScreen.current = session.id;
+  const ownId = session.id;
   return (
     <PaySession
       key={session.id}
@@ -101,7 +108,9 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       reported={props.reported}
       nothingOnSale={props.listing === null || !!props.gone}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
-      onClose={props.onClose}
+      onClose={() => {
+        if (onScreen.current === ownId) props.onClose();
+      }}
       onBought={props.onBought}
       onMyItems={props.onMyItems}
     />
@@ -160,6 +169,7 @@ function useOffersLeftShort(account: string | null, chainId: EthereumChainId, le
 function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
   const { open, changed, reported = false, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
@@ -173,7 +183,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
   // Another account never follows what this one opened, not even for the moment the dialog takes to close.
-  const view = useEthereumPurchase(left ? null : purchase, env);
+  const view = useEthereumPurchase(left ? null : purchase, env, { onBuySent: () => removeSentToken(cart, account, token) });
   // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
   if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
@@ -196,7 +206,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
-  }, [complete, qc, token.contractAddress, token.tokenId, onBought]);
+  }, [complete, qc, token, onBought]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
