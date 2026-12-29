@@ -563,6 +563,25 @@ export const cardEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'purchased',
+        title: 'Large, on the page a purchase ends on',
+        render: () => (
+          <CartItem
+            size="lg"
+            art={
+              <img
+                src={covers.wearable}
+                alt=""
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            }
+            title="Cyberpunk gloves with a name on two lines"
+            creator={{ name: people.ada.name, avatar: <img src={people.ada.picture} alt="" /> }}
+            price={<span>97 Credits</span>}
+          />
+        )
       }
     ]
   },
@@ -1171,6 +1190,29 @@ export const cardEntries: GalleryEntry[] = [
               priceAlign="start"
               href="#item"
             />
+          </div>
+        )
+      },
+      {
+        id: 'price-bottom',
+        title: 'Prices on one line across a row',
+        note: 'priceAlign="bottom", as the catalogue draws what an item is resold for on Ethereum: one long price drops under its tags on a wide window, and the cards beside it keep theirs at the same height.',
+        render: () => (
+          <div className={layout.cards}>
+            {['60', '1,250,000.5', '95'].map((amount) => (
+              <ShopCard
+                key={amount}
+                variant="catalogue"
+                name="Pumpkin Mouth"
+                rarity="legendary"
+                image={covers.wearable}
+                categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+                creator={people.ada}
+                price={<ShopCardPrice kind="mana" amount={amount} network="ethereum" />}
+                priceAlign="bottom"
+                href="#item"
+              />
+            ))}
           </div>
         )
       },

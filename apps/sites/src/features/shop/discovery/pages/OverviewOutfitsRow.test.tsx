@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { catalogRow, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, type CatalogAnswers } from "../fixtures";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { catalogRow, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, type CatalogAnswers, type HarnessProps } from "../fixtures";
+import { invalidateShopQueries, keyOf, shopQueryEntry } from "@shop/discovery/queryCache";
 import OverviewOutfitsRow, { orderOutfitsByRecency } from "./OverviewOutfitsRow";
 
 beforeEach(() => {
@@ -25,9 +25,9 @@ const look = (id: string, name: string, items: { contractAddress: string; itemId
   published: true,
 });
 
-function row(overrides?: CatalogAnswers) {
+function row(overrides?: CatalogAnswers, primed?: HarnessProps["primed"]) {
   return render(
-    <ShopHarness path="/shop/overview" entry="/shop/overview" overrides={overrides}>
+    <ShopHarness path="/shop/overview" entry="/shop/overview" overrides={overrides} primed={primed}>
       <OverviewOutfitsRow />
     </ShopHarness>,
   );
@@ -65,6 +65,61 @@ describe("the overview's Buy the Look row", () => {
     const section = await screen.findByTestId("outfits-row");
     await waitFor(() => expect(within(section).getAllByTestId("outfit-card")).toHaveLength(1));
     expect(within(section).getByTestId("outfit-card")).toHaveTextContent("Named Look");
+  });
+
+  it("leaves out a look with an item on Ethereum, which the cart doesn't take", async () => {
+    const hat = { contractAddress: PRIMARY_WEARABLE.contractAddress, itemId: PRIMARY_WEARABLE.itemId! };
+    const items = defaultAnswers()["/v3/catalog/items"]!(new URL("http://shop.test/v3/catalog/items")) as { data: unknown[] };
+    const twin = catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", name: "Ethereum Twin" });
+    row({
+      "/v1/outfits": { outfits: [look("o1", "Ethereum Look", [{ ...hat, network: "ETHEREUM" }]), look("o2", "Polygon Look", [{ ...hat, network: "MATIC" }])] },
+      "/v3/catalog/items": { data: [...items.data, twin], total: items.data.length + 1 },
+    });
+    const section = await screen.findByTestId("outfits-row");
+    await waitFor(() => expect(within(section).getAllByTestId("outfit-card")).toHaveLength(1));
+    expect(within(section).getByTestId("outfit-card")).toHaveTextContent("Polygon Look");
+  });
+
+  describe("when the items can't be read", () => {
+    const hat = { contractAddress: PRIMARY_WEARABLE.contractAddress, itemId: PRIMARY_WEARABLE.itemId! };
+    const twin = catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", name: "Ethereum Twin" });
+    const outfits = { outfits: [look("o1", "Ethereum Look", [{ ...hat, network: "ETHEREUM" }]), look("o2", "Polygon Look", [{ ...hat, network: "MATIC" }])] };
+    const ITEMS = ["overview-outfit-item-rows", `${hat.contractAddress}-${hat.itemId}`];
+    const reads = vi.fn();
+    const failing: CatalogAnswers = {
+      "/v1/outfits": outfits,
+      "/v3/catalog/items": () => {
+        reads();
+        throw new Error("the catalogue is down");
+      },
+    };
+    beforeEach(() => reads.mockClear());
+
+    it("still leaves the look on Ethereum out on the items kept from an earlier visit", async () => {
+      const items = defaultAnswers()["/v3/catalog/items"]!(new URL("http://shop.test/v3/catalog/items")) as { data: unknown[] };
+      const first = row({ "/v1/outfits": outfits, "/v3/catalog/items": { data: [...items.data, twin], total: items.data.length + 1 } });
+      await waitFor(() => expect(screen.getAllByTestId("outfit-card")).toHaveLength(1));
+      const kept = shopQueryEntry(keyOf(ITEMS))!.data;
+      first.unmount();
+
+      // Back past the minute they are fresh for, with the catalogue down.
+      row(failing, [[ITEMS, kept, Date.now() - 61_000]]);
+      const section = await screen.findByTestId("outfits-row");
+      await waitFor(() => expect(reads).toHaveBeenCalled());
+      await act(async () => {});
+      expect(within(section).getAllByTestId("outfit-card")).toHaveLength(1);
+      expect(within(section).getByTestId("outfit-card")).toHaveTextContent("Polygon Look");
+      expect(within(section).getByTestId("outfit-card-cta")).toBeEnabled();
+    });
+
+    it("shows every look with nothing kept, and adds none", async () => {
+      row(failing);
+      const section = await screen.findByTestId("outfits-row");
+      await waitFor(() => expect(reads).toHaveBeenCalled());
+      await act(async () => {});
+      expect(within(section).getAllByTestId("outfit-card")).toHaveLength(2);
+      for (const add of within(section).getAllByTestId("outfit-card-cta")) expect(add).toBeDisabled();
+    });
   });
 });
 

@@ -121,12 +121,7 @@ describe("when hydrating the real Places document", () => {
     const rows = Array.from({ length: 48 }, (_, index) =>
       destination({ id: `scene-${index}`, title: `Scene ${index}`, contact_name: "SDK" }),
     );
-    vi.mocked(fetchDestinations).mockImplementation(async (params) => ({
-      data: params?.limit === 40 ? [] : rows,
-      total: 96,
-      received: params?.limit === 40 ? 0 : 48,
-      copy: null,
-    }));
+    vi.mocked(fetchDestinations).mockResolvedValue({ data: rows, total: 96, received: 48, copy: null });
     const data = await documentData("https://example.org/places");
     expect(data.root.sid).toBe(data.places.sid);
     expect(data.root.sid).toEqual(expect.any(String));
@@ -152,7 +147,7 @@ describe("when hydrating the real Places document", () => {
     if (observable) await waitFor(() => expect(observe).toHaveBeenCalled());
     expect(recover).not.toHaveBeenCalled();
     expect(Boolean(within(container).queryByRole("button", { name: "Load more places" }))).toBe(!observable);
-    expect(fetchDestinations).toHaveBeenCalledTimes(2);
+    expect(fetchDestinations).toHaveBeenCalledTimes(1);
     expect(browser.client.getQueryData(["places", "browse", "all", ""])).toBeTruthy();
     expect(browser.client.getQueryData(["places", "live"])).toBeTruthy();
     if (!observable) {
@@ -166,8 +161,9 @@ describe("when hydrating the real Places document", () => {
         story: "misc/browse-places",
       }),
     );
-    await act(async () => within(container).getByRole("link", { name: "Scene 0" }).click());
-    expect(track).toHaveBeenCalledWith("place_card_clicked", { place_id: "scene-0" }, { sid: data.root.sid, story: "misc/browse-places" });
+    // The first four are also in Live Now.
+    await act(async () => within(container).getByRole("link", { name: "Scene 4" }).click());
+    expect(track).toHaveBeenCalledWith("place_card_clicked", { place_id: "scene-4" }, { sid: data.root.sid, story: "misc/browse-places" });
     expect(recover).not.toHaveBeenCalled();
   });
 
@@ -197,7 +193,7 @@ describe("when hydrating the real Places document", () => {
   async function hydrateLive(url: string) {
     const live = [destination({ id: "busy", title: "Busy", user_count: 6 }), destination({ id: "quiet", title: "Quiet", user_count: 2 })];
     vi.mocked(fetchDestinations).mockImplementation(async (params) =>
-      params?.limit === 40 ? { data: live, total: 2, received: 2, copy: null } : { data: [], total: 0, received: 0, copy: null },
+      params?.categories ? { data: [], total: 0, received: 0, copy: null } : { data: live, total: 2, received: 2, copy: null },
     );
     const data = await documentData(url);
     const container = document.createElement("div");
@@ -269,7 +265,7 @@ describe("when hydrating the real Places document", () => {
     serveFlags("5");
     const live = [destination({ id: "busy", title: "Busy", user_count: 6 }), destination({ id: "quiet", title: "Quiet", user_count: 2 })];
     vi.mocked(fetchDestinations).mockImplementation(async (params) =>
-      params?.limit === 40 ? { data: live, total: 2, received: 2, copy: null } : { data: [], total: 0, received: 0, copy: null },
+      params?.categories ? { data: [], total: 0, received: 0, copy: null } : { data: live, total: 2, received: 2, copy: null },
     );
     const data = await documentData("https://example.org/places");
     expect(data.places.liveMinUsers).toBe(5);

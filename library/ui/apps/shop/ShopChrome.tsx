@@ -3,6 +3,7 @@ import { TabsBar, type TabsBarItem, type TabsBarLinkProps } from '../../componen
 import ChromeBody from '../../components/AppChrome/ChromeBody'
 import SiteLayout from '../../components/AppChrome/SiteLayout'
 import SectionSubnav from '../../components/AppChrome/SectionSubnav'
+import { heightInChrome } from './heightInChrome'
 
 export type ShopSection =
   | 'overview'
@@ -56,17 +57,7 @@ export function ShopNavigation({
 }: ShopNavigationProps) {
   const first = useRef<HTMLDivElement>(null)
   // What stays pinned under the bar (ShopBrowseLayout's filters) reads its height: what it holds decides its rows.
-  useEffect(() => {
-    const bar = first.current?.parentElement
-    const chrome = bar?.closest<HTMLElement>('.shop-chrome')
-    if (!bar || !chrome || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => chrome.style.setProperty('--shop-tools-h', `${bar.offsetHeight}px`))
-    observer.observe(bar)
-    return () => {
-      observer.disconnect()
-      chrome.style.removeProperty('--shop-tools-h')
-    }
-  }, [])
+  useEffect(() => heightInChrome(first.current?.parentElement, '--shop-tools-h'), [])
   return (
     <SectionSubnav
       className="shop-subnav"

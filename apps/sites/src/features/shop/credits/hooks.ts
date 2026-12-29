@@ -6,7 +6,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
+import { useManaBalanceRead } from "@/data/lib/shop/mana-balance";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { settlementChainId } from "@dcl/one-ui/apps/shop/checkout/chain/config";
 import { gaslessEnabled } from "@/data/lib/shop/checkout/chain/config";
@@ -51,12 +51,7 @@ export function useCreditPacks(): { packs: CreditPack[]; isLoading: boolean; isE
 /** MANA the account holds on one chain (the settlement chain by default), over our RPC. */
 export function useManaBalance(address: string | null | undefined, chainId: number = settlementChainId()) {
   const { reader } = useShopServices();
-  return useQuery({
-    queryKey: manaBalanceKey(address, chainId),
-    enabled: !!address,
-    staleTime: 30_000,
-    queryFn: () => readManaBalanceWei(address!, chainId, reader),
-  });
+  return useManaBalanceRead(address, chainId, reader, 30_000);
 }
 
 /** Whether MANA purchases go through the relay: the services' setting, else the deployment's, as the MANA rail reads it. */

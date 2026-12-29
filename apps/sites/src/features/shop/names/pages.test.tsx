@@ -1335,7 +1335,7 @@ describe("the NAME buy dialog", () => {
     reenter(dialog, "nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    expect(within(done).getByText("Your purchase was successful! You can find your NAME in the My Items tab.")).toBeInTheDocument();
+    expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
@@ -1914,7 +1914,7 @@ describe("NAMEs being resold", () => {
         <NamesHub client={client} />
       </ShopHarness>,
     );
-    expect(await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).toBeInTheDocument();
+    expect((await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).closest("[role=status]")).toHaveAttribute("data-tone", "warning");
     expect(document.body.textContent).not.toMatch(/statement bound/);
   });
 
