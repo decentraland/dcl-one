@@ -105,6 +105,15 @@ across workers:
   buffer and both layouts stay the same. The first downsample pass binds the
   current scene texture separately each frame. Drop this patch on upgrade and
   keep the mip view reuse above.
+- An image whose size, mip levels or data wgpu can't take is dropped with one logged error that
+  names its asset id (`PrepareAssetError::InvalidAsset`), whichever loader made it. Stock bevy
+  panics on one with less data than its size and mip levels need. An empty side, too many mip
+  levels, a size over the device's limits, and a compressed volume on a device without that
+  feature are wgpu errors, which end a native process. `GpuImage` checks each upload once
+  (`Image::check_upload` and the device's limits) and reads only sizes. A material that uses a
+  dropped image doesn't draw, as with one that failed to load. The tests that upload to a device
+  need a GPU, so CI skips them: `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render
+  --lib gpu_image -- --ignored`.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
@@ -227,6 +236,16 @@ across workers:
   can't guess for KTX2), so a KTX2 without a file extension or under another one loads too.
   DDS bytes decode as DDS whatever was declared, so a transcode the host cached over the KTX2
   bytes reads back from the same path.
+- A DDS whose size, mip levels and data don't agree fails to load, with the reason: the check above
+  runs on what the file declares. A block-compressed DDS with mip levels also fails when its
+  sides aren't multiples of 4 and a level would hold more blocks once the base is rounded up to
+  whole blocks, as wgpu needs. The BC KTX2 variant reader (`ipfs::bevy_variants`) refuses such sides
+  too. Without mip levels it loads rounded up, as upstream.
+- In a DX10 DDS header the array size of a cubemap counts cubes, six layers each; upstream reads it
+  as layers. A cubemap whose faces aren't square 2D images fails to load. An uncompressed DDS one
+  texel wide is a 2D texture; upstream makes it a 1D texture with a height, which wgpu refuses.
+- `Image::try_into_dynamic` returns `IntoDynamicImageError::MissingData`, with the image, for one with
+  too little data. Upstream panics.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
