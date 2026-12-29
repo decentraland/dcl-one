@@ -133,6 +133,18 @@ describe('item draft', () => {
     })
   })
 
+  it('keeps the stored hides picked again after the wearable became a skin', () => {
+    const hat = { ...item, data: { ...item.data, category: 'hat', hides: ['mask'], replaces: [] } }
+    const skin = itemDraftReducer(createItemDraft(hat), { type: 'setCategory', category: 'skin' })
+    const hiding = itemDraftReducer(skin, { type: 'setHides', hides: ['mask'] })
+    const read = { ...hat, description: 'A new hat' }
+    expect(itemDraftReducer(hiding, { type: 'rebase', from: hat, to: read })).toMatchObject({
+      description: 'A new hat',
+      category: 'skin',
+      hides: ['mask']
+    })
+  })
+
   it('clears the hides when the wearable becomes a skin', () => {
     const draft = itemDraftReducer(createItemDraft(item), { type: 'setCategory', category: 'skin' })
     expect(draft.hides).toEqual([])

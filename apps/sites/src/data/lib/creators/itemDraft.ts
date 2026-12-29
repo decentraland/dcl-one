@@ -98,8 +98,8 @@ function rebaseItemDraft(draft: ItemDraft, from: Item, to: Item): ItemDraft {
   const read = createItemDraft(to)
   const next = { ...read, ...Object.fromEntries(edited.map(field => [field, draft[field]])) }
   // The hides can come from one side and the category from the other: a wearable can't hide its own category.
-  const hidesFor = edited.includes('hides') ? draft.category : read.category
-  if (next.category !== hidesFor) next.hides = hidesForCategory(next.category, next.hides)
+  const together = (side: ItemDraft) => side.category === next.category && sameList(side.hides, next.hides)
+  if (!together(draft) && !together(read)) next.hides = hidesForCategory(next.category, next.hides)
   return next
 }
 
