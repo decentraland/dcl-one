@@ -43,7 +43,7 @@ export function ShopBuyGuideDialog({ network, price, onClose, onUseWallet, setup
           </li>
           <li className={styles.benefit}>
             <GeneralWallet size={20} aria-hidden="true" focusable="false" />
-            A web3 wallet such as MetaMask: an email account can&apos;t pay on {chain}
+            A web3 wallet such as MetaMask: an email account can&apos;t pay for this item
           </li>
         </ul>
         <p className={styles.text}>

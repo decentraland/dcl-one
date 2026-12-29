@@ -62,6 +62,29 @@ pub struct Built {
     pub outfile: PathBuf,
 }
 
+/// The bundle lands under `root` (canonical, as [`Project::load`] leaves it)
+/// with every link resolved: `outfile`, or the nearest directory above it
+/// that exists, must resolve there, checked before anything is created or
+/// written through a link that leads elsewhere.
+fn output_inside(root: &Path, outfile: &Path, main: &str) -> Result<()> {
+    let Some(existing) = outfile.ancestors().find(|p| p.symlink_metadata().is_ok()) else {
+        return Ok(());
+    };
+    if dunce::canonicalize(existing).is_ok_and(|resolved| resolved.starts_with(root)) {
+        return Ok(());
+    }
+    Err(UserError::new(
+        format!("scene.json \"main\" ({main}) resolves outside the scene folder"),
+        TrySteps::one(format!(
+            "replace the link at {} with a real file or folder",
+            ux::rel_to(root, existing)
+        ))
+        .and("or set \"main\": \"bin/index.js\" in scene.json"),
+    )
+    .why("the bundle is built into the scene folder and published from it")
+    .into())
+}
+
 pub fn member_options(opts: &BuildOptions, project: &Project) -> BuildOptions {
     BuildOptions {
         dir: project.root.clone(),
@@ -234,6 +257,7 @@ pub async fn build_as(opts: &BuildOptions, mode: BuildMode) -> Result<Built> {
         .clone()
         .unwrap_or_else(|| project.root.clone());
     let outfile = art_root.join(&main);
+    output_inside(&project.root, &outfile, &main)?;
     if let Some(parent) = outfile.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -965,6 +989,44 @@ pub fn require_node(purpose: &str, without: &str) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The bundle is written where `main` resolves: a link in that path is
+    /// fine while it stays in the scene folder and refused when it leaves.
+    #[cfg(unix)]
+    #[test]
+    fn the_bundle_path_resolves_inside_the_scene_folder() {
+        use std::os::unix::fs::symlink;
+        let t = crate::scene::Tmp::new("build-output-inside");
+        let elsewhere = crate::scene::Tmp::new("build-output-elsewhere");
+        let root = dunce::canonicalize(&t.0).unwrap();
+        elsewhere.write("outside.js", "");
+        t.write("real/index.js", "");
+        let check = |main: &str| output_inside(&root, &root.join(main), main);
+
+        check("bin/index.js").expect("nothing there yet");
+        check("real/index.js").expect("a real file");
+        check(".dcl-one/release/bin/index.js").expect("a folder made later");
+        symlink(root.join("real"), root.join("own")).unwrap();
+        check("own/index.js").expect("a link to a folder of the scene");
+        check("own/deeper/index.js").expect("and a new folder under it");
+
+        symlink(&elsewhere.0, root.join("out")).unwrap();
+        symlink(elsewhere.0.join("outside.js"), root.join("real/linked.js")).unwrap();
+        symlink(elsewhere.0.join("absent.js"), root.join("real/dangling.js")).unwrap();
+        for main in [
+            "out/index.js",
+            "out/deeper/index.js",
+            "real/linked.js",
+            "real/dangling.js",
+        ] {
+            let err = check(main).unwrap_err().to_string();
+            assert!(err.contains("resolves outside the scene folder"), "{err}");
+        }
+        assert!(
+            !elsewhere.0.join("deeper").exists(),
+            "nothing is created through the link"
+        );
+    }
 
     #[test]
     fn single_matches_typescript_from_the_project_folder() {

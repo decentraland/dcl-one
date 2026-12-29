@@ -382,20 +382,23 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                       const row = outcome?.state === "done" || outcome?.state === "working" || held(c) ? null : preparedRow(c);
                       if (row?.kind === "unread")
                         return (
-                          <div className={styles.importRetry}>
-                            <p className={styles.importStatus} role="alert">
-                              {UNREAD_ROW}
-                            </p>
-                            <Button size="sm" variant="secondary" disabled={running} onClick={() => setAgain((n) => n + 1)}>
-                              Try again
-                            </Button>
-                          </div>
+                          <Alert
+                            tone="error"
+                            className={styles.importNotice}
+                            actions={
+                              <Button size="sm" variant="secondary" disabled={running} onClick={() => setAgain((n) => n + 1)}>
+                                Try again
+                              </Button>
+                            }
+                          >
+                            {UNREAD_ROW}
+                          </Alert>
                         );
                       if (row?.kind === "changed")
                         return (
-                          <p className={styles.importStatus} role="alert">
+                          <Alert tone="warning" role="alert" className={styles.importNotice}>
                             {OLD_LISTING_CHANGED_MESSAGE}
-                          </p>
+                          </Alert>
                         );
                       return (
                         <p className={styles.importStatus} role={outcome?.state === "failed" || (held(c) && outcome?.state !== "working") ? "alert" : "status"}>

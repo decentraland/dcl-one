@@ -666,18 +666,36 @@ async fn it_refuses_as_upstream_before_calling_wert() {
     );
 }
 
-/// The legacy order of a reported parcel is not signed for a card payment;
-/// the same order of another parcel is.
+/// The legacy order of a reported or a flagged parcel is not signed for a
+/// card payment; the same order of another parcel is, and the flagged one's
+/// once its flag is cleared.
 #[tokio::test]
-async fn a_reported_token_is_not_bought_by_card() {
+async fn a_reported_or_flagged_token_is_not_bought_by_card() {
     use alloy_sol_types::SolCall as _;
+    let Some(db) = super::super::tests::support::OwnDb::create("wert_flagged").await else {
+        return;
+    };
     let (url, fake) = fake_wert(StatusCode::OK, json!({ "sessionId": "session-example" })).await;
-    let app = app_with(Some(test_settings(&url)));
+    let mut settings = Settings::for_tests();
+    settings.market.wert = Some(test_settings(&url));
+    let app = market_router(std::sync::Arc::new(super::super::MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    )));
+    let land = crate::land_authz::LAND_MAINNET.land_registry;
+    super::super::moderation::tests::flag(&db.pool, "ethereum", land, "token", "2").await;
     let reported = crate::reported::a_reported_parcel();
-    for (parcel, status) in [
-        (reported.as_str(), StatusCode::FORBIDDEN),
-        ("1", StatusCode::OK),
+    let flagged = super::super::moderation::Refusal::Flagged.to_string();
+    for (parcel, refusal) in [
+        (reported.as_str(), Some(Refusal::Reported.to_string())),
+        ("2", Some(flagged)),
+        ("1", None),
+        ("2", None),
     ] {
+        if refusal.is_none() {
+            super::super::moderation::tests::clear(&db.pool, land).await;
+        }
         let call = crate::evm::abi::executeOrderCall {
             nftAddress: crate::land_authz::LAND_MAINNET
                 .land_registry
@@ -690,12 +708,15 @@ async fn a_reported_token_is_not_bought_by_card() {
         sent["message"]["sc_input_data"] = json!(format!("0x{}", hex::encode(call.abi_encode())));
         let headers = signed_headers("post", PATH, MARKETPLACE, true).await;
         let (got, body) = post(app.clone(), PATH, headers, sent).await;
-        assert_eq!(got, status, "{parcel}: {body}");
-        if status == StatusCode::FORBIDDEN {
-            assert_eq!(body["message"], Refusal::Reported.to_string());
-            assert!(fake.seen.lock().unwrap().is_empty(), "Wert is not called");
-        }
+        let Some(refusal) = refusal else {
+            assert_eq!(got, StatusCode::OK, "{parcel}: {body}");
+            continue;
+        };
+        assert_eq!(got, StatusCode::FORBIDDEN, "{parcel}: {body}");
+        assert_eq!(body["message"], refusal);
+        assert!(fake.seen.lock().unwrap().is_empty(), "Wert is not called");
     }
+    db.drop().await;
 }
 
 /// Data the rule can't read is not signed.

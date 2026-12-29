@@ -40,10 +40,10 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use super::chain_walk::{self, ChainNet, Cursor, INDEXER_NFT, INDEXER_SALES};
-use super::graph;
+use super::moderation::{Asset, Position, shown};
 use super::owned_items;
 use super::readers::{
-    self, GraphPage, Ttl, index_read_error as read_error, index_source_error, seconds_to_ms,
+    self, GraphPage, index_read_error as read_error, index_source_error, seconds_to_ms,
 };
 use super::wire::{
     ApiError, ChainId, InvalidParameterError, Network, Params, get_pagination_params,
@@ -294,7 +294,14 @@ fn trades_bids_scope(extra: &str) -> String {
                 super::trade_events::unverifiable_sql("t")
             ),
         );
-    format!("SELECT * FROM ({sql}) b WHERE TRUE{extra}")
+    let shown = Asset::token_or_item(
+        "lower(b.network)",
+        "b.contract_address",
+        &super::catalog::uint_or_null("b.token_id"),
+        &super::catalog::uint_or_null("b.item_id"),
+    )
+    .and_shown_unless("b.status <> 'open'");
+    format!("SELECT * FROM ({sql}) b WHERE TRUE{shown}{extra}")
 }
 
 /// The mirror's bids of `f` at `now`, on `conn`.
@@ -522,59 +529,56 @@ fn bid_from_graph(b: &Value, network: Network, chain_id: ChainId) -> Bid {
     }
 }
 
-async fn legacy_leg(
-    state: &MarketplaceState,
-    f: &BidFilters,
-    window: i64,
-    now_ms: i64,
-) -> Result<(Vec<Bid>, i64), Response> {
-    let networks = match f.network {
-        Some(n) => vec![n.graph()],
-        None => vec![graph::Network::Ethereum, graph::Network::Matic],
-    };
-    graph_leg(state, f, window, networks, now_ms).await
-}
-
 /// Native legacy bids refer to NFTs, and the unsupported networks have
 /// no bid rows on either legacy source.
 fn legacy_bids_possible(f: &BidFilters) -> bool {
     f.item_id.is_none() && !f.network_db_filter.as_ref().is_some_and(|n| n.is_empty())
 }
 
-/// The subgraph reader's legacy bids of `networks` unexpired at `now_ms`
-/// over the merged window and their capped total (a node that does not walk
-/// the indexes).
-async fn graph_leg(
+/// The subgraph reader's legacy bids unexpired at `now_ms` over the merged
+/// window and their capped total, as `orders::legacy_leg` (a node that does
+/// not walk the indexes).
+async fn legacy_leg(
     state: &MarketplaceState,
     f: &BidFilters,
     window: i64,
-    networks: Vec<graph::Network>,
     now_ms: i64,
 ) -> Result<(Vec<Bid>, i64), Response> {
     if !legacy_bids_possible(f) {
         return Ok((Vec::new(), 0));
     }
+    let sources = readers::require_networks(state, f.network.map(|n| n.graph()))?;
     let where_ = legacy_where(f, now_ms);
     let (order_by, direction) = legacy_order(f.sort_by);
-    let mut rows = Vec::new();
+    let page = GraphPage {
+        entity: "bids",
+        filter_type: "Bid_filter",
+        fields: BID_FIELDS,
+        where_: where_.clone(),
+        order_by,
+        direction,
+        first: 0,
+        skip: 0,
+    };
+    // A walking node reads its bids from the book; this leg labels the
+    // network's own chain.
+    let read = |network, row: &Value| {
+        let wire = Network::from(network);
+        let bid = bid_from_graph(row, wire, wire.chain_id());
+        readers::unexpired_at(bid.expires_at, now_ms).then_some(bid)
+    };
+    let open = |bid: &Bid| {
+        (bid.status == "open").then_some(())?;
+        Some((
+            bid.network.db_name(),
+            bid.contract_address.to_lowercase(),
+            bid.token_id.clone()?,
+        ))
+    };
+    let (rows, hidden) =
+        readers::shown_rows(state, "/v1/bids", &sources, &page, window, read, open).await?;
     let mut total = 0;
-    for network in networks {
-        let Some(url) = network.url(&state.index) else {
-            continue;
-        };
-        let page = GraphPage {
-            entity: "bids",
-            filter_type: "Bid_filter",
-            fields: BID_FIELDS,
-            where_: where_.clone(),
-            order_by,
-            direction,
-            first: 0,
-            skip: 0,
-        };
-        let got = readers::top_rows(state, network, url, Ttl::S30, &page, window)
-            .await
-            .map_err(|e| readers::upstream_failed("/v1/bids", &e))?;
+    for (network, url) in sources {
         total += readers::count_to(
             state,
             network,
@@ -586,16 +590,9 @@ async fn graph_leg(
         )
         .await
         .map_err(|e| readers::upstream_failed("/v1/bids", &e))?;
-        let wire = Network::from(network);
-        // A walking node reads its bids from the book; this leg labels the
-        // network's own chain.
-        rows.extend(
-            got.iter()
-                .map(|b| bid_from_graph(b, wire, wire.chain_id()))
-                .filter(|bid| readers::unexpired_at(bid.expires_at, now_ms)),
-        );
     }
-    Ok((rows, total))
+    let held = super::casts::len_i64(rows.len());
+    Ok((rows, held.max(total - hidden)))
 }
 
 /// Whether this node serves its legacy bids from the sales index: it walks
@@ -1159,8 +1156,9 @@ async fn book_rows(
     let seller_now = book.seller_now(bounds, &stored_seller_stands);
     // A bid can lack a seller if the fold stored none, a rewind requires a
     // recheck, or its creation lies beyond the shared branch.
+    let bids = shown(Position::Bid);
     let unknown = format!(
-        "SELECT (SELECT {} FROM shop.nft_bid b WHERE {scope} AND {} \
+        "SELECT (SELECT {} FROM {bids} b WHERE {scope} AND {} \
            AND (b.seller IS NULL OR NOT {stored_seller_stands}) AND {seller_now} IS NULL LIMIT 1) AS waits_on",
         book.waits_on(),
         book.catalogued(true),
@@ -1191,7 +1189,7 @@ async fn book_rows(
         "SELECT b.contract_address || '-' || b.token_id::text || '-' || b.bidder AS id, b.bidder, b.price, \
                 b.created_at, b.updated_at, b.status, {seller_now} AS seller, b.contract_address, b.expires_at, \
                 b.token_id::text AS token_id, b.bid_id, b.updated_block, {fingerprint} AS fingerprint \
-         FROM shop.nft_bid b WHERE {scope} AND {}",
+         FROM {bids} b WHERE {scope} AND {}",
         book.catalogued(false)
     );
     let rows = bind_all(

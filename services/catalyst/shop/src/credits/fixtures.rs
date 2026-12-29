@@ -25,11 +25,13 @@ pub(super) fn pledge<'a>(
         quoted_cents: usd_cents,
         charged_cents: usd_cents,
         amount_wei: "1000000000000000000",
+        purchase_wei: None,
         oracle_rate: "",
         oracle_decimals: 0,
         source: None,
         expires_at,
         lines: &[],
+        assets: &[],
     }
 }
 

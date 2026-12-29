@@ -1,6 +1,6 @@
 ---
 name: engine-review-learn
-description: Use when asked to run engine-review-learn, to record the engine code owner's recent reviews for the automated engine review, or to measure a change to the engine review rules. Adds the blocking findings of engine PRs reviewed since the last run to tooling/engine-review/, proposes changes to the placement map and reuse examples, measures them on the review exam and opens one pull request.
+description: Use when asked to run engine-review-learn, to record the engine code owner's recent reviews, or to measure a change to the engine review rules. Adds the blocking findings of newly reviewed engine PRs to tooling/engine-review/, measures proposed rule changes on the review exam and opens one pull request.
 ---
 
 # Learn from the code owner's engine reviews

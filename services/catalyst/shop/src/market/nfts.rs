@@ -1208,12 +1208,29 @@ async fn list_page(
         };
         primary.then(ka.1.cmp(&kb.1))
     });
-    let data = rows
+    let mut data: Vec<_> = rows
         .into_iter()
         .skip(crate::market::casts::page(offset))
         .take(crate::market::casts::page(first))
         .map(|v| nft_from_graph(&v, Network::Ethereum, now_ms))
         .collect();
+    // A flagged token stays on the page, without its order.
+    let on_sale = data.iter().map(|r: &NftResult| {
+        r.order.as_ref()?;
+        let nft = &r.nft;
+        Some((
+            nft.network.db_name(),
+            nft.contract_address.to_lowercase(),
+            nft.token_id.clone(),
+        ))
+    });
+    let flagged = super::moderation::on_flagged(&state.pool, on_sale)
+        .await
+        .map_err(readers::index_read_error)?;
+    for i in flagged {
+        data[i].order = None;
+        data[i].nft.active_order_id = None;
+    }
     Ok((data, total, None))
 }
 

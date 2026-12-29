@@ -5,6 +5,7 @@
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { type ShopClient } from "../../api/shop";
 import { catalogCategoryParams, SUBCAT_MAP } from "../../discovery/lib/categories";
+import type { SaleSort } from "../../discovery/api";
 import type { Gender } from "../../discovery/lib/catalogItem";
 import { toMyAsset, type MyAsset } from "./api";
 
@@ -81,10 +82,10 @@ export function categoriesOf(s: Section): string[] | undefined {
   return sub === null ? undefined : SUBCAT_MAP[sub];
 }
 
-type SortOption = { value: string; label: string };
+type SortOption = { value: SaleSort; label: string };
 
 export function sortOptions(assetType: AssetType, onlyOnSale: boolean): SortOption[] {
-  const base = [
+  const base: SortOption[] = [
     { value: "newest", label: "Newest" },
     { value: "name", label: "Name" },
   ];

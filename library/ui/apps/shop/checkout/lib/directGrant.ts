@@ -38,23 +38,23 @@ export class AllowanceUnreadError extends Error {
 }
 
 /**
- * Off the relay's chain a sale spends only what the buyer's wallet already allowed at its step (`grantDirect`): short or
- * unread right before the sale, nothing is bought, and no second or wider approval is asked for in its place.
+ * A sale that spends only what the buyer allowed at its step (`grantDirect` off the relay's chain): short right before it,
+ * nothing is bought, and no second or wider approval is asked for in its place.
  */
 export class AllowanceShortError extends Error {
   constructor() {
-    super("The approval hasn't taken effect yet, so nothing was bought.");
+    super("Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment.");
     this.name = "AllowanceShortError";
   }
 }
 
 /**
- * Off the relay's chain, a sale whose allowance no read answered right before it: nothing was sent for it. An approval may
+ * Such a sale whose allowance no read answered right before it: nothing was sent for it. An approval may
  * already be on its way, so it is never told as short.
  */
 export class SaleAllowanceUnreadError extends Error {
   constructor() {
-    super("We couldn't check your MANA allowance, so the purchase wasn't submitted.");
+    super("We couldn't check your MANA authorization, so nothing was bought. Try again in a moment.");
     this.name = "SaleAllowanceUnreadError";
   }
 }

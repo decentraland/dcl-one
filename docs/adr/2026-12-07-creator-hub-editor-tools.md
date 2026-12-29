@@ -40,7 +40,8 @@ terrain is its first tool.
 5. **Both viewports host tools.** Babylon draws previews as raw meshes. Bevy runs the engine
    in an iframe, where a scene can draw only primitives and model files, so its tool surface
    splits three ways: the editor agent scene streams the ray under the pointer and draws
-   overlay lines as thin boxes over the editor bus; the page reads button presses from the
+   overlay lines as thin boxes over the editor bus, once per engine update, and hides and
+   reuses the boxes instead of removing them; the page reads button presses from the
    engine iframe's DOM, so a release the engine misses cannot leave a stroke running; and
    previews are model files (`preview: 'model'`) shown on the tool's entities through editor-only
    engine writes. A tool writes those files with `files.writeUntracked`, outside the undo
@@ -86,6 +87,24 @@ terrain is its first tool.
    The tool surface asks `editor_instances version` as it does for live meshes, keeps what it last
    sent for each id and sends the newest state as a patch after the command in flight.
    In Babylon each set clones the model's meshes once and draws every copy as a thin instance.
+5d. **One entity of a scene can be shown alone.** In Bevy it is the editor-only console command
+   `/editor_isolate <entity> [timeout_ms]`, and `/editor_isolate off` (engine crate
+   `scene_inspector`, `editor_isolate.rs`). The main camera then draws the entity and what
+   hangs from it on a plain colour, in its own place, by a fixed light: no scene around it, no
+   landscape, sea, sky, avatars, fog or scene post-processing, and no effect at the edge of the
+   scene's parcels. The system scene (grid, handles) and the editor's own meshes stay in view,
+   the pointer passes through what is not shown, and so do the system scene's raycasts while
+   the scene is pinned (`/set_scene`), as the editor's always is. What is not shown counts as
+   out of proximity range and is silent, a live stream apart. Texture cameras keep drawing the same things, by the
+   fixed light, without the scene's lamps, and with the entity whole at the edge of the scene's
+   parcels. Nothing in the scene's data changes. The view is one render layer that the entity's
+   parts gain beside the layers they have, so one rule leaves everything else out. A lamp in
+   view has that layer only: a lamp takes shadows from every mesh it shares a layer with, so it
+   would otherwise show the shadows of what is out of view. `off` gives each part its own
+   layers back. The command answers once every model under the entity has loaded or failed and
+   that frame has been presented, or at the timeout, with the number of models, failed ones and
+   ones still loading. `off` answers once the scene has been presented again, or at once when
+   nothing is shown alone. When the scene reloads the view stays plain until the next command.
 5b. **The terrain's maths runs in a worker.** A `TerrainEngine` (`tools/terrain/engine.ts`)
    holds its own copy of the height and paint field and answers preview, bake, triangle count,
    usage and height sample requests; it runs in a web worker (`public/terrain-worker.js`,
@@ -243,9 +262,16 @@ The tools' pictures (presets, textures) are files beside the bundle
   "Raise base level" lifts all the ground, and optionally the scene's items, so creators can
   dig down to 0: every parcel's physics floor is at 0 and nothing below it is walkable.
 - **Water:** a click floods the hollow under the pointer up to where it would spill over the
-  scene's edge or onto an unowned parcel. Before the click, the pointer shows the shoreline that
-  click would fill and its level, or that water would run off from there; one pass from the
-  scene's edges gives every point's spill level, so hovering stays cheap. Each body bakes to
+  scene's edge or onto an unowned parcel. Where no hollow holds water, the click puts open water
+  0.5 m over the ground there: it covers all the connected lower ground and stops flat at the
+  scene's border, as the Island preset's sea does. It is refused where water already covers the
+  point, since a second sheet would lie over or under the first. A body fills from one saved
+  point; when an edit raises the ground over that point (a layer's cover included), or the scene
+  loses its parcel, the point moves to ground the body still covers, so an island doesn't remove
+  the sea around it. The session keeps these moves and applies them again at every save, since
+  queued work may write back settings it read earlier. Before the click, the pointer shows the
+  outline that click would fill and its level; one pass from the scene's edges gives every
+  point's spill level, so hovering stays cheap. Each body bakes to
   `assets/terrain/chunks/water-<id>.<hash>.glb`: flat rectangles at its level, a see-through
   material in one of three styles with a shared tiling normal map, and no collider, so avatars
   wade through it. Its origin is the body's centre, so clients sort it against other
