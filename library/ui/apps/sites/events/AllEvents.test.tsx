@@ -421,6 +421,28 @@ describe('swiping a single day', () => {
     fullLabel: 'Tomorrow',
     cards: [{ ...card(), live: false }]
   }
+
+  it.each([1, 6])('ignores %i px of vertical jitter before a swipe', (jitter) => {
+    const { onNext } = setup({ nextDay: next, canGoBack: false })
+    touch(bar(), 'pointerdown', 200, 100)
+    touch(bar(), 'pointermove', 200, 100 + jitter)
+    touch(bar(), 'pointermove', 110, 100 + jitter)
+    const track = screen.getByText('Poker Night').closest('[inert]')?.parentElement
+    expect(track?.style.getPropertyValue('--day-drag')).toBe('-90px')
+    touch(bar(), 'pointerup', 110, 100 + jitter)
+    expect(onNext).toHaveBeenCalledOnce()
+  })
+
+  it.each([1, 6])('ignores %i px of horizontal jitter before a scroll', (jitter) => {
+    const { onNext } = setup({ nextDay: next })
+    touch(bar(), 'pointerdown', 200, 100)
+    touch(bar(), 'pointermove', 200 - jitter, 100)
+    expect(document.querySelector('[inert]')).toBeNull()
+    touch(bar(), 'pointermove', 200 - jitter, 190)
+    touch(bar(), 'pointerup', 110, 190)
+    expect(onNext).not.toHaveBeenCalled()
+  })
+
   it('keeps a horizontal drag when the finger curves down', () => {
     const { onNext } = setup({ nextDay: next })
     touch(bar(), 'pointerdown', 200)

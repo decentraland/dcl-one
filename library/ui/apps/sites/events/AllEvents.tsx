@@ -151,6 +151,7 @@ function DayList({ days }: { days: readonly AllEventsDay[] }) {
 }
 
 const SLIDE_MS = 400
+const TAP_SLOP_PX = 6
 
 type Slide = {
   from: AllEventsDay
@@ -313,9 +314,12 @@ function AllEvents({
     if (zoomed()) return cancel()
     const dx = event.clientX - from.x
     const dy = event.clientY - from.y
-    // Lock the axis on the first unambiguous move, even if the finger curves later.
-    if (from.horizontal === undefined && Math.abs(dx) !== Math.abs(dy)) {
-      from.horizontal = Math.abs(dx) > Math.abs(dy)
+    // A native tap can drift a few pixels before the intended gesture starts.
+    if (from.horizontal === undefined) {
+      const x = Math.abs(dx)
+      const y = Math.abs(dy)
+      if (Math.max(x, y) <= TAP_SLOP_PX || x === y) return
+      from.horizontal = x > y
     }
     if (!from.horizontal) return
     const step = dx < 0 ? 1 : -1
