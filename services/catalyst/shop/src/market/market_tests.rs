@@ -18620,7 +18620,7 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     }
     // The first-wear lookup attributes the v1 tokens alike: the hat (item
     // 42, tokens 7 and 48127) is buyable, the shoes (item 0) are not, also once
-    // only the v3 resale of token 8 is left open.
+    // only the v3 resale of token 48127 is left open.
     let on_sale = |wearable: &'static str| {
         let state = state.clone();
         async move {

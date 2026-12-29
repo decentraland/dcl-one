@@ -1607,6 +1607,9 @@ pub(super) struct TradeScope<'a> {
     /// branch may otherwise start from the items, and verify the trades of a
     /// contract again for each of its items. A read of `creators` always does.
     pub(super) materialized: bool,
+    /// Keep a single source inline even when the Ethereum Issue branch
+    /// references the trades a second time.
+    pub(super) inline_single_source: bool,
     /// The legs arm reads only the legs `trade_listing_legs_offer_item`
     /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
     pub(super) accepted: bool,
@@ -1618,6 +1621,8 @@ impl TradeScope<'_> {
     fn cte_name(&self) -> &'static str {
         if self.materialized || self.creators.is_some() {
             "unified_trades AS MATERIALIZED"
+        } else if self.inline_single_source {
+            "unified_trades AS NOT MATERIALIZED"
         } else {
             "unified_trades AS"
         }

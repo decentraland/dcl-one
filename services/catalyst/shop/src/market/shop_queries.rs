@@ -807,6 +807,7 @@ fn with_keyed_trades(
         contracts: contracts_p.as_deref(),
         items: bound.as_ref().map(BoundItemKeys::sql),
         creators: creators_p.as_deref(),
+        inline_single_source: reads.source.is_some(),
         materialized: matches!(scope, ReadScope::NarrowOnce)
             && (contracts_p.is_none() || listing_type.is_some()),
         ..TradeScope::default()

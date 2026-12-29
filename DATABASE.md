@@ -9476,11 +9476,18 @@ coupon reads (`/v3/catalog/unified?contractAddress=&itemId=`), and
 `/v3/catalog/shop?contractAddress=`, run on each item view and each purchase
 confirmation; and a creator's items on sale (`creator=` on both feeds), run on
 each store page and each item page. Each read builds the `unified_trades` CTE
-(`catalog::unified_trades_cte_of`). When two UNION branches reference it
-(`/v3/catalog/unified` without `source`), PostgreSQL materializes it before
-the branches filter by contract; with one reference (`source=native`,
-`source=legacy`) it inlines the CTE. Materialized without a scope, the CTE
-reads every open trade.
+(`catalog::unified_trades_cte_of`). The feed without `source` shares it
+across the native and legacy branches. Materialized without a scope, the
+CTE reads every open trade.
+
+For one source, a resale can reference the CTE twice, once for the
+Ethereum Issue join and once for the other trades. On reads that permit
+inlining the CTE uses `NOT MATERIALIZED` so the seller on
+`/v3/catalog/importable`, a creator's secondary listings and a shop
+contract can still restrict each branch before verification. An explicit
+request to verify once or a creator scope inside the CTE takes precedence.
+The plan check covers all three reads and checks that the two-source
+feed still shares its trade rows.
 
 `/v3/catalog/shop` reads only the trades of its `listingType`, and
 materializes them. Inlined, one kind lets PostgreSQL start from the items and

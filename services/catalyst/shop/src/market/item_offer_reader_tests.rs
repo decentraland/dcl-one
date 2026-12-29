@@ -1888,3 +1888,78 @@ async fn a_winners_read_that_fails_is_not_counted() {
     );
     fx.drop().await;
 }
+
+/// The Issue branch adds a second reference even for a single source.
+/// Check the resulting plan, including a two-source read that must still share it.
+#[tokio::test]
+async fn a_single_source_keeps_the_trades_inline_through_the_issue_join() {
+    let Some(fx) = Fx::new("sourceplan").await else {
+        return;
+    };
+    fx.item("matic", POLY, 1, CREATOR, true).await;
+    fx.item_order("matic", POLY, 1, CREATOR, 1, USD).await;
+    fx.resales_on("matic", UNAPPROVED, 3_000).await;
+    fx.sql("UPDATE shop.trade_assets SET asset_type = 2 WHERE direction = 'received' AND trade_id IN (SELECT id FROM shop.trades WHERE type = 'public_nft_order' ORDER BY id LIMIT 1500)").await;
+    fx.settle().await;
+    fx.sql("ANALYZE").await;
+    let feed = fx.feed(fx.now);
+    let secondary = parse_unified_filters(&pairs(&format!(
+        "source=native&creator={CREATOR}&listingType=secondary"
+    )));
+    let shop = parse_shop_filters(&pairs(&format!("contractAddress={POLY}&creator={CREATOR}")));
+    for (label, query, shared) in [
+        (
+            "importable",
+            build_importable_listings_sql(CREATOR, feed),
+            false,
+        ),
+        (
+            "creator",
+            build_unified_listings_sql(&secondary, rate(), feed),
+            false,
+        ),
+        ("shop", build_shop_listings_sql(&shop, feed), false),
+        (
+            "both",
+            build_unified_listings_sql(&UnifiedCatalogFilters::default(), rate(), feed),
+            true,
+        ),
+    ] {
+        assert!(
+            query.sql.matches("FROM unified_trades u").count() >= 2,
+            "{label}"
+        );
+        for baseline in [false, true] {
+            if baseline && shared {
+                continue;
+            }
+            let sql = if baseline {
+                query
+                    .sql
+                    .replace("unified_trades AS NOT MATERIALIZED", "unified_trades AS")
+            } else {
+                query.sql.clone()
+            };
+            let plan: Value = sqlx::query_scalar_with(
+                sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}")),
+                query.args.clone(),
+            )
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                plan.to_string().contains(r#""CTE Name":"unified_trades""#),
+                shared || baseline,
+                "{label}"
+            );
+            let root = &plan[0]["Plan"];
+            eprintln!(
+                "{label} baseline={baseline} buffers={} time_ms={}",
+                root["Shared Hit Blocks"].as_i64().unwrap()
+                    + root["Shared Read Blocks"].as_i64().unwrap(),
+                plan[0]["Execution Time"]
+            );
+        }
+    }
+    fx.drop().await;
+}
