@@ -40,7 +40,7 @@ import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, ri
 import { actionAgain, actionDone, removalOf, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
+import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, readsStand, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
 
 /**
  * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
@@ -241,6 +241,9 @@ const doneKindOf = (purchase: EthereumPurchase): Done["kind"] | undefined =>
   purchase.kind === "cancel" ? "cancelled" : purchase.kind === "transfer" ? "transferred" : isRent(purchase) ? "rented" : purchase.kind === "action" ? actionDone(purchase.action) : undefined;
 
 const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
+
+/** How many times a review is read before it is left unread, as newer blocks come while it is. */
+const REVIEW_TRIES = 3;
 
 /** One purchase's store: its view, and the actions the screens call. */
 export class EthereumPurchaseStore {
@@ -625,7 +628,7 @@ export class EthereumPurchaseStore {
   /** The head, no older than the account's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
-    return headAtLeast(chainId, minedFloor(records.show(account), chainId), sleep);
+    return headAtLeast(chainId, () => saleFloor(this.purchase.kind, chainId, minedFloor(records.show(account), chainId)), sleep);
   }
 
   /** The account's records, with what the chain says of the unresolved ones read again and kept. A failed read keeps them. */
@@ -758,7 +761,7 @@ export class EthereumPurchaseStore {
   }
 
   /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
-  private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
+  private async makePlan(purchase: EthereumPurchase, tries = REVIEW_TRIES): Promise<Planned> {
     const { chainId, account } = this.deps;
     const another = waitsForNobody(this.key) ? await this.rival() : await this.behindAnother();
     if (another !== null) return { kind: "behind", another: another.hash, earlierTransfer: another.earlierTransfer, funds: UNKNOWN_FUNDS };
@@ -787,10 +790,16 @@ export class EthereumPurchaseStore {
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
       usedName?.contract === landNetwork(chainId).nameRegistrar.toLowerCase() ? recordIsWith(usedName.contract, usedName.tokenId, account, chainId, block, sleep) : true,
     ]);
+    // A sale read before a block seen meanwhile is read again, whole, at a newer one.
+    const older = () => !readsStand(asked.kind, chainId, block);
+    const atNewer = () => (tries > 1 ? this.makePlan(purchase, tries - 1) : unknown(needed));
+    if (state.kind === "live" && older()) return atNewer();
     // One that can't be read is counted: what is confirmed then covers it.
     const record = recorded !== true;
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
-    const venue = handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked;
+    // An order is bought as this review found it: every step has to find that one still.
+    const venue =
+      handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked.kind === "legacy" && state.kind === "live" && state.order ? { ...asked, order: state.order } : asked;
     // An offer takes its own MANA, not the open ones': they are promises the account may not cover all at once.
     const manaNeed = { needed: venue.kind === "offer" ? venue.price : needed, balance: manaBalance };
     const noFee = { mana: manaNeed, eth: null };
@@ -826,6 +835,8 @@ export class EthereumPurchaseStore {
       if (again.kind === "over") return nothing;
       return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : unread;
     }
+    // The estimates may have taken long: from here to the review nothing is waited for.
+    if (older()) return atNewer();
     const gas = stepGas(approveEstimate, buyEstimate, approve);
     if (venue.kind === "rent") {
       // A bound on what the intent may carry, not the gas sent: only an estimate above it stops the rent.
