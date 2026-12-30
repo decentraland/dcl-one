@@ -14,7 +14,7 @@ import type {
 } from '/shared/types/publish-status';
 import { deepEqual } from '/shared/deep-equal';
 
-import { isBlocksFile, sceneFiles } from './blocks-files';
+import { type SceneFile, isBlocksFile, sceneFiles } from './blocks-files';
 import { contentHash } from './content-hash';
 import { DEFAULT_DCLIGNORE, createIgnoreMatcher, parseDclignore } from './optimizer/dclignore';
 import { EDITOR_FILES_DCLIGNORE } from './project-config-files';
@@ -51,11 +51,12 @@ async function hashFile(file: string): Promise<string> {
   return hash;
 }
 
-const listFiles = (dir: string) => sceneFiles(dir).map(({ file }) => file);
+/** The scene's code, with that of linked folders, which compiles into the bundle all the same. */
+const listCode = (files: SceneFile[]) => files.map(({ file }) => file).filter(isCode);
 
-async function hashCode(dir: string, files: string[]): Promise<string> {
+async function hashCode(dir: string, files: SceneFile[]): Promise<string> {
   const digest = createHash('sha256');
-  for (const file of files.filter(isCode).sort()) {
+  for (const file of listCode(files).sort()) {
     digest.update(`${file}\0${await hashFile(path.join(dir, file))}\n`);
   }
   return digest.digest('hex');
@@ -78,7 +79,7 @@ export async function startCodeFingerprint(dir: string): Promise<() => Promise<v
   const warn = (error: unknown) =>
     log.warn('[PublishDiff] Could not take the fingerprint of the published code', { dir, error });
   try {
-    const source = await hashCode(dir, listFiles(dir));
+    const source = await hashCode(dir, sceneFiles(dir));
     return async () => {
       try {
         const bundle = await hashFile(path.join(dir, await getMain(dir)));
@@ -136,7 +137,7 @@ async function saysTheSame(dir: string, file: string, publishedUrl: string): Pro
   return deepEqual(local, published);
 }
 
-async function hasOtherFiles(dir: string, files: string[], version: PublishedVersion) {
+async function hasOtherFiles(dir: string, files: SceneFile[], version: PublishedVersion) {
   const dclignore = await fs.readFile(path.join(dir, '.dclignore'), 'utf8').catch(() => '');
   const isIgnored = createIgnoreMatcher([
     ...parseDclignore(dclignore),
@@ -144,9 +145,18 @@ async function hasOtherFiles(dir: string, files: string[], version: PublishedVer
     ...EDITOR_FILES_DCLIGNORE,
   ]);
   const isCompared = (file: string) => !isGenerated(file) && !isIgnored(file);
-  const local = new Map(files.filter(isCompared).map(file => [toKey(file), file] as const));
   // The rules that leave files out grow with the SDK, so they apply to what was published too.
   const published = version.content.filter(({ file }) => isCompared(file));
+  const publishedKeys = new Set(published.map(({ file }) => toKey(file)));
+  // Whether a deploy uploads what is in a linked folder depends on the version of Node or the SDK
+  // that lists the files, so those files only count when they were published.
+  const local = new Map(
+    files
+      .filter(({ file }) => isCompared(file))
+      .map(({ file, inLinkedFolder }) => ({ file, key: toKey(file), inLinkedFolder }))
+      .filter(({ key, inLinkedFolder }) => !inLinkedFolder || publishedKeys.has(key))
+      .map(({ file, key }) => [key, file] as const),
+  );
   if (local.size !== published.length) return true;
   const rewritten: { file: string; hash: string }[] = [];
   for (const { file: publishedFile, hash } of published) {
@@ -164,7 +174,7 @@ async function hasOtherFiles(dir: string, files: string[], version: PublishedVer
 
 async function compareCode(
   dir: string,
-  files: string[],
+  files: SceneFile[],
   { code, isRecorded, publishedAt, content }: PublishedVersion,
 ): Promise<PublishComparison> {
   if (!code) {
@@ -172,7 +182,7 @@ async function compareCode(
     if (!isRecorded) return 'unknown';
     // Published from here with no fingerprint kept: go by when the code was last saved.
     const saved = await Promise.all(
-      files.filter(isCode).map(async file => (await fs.stat(path.join(dir, file))).mtimeMs),
+      listCode(files).map(async file => (await fs.stat(path.join(dir, file))).mtimeMs),
     );
     return saved.some(mtime => mtime > publishedAt) ? 'different' : 'same';
   }
@@ -190,7 +200,7 @@ export async function compareWithPublished(
   version: PublishedVersion,
 ): Promise<PublishComparison> {
   try {
-    const files = listFiles(dir);
+    const files = sceneFiles(dir);
     const code = await compareCode(dir, files, version);
     if (code === 'different') return code;
     return (await hasOtherFiles(dir, files, version)) ? 'different' : code;

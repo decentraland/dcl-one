@@ -218,3 +218,57 @@ describe('when the scene has files that the deploy leaves out', () => {
     expect(await compareWithPublished(dir, version)).toBe('same');
   });
 });
+
+describe('when the scene has a linked folder', () => {
+  let shared: string;
+
+  beforeEach(() => {
+    shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-publish-diff-shared-'));
+    fs.writeFileSync(path.join(shared, 'tree.glb'), 'tree');
+    fs.writeFileSync(path.join(shared, 'tree.ts'), 'tree()');
+  });
+
+  afterEach(() => {
+    fs.rmSync(shared, { recursive: true, force: true });
+  });
+
+  const link = async () => {
+    fs.symlinkSync(shared, path.join(dir, 'assets/lib'), 'junction');
+    await (
+      await startCodeFingerprint(dir)
+    )();
+    version = { ...version, code: getCodeFingerprint(dir) };
+  };
+  const publishTree = () => {
+    const hash = contentHash(new TextEncoder().encode('tree'));
+    version.content = [...version.content, { file: 'assets/lib/tree.glb', hash }];
+  };
+
+  it('should not differ when the deploy left out what is in it', async () => {
+    await link();
+
+    expect(await compareWithPublished(dir, version)).toBe('same');
+  });
+
+  it('should compare what the deploy uploaded of it', async () => {
+    await link();
+    publishTree();
+    expect(await compareWithPublished(dir, version)).toBe('same');
+
+    fs.writeFileSync(path.join(shared, 'tree.glb'), 'other tree');
+    expect(await compareWithPublished(dir, version)).toBe('different');
+  });
+
+  it('should differ when its code changed, which is in the bundle', async () => {
+    await link();
+    fs.writeFileSync(path.join(shared, 'tree.ts'), 'other()');
+
+    expect(await compareWithPublished(dir, version)).toBe('different');
+  });
+
+  it('should still compare a linked file, which the deploy uploads', async () => {
+    fs.symlinkSync(path.join(shared, 'tree.glb'), path.join(dir, 'assets/tree.glb'));
+
+    expect(await compareWithPublished(dir, version)).toBe('different');
+  });
+});

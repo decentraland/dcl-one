@@ -18,14 +18,17 @@ const COMPOSITE_FILE = /(\.|(^|\/))composite(\.json)?$/i;
 const SECTION_START = '# Creator Hub: unused Blocks files, listed only while it deploys';
 const SECTION_END = '# End of unused Blocks files';
 
-/** `linked` files are the scene's by a link, so other scenes may use them too. */
-type SceneFile = { file: string; linked: boolean };
+/**
+ * `linked` files are the scene's by a link, so other scenes may use them too. `inLinkedFolder` ones
+ * are inside a folder that is a link.
+ */
+export type SceneFile = { file: string; linked: boolean; inLinkedFolder: boolean };
 
 /** Every file of the scene but its packages, its built code and the dot folders. */
 export function sceneFiles(
   dir: string,
   folder = '',
-  linked = false,
+  inLinkedFolder = false,
   above: string[] = [],
 ): SceneFile[] {
   const inside = [...above, fs.realpathSync(path.join(dir, folder))];
@@ -35,11 +38,11 @@ export function sceneFiles(
     const isLink = entry.isSymbolicLink();
     const target = isLink ? fs.statSync(full, { throwIfNoEntry: false }) : entry;
     if (!target) return [];
-    if (!target.isDirectory()) return [{ file, linked: linked || isLink }];
+    if (!target.isDirectory()) return [{ file, linked: inLinkedFolder || isLink, inLinkedFolder }];
     if (entry.name === 'node_modules' || entry.name.startsWith('.') || file === 'bin') return [];
     // A link back to a folder this one is in would never end.
     if (isLink && inside.includes(fs.realpathSync(full))) return [];
-    return sceneFiles(dir, file, linked || isLink, inside);
+    return sceneFiles(dir, file, inLinkedFolder || isLink, inside);
   });
 }
 
