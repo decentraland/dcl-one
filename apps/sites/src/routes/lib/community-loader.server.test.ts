@@ -47,6 +47,16 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0
 const text = (value: string) => new Uint8Array(new TextEncoder().encode(value));
 const image = (bytes: Uint8Array<ArrayBuffer> = PNG, type = "image/png", status = 200) => () =>
   new Response(bytes, { status, headers: { "content-type": type } });
+const chunks = (...parts: Uint8Array<ArrayBuffer>[]) => () =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const part of parts) controller.enqueue(part);
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "image/webp" } },
+  );
 const thumbnailCalls = () => calls.filter((url) => THUMBNAIL.test(url));
 
 const reply = (match: RegExp, r: Reply) => routes.push({ match, reply: r });
@@ -174,12 +184,53 @@ describe("communityLoader", () => {
       });
     });
 
+    describe("and COMMUNITIES_URL names another host", () => {
+      beforeEach(async () => {
+        vi.stubEnv("CATALYST_URL", "https://node.example.test");
+        vi.stubEnv("COMMUNITIES_URL", "https://communities.example.test");
+        reply(THUMBNAIL, image());
+        publicCommunity();
+
+        result = await run(ID);
+      });
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it("should ask the node the community was read from", () => {
+        expect(calls).toContain(`https://node.example.test/v1/communities/${ID}`);
+        expect(thumbnailCalls()).toEqual([`https://node.example.test/social-api/social/communities/${ID}/raw-thumbnail.png`]);
+      });
+    });
+
+    describe.each([
+      ["a JPEG", image(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]), "image/jpeg")],
+      ["a GIF87a", image(text("GIF87a\0\0\0\0\0\0"), "image/gif")],
+      ["a GIF89a", image(text("GIF89a\0\0\0\0\0\0"), "image/gif")],
+      ["a WebP", image(text("RIFF\x10\0\0\0WEBPVP8 "), "image/webp")],
+      ["a WebP whose signature arrives in two chunks", chunks(text("RIFF\x10\0\0\0WE"), text("BPVP8 "))],
+    ])("and the node answers with %s", (_name, answer) => {
+      beforeEach(async () => {
+        reply(THUMBNAIL, answer);
+        publicCommunity();
+
+        result = await run(ID);
+      });
+
+      it("should give the card that image", () => {
+        expect(loaded(result).image).not.toBeNull();
+      });
+    });
+
     describe.each([
       ["has no image for it", image(text("thumbnail not found"), "text/plain; charset=utf-8", 404)],
       ["answers a page instead of an image", image(text("<!DOCTYPE html><html>"), "text/html")],
       ["types as an image bytes that are not one", image(text("<!DOCTYPE html><html>"), "image/png")],
       ["sends an image without saying it is one", image(PNG, "application/octet-stream")],
       ["sends an empty body", image(new Uint8Array(), "image/png")],
+      ["sends another RIFF file as an image", image(text("RIFF\x10\0\0\0WAVEfmt "), "image/webp")],
+      ["answers part of the image", image(PNG, "image/png", 206)],
       ["fails", image(PNG, "image/png", 500)],
       ["redirects elsewhere", image(PNG, "image/png", 302)],
     ])("and the node %s", (_name, answer) => {
@@ -242,6 +293,41 @@ describe("communityLoader", () => {
 
       it("should keep the shared image and still load the page", () => {
         expect(thumbnailCalls()).toHaveLength(1);
+        expect(loaded(result).image).toBeNull();
+        expect(loaded(result).title).toBe("Decentraland Foundation");
+      });
+    });
+
+    describe("and the node stalls after the headers", () => {
+      beforeEach(async () => {
+        vi.useFakeTimers();
+        // Like fetch, the body fails when the request's signal aborts.
+        reply(
+          THUMBNAIL,
+          (init) =>
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(PNG.slice(0, 4));
+                  init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+                },
+              }),
+              { headers: { "content-type": "image/png" } },
+            ),
+        );
+        publicCommunity();
+
+        const pending = run(ID);
+        await vi.advanceTimersByTimeAsync(THUMBNAIL_PROBE_MS + 1);
+        result = await pending;
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("should end the wait at the deadline and keep the shared image", () => {
+        expect(inits.get(thumbnailCalls()[0])?.signal?.aborted).toBe(true);
         expect(loaded(result).image).toBeNull();
         expect(loaded(result).title).toBe("Decentraland Foundation");
       });

@@ -455,8 +455,7 @@ async function writePage(srcRel: string): Promise<void> {
   const url = cleanUrl(srcRel);
   let cleaned = updateCommsDocs(srcRel, rewriteLinks(embeds(repairSource(body)), srcRel)).trim();
   const title = commsDocTitle(url) ?? (fmField(fm, "title") || (cleaned.match(/^#\s+(.+)$/m)?.[1]?.trim()) || path.basename(srcRel, ".md"));
-  // One line: the page opens with it as a blockquote and the search index and share card quote it.
-  const description = fmField(fm, "description")?.replace(/\s+/g, " ").trim() || null;
+  const description = fmField(fm, "description");
   if (!/^#\s+/.test(cleaned)) cleaned = `# ${title}\n\n${cleaned}`;
   if (collisions.has(url) && collisions.get(url) !== srcRel)
     console.warn(`[docs-content] url collision ${url}: ${collisions.get(url)} vs ${srcRel}`);

@@ -60,7 +60,7 @@ export async function communityLoader(
     description = community.privacy === "private" ? "" : (community.description ?? "");
     ownerName = community.ownerName?.trim() || null;
     image = null;
-    // A private community's card shows nothing but its name, so its image is not asked for either.
+    // A private community's card leaves out its description and image, so its image is not asked for either.
     if (community.privacy === "public") {
       const [, confirmed] = await Promise.all([
         withinBudget(
