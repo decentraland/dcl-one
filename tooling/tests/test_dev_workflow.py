@@ -348,7 +348,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertIn(guard, key)
         self.assertIn("if: steps.test-key.outputs.key != ''", fetch)
         self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
-        self.assertIn("restore-keys: ${{ github.event_name == 'pull_request' && steps.test-key.outputs.previous || '' }}", fetch)
+        fallback = "restore-keys: ${{ github.event_name == 'pull_request' && steps.test-key.outputs.previous || '' }}"
+        self.assertIn(fallback, fetch)
         self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-matched-key != ''", use)
         self.assertIn("MATCHED: ${{ steps.test-cache.outputs.cache-matched-key }}", use)
         self.assertIn("CURRENT: ${{ steps.test-key.outputs.key }}", use)
@@ -356,11 +357,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn("if: >-\n          github.event_name == 'push' && github.ref == 'refs/heads/main'", stage)
         self.assertIn("steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'", stage)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'", save)
-        for action, part in [('restore', fetch), ('save', save)]:
+        for action, part in [('restore', fetch.replace(fallback, '', 1)), ('save', save)]:
             self.assertIn('actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', part)
             self.assertIn('key: ${{ steps.test-key.outputs.key }}', part)
             self.assertIn('path: ${{ runner.temp }}/catalyst-tests', part)
-        self.assertNotIn('restore-keys:', save)
+            self.assertNotIn('restore-keys:', part)
         self.assertLess(rust.index('Swatinem/rust-cache@'), rust.index('Install the exact Rust test snapshot'))
         self.assertLess(rust.index('Install the exact Rust test snapshot'), rust.index('bash tooling/dev-test.sh rust'))
         self.assertLess(rust.index('Run provisioned auth stress'), rust.index('Stage the successful Rust test build'))
