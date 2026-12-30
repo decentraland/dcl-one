@@ -170,7 +170,7 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
         sub: facetPath(f) || undefined,
         thumb: <FacetThumb facet={f} />,
         activate: (via) => {
-          void reportSuggestionClicked({ type: "facet", position, via, facetKind: f.kind, facetKey: f.key });
+          void reportSuggestionClicked({ query, type: "facet", position, via, facetKind: f.kind, facetKey: f.key });
           go(facetUrl(f));
         },
       });
@@ -194,7 +194,7 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
         ),
         activate: (via) => {
           if (!path) return;
-          void reportSuggestionClicked({ type: "item", position, via, contract: item.contractAddress, itemId: item.itemId ?? undefined });
+          void reportSuggestionClicked({ query, type: "item", position, via, itemId: item.id });
           go(path);
         },
       });
@@ -207,7 +207,7 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
         label: col.name,
         entry: <CollectionEntry readOptions={readOptions} contractAddress={col.contractAddress} name={col.name} query={query} creator={byCreator(col.creator, col.creatorName)} />,
         activate: (via) => {
-          void reportSuggestionClicked({ type: "collection", position, via, contract: col.contractAddress });
+          void reportSuggestionClicked({ query, type: "collection", position, via, contract: col.contractAddress });
           go(`${SHOP_BASE}/collection/${col.contractAddress}`);
         },
       });
@@ -225,7 +225,7 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
           </span>
         ),
         activate: (via) => {
-          void reportSuggestionClicked({ type: "creator", position, via });
+          void reportSuggestionClicked({ query, type: "creator", position, via });
           go(`${SHOP_BASE}/items/creator/${cr.address}`);
         },
       });

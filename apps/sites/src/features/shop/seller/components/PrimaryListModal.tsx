@@ -144,6 +144,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           const shownReady = enabled === true;
           let approvalNotShown = false;
           let failure: unknown = null;
+          const listedAt = value;
           void (async () => {
             const done = await write.run("Enabling sales for this collection…", "On sale.", (progress, review) => (async () => {
               const approval = await ensureMinter({
@@ -206,7 +207,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               throw e;
             }));
             // Not a failure to show: the dialog changed to the approval it needs.
-            if (done) void reportItemListed({ contract: item.contractAddress, itemId: item.blockchainItemId });
+            if (done) void reportItemListed({ contract: item.contractAddress, itemId: item.blockchainItemId, priceCredits: listedAt });
             else if (approvalNotShown) write.reset();
             else void reportListingFailed(failure);
           })();

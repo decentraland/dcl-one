@@ -507,6 +507,6 @@ describe("when a card is clicked", () => {
     vi.mocked(reportItemClicked).mockClear();
     card(item(), "signedOut", { source: "trending", position: 3 });
     fireEvent.click(screen.getByTestId("card-link"));
-    expect(vi.mocked(reportItemClicked).mock.calls).toEqual([[{ contract: PRIMARY_WEARABLE.contractAddress, itemId: PRIMARY_WEARABLE.itemId, source: "trending", position: 3 }]]);
+    expect(vi.mocked(reportItemClicked).mock.calls).toEqual([[{ contract: PRIMARY_WEARABLE.contractAddress, itemId: PRIMARY_WEARABLE.itemId, tokenId: undefined, source: "trending", position: 3, priceCredits: 12 }]]);
   });
 });

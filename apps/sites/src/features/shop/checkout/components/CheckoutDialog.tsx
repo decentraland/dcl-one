@@ -440,19 +440,21 @@ export function NoFundsBody(props: {
       mounted.current = false;
     };
   }, []);
-  // Told once per time the screen opens, whichever purchase opened it.
-  const prompted = useRef(false);
-  useEffect(() => {
-    if (prompted.current) return;
-    prompted.current = true;
-    void reportBuyCreditsPrompted(props.testId === "cart-checkout" ? "cart_checkout" : "checkout");
-  }, [props.testId]);
   const iap = isIapMode();
   // The node's card switch (`cardPurchases` on the buyer's balance read): off, the packs and Buy give way to a
   // line saying so, as in the app. A balance that can't be read leaves the node's own refusal to say so; one still
   // being read lets no pack be bought until it lands or `CARD_READ_BOUND_MS` passes, whichever is first.
   const { account } = useShopWallet();
   const balance = useBalance(account);
+  // Told once per time the screen opens, once the balance is read or its read has failed.
+  const prompted = useRef(false);
+  const balanceRead = !account || !balance.isLoading;
+  const balanceCredits = balance.data ? balance.data.credits : null;
+  useEffect(() => {
+    if (prompted.current || !balanceRead) return;
+    prompted.current = true;
+    void reportBuyCreditsPrompted({ from: props.testId === "cart-checkout" ? "cart_checkout" : "item_checkout", shortfall: props.shortfall, balanceCredits });
+  }, [props.testId, props.shortfall, balanceRead, balanceCredits]);
   const card = useCardSwitch(!account || balance.isError ? "open" : cardPurchasesOf(balance.data), account);
   const closed = card === "paused" ? card : null;
   const noPacks = iap || closed != null;
@@ -466,7 +468,8 @@ export function NoFundsBody(props: {
     setError(null);
     const review = props.review();
     const leaving = props.onLeave();
-    void reportBuyCreditsStarted();
+    const pack = { usd: selected.usd, credits: selected.credits };
+    void reportBuyCreditsStarted(pack);
     try {
       const session = await createPackCheckout(selected.id, review, client);
       // The order's answer may come late: a dialog gone, or a review ended meanwhile, leaves for no checkout.
@@ -475,7 +478,7 @@ export function NoFundsBody(props: {
         if (mounted.current) setBusy(false);
         return;
       }
-      if (session.url) void reportRedirectedToStripe();
+      if (session.url) void reportRedirectedToStripe(session.orderId, pack);
       props.onCheckout(session);
     } catch (e) {
       props.onFailed(leaving);

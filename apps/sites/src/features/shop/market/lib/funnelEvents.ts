@@ -1,27 +1,47 @@
-// The web Shop's events, sent to the Shop's Segment source: the buying funnel under the names the in-world Shop sends
-// (library/explorer-core/features/shop/commerceWire.json); the rest (browsing, Credits packs, selling, outfits) under the web Shop's own names. No price, wallet or token id goes in a property. Reporting never throws and never changes what the buyer sees.
+// The web Shop's events, sent to the Shop's Segment source with the names and properties the web Shop has always sent.
+// The visitor's wallet goes only as `userId`, and no other wallet goes in a property. Reporting never throws and never changes what the buyer sees.
 import { useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
+import { creditsCeil } from "@shop/model/money";
+import { offerQuote, type CartLine } from "@shop/model/purchase";
+
 import { lookupSession } from "@/core/lib/telemetry/page-view";
-import { track, withoutSensitivePath, type TrackContext } from "@/core/lib/telemetry/track";
+import { track, type TrackContext } from "@/core/lib/telemetry/track";
 import { trackedUserDropped } from "@/core/lib/telemetry/tracked-user";
+import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 
 import { shopFailureReason, stoppedOnPurpose } from "./failureReport";
 
 type Session = () => Promise<{ sid: string; userId?: string } | null>;
 
-/** Where the purchase was started: the cart's checkout or a page's Buy now dialog. */
-export type CheckoutSource = "cart" | "buy_now";
+/** Where the purchase was started: the cart's checkout or an item page's Buy now dialog. */
+export type CheckoutSource = "cart" | "item_page";
 export type FunnelPaymentType = "credits" | "mana" | "credits_and_mana";
 /** What ended a payment: the server refused it, its transaction reverted, or anything else. */
-export type PurchaseErrorCode = "refused" | "reverted" | "error";
+export type PurchaseErrorCode = "refused" | "reverted" | "unknown";
 
-/** The line's public catalogue ids. A resale's token id is not sent. */
-export type FunnelLine = { contract: string; itemId?: string; category?: string };
+/** What every Shop event carries: one id per page load, whether someone is signed in, and the network and environment. */
+type Common = { session_id: string; is_signed_in: boolean; network: "amoy" | "polygon"; app_env: "dev" | "prod" };
 
-export function funnelLineOf(line: { asset: { contract: string; token: { kind: string; itemId?: string } }; display: { category?: string | null } }): FunnelLine {
-  return { contract: line.asset.contract, ...(line.asset.token.kind === "item" && line.asset.token.itemId ? { itemId: line.asset.token.itemId } : {}), ...(line.display.category ? { category: line.display.category } : {}) };
+let pageLoadId: string | undefined;
+
+function sessionId(): string {
+  if (pageLoadId) return pageLoadId;
+  try {
+    pageLoadId = crypto.randomUUID();
+  } catch {
+    pageLoadId = `s-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
+  }
+  return pageLoadId;
+}
+
+function testnet(): boolean {
+  try {
+    return settlementChainId() === 80002;
+  } catch {
+    return false;
+  }
 }
 
 /** The browser is on the website's Shop: the in-world Shop mounts these pages too, and reports its own events. */
@@ -35,16 +55,35 @@ function onWebShop(): boolean {
 }
 
 /** The Shop-source context once the session is known, or null when nothing may be sent. */
-async function shopContext(session: Session): Promise<TrackContext | null> {
+async function shopContext(session: Session): Promise<{ ctx: TrackContext; common: Common } | null> {
   try {
     if (!onWebShop()) return null;
     const found = await session();
     if (!found) return null;
     const user = trackedUserDropped() ? "" : (found.userId ?? "");
-    return { sid: found.sid, source: "shop", ...(user ? { userId: user } : {}) };
+    const dev = testnet();
+    return {
+      ctx: { sid: found.sid, source: "shop", ...(user ? { userId: user } : {}) },
+      common: { session_id: sessionId(), is_signed_in: !!user, network: dev ? "amoy" : "polygon", app_env: dev ? "dev" : "prod" },
+    };
   } catch {
     return null;
   }
+}
+
+/** Runs `emit` with the Shop-source context; a report never throws. */
+async function send(session: Session, emit: (ctx: TrackContext, common: Common) => void): Promise<void> {
+  try {
+    const found = await shopContext(session);
+    if (found) emit(found.ctx, found.common);
+  } catch {
+    // Dropped.
+  }
+}
+
+/** 1 Credit is $0.10. */
+export function creditsToUsd(credits: number): number {
+  return Math.round(credits * 10) / 100;
 }
 
 export function paymentTypeOf(methods: Iterable<"credits" | "mana">): FunnelPaymentType {
@@ -53,13 +92,67 @@ export function paymentTypeOf(methods: Iterable<"credits" | "mana">): FunnelPaym
   return used.has("mana") ? "mana" : "credits";
 }
 
-export async function reportShopPageViewed(path: string, session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (ctx) track("Shop Viewed Page", { page: withoutSensitivePath(path) }, ctx);
-  } catch {
-    // Dropped: a report never reaches the page.
-  }
+type FunnelCartLine = Pick<CartLine, "asset" | "listing" | "display" | "provenance" | "quantity" | "seen">;
+
+/** A cart line as the events name it: its ids, its unit price in Credits when one is known, and where it was added from. */
+export type FunnelLine = { contract: string; itemId: string | null; tokenId: string | null; tradeId: string | null; category: string | null; priceCredits: number | null; quantity: number; source: string | null; outfitId: string | null };
+
+export function funnelLineOf(line: FunnelCartLine): FunnelLine {
+  const shown = line.display.priceCredits;
+  const quote = typeof shown === "number" || !line.seen ? null : offerQuote(line.seen, "credits");
+  return {
+    contract: line.asset.contract.toLowerCase(),
+    itemId: line.asset.token.kind === "item" ? line.asset.token.itemId : null,
+    tokenId: line.asset.token.kind === "token" ? line.asset.token.tokenId : null,
+    tradeId: line.listing.tradeId ?? null,
+    category: line.display.category ?? null,
+    priceCredits: typeof shown === "number" ? shown : quote?.method === "credits" ? creditsCeil(quote.quoted) : null,
+    quantity: line.quantity,
+    source: line.provenance.source ?? null,
+    outfitId: line.provenance.outfitId ?? null,
+  };
+}
+
+/** The lines' value in Credits, each unit counted; a line with no known Credits price counts as nothing. */
+function valueCredits(lines: readonly FunnelLine[]): number {
+  return lines.reduce((sum, line) => sum + (line.priceCredits ?? 0) * line.quantity, 0);
+}
+
+const PAGE_NAMES: Record<string, string> = {
+  "/overview": "overview",
+  "/items": "assets",
+  "/my-items": "my_assets",
+  "/my-store": "my_store",
+  "/my-favorites": "favorites",
+  "/activity": "activity",
+  "/event": "event",
+  "/import": "import",
+  "/store-settings": "store_settings",
+  "/cart": "cart",
+  "/credits": "credits",
+  "/success": "success",
+  "/authorizations": "authorizations",
+  "/outfits/manage": "outfit_studio",
+  "/outfits/new": "outfit_studio",
+  "/studio": "studio",
+};
+const PAGE_PREFIXES: Array<[string, string]> = [
+  ["/item/", "item"],
+  ["/token/", "item"],
+  ["/collection/", "collection"],
+  ["/items/creator/", "creator"],
+  ["/items/outfits/", "outfit"],
+  ["/outfits/", "outfit_studio"],
+];
+
+/** The page's name as the web Shop has always sent it: one per kind of page, never its address. */
+export function shopPageName(pathname: string): string {
+  const path = pathname.replace(/^\/shop(?=\/|$)/i, "").replace(/\/+$/, "");
+  return PAGE_NAMES[path] ?? PAGE_PREFIXES.find(([prefix]) => path.startsWith(prefix))?.[1] ?? "other";
+}
+
+export function reportShopPageViewed(path: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Viewed Page", { ...common, page: shopPageName(path) }, ctx));
 }
 
 /** Sends `Shop Viewed Page` once per Shop pathname; a search-only change or a re-render sends nothing. */
@@ -73,216 +166,295 @@ export function useShopPageViewed(): void {
   }, [pathname]);
 }
 
-/** What an item's page shows once its reads settled. No price and no token id are sent. */
-export type ItemView = FunnelLine & { rarity?: string; forSale: boolean; isPrimary: boolean };
+/** What an item's page shows once its reads settled. Its creator's wallet is not sent. */
+export type ItemView = { contract: string; itemId?: string; tokenId?: string; tradeId?: string; priceCredits: number; rarity?: string; category?: string; isSmart: boolean; forSale: boolean; isPrimary: boolean };
 
-export async function reportItemViewed(item: ItemView, session: Session = lookupSession): Promise<void> {
+export function reportItemViewed(item: ItemView, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track(
+      "Shop Viewed Item",
+      {
+        ...common,
+        item_id: item.itemId ?? null,
+        contract_address: item.contract.toLowerCase(),
+        token_id: item.tokenId ?? null,
+        trade_id: item.tradeId ?? null,
+        price_credits: item.priceCredits,
+        price_usd: creditsToUsd(item.priceCredits),
+        rarity: item.rarity ?? "",
+        category: item.category ?? "",
+        is_smart: item.isSmart,
+        is_primary: item.isPrimary,
+        for_sale: item.forSale,
+      },
+      ctx,
+    ),
+  );
+}
+
+/** `cart`: every line the cart holds after the add. The cart does not know whether an item is a smart wearable, so that is not sent. */
+export function reportAddedToCart(line: FunnelLine, cart: readonly FunnelLine[], source: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track(
+      "Shop Added To Cart",
+      {
+        ...common,
+        item_id: line.itemId,
+        contract_address: line.contract,
+        price_credits: line.priceCredits,
+        price_usd: line.priceCredits === null ? null : creditsToUsd(line.priceCredits),
+        category: line.category,
+        is_primary: line.tokenId === null,
+        source,
+        cart_size: cart.length,
+        cart_value_usd: creditsToUsd(valueCredits(cart)),
+      },
+      ctx,
+    ),
+  );
+}
+
+type CartReader = { getSnapshot(): { lines: readonly FunnelCartLine[] } };
+
+/** Sends `Shop Added To Cart` for a line the cart just took a unit of, from where the line was first added. */
+export function reportCartAdd(cart: CartReader, held: FunnelCartLine, fallbackSource: string): void {
   try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Viewed Item", { contract_address: item.contract.toLowerCase(), item_id: item.itemId ?? "", category: item.category ?? "", rarity: item.rarity ?? "", for_sale: item.forSale, is_primary: item.isPrimary }, ctx);
+    void reportAddedToCart(funnelLineOf(held), cart.getSnapshot().lines.map(funnelLineOf), held.provenance.source ?? fallbackSource);
   } catch {
     // Dropped.
   }
 }
 
-export async function reportAddedToCart(line: FunnelLine, cartSize: number, source: "add_to_cart" | "buy_now", session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Added To Cart", { contract_address: line.contract.toLowerCase(), item_id: line.itemId ?? "", category: line.category ?? "", cart_size: cartSize, source }, ctx);
-  } catch {
-    // Dropped.
-  }
+export function reportRemovedFromCart(line: FunnelLine, cartSize: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Removed From Cart", { ...common, item_id: line.itemId, cart_size: cartSize }, ctx));
 }
 
-export async function reportRemovedFromCart(line: FunnelLine, cartSize: number, session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Removed From Cart", { contract_address: line.contract.toLowerCase(), item_id: line.itemId ?? "", cart_size: cartSize }, ctx);
-  } catch {
-    // Dropped.
-  }
+/** `balanceCredits`: the buyer's Credits when the cart's checkout starts; an item page's Buy now sends none. */
+export type CheckoutStart = { lines: readonly FunnelLine[]; checkoutSource: CheckoutSource; balanceCredits?: number | null };
+
+export function reportCheckoutStarted(start: CheckoutStart, session: Session = lookupSession): Promise<void> {
+  const credits = valueCredits(start.lines);
+  const base = { checkout_source: start.checkoutSource, cart_size: start.lines.length, cart_value_credits: credits, cart_value_usd: creditsToUsd(credits) };
+  const balance = start.checkoutSource === "cart" ? start.balanceCredits : null;
+  return send(session, (ctx, common) => {
+    if (typeof balance === "number") track("Shop Started Checkout", { ...common, ...base, has_sufficient_credits: balance >= credits }, ctx);
+    else track("Shop Started Checkout", { ...common, ...base }, ctx);
+  });
 }
 
-export type CheckoutReport = { cartSize: number; paymentType: FunnelPaymentType; checkoutSource: CheckoutSource };
+/** What a finished checkout bought, each unit as one item, and the first transaction that settled it. */
+export type PurchaseReport = { lines: readonly FunnelLine[]; paymentType: FunnelPaymentType; transactionHash: string | null };
 
-export async function reportCheckoutStarted(report: CheckoutReport, session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Started Checkout", { cart_size: report.cartSize, payment_type: report.paymentType, checkout_source: report.checkoutSource }, ctx);
-  } catch {
-    // Dropped.
-  }
+export function reportPurchaseCompleted(report: PurchaseReport, session: Session = lookupSession): Promise<void> {
+  const units = report.lines.flatMap((line) => Array.from({ length: Math.max(1, line.quantity) }, () => line));
+  const credits = units.reduce((sum, unit) => sum + (unit.priceCredits ?? 0), 0);
+  const anyPrimary = units.some((unit) => unit.tokenId === null);
+  const outfitIds = [...new Set(units.flatMap((unit) => (unit.outfitId ? [unit.outfitId] : [])))].sort();
+  return send(session, (ctx, common) =>
+    track(
+      "Shop Completed Purchase",
+      {
+        ...common,
+        items: units.map((unit): Record<string, unknown> => ({
+          item_id: unit.itemId,
+          contract_address: unit.contract,
+          token_id: unit.tokenId,
+          price_usd: unit.priceCredits === null ? null : creditsToUsd(unit.priceCredits),
+          category: unit.category,
+          source: unit.source,
+          outfit_id: unit.outfitId,
+        })),
+        value_credits: credits,
+        value_usd: creditsToUsd(credits),
+        purchase_type: anyPrimary ? "item" : "nft_resale",
+        is_primary: anyPrimary,
+        outfit_ids: outfitIds.length ? outfitIds : null,
+        units_from_outfit: units.filter((unit) => !!unit.outfitId).length,
+        payment_type: report.paymentType,
+        transaction_hash: report.transactionHash,
+      },
+      ctx,
+    ),
+  );
 }
 
-export async function reportPurchaseCompleted(report: { itemsCount: number; paymentType: FunnelPaymentType; checkoutSource: CheckoutSource }, session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Completed Purchase", { items_count: report.itemsCount, payment_type: report.paymentType, checkout_source: report.checkoutSource }, ctx);
-  } catch {
-    // Dropped.
-  }
+/** A run of payments that did not all go through: what was not bought, and whether some of it was. */
+export type PurchaseStop = { valueCredits: number; cartSize: number; partial: boolean };
+
+export function reportPurchaseFailed(stop: PurchaseStop & { errorCode: PurchaseErrorCode }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Purchase Failed", { ...common, step: "submit", error_code: stop.errorCode, value_usd: creditsToUsd(stop.valueCredits), cart_size: stop.cartSize, partial: stop.partial }, ctx));
 }
 
-export async function reportPurchaseFailed(report: CheckoutReport & { errorCode: PurchaseErrorCode }, session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Purchase Failed", { error_code: report.errorCode, step: "purchase", cart_size: report.cartSize, payment_type: report.paymentType, checkout_source: report.checkoutSource }, ctx);
-  } catch {
-    // Dropped.
-  }
-}
-
-export async function reportPurchaseCancelled(report: CheckoutReport, session: Session = lookupSession): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (!ctx) return;
-    track("Shop Purchase Cancelled", { step: "purchase", cart_size: report.cartSize, payment_type: report.paymentType, checkout_source: report.checkoutSource }, ctx);
-  } catch {
-    // Dropped.
-  }
+export function reportPurchaseCancelled(stop: PurchaseStop, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Purchase Cancelled", { ...common, step: "submit", error_code: "user_rejected", value_usd: creditsToUsd(stop.valueCredits), cart_size: stop.cartSize, partial: stop.partial }, ctx));
 }
 
 type Outcome = { status: string; failure?: { kind: string }; topUp?: unknown };
-type RunGroup = { keyId: string; units: number; key: { method: "credits" | "mana" } };
+type RunGroup = { keyId: string; units: number; lineIds: readonly string[] };
 
 /**
  * One event for a run of payments that did not all go through: failed when any ended on a refusal, a revert or an error,
  * else cancelled when any ended unspent with nothing sent. A short Credits balance opens the packs and is neither.
  */
-export function reportPurchaseOutcome(groups: readonly RunGroup[], results: Record<string, Outcome | undefined>, checkoutSource: CheckoutSource): void {
+export function reportPurchaseOutcome(groups: readonly RunGroup[], results: Record<string, Outcome | undefined>, lines: ReadonlyMap<string, FunnelLine>): void {
   try {
     const failed = groups.flatMap((g) => {
       const r = results[g.keyId];
       return r?.status === "failed" && !r.topUp && r.failure ? [{ group: g, kind: r.failure.kind }] : [];
     });
     if (failed.length === 0) return;
-    const report: CheckoutReport = { cartSize: groups.reduce((n, g) => n + g.units, 0), paymentType: paymentTypeOf(groups.map((g) => g.key.method)), checkoutSource };
+    const unbought = groups.filter((g) => results[g.keyId]?.status !== "confirmed");
+    const stop: PurchaseStop = {
+      valueCredits: valueCredits(unbought.flatMap((g) => g.lineIds.flatMap((id) => lines.get(id) ?? []))),
+      cartSize: groups.reduce((n, g) => n + g.units, 0),
+      partial: unbought.length < groups.length,
+    };
     const hard = failed.find((f) => f.kind !== "rejected");
-    if (hard) void reportPurchaseFailed({ ...report, errorCode: hard.kind === "refused" || hard.kind === "reverted" ? hard.kind : "error" });
-    else void reportPurchaseCancelled(report);
+    if (hard) void reportPurchaseFailed({ ...stop, errorCode: hard.kind === "refused" || hard.kind === "reverted" ? hard.kind : "unknown" });
+    else void reportPurchaseCancelled(stop);
   } catch {
     // Dropped.
   }
 }
 
-/** Runs `emit` with the Shop-source context; a report never throws. */
-async function send(session: Session, emit: (ctx: TrackContext) => void): Promise<void> {
-  try {
-    const ctx = await shopContext(session);
-    if (ctx) emit(ctx);
-  } catch {
-    // Dropped.
-  }
-}
+/** A card clicked: the list it is in, its place there and the price it showed. */
+export type CardClick = { contract: string; itemId?: string; tokenId?: string; source: string; position?: number; priceCredits: number };
+/** The list a card is in and its place there. */
+export type CardPlace = Pick<CardClick, "source" | "position">;
 
-/** The list a card was clicked in and its place there; a resale's token id is not sent. */
-export type CardPlace = { source: string; position?: number };
-
-export function reportItemClicked(card: FunnelLine & CardPlace, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Clicked Item", { contract_address: card.contract.toLowerCase(), item_id: card.itemId ?? "", source: card.source, position: card.position ?? null }, ctx));
-}
-
-/** Which purchase found the Credits short: a page's Buy now dialog or the cart's checkout. */
-export type CreditsPromptFrom = "checkout" | "cart_checkout";
-
-export function reportBuyCreditsPrompted(from: CreditsPromptFrom, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Buy Credits Prompted", { from }, ctx));
-}
-
-/** A pack purchase's steps. No pack price, Credits amount or order id is sent. */
-export function reportBuyCreditsStarted(session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Started Buy Credits", { provider: "stripe" }, ctx));
-}
-
-export function reportRedirectedToStripe(session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Redirected To Stripe", {}, ctx));
-}
-
-export function reportBuyCreditsCompleted(session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Completed Buy Credits", { provider: "stripe" }, ctx));
-}
-
-/** `atGrant`: the order was read as left unpaid, instead of the buyer coming back without paying. */
-export function reportBuyCreditsCancelled(atGrant = false, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Buy Credits Cancelled", atGrant ? { provider: "stripe", step: "grant" } : { provider: "stripe" }, ctx));
-}
-
-export function reportBuyCreditsPending(session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Buy Credits Pending", { step: "grant" }, ctx));
-}
-
-export function reportItemListed(item: FunnelLine, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Listed Item", { contract_address: item.contract.toLowerCase(), item_id: item.itemId ?? "", listing_type: "primary", is_primary: true }, ctx));
-}
-
-/** Sends the failure's category from a fixed list, never the error's own text; a write stopped on purpose is no failure. */
-export function reportListingFailed(error: unknown, session: Session = lookupSession): Promise<void> {
-  if (stoppedOnPurpose(error)) return Promise.resolve();
-  return send(session, (ctx) => track("Shop Listing Failed", { listing_type: "primary", error_code: shopFailureReason(error) }, ctx));
-}
-
-export function reportListingMigrated(item: FunnelLine, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Migrated Listing", { contract_address: item.contract.toLowerCase(), item_id: item.itemId ?? "" }, ctx));
-}
-
-/** A creator discount's terms as reviewed: its percentage, its length in hours and whether its uses are capped. */
-export type SaleTerms = { discountPct: number; durationH: number; capped: boolean };
-
-export function reportSaleStarted(preselected: boolean, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Started Sale", { source: "my_store", preselected }, ctx));
-}
-
-export function reportSaleReviewed(terms: SaleTerms, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Reviewed Sale", { source: "my_store", discount_pct: terms.discountPct, duration_h: terms.durationH, scheduled: false, capped: terms.capped }, ctx));
-}
-
-export function reportSaleCreated(sale: SaleTerms & { saleId: string }, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) =>
-    track("Shop Created Sale", { source: "my_store", sale_id: sale.saleId, collections: 1, discount_pct: sale.discountPct, duration_h: sale.durationH, scheduled: false, capped: sale.capped }, ctx),
+export function reportItemClicked(card: CardClick, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track("Shop Clicked Item", { ...common, item_id: card.itemId ?? card.tokenId ?? null, contract_address: card.contract.toLowerCase(), source: card.source, position: card.position ?? null, price_credits: card.priceCredits }, ctx),
   );
 }
 
-export function reportSaleAbandoned(lastStep: "pick" | "form" | "review", session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Abandoned Sale", { source: "my_store", last_step: lastStep, reason: "closed" }, ctx));
-}
+/** The Credits a purchase found short: where it was, what the buyer holds and the difference. */
+export type CreditsPrompt = { from: "item_checkout" | "cart_checkout"; shortfall: number; balanceCredits: number | null };
 
-/** The token id and the recipient are not sent. */
-export function reportItemTransferred(contract: string, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Transferred Item", { contract_address: contract.toLowerCase() }, ctx));
-}
-
-/** The typed text is not sent. */
-export function reportSearched(resultCount: number, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Searched", { result_count: resultCount }, ctx));
-}
-
-/** A search suggestion picked: what kind, where in its section and how. The typed text and a creator's address are not sent. */
-export type SuggestionClick = { type: "item" | "collection" | "creator" | "facet"; position: number; via: "click" | "keyboard"; contract?: string; itemId?: string; facetKind?: string; facetKey?: string };
-
-const SUGGESTION_SECTION = { item: "items", collection: "collections", creator: "creators", facet: "facets" } as const;
-
-export function reportSuggestionClicked(click: SuggestionClick, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) =>
+export function reportBuyCreditsPrompted(prompt: CreditsPrompt, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
     track(
-      "Shop Search Suggestion Clicked",
-      { type: click.type, section: SUGGESTION_SECTION[click.type], position: click.position, via: click.via, contract_address: (click.contract ?? "").toLowerCase(), item_id: click.itemId ?? "", facet_kind: click.facetKind ?? "", facet_key: click.facetKey ?? "" },
+      "Shop Buy Credits Prompted",
+      { ...common, from: prompt.from, credits_needed: prompt.balanceCredits === null ? null : prompt.balanceCredits + prompt.shortfall, credits_balance: prompt.balanceCredits, shortfall: prompt.shortfall },
       ctx,
     ),
   );
 }
 
-/** An item list's filters as the address holds them. No price range is sent. */
-export type ListFilters = { category: string; subCategory: string | null; rarities: readonly string[]; status: string; smart: boolean; sort: string };
+/** A Credits pack as the events name it: its price in dollars and the Credits it adds. */
+export type PackReport = { usd: number; credits: number };
+
+export function reportBuyCreditsStarted(pack: PackReport, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Started Buy Credits", { ...common, pack_usd: pack.usd, credits: pack.credits, provider: "stripe" }, ctx));
+}
+
+export function reportRedirectedToStripe(orderId: string, pack: PackReport, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Redirected To Stripe", { ...common, order_id: orderId, pack_usd: pack.usd, credits: pack.credits }, ctx));
+}
+
+/** Read on the return from the payment page, where the pack is no longer known: its price is sent empty. */
+export function reportBuyCreditsCompleted(orderId: string, creditsGranted: number | null, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Completed Buy Credits", { ...common, order_id: orderId, pack_usd: null, credits: creditsGranted, provider: "stripe" }, ctx));
+}
+
+/** `atGrant`: the order was read as left unpaid, instead of the buyer coming back without paying. */
+export function reportBuyCreditsCancelled(orderId: string | null, atGrant = false, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    if (atGrant) track("Shop Buy Credits Cancelled", { ...common, order_id: orderId, provider: "stripe", step: "grant" }, ctx);
+    else track("Shop Buy Credits Cancelled", { ...common, order_id: orderId, provider: "stripe" }, ctx);
+  });
+}
+
+export function reportBuyCreditsPending(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Buy Credits Pending", { ...common, step: "grant", pack_usd: null }, ctx));
+}
+
+export function reportItemListed(item: { contract: string; itemId: string; priceCredits: number }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track(
+      "Shop Listed Item",
+      { ...common, item_id: item.itemId, contract_address: item.contract.toLowerCase(), price_credits: item.priceCredits, price_usd: creditsToUsd(item.priceCredits), listing_type: "primary", is_primary: true },
+      ctx,
+    ),
+  );
+}
+
+/** Sends the failure's category from a fixed list, never the error's own text; a write stopped on purpose is no failure. */
+export function reportListingFailed(error: unknown, session: Session = lookupSession): Promise<void> {
+  if (stoppedOnPurpose(error)) return Promise.resolve();
+  return send(session, (ctx, common) => track("Shop Listing Failed", { ...common, listing_type: "primary", error_code: shopFailureReason(error) }, ctx));
+}
+
+/** `itemId`: the item's id, or the old listing's when the item has none. */
+export function reportListingMigrated(item: { contract: string; itemId: string | null; priceCredits: number }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track("Shop Migrated Listing", { ...common, item_id: item.itemId, contract_address: item.contract.toLowerCase(), new_price_credits: item.priceCredits, new_price_usd: creditsToUsd(item.priceCredits) }, ctx),
+  );
+}
+
+/** A creator discount's terms as reviewed: its percentage, its length in hours and whether its uses are capped. */
+export type SaleTerms = { discountPct: number; durationH: number; capped: boolean };
+
+export function reportSaleStarted(start: { collectionsAvailable: number; preselected: boolean }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Started Sale", { ...common, source: "my_store", collections_available: start.collectionsAvailable, preselected: start.preselected }, ctx));
+}
+
+export function reportSaleReviewed(terms: SaleTerms, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Reviewed Sale", { ...common, source: "my_store", discount_pct: terms.discountPct, duration_h: terms.durationH, scheduled: false, capped: terms.capped }, ctx));
+}
+
+export function reportSaleCreated(sale: SaleTerms & { saleId: string }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) =>
+    track("Shop Created Sale", { ...common, source: "my_store", sale_id: sale.saleId, collections: 1, discount_pct: sale.discountPct, duration_h: sale.durationH, scheduled: false, capped: sale.capped }, ctx),
+  );
+}
+
+export function reportSaleAbandoned(lastStep: "pick" | "form" | "review", session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Abandoned Sale", { ...common, source: "my_store", last_step: lastStep, reason: "closed" }, ctx));
+}
+
+/** The recipient is not sent. */
+export function reportItemTransferred(token: { contract: string; tokenId: string }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Transferred Item", { ...common, contract_address: token.contract.toLowerCase(), token_id: token.tokenId }, ctx));
+}
+
+export function reportSearched(query: string, resultCount: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Searched", { ...common, query, result_count: resultCount }, ctx));
+}
+
+/** A search suggestion picked: what was typed, where the row was and how it was picked. A creator's wallet is not sent. */
+export type SuggestionClick = { query: string; position: number; via: "click" | "keyboard" } & (
+  | { type: "item"; itemId: string }
+  | { type: "collection"; contract: string }
+  | { type: "facet"; facetKind: string; facetKey: string }
+  | { type: "creator" }
+);
+
+export function reportSuggestionClicked(click: SuggestionClick, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => {
+    const row = { ...common, query: click.query.trim(), position: click.position, via: click.via };
+    if (click.type === "item") track("Shop Search Suggestion Clicked", { ...row, type: "item", item_id: click.itemId, section: "items" }, ctx);
+    else if (click.type === "collection") track("Shop Search Suggestion Clicked", { ...row, type: "collection", contract_address: click.contract.toLowerCase(), section: "collections" }, ctx);
+    else if (click.type === "facet") track("Shop Search Suggestion Clicked", { ...row, type: "facet", facet_kind: click.facetKind, facet_key: click.facetKey, section: "facets" }, ctx);
+    else track("Shop Search Suggestion Clicked", { ...row, type: "creator", section: "creators" }, ctx);
+  });
+}
+
+/** An item list's filters as the address holds them; the price range in Credits, when the list is priced in them. */
+export type ListFilters = { category: string; subCategory: string | null; rarities: readonly string[]; minPriceCredits: number | null; maxPriceCredits: number | null; status: string; smart: boolean; sort: string };
 
 export function reportFilterApplied(filters: ListFilters, resultCount: number, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) =>
-    track("Shop Applied Filter", { filters: { category: filters.category, sub_category: filters.subCategory ?? "", rarities: [...filters.rarities], status: filters.status, smart: filters.smart, sort: filters.sort }, result_count: resultCount }, ctx),
+  const applied: Record<string, unknown> = { category: filters.category, sub_category: filters.subCategory, rarities: [...filters.rarities], min_price_credits: filters.minPriceCredits, max_price_credits: filters.maxPriceCredits, status: filters.status, smart: filters.smart, sort: filters.sort };
+  return send(session, (ctx, common) =>
+    track(
+      "Shop Applied Filter",
+      {
+        ...common,
+        filters: applied,
+        result_count: resultCount,
+      },
+      ctx,
+    ),
   );
 }
 
@@ -294,7 +466,7 @@ export function useListReports(list: { query: string; settled: boolean; resultCo
   const signature = JSON.stringify(filters);
   useEffect(() => {
     if (!settled) return;
-    if (query && searched.current !== query) void reportSearched(resultCount);
+    if (query && searched.current !== query) void reportSearched(query, resultCount);
     searched.current = query;
     // The filters the list opened with are not a change.
     if (applied.current !== null && applied.current !== signature) void reportFilterApplied(JSON.parse(signature) as ListFilters, resultCount);
@@ -303,28 +475,32 @@ export function useListReports(list: { query: string; settled: boolean; resultCo
 }
 
 export function reportOutfitViewed(outfitId: string, itemCount: number, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Outfit Viewed", { outfit_id: outfitId, item_count: itemCount }, ctx));
+  return send(session, (ctx, common) => track("Shop Outfit Viewed", { ...common, outfit_id: outfitId, item_count: itemCount }, ctx));
 }
 
-/** How many of an outfit's items went to the cart, and how many did not and why. No total is sent. */
-export type OutfitAdd = { outfitId: string; added: number; skippedInCart: number; skippedOwn: number; skippedUnavailable: number };
+/** How many of an outfit's items went to the cart, what they cost together, and how many did not go and why. */
+export type OutfitAdd = { outfitId: string; added: number; skippedInCart: number; skippedOwn: number; skippedUnavailable: number; totalCredits: number };
 
 export function reportOutfitAddedToCart(add: OutfitAdd, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) =>
-    track("Shop Outfit Added To Cart", { outfit_id: add.outfitId, items_added: add.added, items_skipped_in_cart: add.skippedInCart, items_skipped_own: add.skippedOwn, items_skipped_unavailable: Math.max(0, add.skippedUnavailable) }, ctx),
+  return send(session, (ctx, common) =>
+    track(
+      "Shop Outfit Added To Cart",
+      { ...common, outfit_id: add.outfitId, items_added: add.added, items_skipped_unavailable: Math.max(0, add.skippedUnavailable), items_skipped_in_cart: add.skippedInCart, items_skipped_own: add.skippedOwn, total_credits: add.totalCredits },
+      ctx,
+    ),
   );
 }
 
 export function reportOutfitPublished(outfitId: string, itemCount: number, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Outfit Published", { outfit_id: outfitId, item_count: itemCount }, ctx));
+  return send(session, (ctx, common) => track("Shop Outfit Published", { ...common, outfit_id: outfitId, item_count: itemCount }, ctx));
 }
 
-/** The fitting room opened: how many items it holds, by kind. No cart value is sent. */
-export function reportTriedOn(room: { cartSize: number; wearables: number; emotes: number }, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Tried On Outfit", { cart_size: room.cartSize, wearables: room.wearables, emotes: room.emotes }, ctx));
+/** The fitting room opened: how many items it holds, by kind, and what they cost together. */
+export function reportTriedOn(room: { cartSize: number; wearables: number; emotes: number; valueCredits: number }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx, common) => track("Shop Tried On Outfit", { ...common, cart_size: room.cartSize, wearables: room.wearables, emotes: room.emotes, cart_value_credits: room.valueCredits }, ctx));
 }
 
 /** Sent when the switch is asked for, whatever the wallet answers. */
 export function reportNetworkSwitchRequested(fromChainId: number, toChainId: number, session: Session = lookupSession): Promise<void> {
-  return send(session, (ctx) => track("Shop Network Switch Requested", { from_chain_id: fromChainId, to_chain_id: toChainId }, ctx));
+  return send(session, (ctx, common) => track("Shop Network Switch Requested", { ...common, from_chain_id: fromChainId, to_chain_id: toChainId }, ctx));
 }

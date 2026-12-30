@@ -462,6 +462,6 @@ describe("when a pack is bought on the credits page", () => {
     renderCredits({ path: "/shop/credits?order=order-9&canceled=1", handlers: { cancelPackOrder: () => ({ ok: true }) } });
     await screen.findByText(/^Payment canceled/);
     expect(counts()).toEqual([0, 0, 0, 1, 0]);
-    expect(vi.mocked(reportBuyCreditsCancelled)).toHaveBeenCalledWith();
+    expect(vi.mocked(reportBuyCreditsCancelled)).toHaveBeenCalledWith("order-9");
   });
 });

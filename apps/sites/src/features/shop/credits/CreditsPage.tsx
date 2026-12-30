@@ -231,7 +231,7 @@ function CreditsScreen() {
           const credits = result.creditsGranted ?? 0;
           setGranted(credits > 0 ? credits : null);
           // An order the node settled with no payment page (its test mode) is not a sale.
-          if (paidElsewhere) void reportBuyCreditsCompleted();
+          if (paidElsewhere) void reportBuyCreditsCompleted(orderId, credits > 0 ? credits : null);
           // Only a hand-off this order's top-up left: the page it returns to learns which order it was.
           const back = takeTopUpReturn(Date.now(), orderId);
           if (back) {
@@ -241,7 +241,7 @@ function CreditsScreen() {
           }
           setPhase("success");
         } else if (result.status === "abandoned" || result.status === "initiated") {
-          void reportBuyCreditsCancelled(true);
+          void reportBuyCreditsCancelled(orderId, true);
           clearTopUpHandoffs();
           setCanceledNote(true);
           setPhase("select");
@@ -275,7 +275,7 @@ function CreditsScreen() {
     const canceled = params.get("canceled") != null;
     if (canceled) {
       handled.current = true;
-      void reportBuyCreditsCancelled();
+      void reportBuyCreditsCancelled(orderId);
       if (orderId && account) void cancelCreditOrder(orderId, services.client);
       clearTopUpHandoffs();
       clearReturnParams();
@@ -303,14 +303,14 @@ function CreditsScreen() {
     setCanceledNote(false);
     setPhase("redirecting");
     const review = packCheckouts.begin();
-    void reportBuyCreditsStarted();
+    void reportBuyCreditsStarted(pack);
     try {
       const session = await createPackCheckout(pack.id, review, services.client);
       // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's. Dropped
       // only once there is a checkout to open: a start that fails takes nobody's way back.
       clearTopUpHandoffs();
       if (session.url) {
-        void reportRedirectedToStripe();
+        void reportRedirectedToStripe(session.orderId, pack);
         services.openExternal(session.url);
         return;
       }

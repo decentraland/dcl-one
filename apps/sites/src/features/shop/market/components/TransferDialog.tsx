@@ -220,7 +220,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
       });
       patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
-      void reportItemTransferred(token.contractAddress);
+      void reportItemTransferred({ contract: token.contractAddress, tokenId: token.tokenId });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       // It may have moved from another tab: another try starts from the token as it is now.

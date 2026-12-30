@@ -54,8 +54,8 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
     await act(async () => {});
     await waitFor(() => expect(events.map((e) => e.event)).toEqual(["Shop Started Checkout", "Shop Completed Purchase"]));
-    expect(events[0]).toMatchObject({ type: "track", writeKey: "shop-key-example", anonymousId: "sid-example", properties: { cart_size: 1, payment_type: "credits", checkout_source: "cart" } });
-    expect(events[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { items_count: 1, payment_type: "credits", checkout_source: "cart" } });
+    expect(events[0]).toMatchObject({ type: "track", writeKey: "shop-key-example", anonymousId: "sid-example", properties: { checkout_source: "cart", cart_size: 1, cart_value_credits: 12, cart_value_usd: 1.2, has_sufficient_credits: true } });
+    expect(events[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { items: [{ item_id: "7", token_id: null, price_usd: 1.2 }], value_credits: 12, value_usd: 1.2, purchase_type: "item", is_primary: true, payment_type: "credits", transaction_hash: expect.stringMatching(/^0x/) } });
   });
 
   it("should send Shop Removed From Cart once when a line is taken out on the cart page", async () => {

@@ -293,7 +293,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         });
         // For sale again. The old one is down, though the list may hold it a little longer.
         oldListingDown(account, moving, true);
-        void reportListingMigrated({ contract: item.contractAddress, itemId: item.itemId ?? undefined });
+        void reportListingMigrated({ contract: item.contractAddress, itemId: item.itemId ?? item.oldTradeId ?? null, priceCredits: price });
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "done" } }));
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;

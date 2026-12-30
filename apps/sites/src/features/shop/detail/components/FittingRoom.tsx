@@ -25,7 +25,7 @@ export default function FittingRoom({ items, onClose }: { items: CatalogItem[]; 
     if (told.current) return;
     told.current = true;
     const wearables = items.filter(isWearable).length;
-    void reportTriedOn({ cartSize: items.length, wearables, emotes: items.length - wearables });
+    void reportTriedOn({ cartSize: items.length, wearables, emotes: items.length - wearables, valueCredits: items.reduce((sum, item) => sum + item.priceCredits, 0) });
   }, [items]);
   const profile = useWearerProfile(account);
   // Her body once her profile settles, held while it is read again (a purchase evicts it), so the room neither

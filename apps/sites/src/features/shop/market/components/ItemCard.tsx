@@ -17,6 +17,7 @@ import { isPolygon } from "@shop/model/chain";
 import { shopCart, useCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartInputFor } from "../../discovery/components/AssetCard";
 import cardStyles from "../../discovery/components/AssetCard.module.css";
+import { reportCartAdd } from "../lib/funnelEvents";
 
 function itemPrice(item: Pick<FavoriteItem, "isOnSale" | "priceCredits" | "chainId">) {
   if (!item.isOnSale || isEthereumItem(item))
@@ -60,8 +61,11 @@ function useCardCart(item: FavoriteItem) {
     onClick: () => {
       if (full) return;
       const before = line?.quantity ?? 0;
-      if (shopCart.add(input).quantity > before) shopCartDrawer.added();
-      else shopCartDrawer.open();
+      const held = shopCart.add(input);
+      if (held.quantity > before) {
+        reportCartAdd(shopCart, held, "favorites");
+        shopCartDrawer.added();
+      } else shopCartDrawer.open();
     },
   };
 }

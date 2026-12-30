@@ -898,7 +898,18 @@ export default function ItemDetail() {
   useEffect(() => {
     if (viewReported.current || !current.name || saleReading) return;
     viewReported.current = true;
-    void reportItemViewed({ contract: contractAddress, ...(current.itemId ? { itemId: current.itemId } : {}), ...(current.category ? { category: current.category } : {}), ...(current.rarity ? { rarity: current.rarity } : {}), forSale, isPrimary: !isTokenRoute && !isResale(current) });
+    void reportItemViewed({
+      contract: contractAddress,
+      ...(current.itemId ? { itemId: current.itemId } : {}),
+      ...(current.tokenId ? { tokenId: current.tokenId } : {}),
+      ...(current.tradeId ? { tradeId: current.tradeId } : {}),
+      priceCredits: current.priceCredits,
+      ...(current.category ? { category: current.category } : {}),
+      ...(current.rarity ? { rarity: current.rarity } : {}),
+      isSmart: current.isSmart,
+      forSale,
+      isPrimary: !isTokenRoute && !isResale(current),
+    });
   }, [current, saleReading, forSale, contractAddress, isTokenRoute]);
 
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the

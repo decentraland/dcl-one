@@ -43,7 +43,7 @@ vi.mock("@/features/wearable-preview/WearablePreview", () => ({
 }));
 
 const item = (id: string, urn: string, wearableCategory: string, name: string, gender?: "male" | "female") =>
-  ({ id, urn, name, category: "wearable", wearableCategory, gender, thumbnail: `https://thumbs.example/${id}.png` }) as unknown as CatalogItem;
+  ({ id, urn, name, category: "wearable", wearableCategory, gender, priceCredits: 40, thumbnail: `https://thumbs.example/${id}.png` }) as unknown as CatalogItem;
 const ITEMS = [item("hoodie", HOODIE, "upper_body", "Hoodie"), item("hat", HAT, "hat", "Hat")];
 
 const frame = () => screen.getByTitle("3D preview") as HTMLIFrameElement;
@@ -253,6 +253,6 @@ describe("when the fitting room opens", () => {
     vi.mocked(reportTriedOn).mockClear();
     const { rerender } = render(<FittingRoom items={ITEMS} onClose={() => {}} />);
     rerender(<FittingRoom items={[...ITEMS]} onClose={() => {}} />);
-    expect(vi.mocked(reportTriedOn).mock.calls).toEqual([[{ cartSize: 2, wearables: 2, emotes: 0 }]]);
+    expect(vi.mocked(reportTriedOn).mock.calls).toEqual([[{ cartSize: 2, wearables: 2, emotes: 0, valueCredits: 80 }]]);
   });
 });

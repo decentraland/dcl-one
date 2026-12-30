@@ -67,12 +67,15 @@ export function salePrice(credits: number, pct: number): number {
 export function SellerDiscountModal({
   collection,
   picker,
+  available = 0,
   chainId = settlementChainId(),
   onClose,
   now = Date.now,
 }: {
   collection: SaleableCollection | null;
   picker?: ReactNode;
+  /** How many collections the picker offers, when none is chosen yet. */
+  available?: number;
   chainId?: ChainId;
   onClose: () => void;
   now?: () => number;
@@ -106,8 +109,8 @@ export function SellerDiscountModal({
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    void reportSaleStarted(collection !== null);
-  }, [collection]);
+    void reportSaleStarted({ collectionsAvailable: collection ? 1 : available, preselected: collection !== null });
+  }, [collection, available]);
   /** Closes the dialog; one closed before a discount started is told as left. */
   const leave = () => {
     if (write.state.kind !== "done") void reportSaleAbandoned(!collection ? "pick" : reviewing ? "review" : "form");

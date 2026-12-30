@@ -281,6 +281,6 @@ describe("when an outfit's page is opened and its look added", () => {
     expect(vi.mocked(reportOutfitViewed).mock.calls).toEqual([[OUTFIT.id, 2]]);
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(2));
-    await waitFor(() => expect(vi.mocked(reportOutfitAddedToCart).mock.calls).toEqual([[{ outfitId: OUTFIT.id, added: 2, skippedInCart: 0, skippedOwn: 0, skippedUnavailable: 0 }]]));
+    await waitFor(() => expect(vi.mocked(reportOutfitAddedToCart).mock.calls).toEqual([[{ outfitId: OUTFIT.id, added: 2, skippedInCart: 0, skippedOwn: 0, skippedUnavailable: 0, totalCredits: expect.any(Number) }]]));
   });
 });

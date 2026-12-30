@@ -22,7 +22,7 @@ export function CardLink({ href, ...props }: ShopCardLinkProps) {
       data-testid={props["aria-hidden"] ? undefined : "card-link"}
       onClick={(event) => {
         props.onClick?.(event);
-        if (place) void reportItemClicked({ contract: item.contractAddress, itemId: item.itemId ?? undefined, ...place });
+        if (place) void reportItemClicked({ contract: item.contractAddress, itemId: item.itemId ?? undefined, tokenId: item.tokenId, priceCredits: item.priceCredits, ...place });
       }}
     />
   );

@@ -7,39 +7,8 @@ import { dropTrackedUser, restoreTrackedUser } from "@/core/lib/telemetry/tracke
 import { validateEventAgainst, type TelemetryContract } from "@/core/lib/telemetry/validate";
 
 import { cartLauncher } from "../../detail/purchase";
-import {
-  paymentTypeOf,
-  reportAddedToCart,
-  reportBuyCreditsCancelled,
-  reportBuyCreditsCompleted,
-  reportBuyCreditsPending,
-  reportBuyCreditsPrompted,
-  reportBuyCreditsStarted,
-  reportCheckoutStarted,
-  reportFilterApplied,
-  reportItemClicked,
-  reportItemListed,
-  reportItemTransferred,
-  reportItemViewed,
-  reportListingFailed,
-  reportListingMigrated,
-  reportNetworkSwitchRequested,
-  reportOutfitAddedToCart,
-  reportOutfitPublished,
-  reportOutfitViewed,
-  reportPurchaseCompleted,
-  reportPurchaseOutcome,
-  reportRedirectedToStripe,
-  reportRemovedFromCart,
-  reportSaleAbandoned,
-  reportSaleCreated,
-  reportSaleReviewed,
-  reportSaleStarted,
-  reportSearched,
-  reportShopPageViewed,
-  reportSuggestionClicked,
-  reportTriedOn,
-} from "./funnelEvents";
+import * as events from "./funnelEvents";
+import type { FunnelLine } from "./funnelEvents";
 
 const WALLET = `0x${"ab".repeat(20)}`;
 const CONTRACT = `0x${"Cd".repeat(20)}`;
@@ -81,76 +50,121 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const COMMON = { is_signed_in: true, network: "polygon", app_env: "prod" };
+const line = (over: Partial<FunnelLine> = {}): FunnelLine => ({ contract: CONTRACT.toLowerCase(), itemId: "7", tokenId: null, tradeId: "trade-7", category: "wearable", priceCredits: 50, quantity: 1, source: "grid", outfitId: null, ...over });
+const FILTERS = { category: "wearables", subCategory: null, rarities: ["epic"], minPriceCredits: 10, maxPriceCredits: null, status: "on_sale", smart: false, sort: "newest" };
+const cartStart = { lines: [line({ quantity: 2 }), line({ itemId: "8", priceCredits: 30 })], checkoutSource: "cart" as const, balanceCredits: 100 };
+
 describe("when the web Shop reports a step of a purchase", () => {
-  it("should send it to the Shop's source under the in-world Shop's name, with the wallet only as userId", async () => {
+  it("should send it to the Shop's source with the wallet only as userId and what every Shop event carries", async () => {
     stubBrowser("/shop/cart");
-    await reportCheckoutStarted({ cartSize: 3, paymentType: "credits", checkoutSource: "cart" }, session);
-    const [body] = sent();
+    await events.reportCheckoutStarted(cartStart, session);
+    await events.reportShopPageViewed("/shop/cart", session);
+    const [body, next] = sent();
     expect(body).toMatchObject({
       type: "track",
       event: "Shop Started Checkout",
       writeKey: "shop-key-example",
       anonymousId: "sid-example",
       userId: WALLET,
-      properties: { cart_size: 3, payment_type: "credits", checkout_source: "cart" },
+      properties: { ...COMMON, checkout_source: "cart", cart_size: 2, cart_value_credits: 130, cart_value_usd: 13, has_sufficient_credits: false },
     });
+    expect(body.properties.session_id).toMatch(/\S+/);
+    expect(next.properties.session_id).toBe(body.properties.session_id);
     expect(JSON.stringify(body.properties)).not.toContain(WALLET);
   });
 
   it.each([
-    ["Shop Viewed Page", () => reportShopPageViewed("/shop/overview", session), { page: "/shop/overview" }],
-    ["Shop Viewed Item", () => reportItemViewed({ contract: CONTRACT, itemId: "7", category: "wearable", rarity: "epic", forSale: true, isPrimary: true }, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", category: "wearable", rarity: "epic", for_sale: true, is_primary: true }],
-    ["Shop Added To Cart", () => reportAddedToCart({ contract: CONTRACT, itemId: "7", category: "wearable" }, 2, "add_to_cart", session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", category: "wearable", cart_size: 2, source: "add_to_cart" }],
-    ["Shop Removed From Cart", () => reportRemovedFromCart({ contract: CONTRACT, itemId: "7" }, 1, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", cart_size: 1 }],
-    ["Shop Completed Purchase", () => reportPurchaseCompleted({ itemsCount: 2, paymentType: "credits_and_mana", checkoutSource: "buy_now" }, session), { items_count: 2, payment_type: "credits_and_mana", checkout_source: "buy_now" }],
-    ["Shop Clicked Item", () => reportItemClicked({ contract: CONTRACT, itemId: "7", source: "trending", position: 3 }, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", source: "trending", position: 3 }],
-    ["Shop Clicked Item", () => reportItemClicked({ contract: CONTRACT, source: "grid" }, session), { contract_address: CONTRACT.toLowerCase(), item_id: "", source: "grid", position: null }],
-    ["Shop Buy Credits Prompted", () => reportBuyCreditsPrompted("cart_checkout", session), { from: "cart_checkout" }],
-    ["Shop Started Buy Credits", () => reportBuyCreditsStarted(session), { provider: "stripe" }],
-    ["Shop Redirected To Stripe", () => reportRedirectedToStripe(session), {}],
-    ["Shop Completed Buy Credits", () => reportBuyCreditsCompleted(session), { provider: "stripe" }],
-    ["Shop Buy Credits Cancelled", () => reportBuyCreditsCancelled(false, session), { provider: "stripe" }],
-    ["Shop Buy Credits Cancelled", () => reportBuyCreditsCancelled(true, session), { provider: "stripe", step: "grant" }],
-    ["Shop Buy Credits Pending", () => reportBuyCreditsPending(session), { step: "grant" }],
-    ["Shop Listed Item", () => reportItemListed({ contract: CONTRACT, itemId: "7" }, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", listing_type: "primary", is_primary: true }],
-    ["Shop Listing Failed", () => reportListingFailed(Object.assign(new Error("declined"), { code: 4001 }), session), { listing_type: "primary", error_code: "user_rejected" }],
-    ["Shop Migrated Listing", () => reportListingMigrated({ contract: CONTRACT, itemId: "7" }, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7" }],
-    ["Shop Started Sale", () => reportSaleStarted(true, session), { source: "my_store", preselected: true }],
-    ["Shop Reviewed Sale", () => reportSaleReviewed({ discountPct: 20, durationH: 168, capped: false }, session), { source: "my_store", discount_pct: 20, duration_h: 168, scheduled: false, capped: false }],
-    ["Shop Created Sale", () => reportSaleCreated({ saleId: "sale-1", discountPct: 20, durationH: 168, capped: true }, session), { source: "my_store", sale_id: "sale-1", collections: 1, discount_pct: 20, duration_h: 168, scheduled: false, capped: true }],
-    ["Shop Abandoned Sale", () => reportSaleAbandoned("review", session), { source: "my_store", last_step: "review", reason: "closed" }],
-    ["Shop Transferred Item", () => reportItemTransferred(CONTRACT, session), { contract_address: CONTRACT.toLowerCase() }],
-    ["Shop Searched", () => reportSearched(12, session), { result_count: 12 }],
-    ["Shop Search Suggestion Clicked", () => reportSuggestionClicked({ type: "item", position: 1, via: "keyboard", contract: CONTRACT, itemId: "7" }, session), { type: "item", section: "items", position: 1, via: "keyboard", contract_address: CONTRACT.toLowerCase(), item_id: "7", facet_kind: "", facet_key: "" }],
-    ["Shop Search Suggestion Clicked", () => reportSuggestionClicked({ type: "creator", position: 0, via: "click" }, session), { type: "creator", section: "creators", position: 0, via: "click", contract_address: "", item_id: "" }],
-    ["Shop Applied Filter", () => reportFilterApplied({ category: "wearables", subCategory: null, rarities: ["epic"], status: "on_sale", smart: false, sort: "newest" }, 40, session), { filters: { category: "wearables", sub_category: "", rarities: ["epic"], status: "on_sale", smart: false, sort: "newest" }, result_count: 40 }],
-    ["Shop Outfit Viewed", () => reportOutfitViewed("outfit-1", 4, session), { outfit_id: "outfit-1", item_count: 4 }],
-    ["Shop Outfit Added To Cart", () => reportOutfitAddedToCart({ outfitId: "outfit-1", added: 2, skippedInCart: 1, skippedOwn: 0, skippedUnavailable: 1 }, session), { outfit_id: "outfit-1", items_added: 2, items_skipped_in_cart: 1, items_skipped_own: 0, items_skipped_unavailable: 1 }],
-    ["Shop Outfit Published", () => reportOutfitPublished("outfit-1", 4, session), { outfit_id: "outfit-1", item_count: 4 }],
-    ["Shop Tried On Outfit", () => reportTriedOn({ cartSize: 3, wearables: 2, emotes: 1 }, session), { cart_size: 3, wearables: 2, emotes: 1 }],
-    ["Shop Network Switch Requested", () => reportNetworkSwitchRequested(1, 137, session), { from_chain_id: 1, to_chain_id: 137 }],
+    ["Shop Viewed Page", () => events.reportShopPageViewed("/shop/overview", session), { page: "overview" }],
+    ["Shop Viewed Item", () => events.reportItemViewed({ contract: CONTRACT, itemId: "7", tradeId: "trade-7", priceCredits: 50, category: "wearable", rarity: "epic", isSmart: false, forSale: true, isPrimary: true }, session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, trade_id: "trade-7", price_credits: 50, price_usd: 5, rarity: "epic", category: "wearable", is_smart: false, is_primary: true, for_sale: true }],
+    ["Shop Added To Cart", () => events.reportAddedToCart(line(), [line(), line({ itemId: "8", priceCredits: 30, quantity: 2 })], "grid", session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_primary: true, source: "grid", cart_size: 2, cart_value_usd: 11 }],
+    ["Shop Removed From Cart", () => events.reportRemovedFromCart(line(), 1, session), { item_id: "7", cart_size: 1 }],
+    ["Shop Started Checkout", () => events.reportCheckoutStarted({ lines: [line()], checkoutSource: "item_page" }, session), { checkout_source: "item_page", cart_size: 1, cart_value_credits: 50, cart_value_usd: 5 }],
+    ["Shop Completed Purchase", () => events.reportPurchaseCompleted({ lines: [line({ quantity: 2, source: "outfit", outfitId: "outfit-1" }), line({ itemId: null, tokenId: "99", priceCredits: 30 })], paymentType: "credits_and_mana", transactionHash: "0xhash" }, session), {
+      items: [
+        { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, price_usd: 5, category: "wearable", source: "outfit", outfit_id: "outfit-1" },
+        { item_id: "7", contract_address: CONTRACT.toLowerCase(), token_id: null, price_usd: 5, category: "wearable", source: "outfit", outfit_id: "outfit-1" },
+        { item_id: null, contract_address: CONTRACT.toLowerCase(), token_id: "99", price_usd: 3, category: "wearable", source: "grid", outfit_id: null },
+      ],
+      value_credits: 130, value_usd: 13, purchase_type: "item", is_primary: true, outfit_ids: ["outfit-1"], units_from_outfit: 2, payment_type: "credits_and_mana", transaction_hash: "0xhash",
+    }],
+    ["Shop Completed Purchase", () => events.reportPurchaseCompleted({ lines: [line({ itemId: null, tokenId: "99" })], paymentType: "mana", transactionHash: null }, session), { purchase_type: "nft_resale", is_primary: false, outfit_ids: null, units_from_outfit: 0, payment_type: "mana", transaction_hash: null }],
+    ["Shop Clicked Item", () => events.reportItemClicked({ contract: CONTRACT, itemId: "7", source: "trending", position: 3, priceCredits: 50 }, session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), source: "trending", position: 3, price_credits: 50 }],
+    ["Shop Clicked Item", () => events.reportItemClicked({ contract: CONTRACT, tokenId: "99", source: "grid", priceCredits: 0 }, session), { item_id: "99", source: "grid", position: null, price_credits: 0 }],
+    ["Shop Buy Credits Prompted", () => events.reportBuyCreditsPrompted({ from: "cart_checkout", shortfall: 30, balanceCredits: 20 }, session), { from: "cart_checkout", credits_needed: 50, credits_balance: 20, shortfall: 30 }],
+    ["Shop Started Buy Credits", () => events.reportBuyCreditsStarted({ usd: 10, credits: 100 }, session), { pack_usd: 10, credits: 100, provider: "stripe" }],
+    ["Shop Redirected To Stripe", () => events.reportRedirectedToStripe("order-1", { usd: 10, credits: 100 }, session), { order_id: "order-1", pack_usd: 10, credits: 100 }],
+    ["Shop Completed Buy Credits", () => events.reportBuyCreditsCompleted("order-1", 100, session), { order_id: "order-1", pack_usd: null, credits: 100, provider: "stripe" }],
+    ["Shop Buy Credits Cancelled", () => events.reportBuyCreditsCancelled("order-1", false, session), { order_id: "order-1", provider: "stripe" }],
+    ["Shop Buy Credits Cancelled", () => events.reportBuyCreditsCancelled("order-1", true, session), { order_id: "order-1", provider: "stripe", step: "grant" }],
+    ["Shop Buy Credits Pending", () => events.reportBuyCreditsPending(session), { step: "grant", pack_usd: null }],
+    ["Shop Listed Item", () => events.reportItemListed({ contract: CONTRACT, itemId: "7", priceCredits: 50 }, session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, listing_type: "primary", is_primary: true }],
+    ["Shop Listing Failed", () => events.reportListingFailed(Object.assign(new Error("declined"), { code: 4001 }), session), { listing_type: "primary", error_code: "user_rejected" }],
+    ["Shop Migrated Listing", () => events.reportListingMigrated({ contract: CONTRACT, itemId: "7", priceCredits: 50 }, session), { item_id: "7", contract_address: CONTRACT.toLowerCase(), new_price_credits: 50, new_price_usd: 5 }],
+    ["Shop Started Sale", () => events.reportSaleStarted({ collectionsAvailable: 3, preselected: false }, session), { source: "my_store", collections_available: 3, preselected: false }],
+    ["Shop Reviewed Sale", () => events.reportSaleReviewed({ discountPct: 20, durationH: 168, capped: false }, session), { source: "my_store", discount_pct: 20, duration_h: 168, scheduled: false, capped: false }],
+    ["Shop Created Sale", () => events.reportSaleCreated({ saleId: "sale-1", discountPct: 20, durationH: 168, capped: true }, session), { source: "my_store", sale_id: "sale-1", collections: 1, discount_pct: 20, duration_h: 168, scheduled: false, capped: true }],
+    ["Shop Abandoned Sale", () => events.reportSaleAbandoned("review", session), { source: "my_store", last_step: "review", reason: "closed" }],
+    ["Shop Transferred Item", () => events.reportItemTransferred({ contract: CONTRACT, tokenId: "99" }, session), { contract_address: CONTRACT.toLowerCase(), token_id: "99" }],
+    ["Shop Searched", () => events.reportSearched("red hat", 12, session), { query: "red hat", result_count: 12 }],
+    ["Shop Search Suggestion Clicked", () => events.reportSuggestionClicked({ query: " hat ", type: "item", position: 1, via: "keyboard", itemId: "item-7" }, session), { query: "hat", type: "item", item_id: "item-7", section: "items", position: 1, via: "keyboard" }],
+    ["Shop Search Suggestion Clicked", () => events.reportSuggestionClicked({ query: "hat", type: "collection", position: 0, via: "click", contract: CONTRACT }, session), { type: "collection", contract_address: CONTRACT.toLowerCase(), section: "collections" }],
+    ["Shop Search Suggestion Clicked", () => events.reportSuggestionClicked({ query: "hat", type: "facet", position: 0, via: "click", facetKind: "rarity", facetKey: "epic" }, session), { type: "facet", facet_kind: "rarity", facet_key: "epic", section: "facets" }],
+    ["Shop Search Suggestion Clicked", () => events.reportSuggestionClicked({ query: "hat", type: "creator", position: 0, via: "click" }, session), { type: "creator", section: "creators", position: 0, via: "click" }],
+    ["Shop Applied Filter", () => events.reportFilterApplied(FILTERS, 40, session), { filters: { category: "wearables", sub_category: null, rarities: ["epic"], min_price_credits: 10, max_price_credits: null, status: "on_sale", smart: false, sort: "newest" }, result_count: 40 }],
+    ["Shop Outfit Viewed", () => events.reportOutfitViewed("outfit-1", 4, session), { outfit_id: "outfit-1", item_count: 4 }],
+    ["Shop Outfit Added To Cart", () => events.reportOutfitAddedToCart({ outfitId: "outfit-1", added: 2, skippedInCart: 1, skippedOwn: 0, skippedUnavailable: 1, totalCredits: 80 }, session), { outfit_id: "outfit-1", items_added: 2, items_skipped_unavailable: 1, items_skipped_in_cart: 1, items_skipped_own: 0, total_credits: 80 }],
+    ["Shop Outfit Published", () => events.reportOutfitPublished("outfit-1", 4, session), { outfit_id: "outfit-1", item_count: 4 }],
+    ["Shop Tried On Outfit", () => events.reportTriedOn({ cartSize: 3, wearables: 2, emotes: 1, valueCredits: 130 }, session), { cart_size: 3, wearables: 2, emotes: 1, cart_value_credits: 130 }],
+    ["Shop Network Switch Requested", () => events.reportNetworkSwitchRequested(1, 137, session), { from_chain_id: 1, to_chain_id: 137 }],
   ])("should send %s once with its properties, as the contract lists them", async (event, report, properties) => {
     stubBrowser();
     await report();
     const bodies = sent();
     expect(bodies).toHaveLength(1);
-    expect(bodies[0]).toMatchObject({ type: "track", event, properties });
+    expect(bodies[0]).toMatchObject({ type: "track", event, properties: { ...COMMON, ...properties } });
     expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, event, bodies[0]!.properties)).toEqual([]);
   });
 
-  it("should leave the wallet out of a page name that holds one", async () => {
-    stubBrowser(`/shop/accounts/${WALLET}`);
-    await reportShopPageViewed(`/shop/accounts/${WALLET}`, async () => ({ sid: "sid-example" }));
+  it.each([
+    ["/shop/items", "assets"],
+    ["/shop/my-items", "my_assets"],
+    ["/shop/item/0xabc/7", "item"],
+    ["/shop/token/0xabc/7", "item"],
+    ["/shop/collection/0xabc", "collection"],
+    [`/shop/items/creator/${WALLET}`, "creator"],
+    ["/shop/items/outfits/outfit-1", "outfit"],
+    ["/shop/outfits/outfit-1/edit", "outfit_studio"],
+    ["/shop/outfits/new", "outfit_studio"],
+    [`/shop/accounts/${WALLET}`, "other"],
+    ["/shop", "other"],
+  ])("should name the page %s as %s, never by its address", async (path, page) => {
+    stubBrowser(path);
+    await events.reportShopPageViewed(path, async () => ({ sid: "sid-example" }));
     const [body] = sent();
-    expect(body.properties.page).toBe("/shop/accounts/:address");
+    expect(body.properties).toMatchObject({ page, is_signed_in: false });
     expect(JSON.stringify(body)).not.toContain(WALLET);
   });
 
-  it("should send anonymously while a sign-out is in progress", async () => {
+  it("should send no wallet in any property", async () => {
+    stubBrowser();
+    await events.reportItemClicked({ contract: CONTRACT, itemId: "7", source: "grid", position: 0, priceCredits: 5 }, session);
+    await events.reportSuggestionClicked({ query: "hat", type: "creator", position: 0, via: "click" }, session);
+    await events.reportItemTransferred({ contract: CONTRACT, tokenId: "99" }, session);
+    await events.reportItemViewed({ contract: CONTRACT, priceCredits: 5, isSmart: false, forSale: true, isPrimary: true }, session);
+    for (const body of sent()) {
+      expect(body.userId).toBe(WALLET);
+      expect(JSON.stringify(body.properties)).not.toContain(WALLET);
+      expect(Object.keys(body.properties).filter((key) => /wallet|creator|address$/.test(key) && key !== "contract_address")).toEqual([]);
+    }
+  });
+
+  it("should send anonymously, as signed out, while a sign-out is in progress", async () => {
     stubBrowser();
     dropTrackedUser();
-    await reportShopPageViewed("/shop/overview", session);
+    await events.reportShopPageViewed("/shop/overview", session);
     expect(sent()[0]).not.toHaveProperty("userId");
+    expect(sent()[0]!.properties.is_signed_in).toBe(false);
   });
 
   it.each([
@@ -158,64 +172,45 @@ describe("when the web Shop reports a step of a purchase", () => {
     ["without the Shop's write key", "/shop/cart", { SEGMENT_WRITE_KEY: "sites-key-example" }],
   ])("should send nothing %s", async (_case, path, publicEnv) => {
     stubBrowser(path, publicEnv);
-    await reportCheckoutStarted({ cartSize: 1, paymentType: "mana", checkoutSource: "cart" }, session);
+    await events.reportCheckoutStarted(cartStart, session);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("should send nothing, and not throw, when the session cannot be read", async () => {
     stubBrowser();
-    await expect(reportCheckoutStarted({ cartSize: 1, paymentType: "mana", checkoutSource: "cart" }, async () => null)).resolves.toBeUndefined();
+    await expect(events.reportCheckoutStarted(cartStart, async () => null)).resolves.toBeUndefined();
     await expect(
-      reportCheckoutStarted({ cartSize: 1, paymentType: "mana", checkoutSource: "cart" }, async () => {
+      events.reportItemListed({ contract: CONTRACT, itemId: "7", priceCredits: 50 }, async () => {
         throw new Error("down");
       }),
     ).resolves.toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("when the web Shop reports an action outside a purchase", () => {
-  it("should send no wallet, price or token id in any property", async () => {
-    stubBrowser();
-    await reportItemClicked({ contract: CONTRACT, itemId: "7", source: "grid", position: 0 }, session);
-    await reportSuggestionClicked({ type: "creator", position: 0, via: "click" }, session);
-    await reportItemTransferred(CONTRACT, session);
-    for (const body of sent()) {
-      expect(body.userId).toBe(WALLET);
-      expect(JSON.stringify(body.properties)).not.toContain(WALLET);
-      expect(Object.keys(body.properties).filter((key) => /price|usd|credits|token_id|wallet|creator/.test(key))).toEqual([]);
-    }
   });
 
   it("should send nothing for a listing stopped on purpose", async () => {
     stubBrowser();
-    await reportListingFailed(Object.assign(new Error("ended"), { name: "ReviewEndedError" }), session);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("should send nothing, and not throw, when the session cannot be read", async () => {
-    stubBrowser();
-    await expect(
-      reportItemListed({ contract: CONTRACT, itemId: "7" }, async () => {
-        throw new Error("down");
-      }),
-    ).resolves.toBeUndefined();
+    await events.reportListingFailed(Object.assign(new Error("ended"), { name: "ReviewEndedError" }), session);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 describe("when a run of payments ends", () => {
-  const group = (keyId: string, method: "credits" | "mana", units = 1) => ({ keyId, units, key: { method } });
+  const group = (keyId: string, units = 1) => ({ keyId, units, lineIds: [keyId] });
+  const lines = new Map([
+    ["a", line({ quantity: 2 })],
+    ["b", line({ itemId: "8", priceCredits: 30 })],
+  ]);
   const failed = (kind: string, topUp?: unknown) => ({ status: "failed", failure: { kind }, ...(topUp ? { topUp } : {}) });
 
   it.each([
-    ["a refusal", { a: failed("refused") }, "Shop Purchase Failed", { error_code: "refused", step: "purchase", cart_size: 3, payment_type: "credits_and_mana", checkout_source: "cart" }],
+    ["a refusal", { a: failed("refused") }, "Shop Purchase Failed", { step: "submit", error_code: "refused", value_usd: 13, cart_size: 3, partial: false }],
     ["a revert beside a wallet decline", { a: failed("rejected"), b: failed("reverted") }, "Shop Purchase Failed", { error_code: "reverted" }],
-    ["only a wallet decline", { a: failed("rejected"), b: { status: "confirmed" } }, "Shop Purchase Cancelled", { step: "purchase", cart_size: 3, payment_type: "credits_and_mana", checkout_source: "cart" }],
+    ["an error of another kind", { a: failed("timeout") }, "Shop Purchase Failed", { error_code: "unknown" }],
+    ["only a wallet decline, after part of it was bought", { a: failed("rejected"), b: { status: "confirmed" } }, "Shop Purchase Cancelled", { step: "submit", error_code: "user_rejected", value_usd: 10, cart_size: 3, partial: true }],
   ])("should send one event for %s", async (_case, results, event, properties) => {
     stubBrowser();
     const calls = stubSessionFetch();
-    reportPurchaseOutcome([group("a", "credits", 2), group("b", "mana")], results, "cart");
+    events.reportPurchaseOutcome([group("a", 2), group("b")], results, lines);
     await settle();
     await settle();
     expect(calls).toHaveLength(1);
@@ -229,20 +224,20 @@ describe("when a run of payments ends", () => {
     ["a payment is still pending", { a: { status: "pending" } }],
   ])("should send nothing when %s", async (_case, results) => {
     stubBrowser();
-    reportPurchaseOutcome([group("a", "credits"), group("b", "mana")], results, "cart");
+    events.reportPurchaseOutcome([group("a"), group("b")], results, lines);
     await settle();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("should name the payment by the methods used", () => {
-    expect(paymentTypeOf(["credits"])).toBe("credits");
-    expect(paymentTypeOf(["mana", "mana"])).toBe("mana");
-    expect(paymentTypeOf(["credits", "mana"])).toBe("credits_and_mana");
+    expect(events.paymentTypeOf(["credits"])).toBe("credits");
+    expect(events.paymentTypeOf(["mana", "mana"])).toBe("mana");
+    expect(events.paymentTypeOf(["credits", "mana"])).toBe("credits_and_mana");
   });
 });
 
 describe("when a page puts an item in the cart", () => {
-  const line = { asset: { chainId: 137, contract: CONTRACT, token: { kind: "item" as const, itemId: "7" } }, display: { name: "Jacket", thumbnail: "", href: "/shop/item/x/7", category: "wearable" } };
+  const added = { asset: { chainId: 137, contract: CONTRACT, token: { kind: "item" as const, itemId: "7" } }, listing: { tradeId: "trade-7" }, display: { name: "Jacket", thumbnail: "", href: "/shop/item/x/7", category: "wearable", priceCredits: 50 } };
 
   it("should send Shop Added To Cart once for the add, and nothing for a token the cart already held", async () => {
     stubBrowser("/shop/item/x/7");
@@ -251,12 +246,12 @@ describe("when a page puts an item in the cart", () => {
     cart.scopeTo(WALLET);
     const drawer = { added: vi.fn(), open: vi.fn() };
     const launch = cartLauncher(cart, drawer as never);
-    launch({ line: line as never, method: null, offer: null, intent: "add" }, () => {});
+    launch({ line: added as never, method: null, offer: null, intent: "add" }, () => {});
     await settle();
     await settle();
     expect(calls.map((c) => c.event)).toEqual(["Shop Added To Cart"]);
-    expect(calls[0]!.properties).toMatchObject({ contract_address: CONTRACT.toLowerCase(), item_id: "7", category: "wearable", cart_size: 1, source: "add_to_cart" });
-    launch({ line: line as never, method: null, offer: null, intent: "buy" }, () => {});
+    expect(calls[0]!.properties).toMatchObject({ item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_primary: true, source: "item_detail", cart_size: 1, cart_value_usd: 5 });
+    launch({ line: added as never, method: null, offer: null, intent: "buy" }, () => {});
     await settle();
     await settle();
     expect(calls).toHaveLength(1);

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useListReports, type ListFilters } from "./funnelEvents";
 
 const SEGMENT = /\/v1\/(track|page)$/;
-const FILTERS: ListFilters = { category: "wearables", subCategory: null, rarities: [], status: "on_sale", smart: false, sort: "newest" };
+const FILTERS: ListFilters = { category: "wearables", subCategory: null, rarities: [], minPriceCredits: null, maxPriceCredits: null, status: "on_sale", smart: false, sort: "newest" };
 type List = Parameters<typeof useListReports>[0];
 
 /** Answers the page's session lookup and collects the events that leave for Segment. */
@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("when an item list is searched", () => {
-  it("should send Shop Searched once per search, once its results settled, without the typed text", async () => {
+  it("should send Shop Searched once per search, once its results settled, with what was typed", async () => {
     const events = collectEvents();
     const { rerender } = renderHook((list: List) => useListReports(list), { initialProps: { query: "hat", settled: false, resultCount: 0, filters: FILTERS } });
     await settle();
@@ -44,11 +44,10 @@ describe("when an item list is searched", () => {
     rerender({ query: "cap", settled: true, resultCount: 3, filters: FILTERS });
     await waitFor(() => expect(events).toHaveLength(2));
     await settle();
-    expect(events.map((e) => [e.event, e.properties.result_count])).toEqual([
-      ["Shop Searched", 12],
-      ["Shop Searched", 3],
+    expect(events.map((e) => [e.event, e.properties.query, e.properties.result_count])).toEqual([
+      ["Shop Searched", "hat", 12],
+      ["Shop Searched", "cap", 3],
     ]);
-    expect(JSON.stringify(events)).not.toContain("hat");
   });
 });
 
@@ -58,13 +57,13 @@ describe("when an item list's filters change", () => {
     const { rerender } = renderHook((list: List) => useListReports(list), { initialProps: { query: "", settled: true, resultCount: 40, filters: FILTERS } });
     await settle();
     expect(events).toEqual([]);
-    const epic = { ...FILTERS, rarities: ["epic"] };
+    const epic = { ...FILTERS, rarities: ["epic"], maxPriceCredits: 100 };
     rerender({ query: "", settled: false, resultCount: 40, filters: epic });
     rerender({ query: "", settled: true, resultCount: 9, filters: epic });
     rerender({ query: "", settled: true, resultCount: 9, filters: { ...epic } });
     await waitFor(() => expect(events).toHaveLength(1));
     await settle();
     expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: "track", event: "Shop Applied Filter", writeKey: "shop-key-example", properties: { filters: { category: "wearables", sub_category: "", rarities: ["epic"], status: "on_sale", smart: false, sort: "newest" }, result_count: 9 } });
+    expect(events[0]).toMatchObject({ type: "track", event: "Shop Applied Filter", writeKey: "shop-key-example", properties: { filters: { category: "wearables", sub_category: null, rarities: ["epic"], min_price_credits: null, max_price_credits: 100, status: "on_sale", smart: false, sort: "newest" }, result_count: 9 } });
   });
 });

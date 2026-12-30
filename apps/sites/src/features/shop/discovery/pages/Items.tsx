@@ -118,7 +118,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     setSearchParams(pageParams(searchParams, nextPage));
   };
 
-  useListReports({ query: q, settled: !showSkeletons && !grid.error, resultCount: grid.total, filters: { category, subCategory: subCategory ?? null, rarities, status, smart, sort: sortOption.key } });
+  useListReports({ query: q, settled: !showSkeletons && !grid.error, resultCount: grid.total, filters: { category, subCategory: subCategory ?? null, rarities, minPriceCredits: resold ? null : (min ?? null), maxPriceCredits: resold ? null : (max ?? null), status, smart, sort: sortOption.key } });
 
   const listingsFreshness = useListingsFreshness(isUnified && category !== "names");
 

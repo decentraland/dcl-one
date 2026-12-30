@@ -13,7 +13,7 @@ import type { PurchaseOffer } from "@shop/model/purchase";
 import type { PaymentMethod } from "@shop/model/settlement";
 import { SHOP_BASE } from "@shop/route-aliases";
 
-import { funnelLineOf, reportAddedToCart } from "../market/lib/funnelEvents";
+import { reportCartAdd } from "../market/lib/funnelEvents";
 
 export type PurchaseRequest = {
   line: CartAddInput;
@@ -42,7 +42,7 @@ export function cartLauncher(cart: CartStore = shopCart, drawer: CartDrawerStore
     cart.setMethod(id, method);
     const after = cart.getSnapshot().lines;
     const held = after.find((l) => l.id === id);
-    if (held && held.quantity > before) void reportAddedToCart(funnelLineOf(held), after.length, intent === "buy" ? "buy_now" : "add_to_cart");
+    if (held && held.quantity > before) reportCartAdd(cart, held, "item_detail");
     if (intent === "buy") navigate(`${SHOP_BASE}/cart`);
     // The banner counts what the cart took: a token already in it, or a mint at its stock, adds nothing.
     else if ((cart.getSnapshot().lines.find((l) => l.id === id)?.quantity ?? 0) > before) drawer.added();

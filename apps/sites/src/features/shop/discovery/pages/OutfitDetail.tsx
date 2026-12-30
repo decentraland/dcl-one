@@ -30,7 +30,7 @@ import { detailRouteFor } from "@shop/discovery/lib/routes";
 import { classifyOutfitItem, fetchOutfit, isListingUnavailable, outfitItemKey, outfitRadialGradient, outfitRefKey, resolveOutfitItem, thumbnailUrl, type Outfit, type OutfitItemState } from "./outfits";
 import "./outfitdetail.css";
 import { shopReads } from "@/data/lib/shop/reads";
-import { reportOutfitAddedToCart, reportOutfitViewed } from "../../market/lib/funnelEvents";
+import { reportCartAdd, reportOutfitAddedToCart, reportOutfitViewed } from "../../market/lib/funnelEvents";
 
 export { fetchOutfit, type Outfit } from "./outfits";
 
@@ -335,13 +335,15 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
         }),
       );
       let added = 0;
+      let totalCredits = 0;
       for (const item of live) {
         const input = item ? cartInputFor(item, "outfit") : null;
-        if (!input) continue;
-        shopCart.add({ ...input, provenance: { source: "outfit", outfitId: outfit.id } });
+        if (!item || !input) continue;
+        reportCartAdd(shopCart, shopCart.add({ ...input, provenance: { source: "outfit", outfitId: outfit.id } }), "outfit");
         added++;
+        totalCredits += item.priceCredits;
       }
-      void reportOutfitAddedToCart({ outfitId: outfit.id, added, skippedInCart: inCartCount, skippedOwn: ownCount, skippedUnavailable: outfit.items.length - added - inCartCount - ownCount });
+      void reportOutfitAddedToCart({ outfitId: outfit.id, added, skippedInCart: inCartCount, skippedOwn: ownCount, skippedUnavailable: outfit.items.length - added - inCartCount - ownCount, totalCredits });
       if (added === 0) setStatus(COPY.noneLeft);
       else if (added < outfit.items.length) setStatus(`Added ${added} of ${outfit.items.length} items`);
     } catch {

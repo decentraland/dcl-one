@@ -144,7 +144,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     vi.mocked(reportItemViewed).mockClear();
     itemPage({ offers: { kind: "storeMint" } });
     await screen.findByTestId("cta-buy-now");
-    expect(vi.mocked(reportItemViewed).mock.calls).toEqual([[{ contract: PRIMARY_WEARABLE.contractAddress.toLowerCase(), itemId: PRIMARY_WEARABLE.itemId, category: PRIMARY_WEARABLE.category, rarity: "epic", forSale: true, isPrimary: true }]]);
+    expect(vi.mocked(reportItemViewed).mock.calls).toEqual([[{ contract: PRIMARY_WEARABLE.contractAddress.toLowerCase(), itemId: PRIMARY_WEARABLE.itemId, category: PRIMARY_WEARABLE.category, rarity: "epic", tokenId: undefined, tradeId: "trade-primary-7", priceCredits: 12, isSmart: false, forSale: true, isPrimary: true }]]);
   });
 
   it("should not report a view while the item is still loading", async () => {

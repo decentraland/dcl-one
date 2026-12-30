@@ -36,7 +36,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
-import { funnelLineOf, paymentTypeOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, type CheckoutSource } from "../market/lib/funnelEvents";
+import { funnelLineOf, paymentTypeOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, type CheckoutSource, type FunnelLine } from "../market/lib/funnelEvents";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { findMinted, lookOf, type Copies } from "../market/lib/arrivals";
@@ -44,7 +44,7 @@ import { confirmBought } from "../market/lib/confirmed-sales";
 import { isEthereumItemLine, lineAudience, needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
-import { creditsCeil } from "@shop/model/money";
+import { creditsCeil, creditsFloor } from "@shop/model/money";
 
 /** `results` without those of a checkout since replaced: its groups are paid another way now. */
 function resultsOf(results: Record<string, GroupResult>, checkout: PurchaseState) {
@@ -710,7 +710,9 @@ export function useCheckout(
 
   // What this checkout bought so far, receipted when it ends: a group confirmed in an earlier run of it included.
   const receipted = useRef<PurchasedLine[]>([]);
-  const checkoutSource: CheckoutSource = opts.shopCheckout === "buy_now" ? "buy_now" : "cart";
+  const checkoutSource: CheckoutSource = opts.shopCheckout === "buy_now" ? "item_page" : "cart";
+  // What this checkout bought so far as its events name it, and the first transaction that settled it.
+  const bought = useRef<{ lines: Array<{ id: string; line: FunnelLine }>; hash: string | null }>({ lines: [], hash: null });
   // The payments sent from here: of any other found done, what it bought may have been sold since.
   const sentHere = useRef(new Set<string>());
   const noteSent = useCallback(
@@ -778,6 +780,15 @@ export function useCheckout(
       if (account) for (const { hash, chainId, copies } of made.values()) void findMinted(services.reader, copies, hash, account, chainId);
       // lines leave the cart as their group confirms; their receipt waits for the checkout's end
       receipted.current = [...receipted.current.filter((p) => !purchased.some((q) => q.lineId === p.lineId)), ...purchased];
+      const soldNow = purchased.flatMap((p) => {
+        const line = resolved.get(p.lineId)?.line ?? inCart.find((l) => l.id === p.lineId);
+        return line ? [{ id: p.lineId, line: funnelLineOf({ ...line, quantity: p.quantity }) }] : [];
+      });
+      const firstHash = confirmedKeys.flatMap((keyId) => {
+        const r = results[keyId];
+        return r?.status === "confirmed" && r.txHash ? [r.txHash] : [];
+      })[0];
+      bought.current = { lines: [...bought.current.lines.filter((l) => !soldNow.some((s) => s.id === l.id)), ...soldNow], hash: bought.current.hash ?? firstHash ?? null };
       services.cart.removeLines(purchased.map((p) => p.lineId));
       if (allDone) {
         services.cart.replaceCheckout(null);
@@ -787,7 +798,9 @@ export function useCheckout(
         });
         const receipt = receipted.current;
         receipted.current = [];
-        if (receipt.length > 0) void reportPurchaseCompleted({ itemsCount: receipt.reduce((n, p) => n + p.quantity, 0), paymentType: paymentTypeOf(receipt.map((p) => p.method)), checkoutSource });
+        const sold = bought.current;
+        bought.current = { lines: [], hash: null };
+        if (receipt.length > 0) void reportPurchaseCompleted({ lines: sold.lines.map((l) => l.line), paymentType: paymentTypeOf(receipt.map((p) => p.method)), transactionHash: sold.hash });
         opts.onComplete?.(receipt, results, settled);
       }
     },
@@ -945,7 +958,11 @@ export function useCheckout(
       }
       const begun = services.cart.getSnapshot().checkout;
       if (begun) setResults((prev) => resultsOf(prev, begun));
-      void reportCheckoutStarted({ cartSize: runnable.reduce((n, g) => n + g.units, 0), paymentType: paymentTypeOf(runnable.map((g) => g.key.method)), checkoutSource });
+      const started = new Map(runnable.flatMap((g) => g.lineIds).flatMap((id) => {
+        const line = resolved.get(id)?.line ?? allLines.find((l) => l.id === id);
+        return line ? [[id, funnelLineOf({ ...line, quantity: resolved.get(id)?.quantity ?? line.quantity })] as const] : [];
+      }));
+      void reportCheckoutStarted({ lines: [...started.values()], checkoutSource, balanceCredits: creditsBalance === null ? null : creditsFloor(creditsBalance) });
       setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
@@ -956,7 +973,7 @@ export function useCheckout(
           setTopUp({ shortCents: short as UsdCents });
         }
       }, { whole });
-      reportPurchaseOutcome(runnable, next, checkoutSource);
+      reportPurchaseOutcome(runnable, next, started);
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;
@@ -1030,7 +1047,7 @@ export function useCheckout(
       for (const [keyId, result] of Object.entries(out)) if (!before.has(keyId)) noteSent(keyId, result);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
-      reportPurchaseOutcome(groups, out, checkoutSource);
+      reportPurchaseOutcome(groups, out, new Map(allLines.map((l) => [l.id, funnelLineOf(l)] as const)));
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
@@ -1049,6 +1066,7 @@ export function useCheckout(
     // what it already bought goes with the record that keeps it from a second purchase
     services.cart.removeLines(state.groups.filter((g) => g.status === "confirmed").flatMap((g) => g.lineIds));
     receipted.current = [];
+    bought.current = { lines: [], hash: null };
     services.cart.replaceCheckout(null);
     setResults({});
   }, [services.cart, services.client]);

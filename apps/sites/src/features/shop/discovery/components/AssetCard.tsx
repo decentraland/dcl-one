@@ -8,6 +8,7 @@ import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { CardLink, DetailItem, DetailPlace } from "./CardLink";
+import { reportCartAdd } from "../../market/lib/funnelEvents";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { cartLineId } from "@shop/cart/store";
 import { shopCart, useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -200,7 +201,9 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     e.stopPropagation();
     if (!input || cartFull) return;
     const before = line?.quantity ?? 0;
-    const after = shopCart.add(input).quantity;
+    const held = shopCart.add(input);
+    const after = held.quantity;
+    if (after > before) reportCartAdd(shopCart, held, source);
     if (after > before) shopCartDrawer.added();
     else shopCartDrawer.open();
   };
