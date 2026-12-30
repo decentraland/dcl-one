@@ -45,11 +45,30 @@ payout = quoted(settlements, "INSERT INTO shop.sale_payout (network,block_number
 require(statement(payout) == statement("""INSERT INTO shop.sale_payout
     (network,block_number,log_index,payment_ordinal,ordinal,role,recipient,amount)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::numeric)"""), "Review payout columns")
-delete = quoted((MARKET / "nft_index.rs").read_text(), "DELETE FROM shop.nft_event WHERE network")
+nft = (MARKET / "nft_index.rs").read_text()
+delete = quoted(nft, "WITH gone AS (DELETE FROM shop.nft_event WHERE network")
+clear = quoted(nft, "DELETE FROM shop.nft_event e WHERE")
 migration = (ROOT / "schemas/migrations/0055_shop_chain_cursor_divergence.sql").read_text()
 require(statement(migration) == statement(
     "ALTER TABLE shop.chain_cursor ADD COLUMN IF NOT EXISTS diverged_at timestamp without time zone"),
     "Review cursor migration semantics")
+
+
+def deletion(sql):
+    """The DELETE of a rewind, inside the distinct read of its keys."""
+    read = statement(sql)
+    deleted = read.withClause.ctes[0].ctequery
+    shape = statement("WITH gone AS (DELETE FROM shop.nft_event RETURNING contract_address, token_id) "
+                      "SELECT DISTINCT contract_address, token_id::text FROM gone")
+    shape.withClause.ctes[0].ctequery.whereClause = deleted.whereClause
+    require(read == shape, f"Unsupported statement: {sql}")
+    return translate(deleted.whereClause, {
+        "network=$1": "net == target", "block_number > $2": "decide (fork < height)"})
+
+
+require(where(clear, "DELETE FROM shop.nft_event e", {
+    "e.network=$1": "net == target", "e.block_number > $2": "decide (fork < height)"}) == deletion(delete),
+    "A clear must delete the range of a rewind")
 
 
 def prove(owner_sql, payment_sql, delete_sql, mutation=None):
@@ -61,8 +80,7 @@ def prove(owner_sql, payment_sql, delete_sql, mutation=None):
         "PAYMENT": where(payment_sql, "UPDATE shop.sale_payment SET settled=true,payer=$5,beneficiary=$6", {
             "(network,block_number,log_index,ordinal)=($1,$2,$3,$4)": "sameKey",
             "currency=$7": "p.currency == currency", "gross=$8::text::numeric": "p.gross == gross"}),
-        "DELETE": where(delete_sql, "DELETE FROM shop.nft_event RETURNING contract_address, token_id::text", {
-            "network=$1": "net == target", "block_number > $2": "decide (fork < height)"})
+        "DELETE": deletion(delete_sql)
     }
     text = (HERE / "Writes.lean.in").read_text()
     for key, term in terms.items():

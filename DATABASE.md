@@ -11645,6 +11645,11 @@ pass claims the projection again and acts.
   3. restarts the cursor there, bound to the chain it proved and out of
      quarantine, and drops the projection's recovery points.
 
+  The cleanup raises `statement_timeout` to 3,600 s for its transaction, as
+  the folds do, and waits at most 60 s for a lock. So does the recovery from a
+  reorg. NFT deletes its rows by network, without reading back their keys; a
+  recovery that leaves none of its events does the same.
+
   It then walks and folds again; the other network and the other
   projections are untouched. Trade events also drop their derived verdict
   rows, so every digest is settled again from the stored trades (see "Shop

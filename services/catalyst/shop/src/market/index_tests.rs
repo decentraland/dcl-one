@@ -7536,6 +7536,262 @@ async fn a_rebuild_over_unchanged_rows_rewrites_none() {
     db.drop().await;
 }
 
+/// [`seed_guarded_nft_fold`]'s history on both networks, folded, with the
+/// state around it that a rewind also takes back: a legacy book with its
+/// marker and an open rebuild, a contract taken in late and an estate repair
+/// that has not finished.
+async fn seed_both_nft_networks(pool: &PgPool) {
+    let owner = seed_guarded_nft_fold(pool).await;
+    let market = Deployments::mainnet(ChainNet::Matic).markets[0].0;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address, amount, expires_at, detail)
+         SELECT 'matic', block_number, log_index, block_time, kind, CASE WHEN kind LIKE 'order%' THEN '{market}' ELSE emitter END,
+                contract_address, token_id, from_address, to_address, amount, expires_at, detail
+         FROM shop.nft_event WHERE kind IN ('transfer', 'order_created', 'order_successful', 'order_cancelled');
+         INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id)
+         VALUES ('nft', 'matic', 0, 200, 200, timezone('UTC', now()), true, 137);
+         UPDATE shop.chain_cursor SET last_block_hash = '0x' || repeat('ab', 32) WHERE indexer = 'nft';
+         INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block, backfilled_to_block)
+         SELECT n, '0x00000000000000000000000000000000000000c2', 150, 100, 149 FROM unnest(ARRAY['ethereum', 'matic']) AS n;
+         INSERT INTO shop.worker_progress (worker, scope, position, ceiling, key_position, key_ceiling)
+         SELECT 'nft_estate_creations', 1, 150, 190, ARRAY['0xaa', reorg_rewinds::text], ARRAY['200', '0x' || repeat('ab', 32)]
+         FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum'"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    nft_index::fold(pool, ChainNet::Ethereum, None, &owner)
+        .await
+        .unwrap();
+    let matic = chain_walk::test_owner(
+        pool,
+        &NftIndex::new(ChainNet::Matic),
+        &IndexSettings::default(),
+    )
+    .await;
+    nft_index::fold(pool, ChainNet::Matic, None, &matic)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO shop.legacy_order (network, marketplace_address, order_id, contract_address, token_id, seller, price, expires_at, status,
+             created_block, created_log, created_at, updated_block, updated_log, updated_at)
+         SELECT network, emitter, detail, contract_address, token_id, from_address, amount, expires_at, 'open',
+                block_number, log_index, block_time, block_number, log_index, block_time
+         FROM shop.nft_event WHERE kind = 'order_created';
+         INSERT INTO shop.legacy_order_cursor (network, folded_through, through_hash)
+         SELECT n, 200, '0x' || repeat('ab', 32) FROM unnest(ARRAY['ethereum', 'matic']) AS n",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The rows of every table of the `shop` schema that holds any, without
+/// their generated ids: a savepoint does not take a sequence back.
+async fn shop_tables(conn: &mut sqlx::PgConnection) -> std::collections::BTreeMap<String, String> {
+    let tables: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT c.relname::text, ARRAY(
+             SELECT a.attname::text FROM pg_attribute a LEFT JOIN pg_attrdef d ON (d.adrelid, d.adnum) = (a.attrelid, a.attnum)
+             WHERE a.attrelid = c.oid AND (a.attidentity <> '' OR pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%'))
+         FROM pg_class c WHERE c.relnamespace = 'shop'::regnamespace AND c.relkind = 'r'",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let mut rows = std::collections::BTreeMap::new();
+    for (table, ids) in tables {
+        let held: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT string_agg(r, E'\\n' ORDER BY r) FROM (SELECT (to_jsonb(t) - $1)::text AS r FROM shop.{table} t) rows"
+        )))
+        .bind(&ids)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        rows.extend(held.map(|held| (table, held)));
+    }
+    rows
+}
+
+/// A clear leaves every table of the schema as the rewind of each token
+/// does, triggers' writes included, and takes only its own network's rows.
+#[tokio::test]
+async fn clearing_the_nft_index_equals_rewinding_every_token() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed_both_nft_networks(&db.pool).await;
+    let mut tx = db.pool.begin().await.unwrap();
+    let before = shop_tables(&mut tx).await;
+    for (net, other) in [(ChainNet::Ethereum, "matic"), (ChainNet::Matic, "ethereum")] {
+        let ix = NftIndex::new(net);
+        let mut left = Vec::new();
+        for clear in [false, true] {
+            sqlx::raw_sql("SAVEPOINT path")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            if clear {
+                ix.clear(&mut tx, -1).await.unwrap();
+            } else {
+                ix.rewind_tokens(&mut tx, -1).await.unwrap();
+            }
+            left.push(shop_tables(&mut tx).await);
+            sqlx::raw_sql("ROLLBACK TO SAVEPOINT path")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let (cleared, rewound) = (left.pop().unwrap(), left.pop().unwrap());
+        assert_eq!(cleared, rewound, "{net:?}");
+        for table in [
+            "nft_event",
+            "nft",
+            "nft_order",
+            "legacy_order",
+            "nft_contract",
+        ] {
+            let own = |state: &std::collections::BTreeMap<String, String>, network: &str| {
+                state.get(table).map_or(0, |rows| {
+                    rows.lines()
+                        .filter(|row| row.contains(&format!(r#""network": "{network}""#)))
+                        .count()
+                })
+            };
+            assert!(own(&before, net.db_name()) > 0, "{table} was seeded");
+            assert_eq!(own(&cleared, net.db_name()), 0, "{table}");
+            assert_eq!(own(&cleared, other), own(&before, other), "{table}");
+        }
+        assert_eq!(cleared.contains_key("land_data"), net == ChainNet::Matic);
+        assert_ne!(cleared["bid_seller_recheck"], "");
+    }
+    drop(tx);
+    db.drop().await;
+}
+
+/// Events at or before the block a clear goes back to stay, and the rebuild
+/// fold after it restores their rows as it does after a rewind.
+#[tokio::test]
+async fn a_clear_above_older_events_folds_back_as_a_rewind_does() {
+    let mut folded = Vec::new();
+    for clear in [false, true] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        seed_both_nft_networks(&db.pool).await;
+        let ix = NftIndex::new(ChainNet::Ethereum);
+        let mut tx = db.pool.begin().await.unwrap();
+        if clear {
+            ix.clear(&mut tx, 111).await.unwrap();
+        } else {
+            ix.rewind(&mut tx, 111).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        let owner = chain_walk::test_owner(&db.pool, &ix, &IndexSettings::default()).await;
+        nft_index::fold(&db.pool, ChainNet::Ethereum, None, &owner)
+            .await
+            .unwrap();
+        let mut rows: Vec<_> = nft_fold_rows(&db.pool)
+            .await
+            .into_iter()
+            .map(|(table, key, _version, row)| (table, key, row))
+            .collect();
+        rows.sort();
+        folded.push(rows);
+        db.drop().await;
+    }
+    assert_eq!(folded[1], folded[0]);
+    assert!(folded[0].iter().any(|(table, ..)| table == "nft_order"));
+    assert!(folded[0].iter().any(|(table, ..)| table == "land_data"));
+}
+
+/// A network's whole history takes longer to delete than the pool lets a
+/// statement run. A recovery with no recovery point left and an operator's
+/// rebuild both finish, and neither waits longer than that for a lock.
+#[tokio::test]
+async fn a_full_recovery_and_a_rebuild_outlast_the_pool_statement_timeout() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let s = Deployments::mainnet(ChainNet::Matic).start;
+    let c1 = "0x00000000000000000000000000000000000000c1";
+    seed_collection(
+        &db.pool,
+        "matic",
+        c1,
+        s + 10,
+        "urn:decentraland:matic:collections-v2:0xc1",
+        "Pirates",
+    )
+    .await;
+    let token = v2_token(0, 1);
+    let chain = FakeChain::new(
+        s + 2_000,
+        vec![transfer(c1, ZERO, ALICE, token, s + 1_900, 0)],
+        1_000_000,
+        100,
+    );
+    let url = serve(chain.clone()).await;
+    let ix = NftIndex::new(ChainNet::Matic);
+    let short = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            db.pool
+                .connect_options()
+                .as_ref()
+                .clone()
+                .options([("statement_timeout", "1500ms")]),
+        )
+        .await
+        .unwrap();
+    let st = state_over(short.clone(), &url, index_settings(50, 100_000), false);
+    assert!(publish_nft(&st, &url, &ix).await.published);
+    sqlx::raw_sql(
+        "CREATE FUNCTION shop.slow_test_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_setting('lock_timeout') <> '1min' THEN
+                 RAISE EXCEPTION 'lock_timeout is %', current_setting('lock_timeout');
+             END IF;
+             PERFORM pg_sleep(2);
+             RETURN NULL;
+         END $$;
+         CREATE TRIGGER slow_test_delete BEFORE DELETE ON shop.nft_event
+             FOR EACH STATEMENT EXECUTE FUNCTION shop.slow_test_delete()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    chain.fork(
+        s + 1_880,
+        0xee,
+        vec![transfer(c1, ZERO, BOB, token, s + 1_880, 0)],
+    );
+    let recovered = pass(&st, &url, &ix).await;
+    assert_eq!(
+        recovered.reorg_rewound_to,
+        Some(s as i64 - 1),
+        "{recovered:?}"
+    );
+    assert!(publish_nft(&st, &url, &ix).await.published);
+    assert_eq!(
+        owner_of(&db.pool, "matic", c1, token).await,
+        Some(Some(BOB.to_string()))
+    );
+
+    sqlx::query("UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()), folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1 WHERE indexer = 'nft' AND network = 'matic'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let rebuilt = pass(&st, &url, &ix).await;
+    assert!(rebuilt.rebuilt, "{rebuilt:?}");
+    assert!(publish_nft(&st, &url, &ix).await.published);
+    assert_eq!(
+        owner_of(&db.pool, "matic", c1, token).await,
+        Some(Some(BOB.to_string()))
+    );
+    short.close().await;
+    db.drop().await;
+}
+
 /// A rebuild rewrites exactly the rows whose fold result differs from the
 /// stored row: a token with a new event, and a row edited by hand in any one
 /// column of its upsert's SET list (a NULL set or cleared included), which it

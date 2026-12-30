@@ -1126,6 +1126,16 @@ pub async fn rewind(
     Ok(())
 }
 
+/// The limits of a transaction that deletes a projection's rows. One
+/// statement can cover a network's whole history, as the rebuild fold after
+/// it does; a lock is waited for no longer than the pool's own limit.
+async fn cleanup_limits(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SELECT set_config('statement_timeout', '3600s', true), set_config('lock_timeout', '60s', true)")
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Clears the divergence mark of the projection standing at `at`, whose
 /// block a pass found on its stored hash again, in a fenced transaction of
 /// its own. A cursor no longer at `at` is fenced.
@@ -2342,6 +2352,7 @@ async fn rebuild(
         None
     };
     let mut tx = pool.begin().await?;
+    cleanup_limits(&mut tx).await?;
     // Reject stale owners before planning. The producers' cursors precede
     // the chain cursor, which precedes projection-write locks for the books.
     let held: Option<(i64, bool, i64, Option<String>)> = sqlx::query_as(read(""))
@@ -2777,6 +2788,7 @@ pub(crate) async fn recover(
         None => (cur.start_block - 1, None),
     };
     let mut tx = pool.begin().await?;
+    cleanup_limits(&mut tx).await?;
     // Reject stale owners before planning; the cursor lock is taken
     // after notification cursor locks for projections that write book rows.
     let held: Option<(i64, i64, Option<String>)> = sqlx::query_as(
