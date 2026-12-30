@@ -2,6 +2,7 @@
 import "../../test-setup";
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -26,7 +27,10 @@ function Address() {
 const open = (search: string) =>
   render(
     <ShopHarness path="/shop/my-items" entry={`/shop/my-items${search}`} session="web3" host={fixtureHost("web3")}>
-      <MyItems />
+      {/* A client of its own: a list another test read is asked for again. */}
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MyItems />
+      </QueryClientProvider>
       <Address />
     </ShopHarness>,
   );
@@ -60,4 +64,15 @@ it.each(["emotes", "names"])("should not offer it for %s, all on one network", a
   await waitFor(() => expect(asked.length).toBeGreaterThan(0));
   expect(last().network).toBeUndefined();
   expect(within(await sidebar()).queryByText(/Advanced filters/i)).toBeNull();
+});
+
+it("should leave the network picked for wearables behind on the way to emotes", async () => {
+  open("?section=wearables&network=ethereum&sort=name");
+  const filters = within(await sidebar());
+  await waitFor(() => expect(last()).toMatchObject({ category: "wearable", network: "ETHEREUM" }));
+  fireEvent.click(filters.getByRole("button", { name: /^Emotes/ }));
+  await waitFor(() => expect(last().category).toBe("emote"));
+  expect(last().network).toBeUndefined();
+  expect(screen.queryByRole("button", { name: /Ethereum/ })).toBeNull();
+  expect(screen.getByTestId("address")).not.toHaveTextContent("network=");
 });
