@@ -2320,6 +2320,32 @@ const WAVE_SLOT_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Component)]
 pub struct WaveSlotSince(Duration);
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn shrink_empty_scene_storage(world: &mut World) {
+    use bevy::ecs::{archetype::ArchetypeId, storage::TableId};
+
+    // A vector can reach 512 slots after just 257 rows. Free eligible arrays completely
+    // because even a few slots per column can prevent adjacent free blocks from merging.
+    const THRESHOLD: usize = 512;
+    const KEEP: usize = 0;
+
+    // Several archetypes can share a table. Check occupancy independently for each.
+    for index in 0..world.storages().tables.len() {
+        let id = TableId::from_usize(index);
+        let table = &world.storages().tables[id];
+        if table.entity_count() == 0 && table.capacity() >= THRESHOLD {
+            world.shrink_table_to(id, KEEP);
+        }
+    }
+    for index in 0..world.archetypes().len() {
+        let id = ArchetypeId::new(index);
+        let archetype = &world.archetypes()[id];
+        if archetype.is_empty() && archetype.capacity() >= THRESHOLD {
+            world.shrink_archetype_to(id, KEEP);
+        }
+    }
+}
+
 pub fn process_scene_lifecycle(
     mut commands: Commands,
     portables: Res<PortableScenes>,
@@ -2598,6 +2624,12 @@ pub fn process_scene_lifecycle(
         }
     }
     drop(keep_entities);
+
+    // Run once after the queued scene despawns, before spawning replacements.
+    #[cfg(any(target_arch = "wasm32", test))]
+    if !removed_hashes.is_empty() {
+        commands.queue(shrink_empty_scene_storage);
+    }
 
     for removed_hash in removed_hashes {
         live_scenes.scenes.remove(removed_hash);

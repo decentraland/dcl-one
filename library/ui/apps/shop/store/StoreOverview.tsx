@@ -4,14 +4,14 @@ import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
-import { GeneralExternalLink } from '../../../foundations/icons/general'
+import { GeneralExternalLink, GeneralHistory, GeneralPodium } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook, type StoreCurrency } from '../../../../shop/market/manaUsd'
 import { saleNetwork, weiOf, type SaleRow } from '../../../../shop/market/sales'
 import { bestSellers, type Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
-import type { StoreCollection, StoreStats } from '../../../../shop/market/storeStats'
+import { listedUnread, usdUnread, type StoreCollection, type StoreStats } from '../../../../shop/market/storeStats'
 import { nextSort, sortRows, type ColumnSort, type SortDir } from '../../../../shop/market/tableSort'
 import {
   hasDelta,
@@ -21,10 +21,11 @@ import {
   StoreEstimate,
   StoreTile,
   StoreTileAction,
-  StoreTileUnit
+  StoreTileUnit,
+  StoreUnknown
 } from './StoreFigures'
 import {
-  StoreEmpty,
+  StoreEmpty, StoreUnavailable,
   StoreFeed,
   StoreItemCell,
   StoreListFoot,
@@ -59,20 +60,25 @@ export function StoreTiles({
   /** Offered when the discounts have their own tab to open. */
   onOpenDiscounts?: () => void
 }) {
+  const currency = useContext(StoreCurrencyContext)
   const items = stats.collections.reduce((n, c) => n + c.items.length, 0)
+  const unlisted = stats.collections.some(c => listedUnread(c.items))
+  const earned = currency === 'usd' && usdUnread(stats) ? null : stats.earningsWei
   return (
     <section className={styles.tiles} aria-label={t('myStore.summaryAria')}>
       <StoreTile
         label={t('myStore.tileSold')}
         testId="store-tile-sold"
         mark="🛍️"
-        value={<span data-testid="store-sold">{stats.sold.toLocaleString('en-US')}</span>}
+        value={<span data-testid="store-sold">{stats.sold == null ? <StoreUnknown /> : stats.sold.toLocaleString('en-US')}</span>}
         foot={
-          <>
+          stats.sold == null ? t('myStore.unavailable') : <>
             <StoreDelta delta={trend.sold} period={period} />
             {!hasDelta(trend.sold) &&
               (stats.sold === 0
                 ? t('myStore.tileSoldNone')
+                : stats.mints == null || stats.resales == null
+                  ? null
                 : stats.resales === 0
                   ? t('myStore.tileSoldFootMintsOnly', { mints: stats.mints })
                   : t('myStore.tileSoldFoot', { mints: stats.mints, resales: stats.resales }))}
@@ -85,12 +91,12 @@ export function StoreTiles({
         testId="store-tile-earnings"
         value={
           <span data-testid="store-earnings" className={styles.money}>
-            <StoreAmount wei={stats.earningsWei} usd={stats.earningsUsd} />
-            <EarningsUnit />
+            <StoreAmount wei={earned} usd={stats.earningsUsd} />
+            {earned == null ? null : <EarningsUnit />}
           </span>
         }
         foot={
-          <>
+          earned == null ? t('myStore.unavailable') : <>
             <StoreDelta delta={earningsDelta} period={period} />
             {stats.partial ? (
               <>
@@ -108,11 +114,11 @@ export function StoreTiles({
         mark="🏷️"
         value={
           <>
-            {stats.listed + stats.classic}
+            {unlisted ? <StoreUnknown /> : stats.listed + stats.classic}
             <StoreTileUnit>{t('myStore.ofTotal', { n: items })}</StoreTileUnit>
           </>
         }
-        foot={items === 0 ? t('myStore.tileListedNone') : t('myStore.tileListedFoot', { count: stats.neverListed })}
+        foot={unlisted ? t('myStore.unavailable') : items === 0 ? t('myStore.tileListedNone') : t('myStore.tileListedFoot', { count: stats.neverListed })}
       />
       <StoreTile
         label={t('myStore.tileDiscounts')}
@@ -202,13 +208,17 @@ export function StoreBestSellers({
       title={t('myStore.bestSellers')}
       titleId="store-best-h"
       sub={
-        <>
-          {t('myStore.bestSellersSub', { n: best.length })}
-          {stats.breakdownPartial ? ` · ${t('myStore.soldPartial', { n: stats.fetched.toLocaleString('en-US') })}` : ''}
-        </>
+        stats.fetched == null ? undefined : (
+          <>
+            {t('myStore.bestSellersSub', { n: best.length })}
+            {stats.breakdownPartial ? ` · ${t('myStore.soldPartial', { n: stats.fetched.toLocaleString('en-US') })}` : ''}
+          </>
+        )
       }
     >
-      {best.length === 0 ? (
+      {stats.fetched == null ? (
+        <StoreUnavailable testId="store-best-unavailable" icon={<GeneralPodium size={32} />} />
+      ) : best.length === 0 ? (
         <StoreEmpty>{t('myStore.noBestSellers')}</StoreEmpty>
       ) : (
         <StoreFeed
@@ -298,8 +308,11 @@ export function StoreRecentSales({
   rows: SaleRow[]
   page: number
   pages: number
-  /** The host's read: still out with no page to show, failed with none, or ready (rows, or none in the period). */
-  status?: 'loading' | 'failed' | 'ready'
+  /**
+   * The host's read: still out with no page to show, failed with none, or ready (rows, or none in the period).
+   * `unavailable` is a failure the page already tells, with its own way to try again.
+   */
+  status?: 'loading' | 'failed' | 'unavailable' | 'ready'
   /** Asks the host to read the page again after a failure. */
   onRetry?: () => void
   onPage: (page: number) => void
@@ -335,6 +348,8 @@ export function StoreRecentSales({
     >
       {rows.length === 0 && status === 'loading' ? (
         <StoreEmpty testId="store-sales-loading">{t('myStore.salesLoading')}</StoreEmpty>
+      ) : rows.length === 0 && status === 'unavailable' ? (
+        <StoreUnavailable testId="store-sales-unavailable" icon={<GeneralHistory size={32} />} />
       ) : rows.length === 0 && status === 'failed' ? (
         <Alert
           tone="error"
@@ -417,6 +432,28 @@ export function StoreRecentSales({
         }}
       />
     </StorePanel>
+  )
+}
+
+/** What the store could not read: its sales, some of their figures, or its items' status or a collection as well. */
+export type StoreDown = 'sales' | 'some-sales' | 'store'
+
+const DOWN = { sales: 'myStore.salesDown', 'some-sales': 'myStore.salesDownSome', store: 'myStore.storeDownSome' } as const
+
+/** The one notice for sales that could not be read, over the figures they leave out. The rest of the store stays. */
+export function StoreSalesNotice({ down, retrying, onRetry }: { down: StoreDown; retrying: boolean; onRetry: () => void }) {
+  return (
+    <Alert
+      tone="warning"
+      data-testid="store-sales-down"
+      actions={
+        <Button size="sm" variant="secondary" loading={retrying} onClick={onRetry}>
+          {t('myStore.retry')}
+        </Button>
+      }
+    >
+      {t(DOWN[down])}
+    </Alert>
   )
 }
 
