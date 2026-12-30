@@ -10,7 +10,7 @@ const VIEWERS = [
 ];
 
 export function LoadLevelAction({ value: { level = '', onlyForMe = false }, onUpdate }: Props) {
-  const levels = useLevels()?.state.levels;
+  const { levels, isLoaded = false } = useLevels()?.state ?? {};
   const options = useMemo(
     () =>
       [...(levels?.values() ?? [])]
@@ -18,7 +18,7 @@ export function LoadLevelAction({ value: { level = '', onlyForMe = false }, onUp
         .sort((a, b) => a.label.localeCompare(b.label)),
     [levels],
   );
-  const isMissing = !!level && !!levels && !levels.has(level);
+  const isMissing = isLoaded && !!level && !levels?.has(level);
 
   return (
     <div className="row">
@@ -32,7 +32,7 @@ export function LoadLevelAction({ value: { level = '', onlyForMe = false }, onUp
             />
           </>
         }
-        placeholder={options.length ? 'Select a level' : 'The scene has no levels yet'}
+        placeholder={options.length || !isLoaded ? 'Select a level' : 'The scene has no levels yet'}
         options={options}
         value={level}
         disabled={!options.length}

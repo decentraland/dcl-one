@@ -9,10 +9,14 @@ import type { Props } from './types';
 
 const level = (id: string, name: string) => [id, { id, name } as Level] as const;
 
-function setUp(value: Props['value'] = {}, levels = [level('1', 'Tower'), level('2', 'Cave')]) {
+function setUp(
+  value: Props['value'] = {},
+  levels = [level('1', 'Tower'), level('2', 'Cave')],
+  isLoaded = true,
+) {
   const onUpdate = vi.fn();
   const context = createContextValue();
-  context.state = { ...context.state, isLoaded: true, levels: new Map(levels) };
+  context.state = { ...context.state, isLoaded, levels: new Map(levels) };
   render(
     <LevelsContext.Provider value={context}>
       <LoadLevelAction
@@ -46,6 +50,12 @@ describe('LoadLevelAction', () => {
   it('should say that the level was deleted', () => {
     setUp({ level: 'gone' });
     expect(screen.getByText('This level was deleted')).toBeTruthy();
+  });
+
+  it('should not say what the scene lacks before its levels are read', () => {
+    setUp({ level: '1' }, [], false);
+    expect(screen.queryByText('This level was deleted')).toBeNull();
+    expect(screen.queryByText('The scene has no levels yet')).toBeNull();
   });
 
   it('should say that there is nothing to load yet', () => {
