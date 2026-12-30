@@ -269,6 +269,26 @@ describe('StoreCollectionsPanel', () => {
     })
   })
 
+  describe('when the sales could not be read', () => {
+    it('should go by name, with no order or header that goes by sales', () => {
+      const unread = [2, 1].map(n => collection(n, { sold: null, earningsWei: null, trend: null, items: [item(n, { sold: null, earnedWei: null })] }))
+      render(
+        <StoreCollectionsPanel
+          stats={{ ...stats(unread), sold: null, mints: null, resales: null, earningsWei: null, fetched: null }}
+          currency="mana"
+          windowDays={30}
+          discountFor={() => null}
+          savesByKey={new Map()}
+          hrefs={hrefs}
+        />
+      )
+      expect(screen.getAllByTestId('store-collection-name').map(name => name.textContent)).toEqual(['Collection 1', 'Collection 2'])
+      expect(screen.getByTestId('store-sort-collections-name')).toBeInTheDocument()
+      for (const column of ['earnings', 'sold']) expect(screen.queryByTestId(`store-sort-collections-${column}`)).toBeNull()
+      expect(screen.getByText('Earnings')).toBeInTheDocument()
+    })
+  })
+
   describe('when a collection is opened', () => {
     it('should list its items and offer to put an unlisted one on sale and to issue copies', () => {
       const onList = vi.fn()
