@@ -1765,6 +1765,10 @@
           "kind": "regular"
         },
         {
+          "name": "multicall.ts",
+          "kind": "regular"
+        },
+        {
           "name": "payment.ts",
           "kind": "regular"
         },

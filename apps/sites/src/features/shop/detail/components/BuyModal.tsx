@@ -54,7 +54,7 @@ import { confirmBought, inMyItems, startBuying, stopBuying, usePurchases } from 
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
-import { listedTokens } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
+import { GONE_AFTER_TRY, heldByBuyer, listedTokens } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
@@ -291,9 +291,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const manaNetwork = manaNetworkOf(manaChain);
   const manaShort = manaOnly && mana?.state.kind === "insufficientMana" ? mana.state : null;
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
+  // An earlier try whose answer was lost, found to have bought the token once its seller doesn't hold it any more.
+  const [boughtBefore, setBoughtBefore] = useState(false);
+  const earlierTry = () => !!cartLine && services.cart.maybeSent([cartLine.id]);
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
   // checkout has just priced.
-  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed });
+  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, changed, earlierTry });
   const run = combined.phase;
   // A split sent earlier and not known to be confirmed (CombinedBuy's record): shown as still confirming, never a second.
   const splitSent = run.kind === "pending" || combined.remembered;
@@ -340,7 +343,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           ? "pending"
           : run.kind === "error"
             ? "error"
-            : purchased || confirmed
+            : purchased || confirmed || boughtBefore
               ? "complete"
               : co.running
                 ? "processing"
@@ -373,7 +376,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // A token is its seller's until it is sold, and they may have stopped letting the marketplace take it.
   const seller = useSellerPermission(tokenId === null || !cartLine ? null : [tokenChain, tokenContract, tokenId, line.listing?.tradeId ?? ""], async () => {
     const trade = await services.resolvers.trade(cartLine!);
-    return trade ? readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
+    const answer = trade ? await readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
+    if (answer === "moved" && buyer && earlierTry()) setBoughtBefore(await heldByBuyer({ reader: services.reader, buyer }, tokenChain, [{ contractAddress: tokenContract, tokenId: tokenId! }]));
+    return answer;
   });
   const stopped = changed ? null : seller.stop;
   // A copy bought from its owner: My items shows it at once, from what this dialog saw.
@@ -504,7 +509,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
   // What stopped it can't be tried again now: only closing is offered.
-  const ended = run.kind !== "error" && !outage && !gone && result?.status === "failed" && !!result.failure.final;
+  const ended = run.kind === "error" ? !!run.final : !outage && !gone && result?.status === "failed" && !!result.failure.final;
   const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);
@@ -572,7 +577,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
         {phase === "error" ? (
           <ErrorBody
-            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? TEXT.gone : result?.status === "failed" ? result.failure.message : null}
+            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? (earlierTry() ? GONE_AFTER_TRY : TEXT.gone) : result?.status === "failed" ? result.failure.message : null}
             link={run.kind === "error" && run.held ? { href: run.held.href, label: `Open ${run.held.name}` } : undefined}
             closeLabel={ended ? TEXT.close : undefined}
             onClose={close}
@@ -644,7 +649,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               priceMana={manaOnly ? { network: manaNetwork, wei: priceManaWei } : undefined}
               testId="buy-modal-asset"
             />
-            {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+            {stopped ? <DialogWarning testId="seller-permission">{stopped === "moved" && earlierTry() ? GONE_AFTER_TRY : SELLER_STOP[stopped]}</DialogWarning> : null}
             {stopped ? null : manaShort ? (
               <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
             ) : manaOnly ? (

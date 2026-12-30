@@ -49,6 +49,42 @@ describe('when a smart platform is placed somewhere else', () => {
     expect(getMove()).toEqual({ start: position, end });
   });
 
+  it('should do so when its Transform is reset', () => {
+    addPlatform(VERTICAL);
+    operations.resetComponent(platform, inspector.components.Transform);
+    expect(getMove()).toEqual({ start: { x: 0, y: 0, z: 0 }, end: { x: 0, y: 4, z: 0 } });
+  });
+
+  it('should do so for the Tween of another platform that is pasted on it', () => {
+    addPlatform(VERTICAL);
+    const { Tween } = inspector.components;
+    operations.pasteValue(Tween, platform, {
+      duration: 5000,
+      mode: {
+        $case: 'move',
+        move: { start: { x: 8, y: 1, z: 8 }, end: { x: 8, y: 7, z: 8 } },
+      },
+    });
+    expect(getMove()).toEqual({ start: { x: 1, y: 0, z: 1 }, end: { x: 1, y: 6, z: 1 } });
+    expect(Tween.get(platform).duration).toBe(5000);
+  });
+
+  it('should keep a start that is typed in its Tween', () => {
+    addPlatform(VERTICAL);
+    const move = { start: { x: 8, y: 1, z: 8 }, end: { x: 8, y: 7, z: 8 } };
+    operations.updateValue(inspector.components.Tween, platform, {
+      mode: { $case: 'move', move },
+    });
+    expect(getMove()).toEqual(move);
+  });
+
+  it('should keep the Tween of a duplicate, which stands in the same place', () => {
+    addPlatform(VERTICAL);
+    const move = getMove();
+    platform = operations.duplicateEntity(platform);
+    expect(getMove()).toEqual(move);
+  });
+
   it('should do so when it gets another parent', async () => {
     addPlatform(VERTICAL);
     const parent = operations.addChild(0 as Entity, 'Parent');
@@ -81,9 +117,14 @@ describe('when a smart platform is placed somewhere else', () => {
 
   it('should leave the Tween of any other item alone', () => {
     addPlatform('Door', 'core::PointerEvents');
+    const move = { start: { x: 8, y: 1, z: 8 }, end: { x: 8, y: 7, z: 8 } };
+    operations.pasteValue(inspector.components.Tween, platform, {
+      mode: { $case: 'move', move },
+    });
+    expect(getMove()).toEqual(move);
     operations.updateValue(inspector.components.Transform, platform, {
       position: { x: 3, y: 2, z: 7 },
     });
-    expect(getMove()?.start).toEqual({ x: 1, y: 0, z: 1 });
+    expect(getMove()).toEqual(move);
   });
 });

@@ -45,6 +45,7 @@ export const ENDPOINTS = {
   tradeAccepted: mk("GET", "/v1/trades/{hashedSignature}/accept"),
   tradesMirror: mk("GET", "/v1/trades-mirror"),
   createTrade: mk("POST", "/v1/trades", "signed"),
+  transactionEffects: mk("POST", "/v1/transaction-effects", "signed"),
   coupons: mk("GET", "/v1/coupons"),
   coupon: mk("GET", "/v1/coupons/{id}"),
   createCoupon: mk("POST", "/v1/coupons", "signed"),
