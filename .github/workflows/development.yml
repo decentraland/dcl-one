@@ -243,9 +243,14 @@ jobs:
           fi
       - name: Select a Linux Rust test snapshot
         id: test-key
+        # Ready still runs auth stress on shard 2. With exact draft proof it would
+        # otherwise compile the harness from dependencies just for that step.
         if: >-
           runner.os == 'Linux' && runner.arch == 'X64' && runner.environment == 'github-hosted'
-          && ((github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
+          && ((github.event_name == 'pull_request'
+          && (github.event.action != 'ready_for_review'
+          || (matrix.shard == 2 && github.run_attempt == '1'
+          && needs.changes.result == 'success' && needs.changes.outputs.draft-rust != ''))
           && github.event.pull_request.head.repo.full_name == github.repository)
           || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'))
         continue-on-error: true
