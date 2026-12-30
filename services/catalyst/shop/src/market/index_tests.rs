@@ -10923,7 +10923,7 @@ async fn mana_sync_crash_after_window_keeps_the_hash() {
 }
 
 #[tokio::test]
-async fn mana_sync_stop_and_regressed_finality_clear_publication() {
+async fn mana_sync_stop_clears_the_publication_and_a_node_behind_leaves_it() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
@@ -10949,17 +10949,175 @@ async fn mana_sync_stop_and_regressed_finality_clear_publication() {
     .await
     .unwrap();
     assert!(!outcome.published, "stop became historical while folding");
+    let cursor = || async {
+        chain_walk::cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let c = cursor().await;
+    assert_eq!((c.folded_block, c.folded_at), (None, None), "stopped");
     assert!(pass(&st, &url, &ix).await.published);
+    // Every head read of a pass answered by a node behind the published
+    // block, whose hash that node still proves: the publication and its age
+    // stay as they were.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_at = folded_at - interval '20 minutes'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let standing = cursor().await;
     *chain.head.lock() = 90;
     assert!(
         !pass(&st, &url, &ix).await.published,
         "never publish beyond a regressed safe head"
     );
-    let c = chain_walk::cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+    let c = cursor().await;
+    assert_eq!(
+        (c.last_block, c.folded_block, c.folded_at),
+        (
+            standing.last_block,
+            standing.folded_block,
+            standing.folded_at
+        )
+    );
+    assert!(chain_walk::is_ready(&c, chrono::Utc::now()));
+    // A node that stays behind lets it age out.
+    assert!(!chain_walk::is_ready(
+        &c,
+        chrono::Utc::now() + chrono::Duration::minutes(11)
+    ));
+    *chain.head.lock() = 101;
+    assert!(pass(&st, &url, &ix).await.published);
+    assert!(cursor().await.folded_at > standing.folded_at);
+    db.drop().await;
+}
+
+/// A pass commits its windows before it folds and publishes: the history
+/// serves the published block meanwhile, without the rows past it.
+#[tokio::test]
+async fn mana_history_serves_the_published_block_while_a_pass_is_ahead() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let st = state_over(
+        db.pool.clone(),
+        "http://127.0.0.1:9",
+        index_settings(100, 1000),
+        false,
+    );
+    let app = super::market_router(st.clone());
+    let path = format!("/v1/mana/transfers?network=matic&address={ALICE}");
+    sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ($1, 'matic', 0, 120, 98, 98, timezone('UTC', now()), true, 137)")
+        .bind(chain_walk::INDEXER_MANA)
+        .execute(&db.pool)
         .await
-        .unwrap()
         .unwrap();
-    assert!(!chain_walk::is_ready(&c, chrono::Utc::now()));
+    sqlx::query("INSERT INTO shop.mana_transfer (network, block_number, log_index, transaction_hash, sender, recipient, amount, timestamp) SELECT 'matic', b, 0, '0x' || repeat('ab', 32), $1, $2, 5, 1 FROM unnest(ARRAY[98, 110]) b")
+        .bind(ALICE)
+        .bind(BOB)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (code, body) = get_json(&app, &path).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["indexedThrough"], 98);
+    let blocks: Vec<_> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["blockNumber"].as_i64())
+        .collect();
+    assert_eq!(blocks, vec![Some(98)], "nothing past the publication");
+    sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, &path).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    db.drop().await;
+}
+
+/// The quote's trade verdict while a pass is ahead of the publication: an
+/// event past the fold leaves no verdict for the trade it could change, and
+/// changes neither another trade's nor one that is over.
+#[tokio::test]
+async fn a_quoted_trade_keeps_its_verdict_until_an_unfolded_event_touches_it() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let market = trade_events::marketplaces(ChainNet::Matic)[0].0;
+    let trade = |token: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            seed_trade(
+                &pool,
+                "public_nft_order",
+                ALICE,
+                market,
+                1,
+                0,
+                (3, "0x00000000000000000000000000000000000000c1", token),
+                (1, ZERO, "1"),
+            )
+            .await
+        }
+    };
+    let (open, sold) = (trade("1").await, trade("2").await);
+    crate::test_db::trade_verdict(&db.pool, &sold.0, "sold").await;
+    crate::test_db::open_trade_verdict(&db.pool, &open.0).await;
+    let verdict = |id: String| {
+        let pool = db.pool.clone();
+        async move {
+            let (verdict, ready) =
+                crate::mana::facts::trade_verdict(&pool, ChainNet::Matic, 137, &id)
+                    .await
+                    .unwrap();
+            assert_eq!(ready, verdict.is_some());
+            verdict.map(|(status, _)| status)
+        }
+    };
+    assert_eq!(verdict(sold.0.clone()).await, None, "nothing published");
+    trade_events::tests::publish_cursors(&db.pool).await;
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block = last_block + 500 WHERE indexer = 'trade_events'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(verdict(open.0.clone()).await.as_deref(), Some("open"));
+    assert_eq!(verdict(sold.0.clone()).await.as_deref(), Some("sold"));
+    // One event past the fold at a time: the open trade's verdict stands only
+    // when it is not its own cancellation or a raise of an index it was
+    // signed with.
+    for (kind, caller, hashed, index, stands) in [
+        ("signature_cancelled", ALICE, Some(&sold.1), None, true),
+        ("signature_cancelled", ALICE, Some(&open.1), None, false),
+        ("signer_index_increased", BOB, None, Some(1), true),
+        ("signer_index_increased", ALICE, None, Some(1), false),
+        ("contract_index_increased", BOB, None, Some(1), false),
+    ] {
+        sqlx::query("INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, new_index, tx_hash) VALUES ('matic', 20, 0, 1, $1, $2, $3, $4, $5, '0x')")
+            .bind(market)
+            .bind(kind)
+            .bind(caller)
+            .bind(hashed)
+            .bind(index)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            verdict(open.0.clone()).await.as_deref(),
+            stands.then_some("open"),
+            "{kind} by {caller}"
+        );
+        assert_eq!(verdict(sold.0.clone()).await.as_deref(), Some("sold"));
+        sqlx::query("DELETE FROM shop.trade_event")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
     db.drop().await;
 }
 

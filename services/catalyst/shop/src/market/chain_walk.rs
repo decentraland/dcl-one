@@ -1493,10 +1493,18 @@ pub async fn unpublish(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Resu
     Ok(())
 }
 
-/// The readiness rule, at the caller's clock, for a projection read on
+/// The strict rule, at the caller's clock, for a projection read on
 /// chain `chain_id`: a whole history folded through its last block within
 /// [`READY_WINDOW`], bound to that chain and not in quarantine. A fold
 /// stamped up to [`MAX_CLOCK_SKEW`] ahead of the caller's clock counts.
+///
+/// Every pass that commits a window breaks it until the pass publishes, so
+/// it (and [`ready_cursor_on`], [`ready_sql_on`] and their mainnet forms) is
+/// for jobs that can wait for a later attempt. A request reads the
+/// publication ([`fresh_fold_on`], [`published_sql_on`]) and bounds its rows
+/// by that block.
+///
+/// [`published_sql_on`]: crate::chain_index::catalogue::published_sql_on
 pub fn is_ready_on(c: &Cursor, chain_id: i64, now: DateTime<Utc>) -> bool {
     fresh_fold_on(c, chain_id, now) == Some(c.last_block)
 }
@@ -1685,9 +1693,9 @@ pub fn is_walked(c: &Cursor, now: DateTime<Utc>, horizon: ChronoDuration) -> boo
     c.full_history && advanced <= READY_WINDOW && near_head
 }
 
-/// `Some(cursor)` when `indexer`, read on chain `chain_id`, may answer for
-/// `net` at `now`; a database error reads as not ready (the envelope, never
-/// a guess).
+/// `Some(cursor)` when `indexer`, read on chain `chain_id`, meets the strict
+/// rule ([`is_ready_on`], for jobs that can wait) for `net` at `now`; a
+/// database error reads as not ready.
 pub async fn ready_cursor_on(
     pool: &PgPool,
     indexer: &str,
@@ -3269,7 +3277,9 @@ pub struct Close {
 /// The close of a pass that reached its target at `out.indexed_to`: the fold
 /// of what was touched since `fold_since`, its record, a fresh read of the
 /// heads, and the publish (or its withdrawal) against them: the higher of
-/// that read and the pass's own safe head ([`Close::safe_head`]). Every
+/// that read and the pass's own safe head ([`Close::safe_head`]). When both
+/// are below the fold, the endpoint is behind the cursor: the pass neither
+/// publishes nor withdraws, and the publication ages out if that lasts. Every
 /// withdrawal is logged with its reason. A publish the index holds back
 /// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
 /// serves until a later pass publishes. Neither does a fold the index holds
@@ -3377,7 +3387,20 @@ pub(crate) async fn close(
     } else if held_short {
         Some("the walk is held at its stop block")
     } else if indexed.is_none_or(|b| b > latest_safe) {
-        Some("the fold is past the safe head")
+        // Every node this pass read is behind the cursor, whose hash the
+        // pass checked. That says nothing against the standing publication,
+        // and nothing fresh for it: leave it, and its age, as they are.
+        tracing::warn!(
+            indexer = ix.indexer(),
+            network = net.db_name(),
+            block = out.indexed_to,
+            head = latest,
+            safe = latest_safe,
+            read_safe,
+            pass_safe = close.safe_head,
+            "marketplace index: the fold is past the safe head an endpoint behind the cursor answered; the standing publication stays"
+        );
+        return Ok(());
     } else if indexed.is_some_and(|b| !within_publish_lag(net, latest, b)) {
         Some("the fold is too far behind the head")
     } else {

@@ -11458,16 +11458,31 @@ A source that does not answer decides nothing: the pass fails and is
 retried. A row in quarantine is not walked, rewound or published.
 
 **Readiness.** Readers trust a projection only when all of these hold:
-- the history is whole and `folded_block = last_block`;
+- the history is whole and a fold is published (`folded_block` is set);
 - `folded_at` is within 30 minutes;
 - it is bound to the chain the reader expects and is out of quarantine.
+
+A pass commits its windows before it folds and publishes them, so
+`folded_block < last_block` during every pass that advances. A request reads
+the publication (`published_sql_on`, `fresh_fold_on`) in the snapshot it reads
+its rows in, and says what the walk's later events mean for it:
+- a history bounds its rows by `folded_block`;
+- what a payment acts on (a trade's verdict, a legacy order) is withheld while
+  the log holds a later event that could change it;
+- an ownership check or a display reads the folded rows, which can be as old as
+  the publication.
+
+Jobs that can wait for a later attempt, and the LAND map's build, use the
+strict rule instead, which adds `folded_block = last_block` (`is_ready`,
+`ready_cursor`, `ready_sql`).
 
 The walk stamps `folded_at` with the database's clock, and readers compare
 it with their own. A `folded_at` up to 10 minutes ahead of the reader's clock
 still counts.
 
-The NFT and trade-events walks use the configured catalogue pair. NFT reader and
-status readiness expect mainnet publications (1/137). The
+The NFT and trade-events walks use the configured catalogue pair, which the NFT
+status expects too. Each NFT reader names the chains it expects: mainnet (1/137)
+for the historical holdings and the transfer notices. The
 Rentals histories have separate mainnet and Sepolia cursors. The collections,
 committee and third-party registry walks follow that pair's Polygon chain and
 their cursors carry its chain id; the remaining walks expect chain 1 or 137.
@@ -15402,7 +15417,7 @@ builds it from its own indexes.
   that the HTTP caches do not answer needs the LAND's data document. It is
   read on one pooled connection and in one statement: the nft index's
   publication on the served Ethereum chain and the LAND's `shop.land_data` row by primary
-  key. The trades sources do not gate it. Each process reuses an answer for
+  key, refused while the row is of a fold past that publication. The trades sources do not gate it. Each process reuses an answer for
   60 s (8,192 tokens at most), runs at most 4 reads at once (a request waits
   2 s for a slot), and after a refused or failed read makes none for 5 s,
   so a burst of uncached requests, or one during an outage, costs the
@@ -17188,8 +17203,10 @@ commits in between is never half-seen:
   reads the chain head again.
   The safe head it compares with is the higher of that read and the one the
   pass walked toward: a safe head never goes back, so a lower read is an
-  endpoint answering from a node behind. Every clearing is logged with its
-  reason:
+  endpoint answering from a node behind. When both are below the fold, the
+  pass neither sets nor clears the marker, and `folded_at` keeps its age: an
+  endpoint that stays behind ends in the 30-minute rule. Every clearing is
+  logged with its reason:
   until then, and until the next pass folds when that read fails, the new
   fold's rows are read under the previous marker and its `folded_at`. They
   are later transfers of the same complete walk. Profiles need complete
