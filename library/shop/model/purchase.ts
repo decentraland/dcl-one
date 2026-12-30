@@ -120,6 +120,10 @@ export type GroupFailure = {
   kind: "rejected" | "refused" | "reverted" | "error";
   /** Trying again now meets the same: only closing is offered. */
   final?: true;
+  /** What it was buying is no longer available. */
+  gone?: true;
+  /** With `gone`: a credit was issued for it first, and it comes back on its own. */
+  creditsHeld?: true;
   message: string;
   /**
    * The network the buyer's own wallet must be on to send the purchase: set when the wallet's own

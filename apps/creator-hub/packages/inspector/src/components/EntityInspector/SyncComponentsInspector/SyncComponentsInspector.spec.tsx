@@ -51,4 +51,18 @@ describe('when a Multiplayer item without a NetworkEntity is shown', () => {
     expect(SyncComponents.get(entity).componentIds).toEqual([Transform.componentId]);
     expect(NetworkEntity.get(entity)).toMatchObject({ networkId: 0 });
   });
+
+  it('should add the NetworkEntity with values that are pasted', async () => {
+    const { NetworkEntity, SyncComponents, Transform } = inspector.components;
+    const value = { componentIds: [Transform.componentId] };
+    const text = JSON.stringify({ __dclComponent: SyncComponents.componentName, value });
+    vi.stubGlobal('navigator', { clipboard: { readText: async () => text } });
+    fireEvent.click(screen.getByLabelText('More options'));
+    fireEvent.click(screen.getByText('Paste Values'));
+    await settle();
+    vi.unstubAllGlobals();
+
+    expect(SyncComponents.get(entity)).toEqual(value);
+    expect(NetworkEntity.get(entity)).toMatchObject({ networkId: 0 });
+  });
 });

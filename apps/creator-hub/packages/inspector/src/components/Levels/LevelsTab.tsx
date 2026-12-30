@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useDrop } from 'react-dnd';
 import type { Entity } from '@dcl/ecs';
 import { GeneralAdd } from '@dcl/one-ui';
@@ -10,9 +10,12 @@ import { canRearrange, countCopies, findCreateProblem } from '../../lib/sdk/leve
 import { cx } from '../../lib/utils/cx';
 import { AssetSearchField } from '../AssetSearchField';
 import { Alert } from '../ui';
-import { useLevels } from './context';
+import { useLevels, useMyLevels } from './context';
 import { LevelCard } from './LevelCard';
 import { LevelMenu } from './LevelMenu';
+import { MyLevelMenus } from './MyLevelMenu';
+import { MySection } from './MySection';
+import { Section } from './Section';
 import { SmallButton } from './SmallButton';
 import { useCreateSelection } from './useCreateSelection';
 import { useSceneOverview } from './useOverview';
@@ -23,8 +26,11 @@ import styles from './Panel.module.css';
 const TREE_DND_TYPE = 'tree';
 type TreeItem = { items?: readonly Entity[] };
 
-/** Makes a level of the entities that are dropped on it, or of the selected ones on a click. */
-function DropTile() {
+/**
+ * Makes a level of the entities that are dropped on it, or of the selected ones on a click.
+ * `isSmall`: as high as the toolbar.
+ */
+function DropTile({ isSmall }: { isSmall?: boolean }) {
   const sdk = useSdk();
   const levels = useLevels();
   const selection = useCreateSelection();
@@ -42,44 +48,54 @@ function DropTile() {
     [sdk, levels],
   );
   return (
-    <li className={styles.dropItem}>
-      <button
-        type="button"
-        ref={drop}
-        className={cx(styles.drop, { [styles.over]: isOver })}
-        onClick={() => {
-          if (selection) return levels?.startCreating(selection);
-          void pushNotification(
-            'info',
-            t('Select entities in the scene first'),
-            t('Then drop them here, or right-click them'),
-          );
-        }}
-      >
-        <GeneralAdd
-          size={20}
-          aria-hidden
-        />
-        {t('Drop entities here to create one')}
-      </button>
-    </li>
+    <button
+      type="button"
+      ref={drop}
+      className={cx(styles.drop, { [styles.over]: isOver, [styles.small]: isSmall })}
+      onClick={() => {
+        if (selection) return levels?.startCreating(selection);
+        void pushNotification(
+          'info',
+          t('Select entities in the scene first'),
+          t('Then drop them here, or right-click them'),
+        );
+      }}
+    >
+      <GeneralAdd
+        size={isSmall ? 12 : 20}
+        aria-hidden
+      />
+      {t('Drop entities here to create one')}
+    </button>
   );
 }
 
-/** The levels of the scene, to drag into it. */
+/** The levels of the scene and the ones that all scenes share, to drag into the scene. */
 export function LevelsTab() {
   const levels = useLevels();
   const overview = useSceneOverview();
   const selection = useCreateSelection();
   const [search, setSearch] = useState('');
   const state = levels?.state;
+  const mine = useMyLevels();
+  const setIsShown = mine?.setIsShown;
+
+  useEffect(() => {
+    setIsShown?.(true);
+    return () => setIsShown?.(false);
+  }, [setIsShown]);
 
   const sorted = useMemo(
     () => [...(state?.levels.values() ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
     [state?.levels],
   );
   const term = search.trim().toLowerCase();
-  const visible = sorted.filter(({ name }) => name.toLowerCase().includes(term));
+  const isMatch = ({ name }: { name: string }) => name.toLowerCase().includes(term);
+  const visible = sorted.filter(isMatch);
+  const shared = mine ? [...mine.levels.values(), ...mine.failed, ...mine.broken] : [];
+  const hasMatch = visible.length > 0 || shared.some(isMatch);
+  // The panel is low at first, and an empty section would leave no room for what there is.
+  const hasOnlyShared = sorted.length === 0 && shared.length > 0;
 
   if (!state?.isLoaded) return null;
 
@@ -98,6 +114,37 @@ export function LevelsTab() {
         }),
       ),
   ];
+
+  const cards = (
+    <ul
+      className={styles.cards}
+      aria-label={t('This scene')}
+    >
+      {visible.map(({ id, name }) => {
+        const count = countCopies(overview, id);
+        return (
+          <LevelCard
+            key={id}
+            id={id}
+            name={name}
+            usage={count ? t('{count} in scene', { count }) : t('Not placed yet')}
+          />
+        );
+      })}
+      {!term && (
+        <li className={styles.dropItem}>
+          <DropTile />
+        </li>
+      )}
+      {sorted.length === 0 && !term && (
+        <li className={styles.intro}>
+          {t(
+            'Group a gate, an enemy or a whole room once and place it many times. Edit the original, and every copy follows.',
+          )}
+        </li>
+      )}
+    </ul>
+  );
 
   return (
     <div className={styles.browser}>
@@ -118,6 +165,7 @@ export function LevelsTab() {
           />
           {t('New from selection')}
         </SmallButton>
+        {hasOnlyShared && <DropTile isSmall />}
       </div>
       {problems.map(problem => (
         <Alert
@@ -127,37 +175,38 @@ export function LevelsTab() {
           {problem}
         </Alert>
       ))}
-      {sorted.length > 0 && visible.length === 0 ? (
+      {term && !hasMatch ? (
         <p className={styles.empty}>{t('No levels match your search.')}</p>
       ) : (
-        <ul
-          className={styles.cards}
+        <div
+          className={styles.sections}
           onClick={event => {
-            if (event.target === event.currentTarget) levels?.setCard({ selected: null });
+            if (!(event.target as Element).closest('li, button')) {
+              levels?.setCard({ selected: null });
+            }
           }}
         >
-          {visible.map(({ id, name }) => {
-            const count = countCopies(overview, id);
-            return (
-              <LevelCard
-                key={id}
-                id={id}
-                name={name}
-                usage={count ? t('{count} in scene', { count }) : t('Not placed yet')}
-              />
-            );
-          })}
-          {!term && <DropTile />}
-          {sorted.length === 0 && (
-            <li className={styles.intro}>
-              {t(
-                'Group a gate, an enemy or a whole room once and place it many times. Edit the original, and every copy follows.',
+          {levels && mine ? (
+            <>
+              {!hasOnlyShared && (
+                <Section
+                  title={t('This scene')}
+                  count={visible.length}
+                  isFolded={levels.card.isSceneFolded}
+                  onFold={isSceneFolded => levels.setCard({ isSceneFolded })}
+                >
+                  {cards}
+                </Section>
               )}
-            </li>
+              <MySection term={term} />
+            </>
+          ) : (
+            cards
           )}
-        </ul>
+        </div>
       )}
       <LevelMenu />
+      <MyLevelMenus />
     </div>
   );
 }

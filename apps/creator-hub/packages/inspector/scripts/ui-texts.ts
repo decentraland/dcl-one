@@ -17,7 +17,7 @@ const SRC = join(import.meta.dirname, '../src');
 
 /** Files without UI texts: logs and descriptions for the AI assistant, the host's side, samples. */
 const NOT_UI =
-  /^(components\/(EditorTools\/TerrainPanel\/pictures|EntityInspector\/ScriptInspector\/templates|UIDesigner\/(MobileHud\/mobile-hud-emit|code\/aggregator))|lib\/(recorder|babylon|data-layer\/(host|proto|client\/feeded-local-fs)|renderer\/(conformance|bevy\/scene-observer)|rpc|sdk\/(test-local-scene|crdt-logger)|logic\/preferences\/io|tools\/manifest|renderer\/bevy\/build-reload-bridge))|MarkdownRenderer\/elements|test-utils|\.(spec|test|d)\.tsx?$|(^|\/)(tests?|__mocks__)\//;
+  /^(components\/(EditorTools\/TerrainPanel\/pictures|EntityInspector\/ScriptInspector\/templates|UIDesigner\/(MobileHud\/mobile-hud-emit|code\/aggregator))|lib\/(recorder|babylon|data-layer\/(host|proto|client\/feeded-local-fs)|renderer\/(conformance|bevy\/scene-observer)|rpc|sdk\/(test-local-scene|crdt-logger)|logic\/preferences\/io|tools\/manifest|renderer\/bevy\/build-reload-bridge))|MarkdownRenderer\/elements|test-utils|\.(spec|test|testing|d)\.tsx?$|(^|\/)(tests?|__mocks__)\//;
 
 /** Attributes and properties whose value a person reads. */
 const TEXT_NAMES =
@@ -178,7 +178,7 @@ export function scan(source: string, file: string) {
         // The first argument of a notification is its kind.
         const texts = name === 'pushNotification' ? node.arguments.slice(1) : node.arguments;
         texts.forEach((argument: Node) => miss(`call:${name}`, argument));
-      } else if (name === 'Error' && SHOWN_ERRORS.test(file)) {
+      } else if (name.endsWith('Error') && SHOWN_ERRORS.test(file)) {
         miss('error', node.arguments[0]);
         node.arguments.forEach(visitTranslators);
         return;

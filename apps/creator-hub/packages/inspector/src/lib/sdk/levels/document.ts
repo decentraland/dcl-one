@@ -4,12 +4,14 @@ import { getNextId } from '@dcl/asset-packs';
 import { pushChild } from '../nodes';
 import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
+import { syncPlatformTween } from '../operations/platform-tween';
 import { createTokens } from '../smart-item-updates/composite';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Level } from './level';
 import { buildLevel } from './create';
 import { getChildren, getLinks, getTransforms, getTree } from './links';
 import { findOverrides, getNames, readPart, TOP_PART } from './parts';
+import { createPartNumber } from './part-numbers';
 import { getAt, setAt } from './paths';
 import { createNetworkIds, writeCopies, writeValues } from './write-copies';
 
@@ -17,7 +19,7 @@ import { createNetworkIds, writeCopies, writeValues } from './write-copies';
 export type Place = Omit<TransformType, 'parent'>[];
 
 /** A level as it is while it is open: ordinary entities, and the part that each one is. */
-export type Contents = { top: Entity; parts: Map<Entity, number>; nextPart: number };
+export type Contents = { top: Entity; parts: Map<Entity, number> };
 
 export function getPlace(engine: IEngine, top: Entity): Place {
   const Transform = getTransforms(engine);
@@ -59,7 +61,7 @@ export function openContents(engine: IEngine, level: Level, place: Place): Conte
     node.entity === top ? { ...node, open: true } : node,
   );
   Nodes.createOrReplace(engine.RootEntity, { value });
-  const contents: Contents = { top, parts: new Map(), nextPart: 0 };
+  const contents: Contents = { top, parts: new Map() };
   writeContents(engine, contents, level);
   return contents;
 }
@@ -81,7 +83,6 @@ export function writeContents(engine: IEngine, contents: Contents, level: Level)
     Names.createOrReplace(entity as Entity, { value: name });
   }
   Links.deleteFrom(top);
-  contents.nextPart = Math.max(contents.nextPart, level.nextPart);
 }
 
 /**
@@ -124,6 +125,7 @@ export function mergeContents(
       else values.set(component, next.value);
     }
     writeValues(engine, entity, values, mine, tokens, getNetworkId);
+    if (part === TOP_PART) syncPlatformTween(engine, entity);
 
     if (part === TOP_PART || before.name === after.name) continue;
     if (isForced || Names.get(entity).value === before.name) {
@@ -132,7 +134,7 @@ export function mergeContents(
   }
 }
 
-/** The level as its entities are now. New ones get the next numbers, which they then keep. */
+/** The level as its entities are now. New ones get numbers, which they then keep. */
 export function buildContents(
   engine: IEngine,
   contents: Contents,
@@ -140,14 +142,15 @@ export function buildContents(
 ) {
   const { top, parts } = contents;
   const entities = new Map<number, Entity>();
+  const taken = new Set(parts.values());
   for (const entity of getTree(getChildren(engine), top)) {
-    if (!parts.has(entity)) parts.set(entity, contents.nextPart++);
+    if (!parts.has(entity)) {
+      const part = createPartNumber(number => taken.has(number));
+      taken.add(part);
+      parts.set(entity, part);
+    }
     entities.set(parts.get(entity)!, entity);
   }
   const name = getNames(engine).getOrNull(top)?.value || 'Level'; // untranslated: it is saved in the scene
-  return buildLevel(
-    engine,
-    { entities, group: null },
-    { id, name, path, nextPart: contents.nextPart },
-  );
+  return buildLevel(engine, { entities, group: null }, { id, name, path });
 }

@@ -3541,7 +3541,8 @@ it is closed and replaced, as one that failed the ping was.
 
 - **Inside a read scope:** the market's GET and HEAD routes and its POST
   routes that only read (the lambdas profiles, the signature check, the
-  historical holdings reads, the profile faces). The connection gets two
+  historical holdings reads, profile faces and transaction publication checks).
+  The connection gets two
   session settings:
   - `statement_timeout` = min(10 s, the time the request has left before the
     node's request timeout), never under 100 ms;
@@ -19704,3 +19705,51 @@ and the reason that build's writes still pass:
 A note the base already has settles nothing for a later change. The check
 compares the catalogs; it does not run the older binary, so a note is a claim
 for the reviewer to verify.
+
+### Shop transaction publication checks
+
+A signed session checks a recent receipt after inclusion and on a bounded
+retry. The read uses the configured chain and a transaction hash. It returns
+a publication signal to the participant. It grants no permissions and
+records no operation. The server completes RPC calls before taking a
+database snapshot. At one height a
+participant checks up to 32 movements or orders plus up to 32 execution
+markers. A legacy LAND or estate purchase needs both the registry transfer
+and the Shop order execution. Currency transfers supply neither.
+The event primary keys support these probes by block number and log index,
+with network where applicable. Transaction hashes are comparisons at those
+keys. A cursor past the height without the exact event is insufficient.
+For both Shop and LAND, a retained checkpoint hash at the inclusion
+height must match the receipt's block hash. LAND keeps the checkpoint
+height and hash on its cursor. Other checkpoint heights do not apply.
+Above that height the same transaction can reappear with different effects.
+Compare the published event with the decoded token and parties, order and
+terms or signed handle, caller and execution data. LAND transfers need the
+same token and both parties on the expected registries' ready publication.
+Before the LAND and event queries, the transaction limits the statement to
+the smaller of the read scope bound and what remains of the 2.5 s request.
+There are no new tables, indexes, writes or background polls.
+
+Each server process bounds this route independently. A source may have
+eight checks in progress. The source bucket starts at 120 requests and
+refills at 120 per minute per IPv4 address or IPv6 /64. IPv6 also spends
+from a /48 bucket with a burst and refill of 480 per minute. Its eight
+slots apply to that /48. Mapped IPv4 shares its IPv4 allowance. Missing
+or ambiguous sources share eight slots and a burst of 30 at 30 per minute.
+At 16,384 source keys the least recently used bucket goes first.
+
+Only 32 signature checks can run at once. Each verified wallet can keep
+four requests in progress, with eight initial tokens and one more per
+second. Four tabs checking one cart at 0, 3, 9, 21 and 51 seconds spend
+20 tokens and one distinct receipt. The wallet limiter caps storage at
+16,384 buckets including shared overflow. A separate queue allows eight
+distinct chain and hash pairs per wallet in 60 seconds from first use.
+At 16,384 pairs an admitted new pair replaces the oldest. An evicted pair
+can count anew. Retries and refusals never displace a pair.
+
+Up to 16 callers per chain may read a receipt or join a read. Each
+holds a slot because it may need its own read on cancellation. Callers
+release these slots before competing for the 16 publication slots shared
+by all chains. A publication slot covers pool acquisition and the whole
+read transaction. Admission never queues for a slot. Saturation returns
+429. These local limits make no fleet-wide quota guarantee.

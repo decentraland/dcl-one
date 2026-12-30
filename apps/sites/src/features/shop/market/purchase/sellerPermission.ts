@@ -3,6 +3,7 @@
 
 import { decodeFunctionResult, encodeFunctionData, type Hex } from "viem";
 
+import type { ChainReader } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { readSellerPermission, type PermissionReader, type SellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
 import { listedTokens } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
@@ -12,14 +13,16 @@ import { rpc, RpcError } from "../lib/rpc";
 import type { Trade } from "../lib/trades";
 import { ListingEndedError, SellerPermissionOffError, SellerPermissionUnreadError, type WaitOptions } from "../lib/tx";
 
-const reader: PermissionReader<ChainId> = {
+/** The page's chain reads, as the shared checks of a listing take them. */
+export const reader = {
   async blockNumber(chainId, signal) {
     const block = await rpc<unknown>(chainId, "eth_blockNumber", [], signal);
     if (typeof block !== "string" || !/^0x[0-9a-f]+$/i.test(block)) throw new RpcError("RPC eth_blockNumber answered no quantity", null);
     return BigInt(block);
   },
   callAt: (chainId, to, data, block, signal) => rpc<Hex>(chainId, "eth_call", [{ to, data }, `0x${block.toString(16)}`], signal),
-};
+  call: (chainId, to, data, signal) => rpc<Hex>(chainId, "eth_call", [{ to, data }, "latest"], signal),
+} satisfies PermissionReader<ChainId> & Pick<ChainReader, "call">;
 
 const within = (wait?: WaitOptions) => ({ ...(wait?.readTimeoutMs === undefined ? {} : { ms: wait.readTimeoutMs }), ...(wait?.sleep ? { sleep: wait.sleep } : {}) });
 

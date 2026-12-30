@@ -764,7 +764,7 @@
         },
         "experimental_levels": {
           "toggle": "Levels",
-          "help": "Fügt dem Szeneneditor Levels hinzu: Gruppiere einen Raum, einen Gegner oder eine Tür einmal und platziere die Gruppe beliebig oft. Wenn du das Level änderst, ziehen alle Kopien nach. Kopien werden als normale Entitäten gespeichert und sind daher in jedem Decentraland-Client sichtbar. Offene Szenen werden bei einer Änderung neu geladen."
+          "help": "Fügt dem Szeneneditor Levels hinzu: Gruppiere einen Raum, einen Gegner oder eine Tür einmal und platziere die Gruppe beliebig oft. Wenn du das Level änderst, ziehen alle Kopien nach. Kopien werden als normale Entitäten gespeichert und sind daher in jedem Decentraland-Client sichtbar. Deine eigenen Items erscheinen dort als Levels, unter Meine Levels, in allen deinen Szenen. Offene Szenen werden bei einer Änderung neu geladen."
         },
         "experimental_blocks": {
           "toggle": "Blocks-Werkzeug",

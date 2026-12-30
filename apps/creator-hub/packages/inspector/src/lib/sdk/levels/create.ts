@@ -9,6 +9,7 @@ import { getWorldMatrix } from '../../logic/math';
 import type { EditorComponents, LevelInstanceComponent, Node } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
 import { isRoot, pushChild, removeChild } from '../nodes';
+import { syncPlatformTween } from '../operations/platform-tween';
 import type { EntityValues } from '../smart-item-updates/composite';
 import { createTokens } from '../smart-item-updates/composite';
 import type { Json } from '../smart-item-updates/merge';
@@ -155,12 +156,7 @@ export function readForLevel(
 export function buildLevel(
   engine: IEngine,
   { entities, group }: Selection,
-  {
-    id,
-    name,
-    path,
-    nextPart = 0,
-  }: Pick<Level, 'id' | 'name' | 'path'> & Partial<Pick<Level, 'nextPart'>>,
+  { id, name, path }: Pick<Level, 'id' | 'name' | 'path'>,
 ) {
   const { engine: own } = createEngineContext();
   defineComponents(own, engine);
@@ -201,7 +197,9 @@ export function buildLevel(
   for (const [part, value] of values) {
     writeValues(own, part as Entity, value, new Map(), tokens, () => 0 as Entity);
     const place = group?.places.get(entities.get(part)!);
-    if (place) Object.assign(Transform.getMutable(part as Entity), toPlace(place));
+    if (!place) continue;
+    Object.assign(Transform.getMutable(part as Entity), toPlace(place));
+    syncPlatformTween(own, part as Entity);
   }
   const Nodes = own.getComponent(EditorComponentNames.Nodes) as EditorComponents['Nodes'];
   Nodes.createOrReplace(own.RootEntity, { value: nodes });
@@ -209,7 +207,6 @@ export function buildLevel(
     id,
     name,
     path,
-    nextPart: Math.max(nextPart, TOP_PART + 1, ...[...entities.keys()].map(part => part + 1)),
     engine: own,
   });
 }
@@ -235,6 +232,7 @@ export function linkSelection(
       Nodes.createOrReplace(engine.RootEntity, { value: removeChild(engine, parent, entity) });
       Nodes.createOrReplace(engine.RootEntity, { value: pushChild(engine, top, entity) });
       Transform.createOrReplace(entity, { ...toPlace(place), parent: top });
+      syncPlatformTween(engine, entity);
     }
     all.set(TOP_PART, top);
   }

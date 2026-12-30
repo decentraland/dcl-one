@@ -31,14 +31,21 @@ import { selectAssetsTab, stopScenePreview } from '../../redux/ui';
 import { AssetsTab } from '../../redux/ui/types';
 import { SdkContext, SdkScope } from '../SdkProvider';
 import type { CardState } from './context';
-import { LevelsContext } from './context';
+import { LevelsContext, MyLevelsContext } from './context';
 import { CreateLevelModal } from './CreateLevelModal';
-import { describeEvent } from './labels';
+import { describeEvent, getErrorText } from './labels';
 import { createMotion } from './motion';
 import { useActions } from './useActions';
+import { useLibrary } from './useLibrary';
 import { useTabs } from './useTabs';
 
-const NO_CARD: CardState = { selected: null, fresh: null, renaming: null };
+const NO_CARD: CardState = {
+  selected: null,
+  fresh: null,
+  renaming: null,
+  isSceneFolded: false,
+  isMineFolded: false,
+};
 
 type SessionProps = {
   onSession: (session: LevelSession | null) => void;
@@ -147,8 +154,7 @@ function Provider({ children }: React.PropsWithChildren) {
         await edit();
       } catch (error) {
         console.error('Failed to edit a level:', error);
-        const message = error instanceof Error ? t(error.message) : t('The level was not changed');
-        void pushNotification('error', message);
+        void pushNotification('error', getErrorText(error));
       }
     },
     [pushNotification],
@@ -183,8 +189,16 @@ function Provider({ children }: React.PropsWithChildren) {
     run,
   });
 
+  const { panel: myLevels, dialog: myLevelsDialog } = useLibrary({
+    session,
+    documents,
+    state,
+    setCard,
+    run,
+  });
+
   const showCreated = useCallback(
-    (id: string, name: string) => {
+    (id: string, name: string, isShared: boolean) => {
       setCreating(null);
       setCard({ selected: id, fresh: id });
       dispatch(selectAssetsTab({ tab: AssetsTab.Levels }));
@@ -193,8 +207,9 @@ function Provider({ children }: React.PropsWithChildren) {
         t('{name} is now a level', { name }),
         t('Drag its card into the scene to place more'),
       );
+      if (isShared) void myLevels?.save(id);
     },
-    [dispatch, pushNotification, setCard],
+    [dispatch, pushNotification, setCard, myLevels],
   );
 
   const value = useMemo(
@@ -220,18 +235,21 @@ function Provider({ children }: React.PropsWithChildren) {
         onDocumentEvent={showEvent}
         onLoadError={showLoadError}
       />
-      <SdkScope sdk={shown}>
-        {children}
-        {dialog}
-        {deleteDialog}
-        {creating && (
-          <CreateLevelModal
-            entities={creating}
-            onCreate={showCreated}
-            onClose={() => setCreating(null)}
-          />
-        )}
-      </SdkScope>
+      <MyLevelsContext.Provider value={myLevels}>
+        <SdkScope sdk={shown}>
+          {children}
+          {dialog}
+          {deleteDialog}
+          {myLevelsDialog}
+          {creating && (
+            <CreateLevelModal
+              entities={creating}
+              onCreate={showCreated}
+              onClose={() => setCreating(null)}
+            />
+          )}
+        </SdkScope>
+      </MyLevelsContext.Provider>
     </LevelsContext.Provider>
   );
 }

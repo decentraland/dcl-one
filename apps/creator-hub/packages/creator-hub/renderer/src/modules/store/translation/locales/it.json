@@ -764,7 +764,7 @@
         },
         "experimental_levels": {
           "toggle": "Livelli",
-          "help": "Aggiunge i livelli all’editor di scene: raggruppa una stanza, un nemico o una porta una sola volta e posizionali quante volte vuoi. Quando modifichi il livello, tutte le copie si aggiornano. Le copie vengono salvate come normali entità, quindi sono visibili in ogni client di Decentraland. Le scene aperte si ricaricano quando cambi questa opzione."
+          "help": "Aggiunge i livelli all’editor di scene: raggruppa una stanza, un nemico o una porta una sola volta e posizionali quante volte vuoi. Quando modifichi il livello, tutte le copie si aggiornano. Le copie vengono salvate come normali entità, quindi sono visibili in ogni client di Decentraland. I tuoi oggetti personalizzati compaiono lì come livelli, in I miei livelli, in tutte le tue scene. Le scene aperte si ricaricano quando cambi questa opzione."
         },
         "experimental_blocks": {
           "toggle": "Strumento Blocchi",

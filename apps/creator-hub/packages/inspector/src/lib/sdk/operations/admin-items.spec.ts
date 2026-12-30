@@ -67,6 +67,18 @@ describe('when Admin Tools controls smart items', () => {
     expect(getSynced(door)).toBeDefined();
   });
 
+  it('should sync the items that Admin Tools is added with', () => {
+    const { AdminTools } = inspector.components;
+    pick([door], false);
+    const value = structuredClone(AdminTools.get(admin)) as ReturnType<
+      typeof AdminTools.getMutable
+    >;
+    value.smartItemsControl.isEnabled = true;
+    operations.addComponent(lamp, AdminTools.componentId, value);
+    expect(getSynced(door)).toBeDefined();
+    expect(getSynced(lamp)).toBeUndefined();
+  });
+
   it('should give the settings to all items of an older scene with the next edit', () => {
     const { AdminTools } = inspector.components;
     const control = AdminTools.getMutable(admin).smartItemsControl;

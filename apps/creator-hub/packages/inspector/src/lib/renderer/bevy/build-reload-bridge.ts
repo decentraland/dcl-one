@@ -25,7 +25,8 @@ import type { PendingEdits } from './pending-edits';
  * The build events don't tell which bundle has an edit: the save of an edit can be reported
  * just before the edit or long after it, and a save made during a build gets a bundle of its
  * own, although the build under way takes its trigger line. So with every bundle the built scene
- * itself is asked (`PendingEdits`). An edit that it lacks waits for a later bundle, and so does
+ * itself is asked (`PendingEdits`). An edit that it lacks waits for a later bundle (the second
+ * save of the scene without it counts as one with it, or it could wait forever), and so does
  * a Play, `BUILD_WAIT_MS` at most: a save or a build that fails never keeps the scene from
  * running, and an edit that is built after that wait reloads the running scene.
  *
@@ -273,7 +274,7 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       return;
     }
     checks++;
-    void edits.takeBuilt().then(hasEdit => {
+    void edits.takeBuilt(files.some(isSceneSave)).then(hasEdit => {
       checks--;
       if (isConnected) onBundleSaved(files, hasEdit);
     });

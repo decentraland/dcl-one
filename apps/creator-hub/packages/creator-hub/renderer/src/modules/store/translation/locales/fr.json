@@ -764,7 +764,7 @@
         },
         "experimental_levels": {
           "toggle": "Niveaux",
-          "help": "Ajoute des niveaux à l’éditeur de scènes : regroupez une pièce, un ennemi ou une porte une seule fois et placez-les autant de fois que vous voulez. Lorsque vous modifiez le niveau, toutes les copies suivent. Les copies sont enregistrées sous forme d’entités ordinaires et s’affichent donc dans tous les clients Decentraland. Les scènes ouvertes se rechargent lorsque vous modifiez ce réglage."
+          "help": "Ajoute des niveaux à l’éditeur de scènes : regroupez une pièce, un ennemi ou une porte une seule fois et placez-les autant de fois que vous voulez. Lorsque vous modifiez le niveau, toutes les copies suivent. Les copies sont enregistrées sous forme d’entités ordinaires et s’affichent donc dans tous les clients Decentraland. Vos éléments personnalisés y apparaissent sous forme de niveaux, dans Mes niveaux, dans toutes vos scènes. Les scènes ouvertes se rechargent lorsque vous modifiez ce réglage."
         },
         "experimental_blocks": {
           "toggle": "Outil Blocs",

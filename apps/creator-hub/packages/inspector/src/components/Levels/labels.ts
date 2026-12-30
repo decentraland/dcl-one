@@ -3,7 +3,7 @@ import { getComponentName } from '../../hooks/sdk/useEntityComponent';
 import type { DocumentEvent, Override } from '../../lib/sdk/levels';
 import type { NotificationType } from '../../hooks/useSnackbar';
 import { CoreComponents } from '../../lib/sdk/components';
-import { NAME } from '../../lib/sdk/levels';
+import { LevelFormatError, NAME } from '../../lib/sdk/levels';
 import { formatLabel } from '../EntityInspector/ScriptInspector/ScriptParamField/labels';
 
 /** Steps that lead to a value but say nothing about it. */
@@ -42,6 +42,12 @@ export function getOverrideLabel({
 /** "1 part", "4 parts". */
 export const countParts = (count: number) =>
   t('{count, plural, one {# part} other {# parts}}', { count });
+
+/** Why an edit failed. Only the errors of the file format, which other code uses too, are in English. */
+export function getErrorText(error: unknown): string {
+  if (error instanceof LevelFormatError) return t(error.message);
+  return error instanceof Error ? error.message : t('The level was not changed');
+}
 
 type Notice = { severity: NotificationType; message: string; description?: string };
 

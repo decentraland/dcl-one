@@ -51,7 +51,7 @@ import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
 import ImportAsset from '../ImportAsset';
-import { LevelPreview, LevelsTab, useLevels } from '../Levels';
+import { LevelPreview, LevelsTab, useAreCustomItemsLevels, useLevels } from '../Levels';
 import { CustomAssets } from '../CustomAssets';
 import { RenameAsset } from '../RenameAsset';
 import { CreateCustomAsset } from '../CreateCustomAsset';
@@ -86,6 +86,7 @@ type Props = {
 function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
   const dispatch = useAppDispatch();
   const levels = useLevels();
+  const areCustomItemsLevels = useAreCustomItemsLevels();
   const { select, selection } = useAssetSelection();
   const selectionHasPreview = !(selection?.source === 'local' && selection.previewless);
   const [tileSize, setTileSize] = useState(DEFAULT_TILE_SIZE);
@@ -406,16 +407,18 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               <span>{t('LOCAL ASSETS')}</span>
             </div>
           </div>
-          <div
-            className="tab"
-            onClick={handleTabSelect(AssetsTab.CustomAssets)}
-            data-test-id={AssetsTab.CustomAssets}
-          >
-            <div className={cx({ underlined: tab === AssetsTab.CustomAssets })}>
-              <CustomItemsIcon />
-              <span>{t('CUSTOM ITEMS')}</span>
+          {!areCustomItemsLevels && (
+            <div
+              className="tab"
+              onClick={handleTabSelect(AssetsTab.CustomAssets)}
+              data-test-id={AssetsTab.CustomAssets}
+            >
+              <div className={cx({ underlined: tab === AssetsTab.CustomAssets })}>
+                <CustomItemsIcon />
+                <span>{t('CUSTOM ITEMS')}</span>
+              </div>
             </div>
-          </div>
+          )}
           <div
             className="tab"
             onClick={handleTabSelect(AssetsTab.AssetsPack)}

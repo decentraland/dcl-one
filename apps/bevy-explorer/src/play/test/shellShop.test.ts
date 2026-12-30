@@ -1642,6 +1642,23 @@ describe('a purchase of several items (the cart)', () => {
     expect(settled.map((e) => ('cartReceipt' in e ? e.cartReceipt?.items.map((i) => i.itemId) : null))).toEqual([['7'], ['8']])
   })
 
+  it('says which way the rest failed when an item was no longer available', async () => {
+    const t = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: trades,
+      run: async (_deps, group) =>
+        group.key.call.kind === 'accept'
+          ? { status: 'confirmed', txHash: TX }
+          : { status: 'failed', failure: { kind: 'refused', message: 'This item is no longer available, so nothing was bought.', final: true, gone: true }, released: [] }
+    })
+    await t.checkout('7', '8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    expect((await t.until('failed')).view).toMatchObject({
+      message: 'Part of your purchase went through. One of the items is no longer available, so it wasn’t bought. What wasn’t bought is still in your cart.'
+    })
+  })
+
   it('stops at a group that fails after another went out: what went stands, and the rest stays in the cart', async () => {
     const t = setup({
       items: ITEMS,

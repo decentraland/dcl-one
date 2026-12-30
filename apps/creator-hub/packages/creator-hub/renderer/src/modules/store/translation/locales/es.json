@@ -764,7 +764,7 @@
         },
         "experimental_levels": {
           "toggle": "Niveles",
-          "help": "Agrega niveles al editor de escenas: agrupa una sala, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el nivel, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
+          "help": "Agrega niveles al editor de escenas: agrupa una sala, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el nivel, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Tus elementos personalizados aparecen ahí como niveles, en Mis niveles, en todas tus escenas. Las escenas abiertas se recargan al cambiar esto."
         },
         "experimental_blocks": {
           "toggle": "Herramienta de bloques",
