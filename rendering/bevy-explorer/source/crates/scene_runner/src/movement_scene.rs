@@ -11,7 +11,7 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use bevy::{input::InputSystem, math::FloatOrd, prelude::*};
+use bevy::{diagnostic::FrameCount, input::InputSystem, math::FloatOrd, prelude::*};
 use common::sets::{MovementSceneSets, SceneSets};
 use dcl_types::{SceneId, SceneResponse, TryRecvError, SCENE_RESPONSE_CAPACITY};
 use input_manager::InputManagerSet;
@@ -68,10 +68,17 @@ impl SceneUpdates {
 /// Receives the movement scene's reply if it came after the scene loop, with one more pass of the
 /// loop's schedule. What the other scenes have sent waits for the next loop.
 pub fn take_late_reply(world: &mut World) {
-    let mut updates = world.resource_mut::<SceneUpdates>();
-    if updates.movement_scene.entity.is_none() {
+    let Some(scene) = world.resource::<SceneUpdates>().movement_scene.entity else {
+        return;
+    };
+    // One reply a frame moves the player. If the loop has received it, what more the scene has sent
+    // for the tick would not be picked, so it stays for the next loop.
+    let frame = world.resource::<FrameCount>().0;
+    let context = world.get::<RendererSceneContext>(scene);
+    if context.is_some_and(|context| context.last_update_frame == frame) {
         return;
     }
+    let mut updates = world.resource_mut::<SceneUpdates>();
     let room = SCENE_RESPONSE_CAPACITY - updates.movement_scene.held.len();
     let replies = std::iter::from_fn(|| updates.receive_reply());
     let found: Vec<_> = replies.take(room).collect();
