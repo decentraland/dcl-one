@@ -42,7 +42,7 @@ jobs:
   # billed minutes. Only e2e-creator-hub needs darwin, to package the .app.
   e2e-inspector:
     if: inputs.inspector
-    timeout-minutes: 30
+    timeout-minutes: 40
     # Not ubuntu-latest: Playwright 1.60 had no Chromium build for Ubuntu 26.04. The suite now runs 1.62,
     # so this can move to ubuntu-latest once a run there is green.
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04 || 'ubuntu-24.04' }}
@@ -99,7 +99,8 @@ jobs:
           sleep 5
 
       - name: e2e
-        timeout-minutes: 20
+        # The same tests can take a third longer on a slow runner.
+        timeout-minutes: 30
         run: make test-inspector-e2e E2E_SPECS="$SPECS"
         env:
           SPECS: ${{ inputs.inspector-specs }}

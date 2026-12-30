@@ -1,19 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import type { ScenePreviewState } from '../../../hooks/useScenePreview';
 import { GizmoType } from '../../../lib/utils/gizmo';
 import BevyGizmos from './BevyGizmos';
 
-const mocks = vi.hoisted(() => ({ preview: 'stopped' as ScenePreviewState | null }));
+const mocks = vi.hoisted(() => ({
+  preview: 'stopped' as ScenePreviewState | null,
+  tool: null as unknown,
+  setPreferredGizmo: vi.fn(),
+}));
+
+vi.mock('../../../lib/tools/active', () => ({ useActiveTool: () => mocks.tool }));
 
 vi.mock('../../../hooks/sdk/useSdk', () => ({
   useSdk: () => ({
     renderer: {
       spawnPoints: { getSelectedIndex: () => null, onSelectionChange: () => () => {} },
     },
-    components: { Selection: {} },
-    operations: { getPreferredGizmo: () => GizmoType.FREE, setPreferredGizmo: vi.fn() },
+    components: { Selection: { has: () => false } },
+    operations: {
+      getPreferredGizmo: () => GizmoType.FREE,
+      setPreferredGizmo: mocks.setPreferredGizmo,
+    },
   }),
 }));
 vi.mock('../../../hooks/sdk/useSelectedEntity', () => ({ useSelectedEntity: () => null }));
@@ -60,4 +69,44 @@ describe('BevyGizmos tool buttons', () => {
       });
     },
   );
+
+  describe('when an editor tool has the viewport', () => {
+    const perform = vi.fn(async () => {});
+    const open = (arranging: boolean) => {
+      mocks.tool = {
+        tool: { arrange: { start: 'arrange', active: () => arranging } },
+        state: {},
+        perform,
+      };
+      render(<BevyGizmos />);
+    };
+    const pressed = () =>
+      TOOLS.filter(
+        name => screen.getByRole('button', { name }).getAttribute('aria-pressed') === 'true',
+      );
+
+    beforeEach(() => {
+      mocks.preview = 'stopped';
+      perform.mockClear();
+    });
+    afterEach(() => {
+      mocks.tool = null;
+    });
+
+    it('should show no gizmo in use, and take the viewport with the one pressed', () => {
+      open(false);
+      expect(pressed()).toEqual([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Translation tool' }));
+      expect(mocks.setPreferredGizmo).toHaveBeenLastCalledWith(GizmoType.POSITION);
+      expect(perform).toHaveBeenCalledWith('arrange');
+    });
+
+    it('should switch gizmos as usual once it has it', () => {
+      open(true);
+      expect(pressed()).toEqual(['Free movement tool']);
+      fireEvent.click(screen.getByRole('button', { name: 'Scaling tool' }));
+      expect(pressed()).toEqual(['Scaling tool']);
+      expect(perform).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -169,6 +169,12 @@ function emailAccount(wallet: FakeWallet = fakeWallet()) {
   return { wallet, host: { provider: () => provider } };
 }
 
+/** The token's new owner is on the page before the wallet or the relay answers: the queries tell theirs in a timer, before this one. */
+const drawsNewOwner = (client: Mounted["client"]) =>
+  act(async () => {
+    client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 const nfts = (row: ReturnType<typeof nftRow>): FakeRoute => ({ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row], total: 1 } }) });
 /** The token's route, answering what `row` gives for each read, by its number; null fails it. */
 const nftReads = (row: (read: number) => ReturnType<typeof nftRow> | null) => {
@@ -685,8 +691,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const relay = globalThis.fetch;
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       const answer = await relay(url, init);
-      client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await drawsNewOwner(client);
       return answer;
     }) as typeof fetch;
     press(confirm);
@@ -701,8 +706,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
     const confirm = await review("3");
     wallet.request = async () => {
-      client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105312"] }, (token) => token && { ...token, owner: BOOK.reseller });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await drawsNewOwner(client);
       throw Object.assign(new Error("refused"), { code: 4100 });
     };
     press(confirm);
@@ -995,11 +999,11 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(within(blocked).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
   });
 
-  it("should be a web3 wallet's for anything but a Polygon collection's wearable or emote", async () => {
+  it("should not be available for anything but a Polygon collection's wearable or emote", async () => {
     const { wallet, host } = emailAccount();
     const land = nftRow({ tokenId: "105312", name: "Parcel", category: "parcel", owner: wallet.address });
     mountShop({ path: `/shop/token/${BOOK.land}/105312/sell`, who: "web2", wallet, host, routes: [nfts(land), book()] });
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item isn't available from this account.");
   });
 });
 

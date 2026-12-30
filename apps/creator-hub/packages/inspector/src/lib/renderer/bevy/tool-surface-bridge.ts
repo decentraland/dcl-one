@@ -27,6 +27,7 @@ import type {
   Unsubscribe,
 } from '../types';
 import { dispatchToolKey } from '../tool-keys';
+import { isEngineKeyCopy } from './input-focus-bridge';
 
 /**
  * Bevy's {@link RendererToolSurface}. The engine runs in an iframe and a scene there can
@@ -87,6 +88,12 @@ export interface BevyToolSurfaceOptions {
   channel?: Channel;
   /** The engine console (a getter's worth: it follows a rebooted engine), for `/editor_mesh`. */
   console?: (cmd: string, args: string[]) => Promise<string>;
+  /**
+   * What holds the engine's canvas (a getter's worth: it follows a rebooted engine). A tool's
+   * cursor goes there: the canvas inherits it, and the engine still hides the cursor on the
+   * canvas itself while the camera turns.
+   */
+  canvasParent?: () => Pick<HTMLElement, 'style'> | null | undefined;
   /** Ends the browser's pointer lock in the engine page, so the cursor shows again. */
   releasePointerLock?: () => void;
 }
@@ -121,6 +128,8 @@ export type BevyToolSurface = RendererToolSurface & {
    * pointer goes to the scene, as the gizmo does; they come back when editing resumes.
    */
   setSuspended(suspended: boolean): void;
+  /** Takes the tool's lines and handles away for a picture. What stands for a model stays. */
+  setMarksVisible(visible: boolean): void;
   /** Listen to a rebooted engine's window. */
   retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
   disconnect(): void;
@@ -219,6 +228,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
   const pressed = new Set<number>();
+  let cursor: string | null = null;
+  const showCursor = () => {
+    const parent = options.canvasParent?.();
+    if (parent) parent.style.cursor = suspended ? '' : (cursor ?? '');
+  };
   /** Whether the camera button (right) is held over the viewport. */
   let cameraHeld = false;
 
@@ -271,8 +285,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         sendMesh(id, next);
       });
   };
+  let areMarksVisible = true;
+  const isShown = (mesh: ToolPreviewMesh) => areMarksVisible || mesh.shading !== 'unlit';
   const putAll = () => {
-    if (liveMesh === 'yes') for (const [id, mesh] of meshes) sendMesh(id, mesh);
+    if (liveMesh !== 'yes') return;
+    for (const [id, mesh] of meshes) if (isShown(mesh)) sendMesh(id, mesh);
   };
   void probe().then(putAll);
 
@@ -517,12 +534,20 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
 
   const keyListeners = new Set<(event: ToolKeyEvent) => boolean | void>();
-  // The engine window has the keyboard while the pointer is over the viewport.
   const onKey = (event: Event) => {
     noteHeld(event);
     const key = event as KeyboardEvent;
-    if (key.type === 'keydown' && key.key === 'Escape') setCameraHeld(false);
-    if (keyListeners.size > 0) dispatchToolKey(keyListeners, event as KeyboardEvent);
+    const endsHold = cameraHeld && key.type === 'keydown' && key.key === 'Escape';
+    if (endsHold) setCameraHeld(false);
+    // An Escape that ended a hold counts as used, so the same press doesn't close the tool too.
+    if (keyListeners.size > 0) dispatchToolKey([...keyListeners, () => endsHold], key);
+  };
+
+  // After a click on a panel the host window still has the keyboard while the creator points at
+  // the viewport. A release always reaches the tool, so a key held there can't stay held.
+  const onHostKey = (event: Event) => {
+    if (isEngineKeyCopy(event)) return;
+    if (ray || event.type === 'keyup') onKey(event);
   };
 
   let engineWindow = options.engineWindow;
@@ -539,6 +564,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   listenEngine(true);
   options.hostWindow?.addEventListener('pointerup', onUp, true);
   options.hostWindow?.addEventListener('blur', onHostBlur);
+  options.hostWindow?.addEventListener('keydown', onHostKey, true);
+  options.hostWindow?.addEventListener('keyup', onHostKey, true);
   options.iframe?.addEventListener('pointerleave', onLeave);
   const offCameraMode = options.editorCamera.onModeChange(syncCameraLock);
   syncCameraLock();
@@ -575,6 +602,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         result = await wait(MODEL_SHOWN_TIMEOUT_MS);
       }
       return result === 'late' ? 'failed' : result;
+    },
+    setCursor(next) {
+      cursor = next;
+      showCursor();
     },
     capturePointer(on) {
       capture = on;
@@ -621,7 +652,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     setPreviewMesh(id, mesh) {
       if (mesh) meshes.set(id, mesh);
       else if (!meshes.delete(id)) return;
-      if (liveMesh === 'yes') sendMesh(id, mesh);
+      if (liveMesh === 'yes') sendMesh(id, mesh && isShown(mesh) ? mesh : null);
     },
     get instancing() {
       return liveInstances === 'yes';
@@ -656,12 +687,21 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     setSuspended(next) {
       if (suspended === next) return;
       suspended = next;
+      showCursor();
       postPointerMode();
       for (const [id, lines] of overlays) {
         post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
       }
     },
+    setMarksVisible(visible) {
+      areMarksVisible = visible;
+      if (liveMesh !== 'yes') return;
+      for (const [id, mesh] of meshes) {
+        if (mesh.shading === 'unlit') sendMesh(id, visible ? mesh : null);
+      }
+    },
     resend() {
+      showCursor();
       postPointerMode();
       post({ kind: 'set-camera-lock-allowed', allowed: lockAllowed });
       if (!suspended) {
@@ -677,6 +717,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     },
     disconnect() {
       capture = false;
+      cursor = null;
+      showCursor();
       connected = false;
       offCameraMode();
       listeners.clear();
@@ -693,6 +735,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       options.iframe?.removeEventListener('pointerleave', onLeave);
       options.hostWindow?.removeEventListener('pointerup', onUp, true);
       options.hostWindow?.removeEventListener('blur', onHostBlur);
+      options.hostWindow?.removeEventListener('keydown', onHostKey, true);
+      options.hostWindow?.removeEventListener('keyup', onHostKey, true);
       listenEngine(false);
       channel.onmessage = null;
       channel.close();

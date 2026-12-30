@@ -13,6 +13,7 @@ import {
   setCameraSceneOffset,
   setFlyInput,
   setupCamera,
+  flyTo,
   zoomCamera,
 } from './camera';
 import {
@@ -29,6 +30,9 @@ import {
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
+import { setBackdrop, setupBackdrop } from './backdrop';
+import { answerWhenDrawn, setupDrawn } from './drawn';
+import { setFloorShown, setupFloor } from './floor';
 import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
@@ -158,6 +162,11 @@ export function main(): void {
       resetCamera(msg.position);
       return;
     }
+    // Move the editor camera to a pose, eased or at once.
+    if (msg.kind === 'fly-camera') {
+      flyTo(msg.position, msg.target, msg.seconds);
+      return;
+    }
     // Dolly the editor fly-camera in/out (toolbar zoom buttons + scroll).
     if (msg.kind === 'zoom-camera') {
       zoomCamera(msg.delta);
@@ -176,6 +185,15 @@ export function main(): void {
     if (msg.kind === 'set-scene-base') {
       inspectedBase = { x: msg.base.x, y: msg.base.y };
       applySceneOrigin();
+      return;
+    }
+    if (msg.kind === 'set-stage') {
+      setFloorShown(msg.shown && !msg.backdrop);
+      setBackdrop(msg.backdrop ?? null);
+      return;
+    }
+    if (msg.kind === 'query-drawn') {
+      answerWhenDrawn(msg.id);
       return;
     }
     // Draw the scene's spawn areas (translucent boxes; #1374).
@@ -244,6 +262,9 @@ export function main(): void {
   setupToolSurface();
   // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
+  setupFloor();
+  setupBackdrop();
+  setupDrawn();
   // setupActivityReporting installs the player-move sampler (idle until reporting).
   setupActivityReporting(getSceneOffset);
   // Follow the inspected scene's log: its console output goes to the editor's console, and

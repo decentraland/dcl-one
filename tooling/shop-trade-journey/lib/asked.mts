@@ -1,7 +1,8 @@
 // What a page asks a wallet to sign or send, read from the request itself: in words for the report, and decoded, so a
 // scenario can check that the wallet would sign what the screen says.
 import { decodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
-import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_MASKS, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import type { Issued } from "./credits.mts";
 import { placeOf, type Place } from "./places.mts";
 
 /** One side of a trade. `kind`: the marketplace's asset types; a MANA amount can also be named in dollars, and `other` is an
@@ -18,11 +19,13 @@ export type Asked = {
   contract?: string;
   /** The call it makes there, by the wallet or by the relay for it. */
   call?: { name: string; args: readonly unknown[] };
+  /** Of a payment with Credits: those that the site gave the page since the step began. Null: one that can't be read. */
+  credits?: (Issued | null)[];
   /** A signed listing or offer, which stays open until someone takes it, it expires or it is cancelled. */
   trade?: { gives: Asset[]; gets: Asset[]; expires: number; /** How many times it can be taken. */ uses: number; /** What else has to be so on the chain for it to be taken. */ conditions: number;
     /** From when it can be taken. */ starts: number; /** Only by those of a list that the request doesn't show. */ reserved: boolean };
   /** A signed rental listing, which stays open the same way. */
-  rental?: { contract: string; tokenId: string; perDay: bigint[]; days: { least: bigint; most: bigint }[]; to: string; expires: number };
+  rental?: { contract: string; tokenId: string; perDay: bigint[]; days: { least: bigint; most: bigint }[]; to: string; expires: number; uneven?: true };
 };
 export type TypedData = { domain: { name?: unknown; verifyingContract?: unknown; chainId?: unknown; salt?: unknown }; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
 
@@ -96,7 +99,7 @@ export function tokenWords(contract: unknown, tokenId: string | bigint): string 
 }
 const told = (list: Asset[]) => list.map((a) => (a.kind === "MANA" ? `${formatEther(a.value)} MANA` : a.kind === "dollars" ? `$${formatEther(a.value)} in MANA` : a.kind === "token" ? tokenWords(a.contract, a.value) : a.kind === "item" ? `item ${a.value}` : `${formatEther(a.value)} of ${a.contract}`)).join(" and ");
 
-function callIn(data: unknown): Asked["call"] {
+export function callIn(data: unknown): Asked["call"] {
   try {
     const { functionName: name, args } = decodeFunctionData({ abi: CALLS, data: data as Hex });
     return { name, args: args as readonly unknown[] };
@@ -106,7 +109,7 @@ function callIn(data: unknown): Asked["call"] {
 }
 
 const counted = (n: number, one: string) => (n === 1 ? `a ${one}` : `${n} ${one}s`);
-const TOKENS: Record<string, string> = { [SEPOLIA_LAND]: "its LAND", [SEPOLIA_ESTATES]: "its Estates", [SEPOLIA_NAMES]: "its NAMEs" };
+const TOKENS: Record<string, string> = { [SEPOLIA_LAND]: "its LAND", [SEPOLIA_ESTATES]: "its Estates", [SEPOLIA_NAMES]: "its NAMEs", [SEPOLIA_MASKS]: "its masks" };
 /** What a call does, as a person would say it. */
 function callWords(contract: unknown, call: Asked["call"], at: Place): string {
   const [first, second, third] = call?.args ?? [];
@@ -166,7 +169,9 @@ export function askedToSign({ domain, primaryType, message }: TypedData, by: By)
   if (primaryType === "Listing" && contract === SEPOLIA_RENTALS) {
     const { contractAddress, tokenId, expiration, pricePerDay, maxDays, minDays, target } = message as { contractAddress: string; tokenId: string; expiration: string; pricePerDay: string[]; maxDays: string[]; minDays: string[]; target: string };
     const perDay = pricePerDay.map(BigInt);
-    const rental = { contract: contractAddress.toLowerCase(), tokenId: String(tokenId), perDay, days: maxDays.map((most, n) => ({ least: BigInt(minDays[n]!), most: BigInt(most) })), to: target.toLowerCase(), expires: Number(expiration) };
+    // Each period is one of each: what is left over would be signed with nobody seeing it.
+    const uneven = pricePerDay.length !== maxDays.length || minDays.length !== maxDays.length;
+    const rental = { contract: contractAddress.toLowerCase(), tokenId: String(tokenId), perDay, days: maxDays.map((most, n) => ({ least: BigInt(minDays[n] ?? 0), most: BigInt(most) })), to: target.toLowerCase(), expires: Number(expiration), ...(uneven ? { uneven: true as const } : {}) };
     return { what: `to sign a rental listing of ${tokenWords(rental.contract, rental.tokenId)} for ${[...new Set(perDay)].map((p) => formatEther(p)).join(" or ")} MANA a day`, ...at, rental };
   }
   return { what: `to sign a ${primaryType} for ${domain.name ?? "an unnamed contract"}`, ...at };

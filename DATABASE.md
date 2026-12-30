@@ -7803,9 +7803,9 @@ transaction that clears its block. Balance, stream and progress requests combine
 a flag lookup with the operator block by wallet. Only the boolean and a generic
 message are public to that wallet. The admin listing retains the evidence.
 Spending and reservation check the operator's
-block alone, so a flag never holds credits a wallet has. Other readers are a studio's grant
-(`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
-studio's own checks) and the admin list
+block alone, so a flag never holds credits a wallet has. A studio's grant
+(`studio_grants.rs`) and a scene's reward (`scene_rewards.rs`) read both under the
+studio's lock, after their own checks. The other reader is the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
@@ -7828,8 +7828,8 @@ INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
 
-Invariants. A flag sets the wallet's claim block indicator and
-refuses a studio's grant to the wallet. The admin's unflag
+Invariants. A flag sets the wallet's claim block indicator and, as the operator's
+block does, refuses a studio's grant or a scene's reward to the wallet. The admin's unflag
 or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,
@@ -9478,11 +9478,18 @@ coupon reads (`/v3/catalog/unified?contractAddress=&itemId=`), and
 `/v3/catalog/shop?contractAddress=`, run on each item view and each purchase
 confirmation; and a creator's items on sale (`creator=` on both feeds), run on
 each store page and each item page. Each read builds the `unified_trades` CTE
-(`catalog::unified_trades_cte_of`). When two UNION branches reference it
-(`/v3/catalog/unified` without `source`), PostgreSQL materializes it before
-the branches filter by contract; with one reference (`source=native`,
-`source=legacy`) it inlines the CTE. Materialized without a scope, the CTE
-reads every open trade.
+(`catalog::unified_trades_cte_of`). The feed without `source` shares it
+across the native and legacy branches. Materialized without a scope, the
+CTE reads every open trade.
+
+For one source, a resale can reference the CTE twice, once for the
+Ethereum Issue join and once for the other trades. On reads that permit
+inlining the CTE uses `NOT MATERIALIZED` so the seller on
+`/v3/catalog/importable`, a creator's secondary listings and a shop
+contract can still restrict each branch before verification. An explicit
+request to verify once or a creator scope inside the CTE takes precedence.
+The plan check covers all three reads and checks that the two-source
+feed still shares its trade rows.
 
 `/v3/catalog/shop` reads only the trades of its `listingType`, and
 materializes them. Inlined, one kind lets PostgreSQL start from the items and
@@ -11851,9 +11858,16 @@ Invariants:
   still counts in the duplicate-listing refusal: it may still execute, or
   be verified later. The routes that list, price or report
   the status of trades refuse with the `trade-events-index` envelope until
-  the index is current on both networks. `/v1/trades` and
-  `/v1/trades/{id}` serve the stored records, which carry no status, so
-  they wait for the trades mirror only.
+  the index is current on both networks. `/v1/trades` serves the stored
+  records, which carry no status, and `/v1/trades/{id}` serves one with its
+  status, so they wait for the trades mirror only.
+- A single trade's status (`trade_events::status_of`) is one statement by the
+  trade's key: `sold` or `cancelled` from a published verdict, `open` when the
+  open-listing reads would list it (their same predicate), else `unknown`.
+  `/v1/trades/{id}` returns it. A Credits authorization or price for a named
+  trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
+  left for the chain to check. `POST /v1/purchase-offers` refuses the same two
+  from the verdict it already reads.
 
 ## Shop open-trade listing legs
 
@@ -18478,7 +18492,26 @@ A read with `includeLegacySecondary=true` reads MANA resales, which the offers d
 
 The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
 
-The read is the same statement as today's grouped read, with every key's rows taken from one of two sources, disjoint by key:
+**Ethereum resales.** The unified catalogue, related items, seller imports
+and grouped reads resolve a sequential NFT token by its network, contract
+and token ID in `shop.nft`. The collection URN and the Issue's wearable
+name identify `shop.items` on the served chain. The Issue also supplies
+the serial. An unresolved token contributes no listing. A resolved item
+zero is eligible like any other item. Primary orders carry a direct item
+ID and Polygon NFT orders encode one in the token.
+
+A stored offer's decoded item key cannot identify an Ethereum NFT. The
+grouped reader excludes those rows from both stored offers and dirty
+item keys. It reads Ethereum's USD-pegged NFT orders once from current
+listing legs and the trades in the legs journal, at the same clock and
+snapshot. The gate already requires both networks' legs to be current.
+This read depends on the number of eligible Ethereum orders. An Issue or
+catalogue correction takes effect without an offer refresh. A keyed
+live read keeps the keys' contracts for these legs and applies the item
+keys after resolution. A request for legacy secondary orders takes the
+live path for both payment types.
+
+The grouped read takes the remaining rows from two sources, disjoint by key.
 - **The keys the gate named:** read live, as the lookup by key reads them (`build_items_by_keys_sql`). They use the listing legs' composition whatever `TRADE_LISTING_LEGS_READS` says, since the gate proved both networks' legs current, and the legs arm repeats the accepted legs' index predicate verbatim.
 - **Every other key:** its stored offers, through the clauses the decision leaves to the reader:
   - expiry and `effective_since` at the read's clock;
@@ -18780,7 +18813,16 @@ secondary trades by trade ID, in the feed's cheapest-first order. A token
 page can exclude that token from the trade leg alone. Distinct orders
 on the same token count separately. The two legs share no listings.
 
-The count and ordered window read the same eligible keys. Price and
+The count and ordered window read the same eligible keys. The count also
+returns `soleSeller` when all rows have the same known seller. Equal
+minimum and maximum token IDs in a nonempty book mean a single copy,
+even with orders in both sources. The field `singleCopy` is false for
+multiple token IDs and null for no rows or an unknown token. These
+summaries keep the buyer action
+independent of which five rows are shown. Neither
+read takes a viewer address. The catalogue, order, NFT and trade event
+checks use the requested network. The trades mirror is shared.
+Price and
 issue sorts compare numeric values, with unknown values last. Ties
 keep trades first and then each source's original price and identifier
 order. A later request can see later publications. A token's own trade
