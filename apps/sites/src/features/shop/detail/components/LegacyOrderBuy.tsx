@@ -134,7 +134,8 @@ type Phase =
 /** The listing is gone after an earlier purchase whose end wasn't known: that one may have taken it. */
 const MAY_BE_BOUGHT = "This listing is no longer available. Check My items to see if you bought it.";
 
-const unknownTitle = ({ step, relayed }: { step: Step; relayed: boolean }) => (!relayed ? "Check your wallet" : step === "sale" ? "Check My items" : "Authorization not confirmed");
+/** `check`: an earlier purchase may still run, so this one is closed until it is over. */
+const unknownTitle = ({ step, relayed, check }: { step: Step; relayed: boolean; check?: unknown }) => (check && step === "sale" ? "Check your last try" : !relayed ? "Check your wallet" : step === "sale" ? "Check My items" : "Authorization not confirmed");
 
 /** How many reviews this page has opened: each one's number tells its check from the others'. */
 let openings = 0;
@@ -455,9 +456,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           testId="order-unknown"
           wait={phase.wait}
           text={
-            phase.step === "sale"
-              ? `We couldn't tell whether you bought ${name}. ${phase.relayed ? "Wait a few minutes and check My items" : "Check your wallet's activity and My items"} before you try again.`
-              : `We couldn't tell whether the authorization went out, so nothing was bought. ${phase.relayed ? "Wait a few minutes" : "Check your wallet's activity"} before you try again.`
+            phase.step === "sale" && phase.check
+              ? `Your last try to buy ${name} may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.`
+              : phase.step === "sale"
+                ? `We couldn't tell whether you bought ${name}. ${phase.relayed ? "Wait a few minutes and check My items" : "Check your wallet's activity and My items"} before you try again.`
+                : `We couldn't tell whether the authorization went out, so nothing was bought. ${phase.relayed ? "Wait a few minutes" : "Check your wallet's activity"} before you try again.`
           }
         >
           <DialogCtas>

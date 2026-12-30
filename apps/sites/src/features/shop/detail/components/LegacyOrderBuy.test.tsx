@@ -540,7 +540,8 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     await act(async () => fireEvent.click(await buyButton()));
     const again = async () => act(async () => fireEvent.click(await screen.findByRole("button", { name: "Check again" })));
     await again();
-    expect(screen.getByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket.");
+    expect(screen.getByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.");
+    expect(screen.getByRole("dialog", { name: /^Check your last try/ })).not.toHaveTextContent(/your wallet/i);
     await again();
     expect(screen.getByTestId("order-unknown")).toBeInTheDocument();
     await again();
