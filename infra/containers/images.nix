@@ -27,9 +27,14 @@ let
   # `@ip-location-db/geo-whois-asn-country` at one version. Its metadata says CC0-1.0, but the data is
   # NRO statistics under CC BY 4.0 (attribution to nro.net, the package's NRO_LICENSE), so the image
   # carries NRO_LICENSE and a NOTICE with both attributions beside the data. Country to continent:
-  # GeoNames' `countryInfo.txt` (CC BY 4.0), which GeoNames serves unversioned, so it is the Wayback
-  # Machine's raw snapshot (`id_`) of one timestamp. To update either pin, see
-  # services/catalyst/docs/metrics/pulse.md.
+  # GeoNames' countryInfo.txt (CC BY 4.0). Keep the exact bytes in the tree so image builds
+  # do not depend on a live archive. To update either pin, see services/catalyst/docs/metrics/pulse.md.
+  countryInfo = builtins.path {
+    path = ./geo/countryInfo.txt;
+    name = "countryInfo.txt";
+    recursive = false;
+    sha256 = "sha256-efj1nqAcu0BDi/GFbdbC/yAfA/j8ctBTCyZGqvYD7wQ=";
+  };
   pulseGeoDb = pkgs.runCommand "foundation-pulse-geo-db" { } ''
     mkdir -p "$out/share/dcl-one/geo"
     tar -xzf ${pkgs.fetchurl {
@@ -39,11 +44,7 @@ let
     }} --strip-components=1 -C "$out/share/dcl-one/geo" \
       package/geo-whois-asn-country-ipv4-num.csv package/geo-whois-asn-country-ipv6-num.csv \
       package/NRO_LICENSE
-    install -m444 ${pkgs.fetchurl {
-      name = "countryInfo-20261118110012.txt";
-      url = "https://web.archive.org/web/20261118110012id_/https://download.geonames.org/export/dump/countryInfo.txt";
-      hash = "sha256-efj1nqAcu0BDi/GFbdbC/yAfA/j8ctBTCyZGqvYD7wQ=";
-    }} "$out/share/dcl-one/geo/countryInfo.txt"
+    install -m444 ${countryInfo} "$out/share/dcl-one/geo/countryInfo.txt"
     cat > "$out/share/dcl-one/geo/NOTICE" <<'NOTICE_END'
 Pulse peer region data
 

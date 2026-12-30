@@ -202,7 +202,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     const limit = relayLimitText(error);
     return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
-  if (declined(error)) return stopped("You cancelled the request in your wallet.");
+  if (declined(error)) return stopped("The request was cancelled.");
   if (noFundsForFee(error)) return stopped(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   if (isTxReverted(error)) return stopped(!stillUp ? "The network rejected it." : relaysOnly ? "The network rejected the Marketplace's permission." : "The network rejected the authorization.");
   if (!relaysOnly) return stopped(friendlyError(error, "Try again in a moment."));
@@ -561,7 +561,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       assertReviewLive(review);
       go("publish");
       const created = await postListingWithRetry(trade, { review, cancelledOrder });
-      patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
+      patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (thrown) {
@@ -571,7 +571,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // took it down, that one did so, and what is on sale by now may be what it published. Then, or
       // when the network rejected it (most often a listing already sold or removed), the pages read the token again.
       if (down) {
-        if (!removed) patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
+        if (!removed) patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
         void qc.invalidateQueries({ queryKey: ["my-assets", account] });
         void qc.invalidateQueries({ predicate: isMyLand });
         void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });

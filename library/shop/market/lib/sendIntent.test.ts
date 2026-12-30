@@ -17,12 +17,10 @@ import {
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
   maxPriorityFee,
   OFFERS_CEILING,
-  rentGasCeiling,
   resetCallData,
   stepsOf,
   readSendRequest,
   sendRequestParams,
-  TRANSFER_GAS_CEILING,
   venueCallData,
   venueContract,
   type EthereumPurchaseIntent,
@@ -32,6 +30,7 @@ import {
   type SendRequest,
   type SendStep,
 } from "./sendIntent";
+import { rentGasLimit, TRANSFER_GAS_LIMIT } from "./gasLimits";
 
 const CHAIN_ID = CHAIN.ETHEREUM;
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -46,6 +45,7 @@ const LEGACY = LEGACY_MARKETPLACE[CHAIN_ID]!.address.toLowerCase();
 const TRADES = deployedOffChainMarketplaces(CHAIN_ID)[0]!.address.toLowerCase();
 const PRICE = 5n * 10n ** 18n;
 const FINGERPRINT = `0x${"f0".repeat(32)}` as Hex;
+const ORDER = { id: `0x${"01".repeat(32)}` as Hex, seller: SELLER };
 
 function trade(overrides: Partial<OnChainTrade> = {}): OnChainTrade {
   return {
@@ -69,8 +69,8 @@ function trade(overrides: Partial<OnChainTrade> = {}): OnChainTrade {
 }
 
 const VENUES: Record<"legacy" | "estate" | "trade" | "name", EthereumVenue> = {
-  legacy: { kind: "legacy", marketplace: LEGACY, nft: LAND, tokenId: 7n, price: PRICE, fingerprint: null },
-  estate: { kind: "legacy", marketplace: LEGACY, nft: ESTATE, tokenId: 3n, price: PRICE, fingerprint: FINGERPRINT },
+  legacy: { kind: "legacy", marketplace: LEGACY, nft: LAND, tokenId: 7n, price: PRICE, fingerprint: null, order: ORDER },
+  estate: { kind: "legacy", marketplace: LEGACY, nft: ESTATE, tokenId: 3n, price: PRICE, fingerprint: FINGERPRINT, order: ORDER },
   trade: { kind: "trade", marketplace: TRADES, nft: { contract: LAND, tokenId: 7n }, trade: trade(), manaCap: PRICE },
   name: { kind: "name", controller: CONTROLLER, name: "juanito" },
 };
@@ -210,10 +210,10 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(withTrade({ ...base, signer: ACCOUNT as Hex }), CHAIN_ID, NOW))).toBe("from");
     });
 
-    it("should refuse a used NAME until the Shop can reclaim it", () => {
+    it("should take a used NAME's trade", () => {
       const contract = landNetwork(CHAIN_ID).nameRegistrar;
       const used = { ...base, sent: [{ ...base.sent[0]!, contractAddress: contract as Hex }] };
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
     });
 
     it("should refuse an expired trade", () => {
@@ -239,9 +239,18 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
     });
 
-    it("should refuse a used NAME until the Shop can reclaim it", () => {
+    it("should take a used NAME's order", () => {
       const nft = landNetwork(CHAIN_ID).nameRegistrar.toLowerCase();
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
+    });
+
+    it.each([
+      ["no order", undefined],
+      ["an order whose seller nobody read", { id: ORDER.id }],
+      ["an ID that isn't the marketplace's", { ...ORDER, id: "order-1" as Hex }],
+      ["the ID of no order", { ...ORDER, id: `0x${"00".repeat(32)}` as Hex }],
+    ])("should refuse one held to %s", (_, order) => {
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, order } as EthereumVenue), CHAIN_ID, NOW))).toBe("intent");
     });
 
     it("should refuse an Estate without the fingerprint read on open", () => {
@@ -682,14 +691,14 @@ describe("a transfer", () => {
     ["a token id below zero", transfer({ tokenId: -1n }), "intent"],
     ["a token id past uint256", transfer({ tokenId: 2n ** 256n }), "intent"],
     ["an approve", transfer({}, { approve: { token: MANA, spender: LAND, amount: 1n, reset: false }, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: 60_000n, buy: 1n } } }), "approve"],
-    ["more gas than its ceiling", transfer({}, gas(TRANSFER_GAS_CEILING + 1n)), "fee"],
+    ["more gas than its ceiling", transfer({}, gas(TRANSFER_GAS_LIMIT.amsterdam + 1n)), "fee"],
     ["a tip past its ceiling", transfer({}, gas(180_000n, MAX_TRANSFER_PRIORITY_FEE_PER_GAS + 1n)), "fee"],
   ])("should refuse %s", (_, i, expected) => {
     expect(check(i)).toBe(expected);
   });
 
   it("should take its two ceilings themselves, and leave the others' tip where it was", () => {
-    expect(check(transfer({}, gas(TRANSFER_GAS_CEILING, MAX_TRANSFER_PRIORITY_FEE_PER_GAS)))).toBe("passed");
+    expect(check(transfer({}, gas(TRANSFER_GAS_LIMIT.amsterdam, MAX_TRANSFER_PRIORITY_FEE_PER_GAS)))).toBe("passed");
     expect(check(intent(VENUES.legacy, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 3_000_000_001n, gas: { approve: 60_000n, buy: 300_000n } } }))).toBe("fee");
   });
 
@@ -858,9 +867,9 @@ describe("a rent", () => {
   it("should take as much gas as the network may need for an Estate's parcels, and no more", () => {
     const estate = (buy: bigint) =>
       rent({ fingerprint: FINGERPRINT, parcels: 2_000n }, { contractAddress: ESTATE as Hex }, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy } } });
-    expect(check(estate(rentGasCeiling(2_000n)))).toBe("passed");
-    expect(check(estate(rentGasCeiling(2_000n) + 1n))).toBe("fee");
-    expect(check(rent({}, {}, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 550_001n } } }))).toBe("fee");
+    expect(check(estate(rentGasLimit(2_000n, "amsterdam")))).toBe("passed");
+    expect(check(estate(rentGasLimit(2_000n, "amsterdam") + 1n))).toBe("fee");
+    expect(check(rent({}, {}, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: rentGasLimit(0n, "amsterdam") + 1n } } }))).toBe("fee");
   });
 
   it.each<[string, (v: Rent) => Hex]>([

@@ -17,14 +17,14 @@ import { allSent, leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
 import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
-import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
+import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
 import { inboxFrom } from "./lib/inbox.mts";
 import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
-import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
+import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
@@ -32,7 +32,7 @@ import { capAmoy } from "./lib/fees.mts";
 import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
-import { dearNow, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
+import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -105,8 +105,6 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
   });
 }
 
-/** The contracts the wallets may send transactions to, on each testnet. */
-const allowedTo = (o: Setup) => ({ [AMOY.chain.id]: contractsAt(AMOY, [o.item.contract]), [SEPOLIA.chain.id]: contractsAt(SEPOLIA) });
 const isJourney = (scenario: Scenario) => SCENARIOS.includes(scenario);
 /** The last step of a use case that sends, which runs even when another one failed. */
 const tidies = (c: Context, people: Person[]): Step => ({
@@ -156,7 +154,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds });
+      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o.item.contract, o.gas), sites: origin, ...(scenario.unfilmed ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, holds: o.holds });
       const actor: Person = "key" in by ? { ...window, address, key } : noKey({ ...window, address });
       opened.push(actor);
       return actor;
@@ -168,7 +166,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     const signIns = people.filter((x) => !scenario.signedOut?.includes(x.name.toLowerCase() as "a")).map((x) => signsIn(o, x));
     const before = o.gas || scenario === PREFLIGHT ? [...signIns, ...setupSteps(o, scenario, a, b), ...permissionsAtStart(context, scenario.permissions)] : signIns;
     // The page asks for what a journey does as it goes.
-    const free = (steps: Step[]): Step[] => steps.map((s) => ({ ...s, asks: "any" }));
+    const free = (steps: Step[]): Step[] => steps.map((s) => ({ ...s, asks: s.asks ?? "any" }));
     const journey = isJourney(scenario);
     const tidy = !journey && o.gas && scenario !== PREFLIGHT ? tidies(context, people) : null;
     const after = scenario === PREFLIGHT || !o.gas ? [] : [nothingElse(context), ...(cleans ? free([permissionsOff(context, a), permissionsOff(context, b)]) : []), ...(tidy ? [tidy] : [])];
@@ -193,6 +191,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
       steps: [],
     };
     const evidence = new Evidence(dir, run, (txs) => readFees(chain, txs), maxGas);
+    if (scenario.unfilmed) for (const x of people) untraced.add(x.page);
     await evidence.film(people);
     try {
       // Every window on the Shop before the first step, so its pictures show them all.
@@ -204,10 +203,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     } catch (e) {
       // A step has already said why, in the log and in the report.
       if (run.steps.every((s) => s.ok)) console.error(`  ${maskAddresses(plainError(e))}`);
-      for (const step of steps.filter((x) => x.always && !run.steps.some((s) => s.name === x.name))) {
-        evidence.goTo(step.name);
-        await evidence.step(step.name, step.actor, step.run, step.onFailure);
-      }
+      await evidence.cleansUp(steps.filter((x) => x.always));
     } finally {
       // A window that closes takes the relay's answers with it.
       if (o.gas) await Promise.all(people.map((x) => allSent(x, LATE_MS)));
@@ -327,12 +323,13 @@ async function main(): Promise<boolean> {
   const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
   const sent: Record<Place["name"], Map<Hex, (Hex | null)[]>> = { Amoy: new Map(), Sepolia: new Map() };
   const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
-    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup) })];
+    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup.item.contract, true) })];
     const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
     return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
   const atItsTurn = turns<BatchRow>(INDEXED_MS);
+  const inLine = lines();
   let full: string | null = null;
   const dear = (on: Place) => dearNow(on, setup.at[on.name].chain);
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
@@ -348,7 +345,7 @@ async function main(): Promise<boolean> {
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
     const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
     // One that sends may have used up what the next one waits for, or freed it.
-    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await run()));
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);

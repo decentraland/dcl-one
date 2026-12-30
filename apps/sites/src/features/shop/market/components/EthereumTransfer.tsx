@@ -153,7 +153,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   useEffect(() => {
     if (!done || !view.done || handledDone.current === view.done) return;
     handledDone.current = view.done;
-    const target = { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId };
+    const target = { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId };
     if (view.done.unverified) invalidateManageCaches(qc, target);
     else patchManageCaches(qc, target, { kind: "gone" });
     void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -354,7 +354,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             Transfer
           </DialogButton>
         </DialogCtas>
-        {review ? <DialogHint>No wallet pop-up: confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
+        {review ? <DialogHint>Confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

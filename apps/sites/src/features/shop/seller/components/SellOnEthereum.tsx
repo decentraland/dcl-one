@@ -259,7 +259,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       sent = true;
       const created = await postListingWithRetry(trade, { review, cancelledOrder: removed });
       setStage({ kind: "done", wei: amount });
-      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
+      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       if (sent && !listingRefused(error) && !legacyConflict(error)) return setStage({ kind: "unknown" });
@@ -413,7 +413,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 

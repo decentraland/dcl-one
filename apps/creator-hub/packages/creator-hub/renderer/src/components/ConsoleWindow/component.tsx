@@ -153,6 +153,7 @@ export function ConsoleWindow() {
           label={t('editor.console.clear')}
           side="bottom"
           portal
+          keepInViewport
         >
           <IconButton
             className={styles.headerButton}
@@ -168,6 +169,7 @@ export function ConsoleWindow() {
           label={t('editor.console.dock')}
           side="bottom"
           portal
+          keepInViewport
         >
           <IconButton
             className={styles.headerButton}

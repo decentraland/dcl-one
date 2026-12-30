@@ -132,7 +132,7 @@ describe("a transfer on Ethereum", () => {
       if (found === "down") throw new RpcError("down", null);
       return found ?? "0x";
     };
-    chain.estimate = () => 130_000n;
+    chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? 44_000n : 130_000n);
     chain.broadcast = (raw) => {
       raws.push(raw);
       if (fate === "lost") throw new RpcError("timeout", null);
@@ -597,12 +597,12 @@ describe("a transfer on Ethereum", () => {
       chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? 44_000n : 130_000n);
       const s = store(name);
       await s.refresh();
-      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? 100_000n : 130_000n);
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? 60_000n : 130_000n);
       expect(await s.confirm()).toBe(false);
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }] });
       expect(signer.signed).toEqual([]);
       expect(await s.confirmFee()).toBe(true);
-      expect(parseTransaction(raws[0]!).gas).toBe(120_000n);
+      expect(parseTransaction(raws[0]!).gas).toBe(72_000n);
       expect([controller, owner]).toEqual([ANA, ANA]);
     });
 

@@ -243,6 +243,8 @@ export type AgentToPage =
   // inspector works in the scene's origin frame. `target` is a point the camera
   // looks at (position + forward). Throttled by the agent.
   | { kind: 'camera-pose'; position: BusVec3; target: BusVec3 }
+  // Answers `query-drawn` with that id: what the host asked for before it is on screen.
+  | { kind: 'drawn'; id: number }
   // The agent has booted and is listening. One-shot editor state that the host
   // pushes (rather than the user triggering) — notably the spawn areas (#1374) —
   // is lost if posted before the agent's message listener is up. The agent emits
@@ -362,6 +364,16 @@ export type PageToScene =
   // The inspector sends the scene-local point to frame (its center); the agent
   // tweens the fly-camera to a fixed default standoff looking at it.
   | { kind: 'reset-camera'; position: BusVec3 }
+  // Move the editor camera to a scene-local position, looking at `target`, in that
+  // many seconds (0 = at once). Opening a level and going back to the scene fly.
+  | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
+  // Show an open level alone (`true`) or the scene (`false`). The host tells the
+  // engine; the agent puts a floor with a grid under it, or for a picture of the level
+  // nothing but a `backdrop` of one color ('#rrggbb') behind it.
+  // Re-sent on `editor-ready`.
+  | { kind: 'set-stage'; shown: boolean; backdrop?: string }
+  // Ask for a `drawn` once all that was asked before is on screen, but for a flight that takes time.
+  | { kind: 'query-drawn'; id: number }
   // Dolly the editor fly-camera along its look direction (the toolbar zoom in/out
   // buttons + scroll). `delta` > 0 zooms IN (move forward), < 0 zooms OUT; its
   // magnitude is a step count. The agent moves a fixed distance per step along the

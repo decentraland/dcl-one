@@ -2,11 +2,12 @@
 import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
-import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits } from "./case.mts";
+import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, variants, waits } from "./case.mts";
 import { mintsIn, succeeded, type Minted } from "./chain.mts";
 import { CHAIN_MS, CREATOR_NOTICE, creditsDown, eachOf, hasCredits, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, figure, fillCart, followPurchase, itemsAt, payCart, priceIn, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import type { Stops, StepTools } from "./evidence.mts";
+import { cardsPaused, cartByCard, PACK_BY_CARD, PACK_LATER } from "./cases-card.mts";
 import { asksForCredits, holdsCredits, STAGED_CREDIT, STAGED_CREDITS } from "./cases-credits.mts";
 import { creditsOff, mockCardProblem } from "./credits.mts";
 import { fundsOf } from "./funding.mts";
@@ -201,7 +202,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
     v: "e", title: "with Credits", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone", staged: STAGED_CREDIT, pending: creditsOff,
     steps: (c) => paysWithCredits(c, (got) => hasCredits(c, c.a, got)),
   },
-  waits("f", "short of Credits", STRIPE, "A has too few Credits, and three items in the cart", "A buys a pack at the card page and comes back", "The cart is paid by itself", { a: fillsAndPays }),
+  cartByCard("f", "short of Credits", (c, got) => filled(c, c.a, got)),
   {
     v: "g", title: "signed out, so it asks to sign in and goes on", roles: { a: fillsAndPays }, signedOut: ["a"], missing: CREATOR_NOTICE, note: TWO, sends: "alone",
     steps(c) {
@@ -249,7 +250,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
     v: "j", title: "an email account, with Credits", roles: { a: `${fillsAndPays} with an email account` }, email: true, missing: CREATOR_NOTICE, note: TWO, staged: `${STAGED_CREDITS} ${STAGED_CREDIT}`,
     steps: (c) => paysWithCredits(c, () => holdsCredits(c, c.a, 100)),
   },
-  byEmail("k", "an email account short of Credits", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack at the card page and comes back", "The cart is paid by itself"], fillsAndPays),
+  cartByCard("k", "an email account short of Credits", (c, got) => filled(c, c.a, got), true),
   {
     v: "i", title: "a whole look", roles: { a: "adds a look to the cart" }, missing: CREATOR_NOTICE, blocked: `${DOLLARS}, and every look there has an item with one`,
     steps(c) {
@@ -517,6 +518,7 @@ const CREDITS = [
     {
       v: "a", title: "cards are paused", roles: { a: buysPack }, signedOut: ["a"],
       steps: (c) => [
+        cardsPaused(c),
         {
           name: "A opens Buy Credits without signing in", part: "given",
           actor: "A",
@@ -598,13 +600,10 @@ const CREDITS = [
         ];
       },
     },
-    waits("c", "a Stripe test card", STRIPE, "A is on Buy Credits", "A picks a pack and pays with a test card", "The new balance shows, and the purchase is listed", { a: buysPack }),
-    waits("d", "cancelled at the card page", STRIPE, "A is on Buy Credits", "A picks a pack and cancels at the card page", "“Payment canceled”, and nothing was charged", { a: buysPack }),
-    waits("e", "a card that is declined", STRIPE, "A is on Buy Credits", "A pays with a card that is declined", "A is told, and nothing was charged", { a: buysPack }),
-    byEmail("f", "an email account", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A picks a pack and pays with a test card", "The new balance shows"], buysPack),
+    ...PACK_BY_CARD,
   ]),
   ...variants("UC-09", "Buy a pack of Credits", [
-    waits("g", "an order left halfway goes on from Activity", STRIPE, "A left the card page with an order open", "A opens Activity and goes on with it", "The Credits arrive once", { a: buysPack }),
+    PACK_LATER,
   ]),
   ...variants("UC-10", "Receive Credits from the team", [
     waits("a", "a wallet account", "a grant from the team's internal tool", "A has an account", "Someone on the team grants Credits to A", "A's balance goes up, and the bell says so once", { a: "receives them" }),
