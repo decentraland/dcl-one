@@ -2286,6 +2286,19 @@ describe("a listing that ended after an earlier try the wallet may have sent", (
     expect((await tried({}, "lost")).first).toMatchObject({ status: "failed", failure: { message: `${LOST} Any Credits it held come back on their own.`, maybeSent: true } });
   });
 
+  it("never speaks of a wallet to an email account, whose signer sends it itself while the relay is off", async () => {
+    const UNCONFIRMED = "We couldn't confirm whether your purchase was sent, so it may have gone through. Check My Items before you try again.";
+    for (const [opts, message] of [
+      [{ method: "mana" }, UNCONFIRMED],
+      [{ lineMethod: "mana" }, UNCONFIRMED],
+      [{}, `${UNCONFIRMED} Any Credits it held come back on their own.`],
+    ] as const) {
+      const { h, first } = await tried({ ...opts, session: web2() }, "lost");
+      expect(h.wallet.sent).toHaveLength(1);
+      expect(first).toMatchObject({ status: "failed", failure: { message, maybeSent: true } });
+    }
+  });
+
   it("a creator's item: doesn't say that nothing was bought, and asks the wallet for nothing", async () => {
     for (const opts of [{ lineMethod: "mana" }, {}] as const) {
       const { h, asked } = await tried(opts, "lost");

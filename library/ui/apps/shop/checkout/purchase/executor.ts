@@ -272,7 +272,9 @@ function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): Gr
   return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
 }
 
-const WALLET_SILENT = "Your wallet didn't say whether it sent this purchase, so it may have gone through. Check My Items before you try again.";
+/** What the buyer reads of a try that may have been sent. An email account has no wallet to speak of. */
+const mayHaveGone = (inApp: boolean): string =>
+  `${inApp ? "We couldn't confirm whether your purchase was sent" : "Your wallet didn't say whether it sent this purchase"}, so it may have gone through. Check My Items before you try again.`;
 
 /**
  * Whether the wallet, handed a transaction and answering `e` with no hash, may have sent it: anything but the buyer's own
@@ -743,7 +745,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
         failure.feeFreeUnavailable = true;
         if (feeFreeNote) failure.feeFreeNote = feeFreeNote;
       }
-    } else if (maybeSent && !walletSaysUnsent(e)) Object.assign(failure, { message: `${WALLET_SILENT} Any Credits it held come back on their own.`, maybeSent: true });
+    } else if (maybeSent && !walletSaysUnsent(e)) Object.assign(failure, { message: `${mayHaveGone(isManagedWallet(ctx))} Any Credits it held come back on their own.`, maybeSent: true });
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: await release(deps, [creditId]) };
   }
@@ -993,7 +995,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     const before = await boughtBefore(e);
     if (before) return before;
     const maybeSent = walletAsked && walletMayHaveSent(e) && !walletSaysUnsent(e);
-    const known: GroupFailure = maybeSent ? { kind: "rejected", message: WALLET_SILENT, maybeSent: true } : e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e, isManagedWallet(ctx));
+    const known: GroupFailure = maybeSent ? { kind: "rejected", message: mayHaveGone(isManagedWallet(ctx)), maybeSent: true } : e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e, isManagedWallet(ctx));
     const failure = handedOff ? { ...known, kind: "rejected" as const } : known;
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
