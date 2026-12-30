@@ -2,6 +2,14 @@ import { t } from '../../../i18n';
 import type { LibraryFs } from './store';
 import { LIBRARY_DIR, listFolder } from './store';
 
+/** What happened to a level when it was saved. The card tells it in the language of the editor. */
+export type Note = {
+  /** It pointed at entities of the scene it was made in. */
+  lostReferences?: boolean;
+  /** Names of the files that weren't there. */
+  missing?: string[];
+};
+
 /** What is known about the custom items of the user, and what was chosen for My levels. */
 export type Records = {
   /**
@@ -9,8 +17,8 @@ export type Records = {
    * `isHidden`: it can't be used, and its card was put away.
    */
   items: Record<string, { folder: string; isHidden?: boolean }>;
-  /** What the creator should know about a level, by its id. */
-  notes: Record<string, string>;
+  /** What the creator should know about a level, by its id. Earlier versions wrote the sentence. */
+  notes: Record<string, Note | string>;
   /** Whether the creator read that the items are now here. */
   isNoticeRead: boolean;
   /** Whether the last level that was created was also saved to My levels. */
