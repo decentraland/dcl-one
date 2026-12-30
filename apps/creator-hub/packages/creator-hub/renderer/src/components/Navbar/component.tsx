@@ -76,14 +76,14 @@ export function Navbar(props: { active: NavbarItem }) {
   const dispatch = useDispatch();
   const { version } = useEditor();
   const [openAbout, setOpenAbout] = useState(false);
-  const [settingsTab, setSettingsTab] = useState(SettingsTab.SCENES);
+  const [settingsTab, setSettingsTab] = useState(SettingsTab.GENERAL);
   const [autoCheckForUpdates, setAutoCheckForUpdates] = useState(false);
 
   const handleOpenAbout = useCallback(() => setOpenAbout(true), []);
   const handleCloseAbout = useCallback(() => setOpenAbout(false), []);
 
   const handleOpenSettings = useCallback(() => {
-    setSettingsTab(SettingsTab.SCENES);
+    setSettingsTab(SettingsTab.GENERAL);
     setAutoCheckForUpdates(false);
     dispatch(actions.setOpenAppSettingsModal(true));
   }, [dispatch]);

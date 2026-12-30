@@ -1,6 +1,6 @@
 {
   "install": {
-    "message": "安装 decentraland 编辑器 v${version}",
+    "message": "正在安装 Decentraland Creator Hub v{version}",
     "errors": {
       "moveAppFailed": "请将 Creator Hub 应用程序移动到应用程序文件夹，并从那里打开它",
       "checkUpdatesFailed": "无法检查更新",
@@ -11,19 +11,13 @@
   },
   "home": {
     "header": {
-      "title": "欢迎来到阿尔法编辑器"
+      "title": "欢迎使用 Creator Hub"
     },
     "creator_fund_banner": {
       "title": "Creator Fund：在 Decentraland 赚钱",
       "description": "吸引玩家，留住玩家，以 USDC 获得报酬。",
       "cta": "了解更多",
       "close": "关闭"
-    },
-    "cards": {
-      "sign_in": {
-        "title": "登入以發布您的現場",
-        "action": "登录"
-      }
     },
     "rows": {
       "my_scenes": {
@@ -39,16 +33,22 @@
         "videos": "视频",
         "documentation": "文档"
       }
+    },
+    "cards": {
+      "sign_in": {
+        "title": "登录以发布你的场景",
+        "action": "登录"
+      }
     }
   },
   "editor": {
     "loading": {
-      "title": "正在准备场景...",
+      "title": "正在加载...",
       "installing": "正在安装依赖项……首次可能需要一些时间。",
       "failed": {
         "title": "加载失败",
         "timeout": "场景加载时间过长，可能其代码中存在错误。",
-        "back": "返回场景",
+        "back": "返回场景列表",
         "retry": "重试",
         "outdated_deps": "此场景的依赖项已过时，不支持 Bevy 渲染器。请更新它们以继续。",
         "update_deps": "更新依赖项",
@@ -77,7 +77,7 @@
             "desktop": "桌面客户端",
             "bevy_web": "网页（Bevy）"
           },
-          "debugger": "在预览期间打开控制台窗口",
+          "debugger": "打开调试控制台",
           "skip_auth_screen": "跳过认证屏幕",
           "open_new_instance": "打开多个实例",
           "landscape_terrain_enabled": "启用景观地形",
@@ -285,7 +285,7 @@
     "templates": "模板",
     "sort_by": "排序方式",
     "project_actions": {
-      "delete_project": "删除场景",
+      "delete_project": "从我的场景中删除",
       "duplicate_project": "复制场景",
       "open_folder": "打开文件夹",
       "rename_folder": "重命名文件夹",
@@ -293,14 +293,14 @@
     },
     "no_scenes": {
       "title": "创建您的第一个场景",
-      "description": "释放您的创造力。开始为您的土地和世界建立场景，并与社区分享。<a>了解有关创建场景的更多信息。</a>"
+      "description": "释放你的创造力。开始为你的 LAND 和世界构建场景，并与社区分享。<a>了解有关创建场景的更多信息。</a>"
     },
     "sort": {
       "name": "名称",
       "newest": "最新",
       "size": "尺寸"
     },
-    "results": "{count}结果",
+    "results": "{count} 个场景",
     "parcel_count": "{parcels} 个{parcels, plural, one {地块} other {地块}}",
     "loading": "加载中...",
     "badges": {
@@ -408,7 +408,7 @@
       "home": "首页",
       "scenes": "场景",
       "templates": "模板",
-      "collections": "收藏",
+      "collections": "合集",
       "analytics": "数据分析",
       "manage": "管理",
       "earn": "赚取",
@@ -447,10 +447,10 @@
     "cancel": "取消",
     "confirm": "确认",
     "missing_projects": {
-      "title": "缺失的场景",
+      "title": "缺少引用文件的场景",
       "find": "寻找",
-      "discard": "丢弃",
-      "discard_all": "全部丢弃"
+      "discard": "删除",
+      "discard_all": "全部删除"
     },
     "delete_project": {
       "title": "您确定要从「我的场景」中删除 {title} 吗？",
@@ -467,42 +467,42 @@
       }
     },
     "publish_project": {
-      "title": "公共场所 \"{title}\"",
+      "title": "发布 \"{title}\"",
       "select": "选择要部署此场景的位置：",
       "roles": {
         "owner": "所有者",
         "collaborator": "协作者"
       },
       "worlds": {
-        "title": "世界赛",
-        "description": "在创世城地图中找不到。 \n最多可同时加入 100 个用户。",
+        "title": "世界",
+        "description": "你自己的虚拟空间，独立于创世城。获得 NAME 后即可领取你的世界。",
         "action": "发布到世界",
         "select_world": {
           "title": "发布到您的世界",
           "description": "选择将发布您的世界的域名。",
           "domain_type_label": "域名类型",
           "world_name_label": "世界名称",
-          "world_name": "世界（名稱）",
-          "placeholder": "選擇名稱",
-          "claim_new_name": "索取新名字",
-          "claim_new_ens_domain": "申請 ENS 域名",
+          "world_name": "世界（NAME）",
+          "placeholder": "选择 NAME",
+          "claim_new_name": "领取新 NAME",
+          "claim_new_ens_domain": "申请 ENS 域名",
           "actions": {
-            "select_location": "選擇位置",
-            "review": "審核",
-            "publish": "發布",
+            "select_location": "选择位置",
+            "review": "检查",
+            "publish": "发布",
             "reset": "重置",
             "cancel": "取消",
-            "confirm": "確認",
+            "confirm": "确认",
             "retry": "重试"
           },
           "ens_providers": {
-            "dcl": "姓名",
-            "ens": "ENS 域"
+            "dcl": "NAME",
+            "ens": "ENS 域名"
           },
           "multi_scene": {
-            "title": "多場景世界（高級）",
-            "description": "允許你的世界包含超過1個場景。總世界大小將取決於你發布的世界佈局。",
-            "current_world": "當前世界",
+            "title": "多场景世界（高级）",
+            "description": "允许你的世界包含超过 1 个场景。世界的总大小取决于你发布的世界布局。",
+            "current_world": "当前世界",
             "scenes_count": "{count} {count, plural, one {场景} other {场景}}"
           },
           "location": {
@@ -520,9 +520,9 @@
           "load_error": "无法加载此世界的信息。请检查您的网络连接后重试。"
         },
         "empty_names": {
-          "title": "您沒有任何可用的世界",
-          "description": "<b>當您擁有一個NAME 時，您將獲得一個免費的世界</b>。<br></br>你想要多少就可以有多少。",
-          "action": "索取新名字"
+          "title": "你没有任何可用的世界",
+          "description": "<b>拥有 NAME 即可免费获得一个世界</b>。<br></br>每个 NAME 可让你使用一个世界。数量不限，想要多少就可以有多少。",
+          "action": "领取新 NAME"
         },
         "loading_names": {
           "title": "正在查找您的世界..."
@@ -534,14 +534,14 @@
         }
       },
       "land": {
-        "title": "我的地盘",
-        "description": "可在创世城地图中找到。 \n无限用户可以同时加入。",
-        "action": "发布到土地",
+        "title": "我的 LAND",
+        "description": "构成 Decentraland 创世城地图的地块。你可以在 Marketplace 购买或租用自己的地块。",
+        "action": "发布到 LAND",
         "select_parcel": {
           "select_parcel": "选择将承载场景的 LAND",
           "place_scene": "将场景放置在 {coords}",
           "actions": {
-            "publish": "发表",
+            "publish": "发布",
             "reset": "重置"
           }
         }
@@ -550,7 +550,7 @@
         "title": "发布到不同的服务器",
         "list": "备用服务器",
         "options": {
-          "custom_server": "定制服务器"
+          "custom_server": "自定义服务器"
         },
         "custom_server_url": "服务器地址",
         "action": {
@@ -562,7 +562,7 @@
       },
       "deploy": {
         "world": "发布到您的世界",
-        "land": "发布到您的土地",
+        "land": "发布到你的 LAND",
         "server": "发布到服务器",
         "scene_size": "场景大小：{size}",
         "loading": "加载中...",
@@ -585,15 +585,15 @@
           "publish": "发布"
         },
         "deploying": {
-          "publish": "出版...",
+          "publish": "发布中...",
           "failed": "发布失败",
           "try_again": "请重试",
           "step": {
             "uploading": "上传中...",
             "converting": "转换...",
             "unpublishing": "取消发布中...",
-            "loading": "加载中...",
-            "failed": "失败的"
+            "loading": "处理中...",
+            "failed": "错误"
           },
           "progress": {
             "checking": "正在准备上传...",
@@ -638,17 +638,17 @@
           "message": "您的场景已成功发布",
           "url": "跳转到您的 {target} 的URL是：",
           "world": "世界",
-          "land": "土地",
+          "land": "LAND",
           "jump_in": "跳转",
           "world_settings": "世界设置",
-          "indexing_note": "场景已经上线。它在浏览器中的卡片（标题、描述和缩略图）是单独索引的，可能需要几分钟才会更新。"
+          "indexing_note": "场景已经上线。它在 Explorer 中的卡片（标题、描述和缩略图）是单独索引的，可能需要几分钟才会更新。"
         }
       },
       "place_continuity": {
         "title": "您的场景将失去其 Places 条目",
         "land_description": "这些地块上已发布的场景在 Places 目录中拥有条目。此次发布既没有保留其基准地块，也没有保留其地块集合，因此 Decentraland 会将结果登记为一个新的地点，而不是更新该条目。",
-        "world_merge_description": "此位置与此 World 中 {overlap} 个现有场景重叠，因此 Decentraland 会将其登记为一个新的地点，并停用这些场景的条目。只有当发布恰好替换一个现有场景时，条目才会保留。",
-        "world_replace_description": "以单场景方式发布会先移除此 World 中的所有场景，因此 Decentraland 会将结果登记为一个新的地点，并停用当前条目。",
+        "world_merge_description": "此位置与此世界中 {overlap} 个现有场景重叠，因此 Decentraland 会将其登记为一个新的地点，并停用这些场景的条目。只有当发布恰好替换一个现有场景时，条目才会保留。",
+        "world_replace_description": "以单场景方式发布会先移除此世界中的所有场景，因此 Decentraland 会将结果登记为一个新的地点，并停用当前条目。",
         "consequences_title": "留在旧条目中的内容",
         "consequences": {
           "engagement": "它的点赞、收藏以及在 Places 排名中的位置。",
@@ -656,61 +656,68 @@
           "storage": "它的多人服务器存储中的数据，这些数据可能会被清除。"
         },
         "tip": "若要保留当前条目，请发布到与之前相同的基准地块或相同的地块集合。",
-        "world_tip": "若要保留当前条目，请将场景放置在恰好替换此 World 中一个现有场景的位置。",
-        "world_replace_tip": "若要保留当前条目，请返回，为此 World 开启多场景，并将场景放置在它要替换的场景上。",
+        "world_tip": "若要保留当前条目，请将场景放置在恰好替换此世界中一个现有场景的位置。",
+        "world_replace_tip": "若要保留当前条目，请返回，为此世界开启多场景，并将场景放置在它要替换的场景上。",
         "cancel": "返回",
         "confirm": "仍然发布",
         "checking": "检查中…"
       }
     },
     "publish_history": {
-      "title": "出版历史"
+      "title": "发布历史"
     },
     "deployment_history": {
       "title": "部署历史",
       "no_deployments": "此项目没有可用的部署历史记录。",
       "world": "世界",
-      "land": "土地",
+      "land": "LAND",
       "current": "当前"
     },
     "app_settings": {
-      "title": "設定",
+      "title": "设置",
       "tabs": {
+        "general": {
+          "label": "通用"
+        },
         "scenes": {
-          "label": "場景"
+          "label": "场景"
         },
         "editor": {
-          "label": "編輯器"
+          "label": "编辑器"
         },
         "ai": {
           "label": "AI"
         },
         "experimental": {
-          "label": "實驗性功能"
+          "label": "实验性功能"
         },
         "about": {
-          "label": "關於"
+          "label": "关于"
         }
       },
       "about": {
         "title": "Decentraland Creator Hub",
-        "view_changelog": "查看更新日誌"
+        "view_changelog": "查看更新日志"
       },
       "fields": {
+        "language": {
+          "label": "语言",
+          "help": "场景编辑器仅提供英文版。"
+        },
         "scenes_folder": {
-          "label": "場景資料夾",
-          "change_button": "更改資料夾",
+          "label": "场景文件夹",
+          "change_button": "更改文件夹",
           "reset_button": "重置",
           "errors": {
             "invalid_path": "文件夹不存在或无法在其中保存文件。请选择其他文件夹。"
           }
         },
         "scene_editor_dependencies": {
-          "label": "場景依賴",
+          "label": "场景依赖项",
           "options": {
-            "auto_update": "自動更新我的所有場景",
-            "notify": "有新版本更新時通知我",
-            "do_nothing": "什麼也不做"
+            "auto_update": "自动更新我的所有场景",
+            "notify": "有新版本更新时通知我",
+            "do_nothing": "什么也不做"
           }
         },
         "code_editor": {
@@ -743,14 +750,14 @@
         },
         "dcl_one_env": {
           "toggle": "使用 dcl.dev",
-          "help": "让 Creator Hub 连接 dcl.dev 而不是正式环境：登录、你的 NAME、发布到 LAND 和 Worlds 以及 Jump in 都使用 dcl.dev。重启后生效。启动时的 --env 选项优先。",
+          "help": "让 Creator Hub 连接 dcl.dev 而不是正式环境：登录、你的 NAME、发布到 LAND 和世界以及“进入”都使用 dcl.dev。重启后生效。启动时的 --env 选项优先。",
           "restart_pending": "重启 Creator Hub 以应用此更改。",
           "restart": "立即重启",
           "argument_in_use": "本次会话的环境由启动时的 --env 选项决定，因此此开关会在 Creator Hub 不带该选项启动后生效。"
         },
         "dev_asset_catalog": {
           "toggle": "使用开发环境资源 CDN",
-          "help": "从开发环境 CDN（而非生产环境）加载智能物件，以便在合并前测试从 pull request 上传的资源。更改此项后请重启编辑器并重新添加物件。仅限开发版本。"
+          "help": "从开发环境 CDN（而非生产环境）加载智能物件，以便在发布前测试从 pull request 上传的资源。更改此项后请重启编辑器并重新添加物件。仅限开发版本。"
         },
         "experimental_terrain": {
           "toggle": "地形工具",
@@ -846,57 +853,57 @@
         }
       },
       "actions": {
-        "apply_button": "申請"
+        "apply_button": "应用"
       },
       "version": {
-        "current": "當前版本：{version}",
+        "current": "当前版本：{version}",
         "new": "新版本：{version}",
         "up_to_date": "Creator Hub 已是最新版本。",
         "label": "版本：{version}"
       },
       "update": {
-        "applying": "正在應用更新。",
-        "dont_close": "請勿關閉應用程序。",
-        "auto_restart": "更新後 Creator Hub 將自動重啟。",
-        "downloading_title": "正在下載更新",
-        "install": "立即安裝",
-        "installing": "正在安裝…",
+        "applying": "正在应用更新。",
+        "dont_close": "请勿关闭应用。",
+        "auto_restart": "更新后 Creator Hub 将自动重启。",
+        "downloading_title": "正在下载更新",
+        "install": "立即安装",
+        "installing": "正在安装…",
         "update": "立即更新",
-        "check": "檢查更新",
-        "checking": "正在檢查更新...",
-        "error": "我們無法檢查更新。請稍後再試。",
+        "check": "检查更新",
+        "checking": "正在检查更新...",
+        "error": "无法检查更新。\n请稍后再试。",
         "update_available": "更新可用",
         "whats_new": "新功能",
-        "bug_fixes": "錯誤修復",
-        "timeout": "檢查更新超時。\n請檢查您的連接並重試。"
+        "bug_fixes": "错误修复",
+        "timeout": "检查更新超时。\n请检查你的网络连接并重试。"
       }
     },
     "worlds_storage": {
       "your_storage": "您的存储",
       "total_available_storage": "总可用存储",
       "mana": "MANA",
-      "mana_earn_storage": "每 2,000 个代币（Polygon 或 Ethereum）赚取 100 Mb 存储空间。",
-      "mana_holdings": "由于持有 {owned} MANA 代币，您拥有 {mbs} Mb。",
+      "mana_earn_storage": "每 2,000 个代币（Polygon 或 Ethereum）赚取 100 MB 存储空间。",
+      "mana_holdings": "由于持有 {owned} MANA 代币，您拥有 {mbs} MB。",
       "mana_buy": "购买 MANA",
       "lands": "LANDs",
-      "lands_earn_storage": "每个 LAND 赚取 100 Mb 存储空间。",
-      "lands_holdings": "由于持有 {owned} LANDs，您拥有 {mbs} Mb。",
+      "lands_earn_storage": "每个 LAND 赚取 100 MB 存储空间。",
+      "lands_holdings": "由于持有 {owned} LANDs，您拥有 {mbs} MB。",
       "lands_buy": "购买 LAND",
       "names": "NAMEs",
-      "names_earn_storage": "每个 NAME 赚取 100 Mb 存储空间。",
-      "names_holdings": "由于持有 {owned} Decentraland NAMEs，您拥有 {mbs} Mb。",
+      "names_earn_storage": "每个 NAME 赚取 100 MB 存储空间。",
+      "names_holdings": "由于持有 {owned} Decentraland NAMEs，您拥有 {mbs} MB。",
       "names_buy": "购买 NAME",
       "proposal": "这些存储规则经过治理 DAO 提案的投票并获得通过。",
       "learn_more": "了解更多"
     },
     "create_project": {
-      "title": "創建場景",
+      "title": "创建项目",
       "fields": {
-        "name": "場景名稱",
-        "path": "場景路徑"
+        "name": "项目名称",
+        "path": "项目路径"
       },
       "actions": {
-        "create": "創建"
+        "create": "创建"
       },
       "errors": {
         "invalid_directory": "该文件夹路径不存在。请使用文件夹按钮为场景选择一个已存在的位置。",
@@ -904,9 +911,9 @@
       }
     },
     "install_client": {
-      "title": "要输入，您需要首先安装分散",
-      "download_macos": "下载",
-      "download_win": "下载",
+      "title": "要进入，你需要先安装 Decentraland",
+      "download_macos": "下载 macOS 版",
+      "download_win": "下载 Windows 版",
       "cancel": "暂不安装"
     },
     "warning": {
@@ -917,7 +924,7 @@
       "cancel": "取消"
     },
     "mobile_qr": {
-      "title": "连接 Mobile Debug Session",
+      "title": "连接移动端调试会话",
       "description": "使用移动设备扫描此二维码预览场景",
       "disclaimer": "您的电脑和移动设备必须在同一网络中"
     },
@@ -971,17 +978,17 @@
       "duplicate_scene_failed": "复制场景失败",
       "delete_scene": "删除场景...",
       "delete_scene_failed": "删除场景失败",
-      "dependencies_updated": "場景相依性已更新",
-      "updating_sdk_skills": "正在安裝最新的 AI 技能...",
+      "dependencies_updated": "场景依赖项已更新",
+      "updating_sdk_skills": "正在安装最新的 AI 技能...",
       "sdk_skills_updated": "AI 技能已是最新版本",
-      "sdk_skills_update_failed": "無法安裝 AI 技能",
+      "sdk_skills_update_failed": "无法安装 AI 技能",
       "updating_smart_items": "正在更新智能物件...",
       "smart_items_updated": "已更新 {count} 个智能物件",
       "smart_items_partly_updated": "已更新 {count} 个智能物件，另有 {failed} 个无法下载，仍为旧版本。",
       "smart_items_up_to_date": "此场景中的智能物件已是最新版本。",
       "smart_items_update_failed": "无法更新智能物件。场景未发生任何更改。",
       "smart_items_half_updated": "智能物件更新中途失败，部分文件可能已更改。请使用“撤销”，或删除这些物件后重新添加。",
-      "installing_dependencies": "安装依赖项",
+      "installing_dependencies": "正在安装依赖项...",
       "installing_dependencies_failed": "安装依赖项失败",
       "invalid_scenes_folder": "无效的场景文件夹。请在创建场景之前在设置中配置有效的场景文件夹。",
       "create_scene_failed": "尝试创建场景时发生错误。请重试。",
@@ -991,8 +998,8 @@
       "fetch_managed_projects_failed": "获取管理项目失败",
       "fetch_world_settings_failed": "获取世界设置失败。请重试。",
       "update_world_settings_failed": "更新世界设置失败。请重试。",
-      "fetch_ens_list_failed": "获取ENS列表失败",
-      "fetch_land_list_failed": "获取土地列表失败",
+      "fetch_ens_list_failed": "获取你的 NAME 列表失败",
+      "fetch_land_list_failed": "获取你的 LAND 列表失败",
       "fetch_world_permissions_failed": "获取世界权限失败。请重试。",
       "fetch_world_scenes_failed": "获取世界场景失败。请重试。",
       "unpublish_world_scene_failed": "从世界取消发布场景失败。请重试。",
@@ -1008,9 +1015,9 @@
       "mobile_qr_failed": "获取移动预览二维码失败"
     },
     "missing_projects": {
-      "title": "{scenes} 丢失的 {scenes, plural, one {场景} other {场景}} 成立",
+      "title": "{scenes} 个场景因缺少文件而无法加载",
       "actions": {
-        "view": "版本",
+        "view": "查看",
         "discard_all": "全部丢弃"
       }
     },
@@ -1029,7 +1036,7 @@
       }
     },
     "new_dependency_version": {
-      "title": "偵測到新的依賴項版本",
+      "title": "检测到新的依赖项版本",
       "actions": {
         "update": "更新"
       }
@@ -1042,31 +1049,31 @@
     },
     "sdk_skills": {
       "outdated": {
-        "title": "此場景的 AI 技能有可用更新",
+        "title": "此场景的 AI 技能有可用更新",
         "action": "更新"
       },
       "missing": {
-        "title": "此場景尚未安裝 Decentraland AI 技能",
-        "action": "安裝"
+        "title": "此场景尚未安装 Decentraland AI 技能",
+        "action": "安装"
       }
     },
     "deploy": {
       "pending": {
-        "title": "{title} 正在發布...",
+        "title": "{title} 正在发布...",
         "actions": {
           "view": "查看"
         }
       },
       "success": {
-        "title": "{title} 已成功發布",
+        "title": "{title} 已成功发布",
         "actions": {
           "view": "查看"
         }
       },
       "error": {
-        "title": "{title} 發布過程失敗",
+        "title": "{title} 发布失败",
         "actions": {
-          "retry": "重試"
+          "retry": "重试"
         }
       }
     }
@@ -1078,20 +1085,20 @@
     "title": "教程"
   },
   "sign_in": {
-    "back": "後退",
+    "back": "返回",
     "content": {
-      "title": "請在瀏覽器中繼續",
-      "body": "我們已開啟您的瀏覽器以完成登入。<br></br>完成後，您將自動返回此處。",
-      "reopen": "瀏覽器未開啟？<a>重新開啟</a>或<b>複製連結</b>"
+      "title": "请在浏览器中继续",
+      "body": "我们已打开你的浏览器以完成登录。<br></br>完成后，你将自动返回此处。",
+      "reopen": "浏览器没有打开？<a>重新打开</a>或<b>复制链接</b>"
     },
     "errors": {
-      "max_attempts": "已達到最大登入嘗試次數。請稍後再試。",
-      "failed": "登入失敗。請重試。",
-      "init_failed": "無法初始化登入。請檢查您的連接。",
-      "identity_not_found": "無法完成登入。請重新登入。",
-      "identity_expired": "您的登入請求已過期。請重新登入。",
-      "network_mismatch": "無法完成登入。請停用任何 VPN 或瀏覽器私人轉送（例如 iCloud 私人轉送）後再試。",
-      "verifier_mismatch": "無法完成登入：此登入是從其他工作階段發起的。請重新登入。"
+      "max_attempts": "已达到最大登录尝试次数。请稍后再试。",
+      "failed": "登录失败。请重试。",
+      "init_failed": "无法初始化登录。请检查你的网络连接。",
+      "identity_not_found": "无法完成登录。请重新登录。",
+      "identity_expired": "你的登录请求已过期。请重新登录。",
+      "network_mismatch": "无法完成登录。请停用所有 VPN 或浏览器专用代理后重试。",
+      "verifier_mismatch": "无法完成登录：此登录是从其他会话发起的。请重新登录。"
     }
   },
   "more": {
@@ -1102,23 +1109,23 @@
       "create": {
         "title": "创建",
         "submit_event": {
-          "title": "提交事件",
-          "description": "在 Decentraland 上舉辦您自己的活動。"
+          "title": "提交活动",
+          "description": "在 Decentraland 上举办你自己的活动。"
         },
         "collections": {
-          "title": "收藏",
-          "description": "创建、审核并发布你的可穿戴设备和表情收藏。"
+          "title": "合集",
+          "description": "创建、审核并发布你的可穿戴设备和表情动作合集。"
         }
       },
       "manage": {
         "title": "管理",
         "names": {
-          "title": "名字",
-          "description": "领取你的独特名字，并将其分配给你的头像或地块。"
+          "title": "NAME",
+          "description": "领取你的独特名字，并将其分配给你的虚拟形象或地块。"
         },
         "land": {
-          "title": "土地",
-          "description": "发布场景，创建庄园并管理你的土地权限。"
+          "title": "LAND",
+          "description": "发布场景、创建 Estate 并管理你的 LAND 权限。"
         }
       },
       "open_in_browser": "在浏览器中打开"
@@ -1131,7 +1138,7 @@
       "code": "查看代码"
     },
     "new_scene": {
-      "title": "空景",
+      "title": "空场景",
       "description": "从头开始创建自己的场景"
     },
     "filters": {
@@ -1524,18 +1531,18 @@
       "single_player_streaming_note": "单人模式下不支持直播。"
     },
     "collaborators": {
-      "description": "添加最多 100 个协作者，并管理他们在你的世界中部署或流媒体的权限。",
+      "description": "添加最多 100 个协作者，并管理他们在你的世界中部署或直播的权限。",
       "already_added": "该钱包已是协作者。",
       "count": "协作者：{count}/100",
-      "stream": "流媒体",
-      "stream_label": "{name} 的流媒体权限",
+      "stream": "直播",
+      "stream_label": "{name} 的直播权限",
       "remove_one_title": "确定要将“{name}”从协作者中移除吗？",
       "remove_several_title": "确定要移除所有这些协作者吗？",
       "remove_all_title": "确定要移除所有协作者吗？",
       "full": "你已达到 100 个协作者的上限。",
       "none": "无",
-      "stream_open": "此世界的流媒体对所有人开放。",
-      "remove_body": "他们将无法再在这个世界中部署或流媒体。"
+      "stream_open": "此世界的直播对所有人开放。",
+      "remove_body": "他们将无法再在这个世界中部署或直播。"
     }
   },
   "detail_shell": {
@@ -1544,7 +1551,7 @@
   },
   "parcel_picker": {
     "title": "更新地块",
-    "description": "点击单个瓷砖以将它们包含/排除在布局中。",
+    "description": "点击单个格子，将其包含在布局中或从布局中排除。",
     "count": "正在选择 {count} 个{count, plural, one {地块} other {地块}}",
     "map_label": "{name} 的地块",
     "map_instructions": "使用方向键在地块之间移动，按空格键或回车键选择或取消选择地块。",
@@ -1555,6 +1562,9 @@
   "analytics": {
     "header": {
       "title": "数据分析"
+    },
+    "sign_in": {
+      "title": "登录以查看你的 Place 数据分析"
     },
     "empty_list": {
       "title": "暂无可分析的 Place",
@@ -1670,7 +1680,7 @@
         "vs_last_week": "{value}（对比上周）",
         "daily": {
           "title": "平均每日游玩时长",
-          "description": "每位用户单次访问在你的 Place 中停留的平均时间。",
+          "description": "每位用户每天在你的 Place 中停留的平均时间。",
           "chart_title": "每周的平均每日游玩时长"
         },
         "weekly": {
@@ -1701,8 +1711,8 @@
           }
         },
         "playtime": {
-          "title": "平均游玩时长",
-          "description": "每位用户单次访问在你的 Place 中停留的平均时间。"
+          "title": "游玩时长中位数",
+          "description": "每位用户每天在你的 Place 中停留时间的中位数：一半的每日访问更长，一半更短。"
         },
         "afk": {
           "title": "平均挂机时长",
@@ -1814,9 +1824,6 @@
       },
       "genesis_city": "创世城 ({coords})"
     },
-    "sign_in": {
-      "title": "登录以查看你的 Place 数据分析"
-    },
     "no_data_yet": "暂无数据",
     "no_data_yet_description": "该场景在最新导出的数据中没有数值。如果是最近发布的，请在下次导出后再查看。",
     "exported_at": "截至 {date} 的数据"
@@ -1862,8 +1869,8 @@
           "body": "每个周期结束后 14 天内，付款会发送到你选择的钱包。"
         }
       },
-      "join": "加入 Creators Fund",
-      "sign_in_to_join": "登录以加入 Creators Fund",
+      "join": "加入 Creator Fund",
+      "sign_in_to_join": "登录以加入 Creator Fund",
       "read_terms": "阅读条款",
       "status": {
         "suspended": "你在 Creator Fund 的参与已被暂停。"
@@ -1977,7 +1984,7 @@
         },
         "name": {
           "title": "获取 NAME 并发布你的场景",
-          "body": "让你的 Worlds 可被访问，并为玩家准备好你的体验。",
+          "body": "让你的世界可供访问，并为玩家准备好你的体验。",
           "link": "获取 NAME"
         },
         "cycle": {
@@ -2072,13 +2079,13 @@
           "processing": "处理中",
           "not_eligible": "不符合条件",
           "not_eligible_tooltip": "本周期活跃度不足，无法获得奖励资格。",
-          "included": "已计入 World 奖励",
-          "included_tooltip": "每个 World 只获得一份奖励，此场景的活跃度已计入其中。",
+          "included": "已计入世界奖励",
+          "included_tooltip": "每个世界只获得一份奖励，此场景的活跃度已计入其中。",
           "usdc": "{amount} USDC",
           "view_transaction": "查看交易",
           "cycle_error": "无法加载此周期。"
         },
-        "locked": "付款钱包设置将于 11 月 25 日开放",
+        "locked": "收款钱包设置将于 11 月 25 日开放",
         "empty": {
           "title": "你的奖励之旅从这里开始！",
           "first_payout": "你的首笔付款将在你的首个合格周期结束后发放。",

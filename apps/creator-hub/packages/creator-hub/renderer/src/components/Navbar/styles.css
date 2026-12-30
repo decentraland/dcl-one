@@ -31,6 +31,19 @@
   box-sizing: border-box;
 }
 
+/* These languages have longer labels: at 20px the bar overflows in windows up to this width. */
+@media (max-width: 1600px) {
+  .Navbar .menu .menu-item:lang(es),
+  .Navbar .menu .menu-item:lang(fr),
+  .Navbar .menu .menu-item:lang(pt) {
+    font-size: 17px;
+  }
+
+  .Navbar .menu .menu-item:lang(de) {
+    font-size: 16px;
+  }
+}
+
 .Navbar .menu .menu-item .label {
   position: relative;
 }

@@ -676,6 +676,9 @@
     "app_settings": {
       "title": "Settings",
       "tabs": {
+        "general": {
+          "label": "GENERAL"
+        },
         "scenes": {
           "label": "SCENES"
         },
@@ -697,6 +700,10 @@
         "view_changelog": "View changelog"
       },
       "fields": {
+        "language": {
+          "label": "Language",
+          "help": "The scene editor is only available in English."
+        },
         "scenes_folder": {
           "label": "Scenes Folder",
           "change_button": "Change Folder",
@@ -875,16 +882,16 @@
       "your_storage": "Your Storage",
       "total_available_storage": "TOTAL AVAILABLE STORAGE",
       "mana": "MANA",
-      "mana_earn_storage": "Earn 100 Mb of storage per 2,000 tokens (Polygon or Ethereum).",
-      "mana_holdings": "You have {mbs} Mb thanks to holding {owned} MANA tokens.",
+      "mana_earn_storage": "Earn 100 MB of storage per 2,000 tokens (Polygon or Ethereum).",
+      "mana_holdings": "You have {mbs} MB thanks to holding {owned} MANA tokens.",
       "mana_buy": "BUY MANA",
       "lands": "LANDs",
-      "lands_earn_storage": "Earn 100 Mb of storage per LAND.",
-      "lands_holdings": "You have {mbs} Mb thanks to holding {owned} LANDs.",
+      "lands_earn_storage": "Earn 100 MB of storage per LAND.",
+      "lands_holdings": "You have {mbs} MB thanks to holding {owned} LANDs.",
       "lands_buy": "BUY LAND",
       "names": "NAMEs",
-      "names_earn_storage": "Earn 100 Mb of storage per NAME.",
-      "names_holdings": "You have {mbs} Mb thanks to holding {owned} Decentraland NAMEs.",
+      "names_earn_storage": "Earn 100 MB of storage per NAME.",
+      "names_holdings": "You have {mbs} MB thanks to holding {owned} Decentraland NAMEs.",
       "names_buy": "BUY NAME",
       "proposal": "These storage rules were voted on and passed in a governance DAO proposal.",
       "learn_more": "LEARN MORE"
@@ -1626,12 +1633,12 @@
         "day_3_cohort": {
           "title": "Day 3 Retention by Cohort Week",
           "description": "Percentage of new users who returned at least once over the 3 days after their first visit, grouped by the week they first jumped into your place.",
-          "benchmark": "{value}% Day 3 KR"
+          "benchmark": "{value}% Day 3 target"
         },
         "day_7_cohort": {
           "title": "Day 7 Retention by Cohort Week",
           "description": "Percentage of new users who returned at least once over the 7 days after their first visit, grouped by the week they first jumped into your place.",
-          "benchmark": "{value}% Day 7 KR",
+          "benchmark": "{value}% Day 7 target",
           "settling": {
             "tooltip": "Still settling: this cohort started less than 14 days ago, so its returns are still being counted.",
             "caption": "Dotted line: cohorts from the last 14 days, whose returns are still being counted."
@@ -1673,7 +1680,7 @@
         "vs_last_week": "{value} vs. last week",
         "daily": {
           "title": "Average Daily Playtime",
-          "description": "Average time each user spends in your place on a single visit.",
+          "description": "Average time each user spends in your place per day.",
           "chart_title": "Average Daily Playtime each week"
         },
         "weekly": {
@@ -1862,8 +1869,8 @@
           "body": "Payouts are sent to your selected wallet within 14 days after each cycle ends."
         }
       },
-      "join": "Join Creators Fund",
-      "sign_in_to_join": "Sign in to join Creators Fund",
+      "join": "Join Creator Fund",
+      "sign_in_to_join": "Sign in to join Creator Fund",
       "read_terms": "Read Terms",
       "status": {
         "suspended": "Your Creator Fund participation is suspended."

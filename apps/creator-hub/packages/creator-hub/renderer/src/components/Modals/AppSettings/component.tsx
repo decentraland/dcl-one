@@ -18,12 +18,13 @@ import { useEditor } from '/@/hooks/useEditor';
 import { useDispatch, useSelector } from '#store';
 import { settings as settingsPreload, misc } from '#preload';
 import { TabsModal } from '../TabsModal';
-import { ScenesTab, EditorTab, AiTab, ExperimentalTab, AboutTab } from './Tabs';
+import { GeneralTab, ScenesTab, EditorTab, AiTab, ExperimentalTab, AboutTab } from './Tabs';
 import { AiSharingSection } from './Tabs/AiTab/AiSharingSection';
 
 import './styles.css';
 
 export enum SettingsTab {
+  GENERAL = 'general',
   SCENES = 'scenes',
   EDITOR = 'editor',
   AI = 'ai',
@@ -31,33 +32,10 @@ export enum SettingsTab {
   ABOUT = 'about',
 }
 
-const SETTINGS_TABS: Array<{ label: string; value: SettingsTab }> = [
-  {
-    label: t('modal.app_settings.tabs.scenes.label'),
-    value: SettingsTab.SCENES,
-  },
-  {
-    label: t('modal.app_settings.tabs.editor.label'),
-    value: SettingsTab.EDITOR,
-  },
-  {
-    label: t('modal.app_settings.tabs.ai.label'),
-    value: SettingsTab.AI,
-  },
-  {
-    label: t('modal.app_settings.tabs.experimental.label'),
-    value: SettingsTab.EXPERIMENTAL,
-  },
-  {
-    label: t('modal.app_settings.tabs.about.label'),
-    value: SettingsTab.ABOUT,
-  },
-];
-
 export function AppSettings({
   open,
   onClose,
-  initialTab = SettingsTab.SCENES,
+  initialTab = SettingsTab.GENERAL,
   autoCheckForUpdates = false,
 }: {
   open: boolean;
@@ -77,7 +55,7 @@ export function AppSettings({
   const editors = useSelector(getEditors);
 
   // Each opening starts on the tab the caller asked for, so "Settings" lands on
-  // Scenes while "Check for Updates" lands on About.
+  // General while "Check for Updates" lands on About.
   useEffect(() => {
     if (open) setActiveTab(initialTab);
   }, [open, initialTab]);
@@ -166,6 +144,13 @@ export function AppSettings({
 
   const renderTabContent = () => {
     switch (activeTab) {
+      case SettingsTab.GENERAL:
+        return (
+          <GeneralTab
+            settings={settings}
+            updateSettings={handleUpdateSettings}
+          />
+        );
       case SettingsTab.SCENES:
         return (
           <ScenesTab
@@ -225,7 +210,10 @@ export function AppSettings({
       open={open}
       className="AppSettingsModal"
       title={t('modal.app_settings.title')}
-      tabs={SETTINGS_TABS}
+      tabs={Object.values(SettingsTab).map(tab => ({
+        label: t(`modal.app_settings.tabs.${tab}.label`),
+        value: tab,
+      }))}
       activeTab={activeTab}
       onTabClick={setActiveTab}
       onClose={onClose}

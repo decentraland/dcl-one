@@ -91,8 +91,8 @@ const EditorTab: React.FC<EditorTabProps> = ({
           <>
             <Select
               fullWidth
-              className="CodeEditorSelect"
-              menuClassName="CodeEditorMenu"
+              className="SettingsSelect"
+              menuClassName="SettingsSelectMenu"
               aria-labelledby={editorLabelId}
               placeholder={placeholder}
               icon={<KeyboardArrowDownIcon />}
@@ -107,15 +107,15 @@ const EditorTab: React.FC<EditorTabProps> = ({
                   key={editor.path}
                   value={editor.path}
                   label={editor.name}
-                  className="CodeEditorOption"
+                  className="SettingsSelectOption"
                 >
                   <span
-                    className="CodeEditorOptionCheck"
+                    className="SettingsSelectOptionCheck"
                     aria-hidden="true"
                   >
                     {editor.isDefault && <CheckIcon />}
                   </span>
-                  <span className="CodeEditorOptionLabel">{editor.name}</span>
+                  <span className="SettingsSelectOptionLabel">{editor.name}</span>
                 </SelectOption>
               ))}
               {editors && editors.length > 0 && (
@@ -127,13 +127,13 @@ const EditorTab: React.FC<EditorTabProps> = ({
               <SelectOption
                 value={ADD_EDITOR}
                 label={t('modal.app_settings.fields.code_editor.choose_device')}
-                className="CodeEditorOption"
+                className="SettingsSelectOption"
               >
                 <span
-                  className="CodeEditorOptionCheck"
+                  className="SettingsSelectOptionCheck"
                   aria-hidden="true"
                 />
-                <span className="CodeEditorOptionLabel">
+                <span className="SettingsSelectOptionLabel">
                   {t('modal.app_settings.fields.code_editor.choose_device')}
                 </span>
               </SelectOption>

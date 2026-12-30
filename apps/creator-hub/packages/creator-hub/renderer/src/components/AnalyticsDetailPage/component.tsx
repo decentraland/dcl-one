@@ -12,6 +12,7 @@ import { FileDownloadOutlinedIcon as DownloadIcon } from '/@/atoms/icons-materia
 import { MetricsWindow, PlaceAccess } from '/shared/types/place-analytics';
 
 import { useDispatch, useSelector } from '#store';
+import type { TranslationPath } from '/@/modules/store/translation/types';
 import { t } from '/@/modules/store/translation/utils';
 import { actions as placeAnalyticsActions, selectors } from '/@/modules/store/placeAnalytics';
 import {
@@ -39,18 +40,18 @@ import { VisitsTab } from './VisitsTab';
 
 import './styles.css';
 
-const WINDOW_OPTIONS: Array<{ label: string; value: MetricsWindow }> = [
-  { label: t('analytics.detail.window.last_30_days'), value: MetricsWindow.LAST_30_DAYS },
-  { label: t('analytics.detail.window.last_60_days'), value: MetricsWindow.LAST_60_DAYS },
+const WINDOW_OPTIONS: Array<{ label: TranslationPath; value: MetricsWindow }> = [
+  { label: 'analytics.detail.window.last_30_days', value: MetricsWindow.LAST_30_DAYS },
+  { label: 'analytics.detail.window.last_60_days', value: MetricsWindow.LAST_60_DAYS },
 ];
 
 const WINDOW_LABEL_ID = 'analytics-window-label';
 
-const TABS = [
-  { value: 'overview', label: t('analytics.detail.tabs.overview') },
-  { value: 'retention', label: t('analytics.detail.tabs.retention') },
-  { value: 'visits', label: t('analytics.detail.tabs.visits') },
-  { value: 'engagement', label: t('analytics.detail.tabs.engagement') },
+const TABS: Array<{ label: TranslationPath; value: TabValue }> = [
+  { value: 'overview', label: 'analytics.detail.tabs.overview' },
+  { value: 'retention', label: 'analytics.detail.tabs.retention' },
+  { value: 'visits', label: 'analytics.detail.tabs.visits' },
+  { value: 'engagement', label: 'analytics.detail.tabs.engagement' },
 ];
 
 type TabValue = 'overview' | 'retention' | 'visits' | 'engagement';
@@ -198,7 +199,7 @@ export function AnalyticsDetailPage() {
                       className="Tab"
                       key={option.value}
                       value={option.value}
-                      label={option.label}
+                      label={t(option.label)}
                     />
                   ))}
                 </Tabs>
@@ -220,7 +221,7 @@ export function AnalyticsDetailPage() {
                         key={option.value}
                         value={option.value}
                       >
-                        {option.label}
+                        {t(option.label)}
                       </SelectOption>
                     ))}
                   </ToolbarSelect>

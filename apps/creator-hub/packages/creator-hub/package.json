@@ -28,6 +28,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@babel/parser": "7.28.5",
     "@dcl/feature-flags": "^1.2.0",
     "@dcl/mini-rpc": "^1.0.7",
@@ -101,12 +102,13 @@
     "test:renderer": "node ../../scripts/rolldown.js vitest run -r renderer --passWithNoTests",
     "test:shared": "node ../../scripts/rolldown.js vitest run -r shared --passWithNoTests",
     "test:unit": "pnpm run test:main && pnpm run test:preload && pnpm run test:renderer && pnpm run test:shared",
+    "translate": "node scripts/translate/run.ts",
     "typecheck": "pnpm run typecheck:main && pnpm run typecheck:preload && pnpm run typecheck:renderer && pnpm run typecheck:e2e && pnpm run typecheck:scripts",
     "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json",
     "typecheck:main": "tsc --noEmit -p main/tsconfig.json",
     "typecheck:preload": "tsc --noEmit -p preload/tsconfig.json",
     "typecheck:renderer": "tsc -p renderer/tsconfig.library.json && tsc --noEmit -p renderer/tsconfig.json",
-    "typecheck:scripts": "tsc -p scripts/assistant-manifest/tsconfig.json",
+    "typecheck:scripts": "tsc -p scripts/assistant-manifest/tsconfig.json && tsc -p scripts/translate/tsconfig.json",
     "watch": "node scripts/watch.js"
   },
   "type": "module"
