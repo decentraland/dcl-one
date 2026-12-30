@@ -7,10 +7,11 @@ import {
   GeneralCopy,
   GeneralDelete,
   GeneralEdit,
+  GeneralReset,
 } from '@dcl/one-ui';
 
 import { ContextMenu } from '../ContexMenu/ContextMenu';
-import { useLevels } from './context';
+import { useLevels, useMyLevels } from './context';
 import { usePlacing } from './usePlacing';
 
 import styles from './Panel.module.css';
@@ -27,6 +28,7 @@ type ItemProps = { props?: { id: string } };
 /** What can be done with the level of a card. One menu serves all of them. */
 export function LevelMenu() {
   const levels = useLevels();
+  const myLevels = useMyLevels();
   const placing = usePlacing();
   if (!levels) return null;
   const { tabs, actions, setCard } = levels;
@@ -91,6 +93,47 @@ export function LevelMenu() {
         />
         Duplicate
       </Item>
+      {myLevels && (
+        <Item
+          itemID="save-to-my-levels"
+          hidden={({ props }: ItemProps) => !props || myLevels.isSame.get(props.id) !== undefined}
+          onClick={withId(id => void myLevels.save(id))}
+        >
+          <GeneralAdd
+            size={16}
+            className={styles.menuMark}
+            aria-hidden
+          />
+          Save to My levels
+        </Item>
+      )}
+      {myLevels && (
+        <Item
+          itemID="update-in-my-levels"
+          hidden={({ props }: ItemProps) => !props || myLevels.isSame.get(props.id) !== false}
+          onClick={withId(id => void myLevels.save(id))}
+        >
+          <GeneralAdd
+            size={16}
+            className={styles.menuMark}
+            aria-hidden
+          />
+          Update in My levels
+        </Item>
+      )}
+      {myLevels && (
+        <Item
+          itemID="get-from-my-levels"
+          hidden={({ props }: ItemProps) => !props || myLevels.isSame.get(props.id) !== false}
+          onClick={withId(myLevels.get)}
+        >
+          <GeneralReset
+            size={16}
+            aria-hidden
+          />
+          Get the version from My levels
+        </Item>
+      )}
       <Item
         itemID="delete"
         onClick={withId(actions.remove)}

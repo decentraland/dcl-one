@@ -58,6 +58,8 @@ export type SaveResult = {
 
 export type PlaceResult = {
   top: Entity;
+  /** The scene didn't have the level yet. */
+  isNew: boolean;
   /** The scene had the level already, with other contents, so this is a copy of that one. */
   isOther: boolean;
 };
@@ -79,6 +81,11 @@ export const LOST_REFERENCES_NOTE =
 const PAUSE_MS = 30;
 
 export const canHaveMyLevels = (fs: FileSystemInterface): fs is LibraryFs => hasLibrary(fs);
+
+const isEqual = (one: MyLevel, other: MyLevel) => {
+  const toText = ({ hashes, ...level }: MyLevel) => JSON.stringify([level, [...hashes]]);
+  return toText(one) === toText(other);
+};
 
 const describeProblem = (error: unknown) =>
   error instanceof LevelFilesError ? error.message : 'It could not be read. Try again';
@@ -166,11 +173,20 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
   };
 
   const load = async () => {
-    const [{ levels, problems }, next] = await Promise.all([store.read(), records.read()]);
-    setState({ levels, problems, isLoaded: true });
+    const [read, next] = await Promise.all([store.read(), records.read()]);
+    // The same one again is no change, for whatever shows it or compares it.
+    const levels = new Map(
+      [...read.levels].map(([id, level]) => {
+        const before = state.levels.get(id);
+        return [id, before && isEqual(before, level) ? before : level];
+      }),
+    );
+    const changed = [...levels.values()].filter(level => state.levels.get(level.id) !== level);
+    const hasChanged = changed.length > 0 || levels.size !== state.levels.size;
+    setState({ ...(hasChanged && { levels }), problems: read.problems, isLoaded: true });
     setKnown(next);
     await Promise.all(
-      [...levels.values()].map(async level =>
+      changed.map(async level =>
         setPicture(level.id, await store.readPicture(level).catch(() => null)),
       ),
     );
@@ -285,6 +301,8 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     /** Saves a level of the scene for all scenes, or the changes to one that is there already. */
     save: (id: string): Promise<SaveResult> =>
       enqueue(async () => {
+        // One that was made inside another level comes to the scene a moment later.
+        if (!getSceneLevels().has(id)) await session.load();
         const levels = getSceneLevels();
         const gathered = gatherLevels(levels, id);
         await checkSaved(new Set(gathered.map(level => level.id)));
@@ -329,7 +347,8 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
           [...getSceneLevels().keys()].filter(other => !before.has(other)),
         );
         await compare();
-        return { top, isOther: before.has(id) && state.isSame.get(id) === false };
+        const isNew = !before.has(id);
+        return { top, isNew, isOther: !isNew && state.isSame.get(id) === false };
       }),
 
     /** The other levels that the scene has and that `get` would change too. */

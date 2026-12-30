@@ -88,7 +88,7 @@ import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
 import { SdkScope } from '../SdkProvider';
-import { DocumentBar, SelectionBar, ViewportFrame, useLevels } from '../Levels';
+import { DocumentBar, SelectionBar, ViewportFrame, useLevels, useMyLevels } from '../Levels';
 import type { Copied } from './entity-shortcuts';
 import {
   copySelectedEntities,
@@ -124,6 +124,7 @@ const Renderer: React.FC = () => {
   const sdk = useSdk();
   const scene = useSceneSdk();
   const levels = useLevels();
+  const myLevels = useMyLevels();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
@@ -400,9 +401,9 @@ const Renderer: React.FC = () => {
     }
   };
 
-  const placeLevel = async (id: string) => {
+  const placeLevel = async ({ value: id, context: { isShared } }: LevelDrop) => {
     const position = await getDropPosition();
-    await levels?.actions.place(id, position);
+    await (isShared ? myLevels : levels?.actions)?.place(id, position);
     canvasRef.current?.focus();
   };
 
@@ -500,7 +501,7 @@ const Renderer: React.FC = () => {
         }
 
         if (isDropType<LevelDrop>(item, itemType, DropTypesEnum.Level)) {
-          void placeLevel(item.value);
+          void placeLevel(item);
           return;
         }
       },

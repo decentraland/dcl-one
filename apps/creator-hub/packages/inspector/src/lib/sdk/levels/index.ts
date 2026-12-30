@@ -12,6 +12,7 @@ export type { CopyRow, Overview } from './overview';
 export { countCopies, EMPTY_OVERVIEW, getPartNames, readOverview } from './overview';
 export { isSameOverride, readWithout } from './overrides';
 export { NAME } from './parts';
+export { PICTURE_BACKDROP } from './pictures';
 export type { CopyStatus, LevelSession, LevelsState } from './session';
 export { createLevelSession, EMPTY_STATE } from './session';
 export { findCreateProblem } from './create';

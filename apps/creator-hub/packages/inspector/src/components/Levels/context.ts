@@ -7,6 +7,7 @@ import type {
   DocumentsState,
   LevelSession,
   LevelsState,
+  MyLevelsState,
   OpenDocument,
 } from '../../lib/sdk/levels';
 
@@ -33,13 +34,18 @@ export type LevelTabs = DocumentsState &
 
 /** What the panel of levels shows of one of its cards. */
 export type CardState = {
-  /** The level whose card is selected. */
+  /** The level whose card is selected: its id, or `getMyCard` of one in My levels. */
   selected: string | null;
   /** The one that was just made, whose card makes an entrance. */
   fresh: string | null;
   /** The one that is getting another name on its card. */
   renaming: string | null;
+  isSceneFolded: boolean;
+  isMineFolded: boolean;
 };
+
+/** A level can have a card in both sections. */
+export const getMyCard = (id: string) => `my:${id}`;
 
 export type LevelActions = {
   /** Puts a copy at `position`, or in the middle of what is on screen. */
@@ -55,6 +61,29 @@ export type LevelActions = {
   duplicate: (id: string) => Promise<void>;
   /** Asks first, and says which other level is in the way. */
   remove: (id: string) => void;
+};
+
+/** The levels that all scenes share. The ids are the ones that a scene has them under too. */
+export type MyLevelsPanel = MyLevelsState & {
+  /** Whether the panel is on screen. They are only kept up to date then. */
+  setIsShown: (isShown: boolean) => void;
+  /** Puts a copy in the scene at `position`, or in the middle, with the level if it lacks that. */
+  place: (id: string, position?: Vector3Type) => Promise<void>;
+  /** Saves a level of the scene, or the changes to one that is there. */
+  save: (id: string) => Promise<void>;
+  /** The same for a card that is dropped here, which can be the same already. */
+  drop: (id: string) => Promise<void>;
+  /** Asks, and gives the level of the scene the version from here. */
+  get: (id: string) => void;
+  rename: (id: string, name: string) => Promise<void>;
+  /** Asks first. */
+  remove: (id: string) => void;
+  /** Tries again to make a level of a custom item. */
+  retry: (id: string) => Promise<void>;
+  /** Puts the card of such an item away. */
+  hide: (id: string) => Promise<void>;
+  closeNotice: () => void;
+  setSavesNewLevels: (isOn: boolean) => void;
 };
 
 export type LevelsContextValue = {
@@ -76,5 +105,23 @@ export const LevelsContext = createContext<LevelsContextValue | null>(null);
 
 /** The levels of the scene, or null when the creator has not turned them on. */
 export const useLevels = () => useContext(LevelsContext);
+
+/**
+ * Null until the scene is loaded, and where the host has no place for them. Apart from the rest,
+ * or each custom item that becomes a level would draw the whole tree again.
+ */
+export const MyLevelsContext = createContext<MyLevelsPanel | null>(null);
+
+export const useMyLevels = () => useContext(MyLevelsContext);
+
+/**
+ * Whether the custom items of the user are in My levels, which then takes the place of their own
+ * tab. Also while that is not known yet, or the tab would be there for a moment.
+ */
+export function useAreCustomItemsLevels(): boolean {
+  const levels = useLevels();
+  const myLevels = useMyLevels();
+  return !!levels && (!!myLevels || !levels.state.isLoaded);
+}
 
 export const useLevelTabs = () => useLevels()?.tabs ?? null;

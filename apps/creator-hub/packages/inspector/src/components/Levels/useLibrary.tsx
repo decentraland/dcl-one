@@ -1,0 +1,218 @@
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+
+import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { canOpenDocuments } from '../../lib/data-layer/host';
+import type { Documents, LevelSession, LevelsState, MyLevels } from '../../lib/sdk/levels';
+import { canHaveMyLevels, createMyLevels, NO_MY_LEVELS, readOverview } from '../../lib/sdk/levels';
+import { getDataLayerInterface } from '../../redux/data-layer';
+import { useAppSelector } from '../../redux/hooks';
+import { selectAssetCatalog } from '../../redux/app';
+import type { CardState, MyLevelsPanel } from './context';
+import { getMyCard } from './context';
+import { DeleteMyLevelModal } from './DeleteMyLevelModal';
+import { drawThumbnail } from './drawThumbnail';
+import { GetVersionModal } from './GetVersionModal';
+import { getPlacePosition } from './position';
+import { useSceneName } from './useSceneName';
+
+type Options = {
+  session: LevelSession | null;
+  documents: Documents | null;
+  /** The levels of the scene. */
+  state: LevelsState;
+  setCard: (change: Partial<CardState>) => void;
+  run: (edit: () => Promise<unknown>) => Promise<void>;
+};
+
+type Question = { kind: 'delete' | 'get'; id: string };
+
+const NOT_SUBSCRIBED = () => () => {};
+/** The catalog comes again for each file that changes, also for the ones that a save writes. */
+const COMPARE_DELAY_MS = 300;
+
+/** The levels that all scenes share, what can be done with them, and the questions these ask. */
+export function useLibrary({ session, documents, state, setCard, run }: Options) {
+  const { pushNotification } = useSnackbar();
+  const scene = useSceneSdk();
+  const sceneName = useSceneName();
+  const assetCatalog = useAppSelector(selectAssetCatalog);
+  const [mine, setMine] = useState<MyLevels | null>(null);
+  const [question, setQuestion] = useState<Question | null>(null);
+  const [isShown, setIsShown] = useState(false);
+  const own = useSyncExternalStore(
+    mine?.subscribe ?? NOT_SUBSCRIBED,
+    mine?.getState ?? (() => NO_MY_LEVELS),
+  );
+  const { isLoaded } = state;
+
+  useEffect(() => {
+    const dataLayer = getDataLayerInterface();
+    if (!session || !documents || !dataLayer || !canOpenDocuments(dataLayer)) return;
+    const { fs } = dataLayer;
+    if (!canHaveMyLevels(fs)) return;
+    const opened = createMyLevels({ fs, session, documents, drawThumbnail });
+    setMine(opened);
+    return () => {
+      opened.dispose();
+      setMine(null);
+    };
+  }, [session, documents]);
+
+  // Not before the scene is there, which the creator is waiting for.
+  useEffect(() => {
+    if (!mine || !isLoaded) return;
+    const load = async () => {
+      await mine.load();
+      await mine.convertItems();
+    };
+    load().catch(error => {
+      console.error('Failed to load My levels:', error);
+      void pushNotification('error', 'My levels could not be loaded');
+    });
+  }, [mine, isLoaded, pushNotification]);
+
+  // Another window can have changed them while this one was not looked at.
+  useEffect(() => {
+    if (!mine || !isShown || !isLoaded) return;
+    const reload = () =>
+      void mine.load().catch(error => console.error('Failed to read My levels again:', error));
+    reload();
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, [mine, isShown, isLoaded]);
+
+  useEffect(() => {
+    if (!mine || !isShown || !own.isLoaded) return;
+    const timer = setTimeout(() => {
+      mine.compare().catch(error => console.error('Failed to compare with My levels:', error));
+    }, COMPARE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [mine, isShown, own.isLoaded, own.levels, state.levels, assetCatalog]);
+
+  const panel = useMemo((): MyLevelsPanel | null => {
+    if (!mine || !documents) return null;
+    const getName = (id: string) => mine.getState().levels.get(id)?.name ?? '';
+    const isFailed = (id: string) => mine.getState().failed.some(item => item.id === id);
+
+    const save = async (id: string) => {
+      const { name, isUpdate, named } = await mine.save(id);
+      setCard({ fresh: getMyCard(id), isMineFolded: false });
+      const [message, description] = isUpdate
+        ? [`${name} updated in My levels`, 'Other scenes keep theirs until you update them there']
+        : [`${name} saved to My levels`, 'You can place it in all your scenes'];
+      void pushNotification('success', message, description);
+      if (named.length) {
+        void pushNotification(
+          'warning',
+          `The code of ${name} names files that stay in this scene`,
+          `It may not work elsewhere without ${named.join(', ')}`,
+        );
+      }
+    };
+
+    return {
+      ...own,
+      setIsShown,
+      place: (id, position) =>
+        run(async () => {
+          const failed = mine.getState().failed.find(item => item.id === id);
+          if (failed) {
+            void pushNotification('warning', `${failed.name} can’t be placed`, failed.reason);
+            return;
+          }
+          if (!scene) return;
+          if (documents.getState().active !== null) {
+            void pushNotification('info', `Go back to ${sceneName} to place it`);
+            return;
+          }
+          const { isNew, isOther } = await mine.place(id, await getPlacePosition(scene, position));
+          if (isNew) {
+            void pushNotification(
+              'success',
+              `${getName(id)} is now in ${sceneName}`,
+              'Change it here without touching your other scenes',
+            );
+          } else if (isOther) {
+            void pushNotification(
+              'info',
+              `Placed this scene’s ${session?.getState().levels.get(id)?.name}`,
+              'It is different from the one in My levels',
+            );
+          }
+        }),
+      save: id => run(() => save(id)),
+      drop: id =>
+        run(async () => {
+          await mine.compare();
+          const { isSame } = mine.getState();
+          if (!isSame.get(id)) return save(id);
+          void pushNotification('info', `${getName(id)} is already in My levels`);
+        }),
+      get: id => setQuestion({ kind: 'get', id }),
+      rename: (id, name) =>
+        run(async () => {
+          if (name.trim()) await mine.rename(id, name.trim());
+        }),
+      remove: id => setQuestion({ kind: 'delete', id }),
+      retry: id =>
+        run(async () => {
+          const isOne = await mine.retry(id);
+          if (isOne) {
+            setCard({ selected: getMyCard(id), fresh: getMyCard(id) });
+            void pushNotification('success', `${getName(id)} is now in My levels`);
+          } else if (isFailed(id)) {
+            const { name, reason } = mine.getState().failed.find(item => item.id === id)!;
+            void pushNotification('warning', `${name} still can’t be used`, reason);
+          }
+        }),
+      hide: id =>
+        run(async () => {
+          setCard({ selected: null });
+          await mine.hide(id);
+        }),
+      closeNotice: () => void run(mine.closeNotice),
+      setSavesNewLevels: isOn => void run(() => mine.setSavesNewLevels(isOn)),
+    };
+  }, [mine, documents, session, scene, sceneName, own, setCard, run, pushNotification]);
+
+  const handleAnswer = useCallback(() => {
+    setQuestion(null);
+    if (!mine || !question) return;
+    const { kind, id } = question;
+    void run(async () => {
+      if (kind === 'delete') {
+        setCard({ selected: null });
+        return mine.remove(id);
+      }
+      await mine.get(id);
+      if (!scene) return;
+      const copies = readOverview(scene.engine).copies.get(id) ?? [];
+      documents?.showChanged(copies.map(({ top }) => top));
+    });
+  }, [mine, question, scene, documents, setCard, run]);
+
+  const asked = question && own.levels.get(question.id);
+  const dialog =
+    asked && mine ? (
+      question.kind === 'delete' ? (
+        <DeleteMyLevelModal
+          name={asked.name}
+          picture={own.pictures.get(asked.id)}
+          onDelete={handleAnswer}
+          onCancel={() => setQuestion(null)}
+        />
+      ) : (
+        <GetVersionModal
+          id={asked.id}
+          name={state.levels.get(asked.id)?.name ?? asked.name}
+          sceneName={sceneName}
+          picture={own.pictures.get(asked.id)}
+          others={mine.findChangedAlong(asked.id)}
+          onGet={handleAnswer}
+          onCancel={() => setQuestion(null)}
+        />
+      )
+    ) : null;
+  return { panel, dialog };
+}
