@@ -203,7 +203,10 @@ pub struct Settings {
     /// repair calls per pass, excluding head probes and the block headers
     /// that check a range's fork. The walk uses at least 2, or 3 once the
     /// endpoint has refused a filter naming both registries. The transfer
-    /// repair waits until a pass has 3 left, or 4 on such an endpoint.
+    /// repair waits until a pass has 3 left, or 4 on such an endpoint, after
+    /// the walk and the timestamp repair. An allowance they use up in every
+    /// pass never repairs: 6 covers one new range on any endpoint, without
+    /// timestamp work or retries.
     pub requests_per_pass: usize,
     /// `LAND_AUTHZ_REPLAY_FROM_BLOCK`: rewind durably once at the first pass
     /// (the start block for a full repair, which may also switch registries).

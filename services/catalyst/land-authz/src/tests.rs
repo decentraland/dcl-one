@@ -7611,7 +7611,7 @@ async fn transfer_repair_reads_each_registry_on_a_one_address_endpoint() {
     assert!(parties(&db.pool, START).await.0.is_none());
     // Too little for both registries: no request is wasted on starting.
     settings.requests_per_pass = 3;
-    let short = state_over(db.pool.clone(), settings);
+    let short = state_over(db.pool.clone(), settings.clone());
     short.filter_addresses.store(1, Ordering::SeqCst);
     let out = indexer::run_pass(&short, &ctx).await.unwrap();
     assert!(out.published && out.requests == 0, "{out:?}");
@@ -7623,6 +7623,28 @@ async fn transfer_repair_reads_each_registry_on_a_one_address_endpoint() {
             parties(&db.pool, block).await,
             (Some(ZERO_ADDR.to_string()), Some(tx_hash(block, 0)))
         );
+    }
+
+    // Each new block costs the walk one log request per registry. At 4 the
+    // repair is left with 2 in every pass; at 6 it has the 4 it needs.
+    sqlx::query("UPDATE land_authz.authz_event SET from_address = NULL, tx_hash = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        chain.head.fetch_add(1, Ordering::SeqCst);
+        let out = indexer::run_pass(&state, &ctx).await.unwrap();
+        assert!(out.published && out.requests == 2, "{out:?}");
+        assert!(parties(&db.pool, START).await.0.is_none());
+    }
+    settings.requests_per_pass = 6;
+    let enough = state_over(db.pool.clone(), settings);
+    enough.filter_addresses.store(1, Ordering::SeqCst);
+    chain.head.fetch_add(1, Ordering::SeqCst);
+    let out = indexer::run_pass(&enough, &ctx).await.unwrap();
+    assert!(out.published && out.requests == 6, "{out:?}");
+    for block in [START, START + 1] {
+        assert!(parties(&db.pool, block).await.0.is_some());
     }
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
