@@ -41,7 +41,7 @@ import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
-import { useAssignName } from "../../names/AssignName";
+import { BoughtNameCtas, useAssignName } from "../../names/AssignName";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useKeptFromReviewer } from "../lib/reviewer";
@@ -161,7 +161,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const close = () => {
     if (!busy) onClose();
   };
-  const assign = useAssignName(phase.kind === "success" && land && isNameRegistrar(land.contractAddress) ? { name, account: buyer.current } : null, close);
+  const isName = !!land && isNameRegistrar(land.contractAddress);
+  const assign = useAssignName(phase.kind === "success" && isName ? { name, account: buyer.current } : null, close);
   // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
   const retry = () => {
     seller.again();
@@ -350,15 +351,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           testId="order-complete"
           lines={[{ key: "order", display: item, quantity: 1 }]}
           ctas={
-            assign.action ? (
-              <DialogCtas stack>
-                <DialogButton variant="secondary" onClick={myItems}>
-                  My items
-                </DialogButton>
-                <DialogButton variant="primary" loading={assign.action.loading} onClick={assign.action.onClick}>
-                  {assign.action.label}
-                </DialogButton>
-              </DialogCtas>
+            isName ? (
+              <BoughtNameCtas assign={assign.action} onMyItems={myItems} onClose={close} />
             ) : (
               <DialogCtas stack>
                 <DialogButton variant="secondary" onClick={close}>

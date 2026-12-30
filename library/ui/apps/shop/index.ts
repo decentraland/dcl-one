@@ -230,4 +230,12 @@ export {
   type ShopSendOfferSendStep,
   type ShopSendOfferStep
 } from './ShopSendOffer'
+export {
+  ShopRentDialog,
+  type ShopRentDetails,
+  type ShopRentDialogProps,
+  type ShopRentItem,
+  type ShopRentPeriod,
+  type ShopRentStep
+} from './ShopRentDialog'
 export { ShopActiveListings, type ShopActiveListingsProps } from './ShopActiveListings'

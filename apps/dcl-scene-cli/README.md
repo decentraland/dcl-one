@@ -165,6 +165,12 @@ The vendored SDK has no `@dcl/sdk/cast` module, so the vendored smart-item chunk
 from before its Admin Toolkit imported that module. Refresh both chunks with the `@dcl/sdk` release
 that has the module. A scene that installs such an SDK gets the `@dcl/sdk/cast` key from its own build.
 
+A scene with levels (`assets/levels/*/level.json`) can load them while it plays when its
+`node_modules` has `@dcl/sdk/levels` and `@dcl/asset-packs/dist/levels`. The build then adds the
+levels' names, component schemas and scripts to the scene chunk, as `sdk-commands` does. The vendored SDK
+has neither, so there the build warns and leaves loading out
+([ADR](../../docs/adr/2026-12-30-loading-levels-during-play.md)).
+
 The prebuilt smart-item chunk (`@dcl/sdk/prebuilt/smart.js`) holds `@dcl/asset-packs` from
 `apps/creator-hub/packages/asset-packs` and the script runtime of `@dcl/sdk-commands`. The hidden
 `vendor-chunks` command builds it from an install tree that has both packages.

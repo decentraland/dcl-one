@@ -941,6 +941,7 @@ a.saleItem:focus-visible .saleName {
 
 .sparkCell {
   min-width: 0;
+  text-align: center;
 }
 
 .spark {

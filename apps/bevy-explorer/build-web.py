@@ -123,9 +123,12 @@ def compile_preview(no_opt, env):
     manifest = tomllib.loads((PREVIEW / 'Cargo.toml').read_text())
     wasm_opt = manifest['package']['metadata']['wasm-pack']['profile']['release']['wasm-opt']
     module = PREVIEW / 'target/wasm32-unknown-unknown/release/dcl_avatar_preview.wasm'
+    dependencies = {}
     for part, features in (('pkg', ()), ('pkg-gl', ('--no-default-features', '--features', 'webgl2'))):
         run('cargo', 'build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--lib',
             *features, cwd=PREVIEW, env=env)
+        # The second Cargo invocation replaces the first module and its dep-info.
+        dependencies[part] = artifact.preview_dep_info(module, ROOT)
         output = ROOT / artifact.PREVIEW_PARTS[part]
         run('wasm-bindgen', str(module), '--target', 'web', '--out-dir', str(output), cwd=PREVIEW, env=env)
         if not no_opt:
@@ -134,6 +137,7 @@ def compile_preview(no_opt, env):
             run('wasm-opt', str(wasm), *wasm_opt, '-o', str(optimized), cwd=PREVIEW, env=env)
             optimized.replace(wasm)
         shutil.copy2(SOURCE / 'deploy/web/engine/content_cache.js', output / 'content_cache.js')
+    return dependencies
 
 
 def prepare_preview(no_opt, preview_cache, shared_build, env):
@@ -145,13 +149,15 @@ def prepare_preview(no_opt, preview_cache, shared_build, env):
     for part in artifact.PREVIEW_PARTS.values():
         if (ROOT / part).exists():
             shutil.rmtree(ROOT / part)
+    dependencies = None
     if shared_build:
-        compile_preview(no_opt, env)
+        dependencies = compile_preview(no_opt, env)
     else:
         run('bash', './build.sh', *(['--fast'] if no_opt else []), cwd=PREVIEW, env=env)
     revision = os.environ.get('GITHUB_SHA', 'local')
     if preview_cache:
-        return artifact.pack_preview(preview_cache, ROOT, optimized=not no_opt, revision=revision)
+        return artifact.pack_preview(preview_cache, ROOT, optimized=not no_opt, revision=revision,
+                                     dependencies=dependencies)
     return {'inputs': artifact.preview_inputs(ROOT), 'revision': revision, 'optimized': not no_opt}
 
 
