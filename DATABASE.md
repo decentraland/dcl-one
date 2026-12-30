@@ -12508,7 +12508,7 @@ of the transaction are resolved with it only when it settles.
 inserts, each carrying the hash of the log it read the event from: the walked
 branch's own evidence. Nothing else supplies a hash, so an event stored before
 the table existed, or already stored at its position when a walk met it again,
-has no row, nor has a log without a well-formed hash.
+has no row. A curation log without a well-formed hash fails its window.
 
 **What only a rebuild settles.** An event with no row, and a row resolved with
 a NULL curator before the strict rule (not `strict`), leave their collection

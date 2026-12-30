@@ -519,9 +519,9 @@ pub async fn insert_events(
 /// ([`resolve_curators_until`]), each with its log's transaction hash: the walked
 /// branch's own evidence, the only one a row ever takes. An event the insert
 /// found already stored (another write's) gets no row here; its collection's
-/// curations stay unknown until a rebuild of the index reads it again, nor does
-/// a log without a well-formed hash. Polygon only: the subgraph's curations are
-/// Polygon's.
+/// curations stay unknown until a rebuild of the index reads it again. The walk
+/// refuses a log without a well-formed hash. Polygon only: the subgraph's
+/// curations are Polygon's.
 async fn insert_txs(
     conn: &mut PgConnection,
     net: ChainNet,
@@ -754,6 +754,15 @@ impl ChainIndex for CollectionsIndex {
                 .copied()
                 .with_context(|| format!("collections: no block time for block {block}"))?;
             if let Some(row) = decode_log(self.factories, log, time)? {
+                // Nothing later supplies the hash its curator is read by.
+                ensure!(
+                    !curations::TX_KINDS.contains(&row.kind)
+                        || row.tx_hash.as_deref().is_some_and(is_tx_hash),
+                    "collections matic: the {} log {} of block {block} came without its transaction hash; \
+                     the next attempt reads it again",
+                    row.kind,
+                    row.log_index
+                );
                 rows.push(row);
             }
         }
@@ -3879,20 +3888,21 @@ pub(super) mod tests {
             from + 10,
             0,
         );
+        let approved = RpcLog {
+            transaction_hash: Some(format!("0x{:064x}", 7)),
+            ..rpc_log(
+                created,
+                Collection::SetApproved {
+                    _previousValue: false,
+                    _newValue: true,
+                }
+                .encode_log_data(),
+                from + 11,
+                0,
+            )
+        };
         let chain = Chain {
-            logs: vec![
-                proxy.clone(),
-                rpc_log(
-                    created,
-                    Collection::SetApproved {
-                        _previousValue: false,
-                        _newValue: true,
-                    }
-                    .encode_log_data(),
-                    from + 11,
-                    0,
-                ),
-            ],
+            logs: vec![proxy.clone(), approved],
             finalized: from + 20,
         };
         let settings = chain_walk::IndexSettings {
@@ -8068,6 +8078,35 @@ pub(super) mod tests {
         writer.commit().await.unwrap();
         let read = reader.await.unwrap().unwrap();
         assert_eq!(read[CREATED], curations::Newest::Uncurated, "{read:?}");
+    }
+
+    /// A curation log without its transaction hash fails its window: its
+    /// event would never get a curator.
+    #[tokio::test]
+    async fn a_curation_log_without_its_hash_fails_the_window() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let index = CollectionsIndex::default();
+        let times = HashMap::from([(100, 1)]);
+        let approved = Collection::SetApproved {
+            _previousValue: false,
+            _newValue: true,
+        };
+        let mut log = rpc_log(CREATED, approved.encode_log_data(), 100, 1);
+        let refused = index
+            .write(&mut conn, std::slice::from_ref(&log), &times)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("transaction hash"),
+            "{refused}"
+        );
+        log.transaction_hash = Some(format!("0x{:064x}", 7));
+        assert_eq!(index.write(&mut conn, &[log], &times).await.unwrap(), 1);
+        drop(conn);
+        assert_eq!(tx_rows(&pool).await.len(), 1);
     }
 
     /// A rewind takes the transactions with their events.
