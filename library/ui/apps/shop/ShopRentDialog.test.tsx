@@ -144,6 +144,25 @@ describe('when the rent dialog asks for the total', () => {
     expect(screen.queryByText('Type the total to confirm the price of your rental.')).toBeNull()
   })
 
+  it('should start with no total each time it opens and once what it waited for ended, and keep what is typed meanwhile', () => {
+    const onTyped = vi.fn()
+    const kept = confirm({ typed: '14', onTyped })
+    const review: ShopRentStep = { kind: 'review', details: DETAILS, canContinue: true, onContinue: vi.fn(), onBack: vi.fn() }
+    const show = (step: ShopRentStep) => <ShopRentDialog item={ITEM} step={step} onClose={() => {}} />
+    const { rerender } = render(show(kept))
+    expect(onTyped.mock.calls).toEqual([['']])
+    rerender(show(confirm({ typed: '1', onTyped })))
+    rerender(show(kept))
+    expect(onTyped).toHaveBeenCalledTimes(1)
+    rerender(show(review))
+    rerender(show(kept))
+    expect(onTyped).toHaveBeenCalledTimes(2)
+    rerender(show({ ...kept, busy: 'Checking your MANA allowance…' }))
+    expect(onTyped).toHaveBeenCalledTimes(2)
+    rerender(show(kept))
+    expect(onTyped.mock.calls).toEqual([[''], [''], ['']])
+  })
+
   it('should say what it waits for, and keep the dialog open, while Continue is under way', () => {
     const onClose = vi.fn()
     render(<ShopRentDialog item={ITEM} step={confirm({ typed: '14', canContinue: true, busy: 'Approve MANA for the Rentals contract in your wallet.' })} onClose={onClose} />)
@@ -289,5 +308,14 @@ describe('when the rent dialog goes from one step to another', () => {
     // Under way, the field and Continue are off.
     rerender(<ShopRentDialog item={ITEM} step={{ ...confirm, typed: '14', busy: 'Checking your MANA allowance…' }} onClose={() => {}} />)
     expect(screen.getByRole('group', { name: 'Confirm' })).toHaveFocus()
+  })
+
+  it('should take the focus to how the rent ended', () => {
+    const rent: ShopRentStep = { kind: 'rent', details: DETAILS, days: 7, busy: 'Waiting for the network…', canRent: false, onRent: () => {}, onBack: () => {} }
+    const { rerender } = render(<ShopRentDialog item={ITEM} step={rent} onClose={() => {}} />)
+    rerender(<ShopRentDialog item={ITEM} step={{ kind: 'rented', until: 'Dec 31, 2026', myLand: { href: '/shop/my-assets' }, onDone: () => {} }} onClose={() => {}} />)
+    expect(screen.getByRole('status')).toHaveFocus()
+    rerender(<ShopRentDialog item={ITEM} step={{ kind: 'cant', reason: 'Its owner took it down.' }} onClose={() => {}} />)
+    expect(screen.getByRole('alert')).toHaveFocus()
   })
 })
