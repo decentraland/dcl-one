@@ -6,6 +6,7 @@
 import { payInstead } from "@shop/checkout/lib/relay-refusal";
 import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
+import { NOT_DONE, SIGN_IN_CHANGED } from "../lib/paidCall";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
@@ -16,12 +17,12 @@ import { Alert, Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } fr
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
-import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted, noFundsForFee, OutcomeUnknownError, WalletAccountChangedError } from "../lib/tx";
+import { declined, failureFor, isTxPending, isTxReverted, noFundsForFee, OutcomeUnknownError, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import { useSignerAway } from "../signerAway";
 import "../market.css";
@@ -47,6 +48,11 @@ export function useShopProvider({ managed = false }: { managed?: boolean } = {})
   const kind = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind;
   const signs = kind === "web3" || (managed && kind === "web2");
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
+}
+
+/** The web3 wallet's provider of a sign-in read as it is now (`ShopWalletState.now`); null when it isn't a web3 one. */
+export function web3ProviderOf({ session, host }: ReturnType<ShopWalletState["now"]>): Eip1193Provider | null {
+  return marketplaceSession(session, host?.web3Usable !== false).kind === "web3" ? (host?.provider?.() ?? null) : null;
 }
 
 /** Whether the host signs with the in-app signer (an email account's): nobody is asked to confirm, so no copy says so. */
@@ -225,10 +231,11 @@ const unanswered = (error: unknown): error is OutcomeUnknownError | MetaTransact
 const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
 
 /** The relay sent nothing, for reasons of its own. */
-const NOT_COVERED = "This can't be done right now, and nothing was sent. Try again later.";
+const NOT_COVERED = NOT_DONE;
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. `relaysOnly`: an email account's. */
-export function writeFailureText(error: unknown, relaysOnly = false): string {
+export function writeFailureText(thrown: unknown, relaysOnly = false): string {
+  const error = failureFor(thrown, relaysOnly);
   if (unanswered(error)) {
     return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error)].filter(Boolean).join(" ");
   }
@@ -244,9 +251,6 @@ export function writeFailureText(error: unknown, relaysOnly = false): string {
   if (noFundsForFee(error)) return "Your wallet doesn't have enough funds for the network fee. Nothing was sent.";
   return (error as Error)?.message || "Something went wrong.";
 }
-
-/** What an email account reads when its sign-in changed under a write: it has no wallet to switch. */
-export const SIGN_IN_CHANGED = "Your sign-in changed before this was sent, so it wasn't. Try again.";
 
 export function WriteStatus({ state }: { state: WriteState }) {
   const inApp = useSignsInApp();

@@ -13,6 +13,7 @@ import { assertReviewLive, ReviewEndedError, type ReviewToken } from "../../mode
 import type { RefusedCall } from "../lib/relay-refusal";
 import { NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "./abi";
 import type { MetaTxStyle } from "./contracts";
+import { holdRelayed } from "./relayed-calls";
 import { accountCodeKind, askingFor, wasRefusedBeforeWallet, type WalletRequests } from "./wallet-network";
 
 type MetaTxReader = {
@@ -104,6 +105,8 @@ export class GaslessUnavailableError extends Error {
   }
   /** The call the relay was asked to run, when it turned it down. */
   call?: RefusedCall;
+  /** The relay's detail of the refusal, such as `stale_meta_transaction_nonce`. */
+  detail?: string;
 }
 
 /** The buyer dismissed the signature prompt: a cancellation, never a reason to try another rail. */
@@ -286,8 +289,11 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
 
     const data = encodeExecuteMetaTransaction(target.metaTx, from, functionData, signature);
     opts.onSignedCall?.({ to: target.address, data, nonce });
+    const call: RefusedCall = { chainId: target.chainId, from, to: target.address, data: functionData };
+    const letGo = holdRelayed(call, nonce);
     const txHash = await relaySignedMetaTransaction({ from, to: target.address, data, relayerUrl: base, fetchImpl: opts.fetchImpl, review: opts.review }).catch((e: unknown) => {
-      if (e instanceof GaslessUnavailableError) e.call = { chainId: target.chainId, from, to: target.address, data: functionData };
+      if (provedNotSent(e) || e instanceof ReviewEndedError) letGo();
+      if (e instanceof GaslessUnavailableError) e.call = call;
       throw e;
     });
     return { txHash, nonce };
@@ -305,7 +311,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
     checkCooldown(base);
     const fetchImpl = opts.fetchImpl ?? transport;
-    type RelayerBody = { ok?: boolean; txHash?: string; message?: string; code?: unknown; error?: unknown; not_sent?: unknown };
+    type RelayerBody = { ok?: boolean; txHash?: string; message?: string; code?: unknown; error?: unknown; reason?: unknown; not_sent?: unknown };
     let body: RelayerBody | null = null;
     let response: RelayResponse;
     try {
@@ -323,7 +329,9 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     if (!body) throw new GaslessUnavailableError(`relayer answered ${status} with no body`, "relayer-unreachable");
     if (body.ok !== false && body.txHash) return body.txHash as Hex;
     const reason = refusedBeforeBroadcast(body) ? "relayer-rejected" : "relayer-unreachable";
-    throw new GaslessUnavailableError(body.message ?? `relayer ${status}`, reason, readRelayRefusal(base, response, body));
+    const refused = new GaslessUnavailableError(body.message ?? `relayer ${status}`, reason, readRelayRefusal(base, response, body));
+    if (typeof body.reason === "string") refused.detail = body.reason;
+    throw refused;
   }
 
   return { relayMetaTransaction, relaySignedMetaTransaction };

@@ -3,9 +3,11 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+
 import { Alert, Button, formatEth, shopEthereumChecks, ShopEthereumFundsCheck, useMediaQuery, type ShopFeeToken } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
+import { isGaslessUnavailable } from "@shop/checkout/chain/metatx";
 import { switchChain } from "@shop/checkout/chain/wallet-network";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { HIGH_FEES_TEXT, payInstead, type PayInstead, type RefusedCall, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
@@ -14,7 +16,8 @@ import { DialogBody, DialogButton, DialogCtas, DialogWarning, PHONE } from "../.
 import { usePolUsd } from "../ethereum/usd";
 import { type CallFee, useCallFee } from "../lib/callFee";
 import { CANT_COMPLETE, MetaTransactionError } from "../lib/metaTx";
-import { useShopProvider } from "./kit";
+import { payingOnly } from "../lib/paidCall";
+import { useShopProvider, web3ProviderOf } from "./kit";
 import styles from "./payFee.module.css";
 import { NewTabLink } from "./tokenDialog";
 
@@ -24,47 +27,60 @@ export type PayOffer = {
   kind: PayInstead;
   /** The reason, when the relay's answer says; without one, the action's own words do. */
   why: string | null;
-  /** The call to pay for: its fee is read before its owner chooses. */
-  call?: RefusedCall;
+  /** The call to pay for, and the only one: its fee is read before its owner chooses. */
+  call: RefusedCall;
 };
 
-/** What `error` lets a wallet's owner choose: null unless the relay says that it sent nothing and another way may work. */
+/** What `error` lets a wallet's owner choose: null unless the relay turned down a call, says that it sent nothing, and another way may work. */
 export function payOffer(error: unknown): PayOffer | null {
   // The site's own relay client, or the one the checkout shares with Settings.
-  const refused = error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) ? { notSent: provedNotSent(error), code: error.refusal.error, call: error.call } : null;
+  const refused =
+    error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) ? { notSent: error.reason === "relayer-rejected", code: error.refusal.error, reason: error.detail, call: error.call } : null;
   const kind = refused && payInstead(refused);
-  if (!kind) return null;
+  if (!kind || !refused.call) return null;
   const limit = relayLimitText(error);
-  return { kind, why: kind === "high-fees" ? HIGH_FEES_TEXT : kind === "too-low" ? TOO_LOW_TEXT : limit && `${limit} Nothing was sent.`, call: refused?.call };
+  return { kind, why: kind === "high-fees" ? HIGH_FEES_TEXT : kind === "too-low" ? TOO_LOW_TEXT : limit && `${limit} Nothing was sent.`, call: refused.call };
 }
 
 /** What `onFails` is handed: read as the relay's own word that the network would reject the call. */
 const wouldFail = () => new MetaTransactionError(`${CANT_COMPLETE} Nothing was sent.`, "invalid_transaction", undefined, true, {}, true);
 
-/** `payFee`: the wallet moves to `chainId` if it isn't there, and `send` runs once it is, for the account that chose it. */
-export function usePayFee(chainId: ChainId, readTimeoutMs?: number) {
+/**
+ * `payFee`: the wallet moves to `chainId` if it isn't there, and `send` runs once it is, with a wallet that sends the call of
+ * `offer` and nothing else, for the web3 sign-in and the wallet that were asked. `ended`: another one is here now, and
+ * `onEnds` puts the choice away. `payable`: whether it can still be paid for, read again once the wallet answered.
+ */
+export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { chainId: ChainId; offer: PayOffer; payable: boolean; onEnds: () => void; readTimeoutMs?: number }) {
   const wallet = useShopWallet();
   const provider = useShopProvider();
   const [state, setState] = useState<"idle" | "switching" | "refused" | "unavailable">("idle");
-  const signedIn = useRef(wallet.account);
-  signedIn.current = wallet.account;
+  const [asked] = useState({ account: wallet.account, provider });
+  const ended = !asked.provider || provider !== asked.provider || wallet.account !== asked.account || wallet.account?.toLowerCase() !== offer.call.from.toLowerCase();
+  const latest = useRef({ offer, payable, ended });
+  latest.current = { offer, payable, ended };
   const open = useRef(true);
   useEffect(() => {
     open.current = true;
     return () => void (open.current = false);
   }, []);
-  async function payFee(send: () => void) {
-    if (!provider || state === "switching") return;
-    const chose = wallet.account;
+  const ends = useRef(onEnds);
+  ends.current = onEnds;
+  useLayoutEffect(() => {
+    if (ended) ends.current();
+  }, [ended]);
+  const { now } = wallet;
+  async function payFee(send: (from: Eip1193Provider) => void) {
+    const from = asked.provider;
+    if (!from || ended || !payable || state === "switching") return;
     setState("switching");
-    const ended = await switchChain(provider, chainId, readTimeoutMs);
+    const switched = await switchChain(from, chainId, readTimeoutMs);
     if (!open.current) return;
-    // Another account signed in meanwhile: it didn't choose this.
-    if (signedIn.current !== chose) return setState("idle");
-    setState(ended === "done" ? "idle" : ended);
-    if (ended === "done") send();
+    setState(switched === "done" ? "idle" : switched);
+    // The wallet's answer may have taken long: what was offered may be another, or not payable any more.
+    if (switched !== "done" || latest.current.ended || latest.current.offer !== offer || !latest.current.payable) return;
+    send(payingOnly(from, offer.call, () => now().account === asked.account && web3ProviderOf(now()) === from));
   }
-  return { state, payFee };
+  return { state, payFee, ended };
 }
 
 /** Why, and what its owner can do. `inToken`: the fee's token, where no fee row names it. */
@@ -95,7 +111,7 @@ const laterText = (offer: PayOffer, short: boolean) => (short ? "Close" : offer.
  */
 function useOfferFee(offer: PayOffer, onFails: (error: MetaTransactionError) => void) {
   const fee = useCallFee(offer.call);
-  const usd = usePolUsd(fee.funds !== null, offer.call?.chainId ?? 0);
+  const usd = usePolUsd(fee.funds !== null, offer.call.chainId);
   const failed = useRef(onFails);
   failed.current = onFails;
   useEffect(() => {
@@ -123,13 +139,17 @@ type Choice = {
   onLater: () => void;
   /** The network would reject the call now: the action says so as it does when the relay finds it. */
   onFails: (error: MetaTransactionError) => void;
-  /** The action again, sent by the wallet, which checks everything anew. */
-  send: () => void;
+  /** Another sign-in or wallet is here than the one that was asked: back to the action, with nothing sent. */
+  onEnds: () => void;
+  /** The action again, sent from `from`, which sends only the call turned down. It checks everything anew. */
+  send: (from: Eip1193Provider) => void;
 };
 
-export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = false, onLater, onFails, send, readTimeoutMs, children, after }: Choice & { disabled?: boolean; readTimeoutMs?: number; children: ReactNode; /** What else its owner should know before paying. */ after?: ReactNode }) {
-  const { state, payFee } = usePayFee(chainId, readTimeoutMs);
+export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = false, onLater, onFails, onEnds, send, readTimeoutMs, children, after }: Choice & { disabled?: boolean; readTimeoutMs?: number; children: ReactNode; /** What else its owner should know before paying. */ after?: ReactNode }) {
   const { fee, usd, closeRef } = useOfferFee(offer, onFails);
+  const payable = !disabled && !fee.reading && !fee.fails && !fee.short;
+  const { state, payFee, ended } = usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs });
+  if (ended) return null;
   const network = chainLabel(chainId);
   return (
     <DialogBody testId={testId}>
@@ -157,7 +177,7 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
           {laterText(offer, fee.short)}
         </DialogButton>
         {fee.short ? null : (
-          <DialogButton key="pay" variant="primary" disabled={disabled || fee.reading || fee.fails || state === "switching"} onClick={() => void payFee(send)}>
+          <DialogButton key="pay" variant="primary" disabled={!payable || state === "switching"} onClick={() => void payFee(send)}>
             {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}
           </DialogButton>
         )}
@@ -167,10 +187,12 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
 }
 
 /** The same choice where the action has no dialog of its own to put it in: a row of a list. Its buttons take the dialogs' order. */
-export function PayFeeAlert({ testId, chainId, offer, unavailable, before, after, className, onLater, onFails, send }: Choice & { /** What already happened, said first. */ before?: string; /** What paying for it does, when it is one step of two. */ after?: string; className?: string }) {
-  const { state, payFee } = usePayFee(chainId);
+export function PayFeeAlert({ testId, chainId, offer, unavailable, before, after, className, onLater, onFails, onEnds, send }: Choice & { /** What already happened, said first. */ before?: string; /** What paying for it does, when it is one step of two. */ after?: string; className?: string }) {
   const { fee, usd, closeRef } = useOfferFee(offer, onFails);
+  const payable = !fee.reading && !fee.fails && !fee.short;
+  const { state, payFee, ended } = usePayFee({ chainId, offer, payable, onEnds });
   const phone = useMediaQuery(PHONE, false);
+  if (ended) return null;
   const network = chainLabel(chainId);
   const token = gasTokenSymbol(chainId) as ShopFeeToken;
   const why = fee.short ? shortText(offer, fee.funds, chainId) : state === "refused" || state === "unavailable" ? NETWORK_FAILURE[state](network) : choiceText(offer, unavailable, ` in ${token}`);
@@ -183,7 +205,7 @@ export function PayFeeAlert({ testId, chainId, offer, unavailable, before, after
     ...(fee.short
       ? []
       : [
-          <Button key="pay" className={styles.choice} size="sm" disabled={fee.reading || fee.fails || state === "switching"} onClick={() => void payFee(send)}>
+          <Button key="pay" className={styles.choice} size="sm" disabled={!payable || state === "switching"} onClick={() => void payFee(send)}>
             {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}
           </Button>,
         ]),

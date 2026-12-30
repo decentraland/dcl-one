@@ -20,10 +20,13 @@ import { isPendingTxError, isRevertedTxError, type TxRevertedError } from "@dcl/
 import { setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { relayedMayRun } from "@shop/checkout/chain/relayed-calls";
+import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import { readPages } from "@shop/api/pages";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
-import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { isGaslessUnavailable, provedNotSent, readMetaTxNonce } from "@shop/checkout/chain/metatx";
+import { isWrongNetworkError, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
@@ -219,6 +222,10 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
    */
   const whileUnsent = (pressed: ReviewToken) => liveWhile(pressed, () => onlineManager.isOnline() && !sentPermission(account, permission.id));
 
+  /** Whether something the relay was handed on the same permission before may still run. */
+  const earlierMayRun = (call: RefusedCall) =>
+    relayedMayRun(call, () => readMetaTxNonce(services.reader, { address: call.to, chainId: permission.chainId, metaTx: "functionSignature" }, account));
+
   /** Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have turned it off. */
   async function assertStillOn(review: ReviewToken) {
     if (!(await readNow())) throw new ReviewEndedError();
@@ -267,9 +274,9 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     }
   }
 
-  /** On Polygon through the relay, and from the wallet only once its owner chose to pay the fee (`paid`). */
-  async function turnOffByWallet(pressed: ReviewToken, paid: boolean) {
-    const provider = wallet.host?.provider?.() ?? null;
+  /** On Polygon through the relay, and from the wallet only once its owner chose to pay the fee (`paying`). */
+  async function turnOffByWallet(pressed: ReviewToken, paying?: Eip1193Provider) {
+    const provider = paying ?? wallet.host?.provider?.() ?? null;
     if (!provider) return setError({ text: sent.current ? UNKNOWN : "Connect your wallet again to turn this off. It's still on." });
     const review = whileUnsent(pressed);
     let signed = false;
@@ -280,7 +287,17 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
           async request(asked) {
             const sends = asked.method === "eth_sendTransaction";
             const signs = asked.method === "eth_signTypedData_v4";
-            if (sends) await assertStillOn(review);
+            if (sends) {
+              await assertStillOn(review);
+              if (permission.chainId === settlementChainId()) {
+                const { to = "", data = "0x" } = (asked.params?.[0] ?? {}) as { to?: string; data?: `0x${string}` };
+                if (await earlierMayRun({ chainId: permission.chainId, from: account, to, data })) {
+                  sent.current = true;
+                  throw refusedBeforeWallet(new ReviewEndedError());
+                }
+                assertReviewLive(review);
+              }
+            }
             if (sends || signs) setAsking(true);
             const answer = await provider
               .request(asked)
@@ -296,7 +313,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
           },
         },
         walletKind: wallet.host?.walletKind ?? null,
-        ...(paid ? { gasless: false } : { relayOnly: permission.chainId === settlementChainId() }),
+        ...(paying ? { gasless: false } : { relayOnly: permission.chainId === settlementChainId() }),
         onRelayed: keep,
         review,
       });
@@ -319,13 +336,17 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       const declined = !relays && isRejection(e);
       if (sent.current || (declined && now === null)) return setError({ text: UNKNOWN });
       if (declined) return setError({ text: "You declined it in your wallet. It's still on." });
-      // Never once a press before may have sent it: paying for it could be for nothing.
-      if (relays) return setError({ text: limited ?? NOT_SENT, pays: (!relaysOnly && payOffer(e)) || undefined });
+      // Never once a press before may have sent it, or something else on the same permission: paying for it could be for nothing.
+      if (relays) {
+        const pays = (!relaysOnly && payOffer(e)) || undefined;
+        if (pays && (await earlierMayRun(pays.call))) return setError({ text: UNKNOWN });
+        return setError({ text: limited ?? NOT_SENT, pays });
+      }
       setError({ text: noFundsForFee(e) ? `You don't have enough ${gasTokenSymbol(permission.chainId)} for the network fee.` : friendlyError(e, NOT_SENT) });
     }
   }
 
-  async function turnOff(paid = false) {
+  async function turnOff(paying?: Eip1193Provider) {
     const stop = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
     if (!onlineManager.isOnline()) return stop();
     // Whether it stayed up since the press. A check that waits for it goes on when it is back, and the wallet would open by itself.
@@ -354,7 +375,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
         sent.current ||= unknown;
         if (on === null || unknown || !connected) stop();
-        else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review, paid));
+        else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review, paying));
         // One that ended is let go, once the permission was read after it.
         await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
       });
@@ -399,7 +420,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
             unavailable="Turning this off with no network fee isn't available right now, and nothing was sent."
             onLater={() => setError(null)}
             onFails={() => setError({ text: `That didn't go through. ${CANT_COMPLETE} Nothing was sent.` })}
-            send={() => void turnOff(true)}
+            onEnds={() => setError(null)}
+            send={(from) => void turnOff(from)}
           />
         ) : error && !(error.switchTo && wallet.chainId === error.switchTo) ? (
           <Alert

@@ -248,15 +248,17 @@ export async function executeLegacyOrder(opts: {
   return waitForReceipt(chainId, hash, "The purchase", opts.wait);
 }
 
-/** marketplace CANCEL_ORDER for a legacy on-chain order (its seller only). */
+/** marketplace CANCEL_ORDER for a legacy on-chain order (its seller only), sent by the wallet. Answers as `relayCancelOrder` does. */
 export async function cancelLegacyOrder(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "owner" | "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
   onSubmitted?: (hash: string) => void;
+  /** Its book again, right before the wallet is asked: the call names only the token. Throwing asks nothing. */
+  check?: () => Promise<void>;
   wait?: WaitOptions;
-}): Promise<string> {
+}): Promise<{ hash: string; removed: string | null }> {
   const chainId = opts.order.chainId as ChainId;
   const venue = opts.order.marketplaceAddress?.toLowerCase() || LEGACY_MARKETPLACE[chainId]?.address;
   if (!venue || !opts.order.tokenId) throw new Error("This order cannot be cancelled from the Shop.");
@@ -267,9 +269,11 @@ export async function cancelLegacyOrder(opts: {
     abi: LEGACY_MARKETPLACE_ABI,
     functionName: "cancelOrder",
     args: [opts.order.contractAddress, BigInt(opts.order.tokenId)],
+    check: opts.check,
   });
   opts.onSubmitted?.(hash);
-  return waitForReceipt(chainId, hash, "The cancellation", opts.wait);
+  const { logs } = await waitForMined(chainId, hash, "The cancellation", opts.wait);
+  return { hash, removed: removedOrder(logs, venue, opts.order.owner.toLowerCase(), { chainId, contractAddress: opts.order.contractAddress, tokenId: opts.order.tokenId }) };
 }
 
 /**
@@ -283,6 +287,8 @@ export async function relayCancelOrder(opts: {
   order: { owner: string; contractAddress: string; tokenId: string | null; chainId: number; marketplaceAddress: string };
   wait?: WaitOptions;
   reserveNonce: (nonce: bigint) => void;
+  /** Its book again, before the wallet is asked to sign and before the relay is handed it. Throwing sends nothing. */
+  check?: () => Promise<void>;
   onPosted?: () => void;
   onSubmitted?: (hash: string) => void;
 }): Promise<{ hash: string; removed: string | null }> {
@@ -296,7 +302,7 @@ export async function relayCancelOrder(opts: {
   // The nonce is kept with the attempt before anything is signed: one tried again replaces it, and never adds to it.
   const nonce = await bounded(readNonce(book, account), readTimeoutMs);
   opts.reserveNonce(nonce);
-  const hash = await sendMetaTransaction({ review, provider, contract: book, kind: "collection", functionData: cancelOrderCall(token), nonce, account, readTimeoutMs, fetchImpl: postingWith(opts.onPosted) });
+  const hash = await sendMetaTransaction({ review, provider, contract: book, kind: "collection", functionData: cancelOrderCall(token), nonce, account, readTimeoutMs, beforeSign: opts.check, beforePost: opts.check, fetchImpl: postingWith(opts.onPosted) });
   opts.onSubmitted?.(hash);
   const { logs } = await waitForMined(chainId, hash, "The cancellation", opts.wait);
   return { hash, removed: removedOrder(logs, book.address, account, token) };

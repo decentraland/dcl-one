@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { readFileSync } from "node:fs";
+import { resetRelayedCallsForTests } from "@shop/checkout/chain/relayed-calls";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { join } from "node:path";
 
@@ -63,6 +64,7 @@ let restore: (() => void) | null = null;
 
 afterEach(() => {
   restore?.();
+  resetRelayedCallsForTests();
   restore = null;
   globalThis.fetch = originalFetch;
   setShopCapabilities(null);
@@ -1218,7 +1220,8 @@ describe("an email account's in-app signer in the creator's store, which pays no
   it("issues copies through the relay: the wallet sends them only once their creator chose to pay the fee", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
-    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    let nonce = 0n;
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => nonce } } });
     globalThis.fetch = relayDown as typeof fetch;
     const issue = (paid = false) =>
       issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", paid, wait: noWait });
@@ -1226,6 +1229,10 @@ describe("an email account's in-app signer in the creator's store, which pays no
     await expect(issue()).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(wallet.sent).toHaveLength(0);
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
+    // Until that one can't run any more, the wallet doesn't pay for them either.
+    await expect(issue()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
+    await expect(issue(true)).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
+    nonce = 1n;
     await expect(issue()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
     expect(wallet.sent).toHaveLength(0);
     await issue(true).catch(() => {});

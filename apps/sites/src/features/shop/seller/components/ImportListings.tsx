@@ -12,6 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal, ShopManaText } from "@dcl/one-ui";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
@@ -42,7 +43,7 @@ import {
 } from "../lib/import";
 import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, watchDown, type MovingListing } from "../lib/movingListings";
 import { reportShopFailure } from "../../market/lib/failureReport";
-import { WalletAccountChangedError } from "../../market/lib/tx";
+import { failureFor, WalletAccountChangedError } from "../../market/lib/tx";
 import styles from "./SellerForms.module.css";
 
 /** An email account is asked nothing: its in-app signer signs each step as it comes. */
@@ -83,7 +84,7 @@ const ENDED_ROW = "Your sign-in changed before this listing was moved, so nothin
 
 /** What a row says of a failure with its old listing still up. An email account has no wallet to check. */
 function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string {
-  const cause = e instanceof GaslessCancelFailedError ? e.original : e;
+  const cause = failureFor(e instanceof GaslessCancelFailedError ? e.original : e, inApp);
   if (inApp && mayBeSent) return UNSURE_ROW;
   if (cause instanceof ReviewEndedError || (inApp && cause instanceof WalletAccountChangedError)) return ENDED_ROW;
   if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
@@ -221,9 +222,10 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   }, [account, chosen]);
 
   /** `one`: that row alone, with the step its creator chose to pay for. */
-  async function run(one?: { item: ImportItem } & Paid) {
+  async function run(one?: { item: ImportItem; from: Eip1193Provider } & Paid) {
     const attempt = attempts.begin();
-    if (!provider || !account) return;
+    const paying = one?.from ?? provider;
+    if (!paying || !account) return;
     // An email account's run takes the sign-in its rows were read under: once it ends, nothing more is signed or sent.
     if (inApp && (!prepared || unprepared)) return;
     if (prepared && !prepared.signedIn()) {
@@ -271,7 +273,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
             ? {
                 trade: old.trade,
                 provider: intentProvider(
-                  provider,
+                  paying,
                   confirmIntent({ kind: "tradeCancel", account: signer, chainId: item.chainId as ChainId, venue: venue.address, trade: onChainTrade(old.trade, signer) as unknown as OnChainTrade }),
                   () => review.live(),
                 ),
@@ -280,9 +282,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         // An email account's old listing is cancelled only as read: never read again in its place.
         if (inApp && !removed[item.oldTradeId] && !cancel) throw new OldListingChangedError();
         await importListing(item, price, {
-          provider: intentProvider(provider, confirmed, () => review.live()),
+          provider: intentProvider(paying, confirmed, () => review.live()),
           prepared: cancel,
-          wallet: inApp ? undefined : provider,
+          wallet: inApp ? undefined : paying,
           review,
           account,
           expiresAtMs,
@@ -432,7 +434,8 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             after={step === "approval" ? "This only enables sales for the collection. You sign the listing in the next step." : "This only removes the old listing. You sign the new one after it."}
                             onFails={(error) => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: removed[c.oldTradeId] ? RELIST_FAILED_MESSAGE : rowFailureText(error, inApp, false) } }))}
                             onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
-                            send={() => void run({ item: c, step })}
+                            onEnds={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
+                            send={(from) => void run({ item: c, step, from })}
                           />
                         );
                       }

@@ -6,13 +6,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
 import { PayFeeBody, payOffer } from "../../market/components/payFee";
-import { isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
+import { failureFor, isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
 import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
@@ -43,17 +44,18 @@ export function IssueModal({
   const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
   // It may still mint: issuing again could mint the copies twice.
-  const uncertain = write.state.kind === "failed" && (write.state.error instanceof OutcomeUnknownError || isTxPending(write.state.error));
+  const uncertain = write.state.kind === "failed" && (failureFor(write.state.error, relayOnly) instanceof OutcomeUnknownError || isTxPending(write.state.error));
   // An account that only relays, such as an email one, never pays a fee: it only tries again.
   const offer = write.state.kind === "failed" && !relayOnly ? payOffer(write.state.error) : null;
   const valid = !uncertain && isIssueValid(rows, item.remainingSupply);
   const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;
 
-  /** `paid`: its creator chose to send it from the wallet and pay the fee. */
-  function issue(paid = false) {
-    if (!provider) return;
-    void write.run(inApp ? "Issuing the copies…" : paid ? "Confirm in your wallet…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
-      const hash = await issueTokens({ provider, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, paid });
+  /** `paying`: the wallet whose owner chose to send it and pay the fee. */
+  function issue(paying?: Eip1193Provider) {
+    const wallet = paying ?? provider;
+    if (!wallet) return;
+    void write.run(inApp ? "Issuing the copies…" : paying ? "Confirm in your wallet…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
+      const hash = await issueTokens({ provider: wallet, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, paid: !!paying });
       await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
       return hash;
     });
@@ -95,7 +97,8 @@ export function IssueModal({
           unavailable="Issuing copies with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
           onFails={write.fail}
-          send={() => issue(true)}
+          onEnds={write.reset}
+          send={issue}
         >
           <p className={styles.lead}>
             {total} {total === 1 ? "copy" : "copies"} of “{item.name}” to issue.

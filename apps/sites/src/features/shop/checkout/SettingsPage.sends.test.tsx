@@ -9,7 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
-import { deployedOffChainMarketplaces } from "@shop/market/lib/contracts";
+import { encodeFunctionData } from "viem";
+import { holdRelayed } from "@shop/checkout/chain/relayed-calls";
+import { deployedOffChainMarketplaces, ERC20_ABI, manaToken } from "@shop/market/lib/contracts";
 import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -553,6 +555,32 @@ describe("what the relay sent", () => {
     open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
     await press(await button(V3));
     expect(within(await screen.findByRole("alert")).getAllByRole("button").map((b) => b.textContent)).toEqual(order);
+  });
+
+  it("offers no fee to pay when the wallet's signature failed, or the relay is off here", async () => {
+    const demo = open({ walletChainId: 137 }, (d) => allow(d, 137, MARKET));
+    demo.wallet.next = "fail";
+    await press(await button(V3));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect([demo.wallet.sent.length, demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
+  it("offers it when only the signature's turn had passed", async () => {
+    open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "invalid_transaction", reason: "stale_meta_transaction_nonce" })));
+    await press(await button(V3));
+    expect(await button(PAY)).toBeInTheDocument();
+  });
+
+  it("can't tell, and offers no fee to pay, while an approval of the same permission may still go through", async () => {
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    const mana = manaToken(CHAIN.POLYGON).address;
+    const approval = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [MARKET, 5n] });
+    holdRelayed({ chainId: CHAIN.POLYGON, from: BOOK.buyer as `0x${string}`, to: mana, data: approval }, 1_000n);
+    await press(await button(V3));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
   });
 
   it("never offers an email account to pay the fee", async () => {

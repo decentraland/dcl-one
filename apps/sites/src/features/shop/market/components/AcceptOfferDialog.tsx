@@ -14,6 +14,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { ERROR_COPY, friendlyError, relayLimitText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
@@ -33,7 +34,7 @@ import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../email
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, offerPayment, OfferUnsupportedError, readBidderShort, TokenListedError, type AcceptStep, type BidderShort } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
@@ -97,7 +98,8 @@ const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We could
  * How an email account's acceptance ended when it threw at `step`: its wallet asked nobody, and only the relay sends.
  * `permissionGiven`: the marketplace's permission went through in this dialog, and stays.
  */
-function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord, permissionGiven: boolean): Phase {
+function emailAcceptFailure(thrown: unknown, step: AcceptStep, token: TokenRecord, permissionGiven: boolean): Phase {
+  const error = failureFor(thrown, true);
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
   // The permission was sent: what follows only says that the item is still the account's.
@@ -313,9 +315,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   // The amount as the review shows it, such as `1,234.5`, may be typed back so.
   const confirmed = parseRetypedMana(typed) === price;
 
-  /** `at`: the step it was pressed in, when the marketplace had to be authorized first. `paid`: its owner chose to pay that step's fee. */
-  async function accept(at?: At, paid = false) {
-    if (!provider || block || busy || !confirmed || !openedAs) return;
+  /** `at`: the step it was pressed in, when the marketplace had to be authorized first. `paying`: the wallet whose owner chose to pay that step's fee. */
+  async function accept(at?: At, paying?: Eip1193Provider) {
+    const wallet = paying ?? provider;
+    if (!wallet || block || busy || !confirmed || !openedAs) return;
     // An email account accepts the offer it reviewed, and only once it is prepared, under the sign-in it was read with.
     // Signed in anew since, even as the same account: it is read again, and only a later press goes on.
     const reviewed = managed && prepared.kind === "ready" ? prepared : null;
@@ -357,7 +360,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         if (!resale) throw new EmailTradingOffError();
         const held = resale;
         txHash = await acceptPreparedOffer({
-          provider,
+          provider: wallet,
           review: liveWhile(pressed, () => resaleHolds(held)),
           bid,
           prepared: reviewed.offer,
@@ -375,7 +378,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           onSubmitted,
         });
       } else {
-        const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission, onPermissionMissing, paid };
+        const offer = { provider: wallet, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission, onPermissionMissing, paid: !!paying };
         if (at === "authorize") {
           await authorizeAcceptance(offer);
           setStays(true);
@@ -562,7 +565,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           unavailable={phase.step === "approve" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "Accepting an offer with no network fee isn't available right now, and nothing was sent."}
           onLater={onClose}
           onFails={(error) => setPhase({ ...acceptFailure(error, phase.step, bid, token, phase.at === "action"), at: phase.at } as Phase)}
-          send={() => void accept(phase.at, true)}
+          onEnds={() => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" })}
+          send={(from) => void accept(phase.at, from)}
           readTimeoutMs={wait?.readTimeoutMs}
           after={phase.step === "approve" ? <DialogHint>This only authorizes the Marketplace. You accept the offer in the next step.</DialogHint> : <DialogHint>You get <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. This can&apos;t be undone.</DialogHint>}
         >

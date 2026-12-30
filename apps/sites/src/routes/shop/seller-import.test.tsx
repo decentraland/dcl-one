@@ -131,7 +131,7 @@ describe("the listing import keeps its outcome until the creator closes it", () 
   });
 
   describe("when the relay doesn't cover a step", () => {
-    const busy = () => new MetaTransactionError("The relay answered 503", "high_congestion", 503, true, { error: "high_congestion" }, true);
+    const busy = () => new MetaTransactionError("The relay answered 503", "high_congestion", 503, true, { error: "high_congestion" }, true, undefined, { chainId: 137, from: fakeWallet().address as Hex, to: BOOK.collection as Hex, data: "0x12" });
     const HIGH_FEES = "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.";
     const paid = () => vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.paid);
     const list = async (who: "web3" | "web2" = "web3") => {

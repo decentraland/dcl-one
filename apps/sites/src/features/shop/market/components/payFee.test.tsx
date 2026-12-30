@@ -1,36 +1,59 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { MetaTransactionError } from "../lib/metaTx";
+import { READ_TIMEOUT_MS } from "@web-core/bounded";
+import { WALLET_FEE_DEADLINE_MS } from "../lib/feeReading";
+import { RpcError, setRpcTransport } from "../lib/rpc";
 import { fakeChain } from "../testing";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { GaslessUnavailableError } from "@shop/checkout/chain/metatx";
+import { payingOnly } from "../lib/paidCall";
 import { payOffer, PayFeeAlert, PayFeeBody } from "./payFee";
+import { payTheFee, readyToPay } from "./payFee.testing";
 
-vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: "0xb0" }) }));
-vi.mock("./kit", async (original) => ({ ...(await original<object>()), useShopProvider: () => null }));
+vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => session.now() }));
+vi.mock("./kit", async (original) => ({ ...(await original<object>()), useShopProvider: () => session.provider, web3ProviderOf: () => session.provider }));
+
+type Asked = { method: string; params?: unknown };
+/** The sign-in of these tests, as it is when asked. */
+const session = vi.hoisted(() => {
+  const state = { account: "", provider: null as { request: (asked: Asked) => Promise<unknown> } | null, now: (): object => ({ account: state.account, now: state.now }) };
+  return state;
+});
+const wallet = (request: (asked: Asked) => Promise<unknown> = async ({ method }) => (method === "eth_chainId" ? "0x89" : null)) => ({ request: vi.fn(request) });
 
 const call = { chainId: CHAIN.POLYGON, from: `0x${"b0".repeat(20)}`, to: `0x${"c0".repeat(20)}`, data: "0x12" as const };
 const refused = (code: string) => payOffer(new MetaTransactionError("no", code, 503, true, { error: code }, true, undefined, call))!;
 const FEES = "https://polygonscan.com/gastracker";
 let restore: () => void = () => {};
 const onFails = vi.fn();
-beforeEach(() => void onFails.mockClear());
+const [onEnds, send] = [vi.fn(), vi.fn()];
+beforeEach(() => {
+  for (const spy of [onFails, onEnds, send]) spy.mockClear();
+  Object.assign(session, { account: call.from, provider: wallet() });
+});
 afterEach(() => {
   restore();
+  focusManager.setFocused(undefined);
   vi.useRealTimers();
 });
 
 function open(code: string, fee?: { gas?: bigint; fails?: boolean; balance?: bigint }, Kind: "body" | "alert" = "body") {
   restore = fakeChain({ fee });
-  const props = { testId: "pays", chainId: CHAIN.POLYGON, offer: refused(code), unavailable: "It isn't available right now, and nothing was sent.", onLater: () => {}, onFails, send: () => {} };
-  return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  const props = { testId: "pays", chainId: CHAIN.POLYGON, offer: refused(code), unavailable: "It isn't available right now, and nothing was sent.", onLater: () => {}, onFails, onEnds, send };
+  const page = () => (
+    <QueryClientProvider client={client}>
       {Kind === "body" ? <PayFeeBody {...props} after={<p>One step only.</p>}>an item</PayFeeBody> : <PayFeeAlert {...props} after="One step only." />}
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(page());
+  return { again: () => view.rerender(page()) };
 }
 const names = () => screen.getAllByRole("button").map((button) => button.textContent);
 
@@ -85,5 +108,126 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     fee.balance = 10n ** 18n;
     await act(async () => vi.advanceTimersByTimeAsync(15_100));
     await waitFor(() => expect(names()).toEqual(["Try again later", "Pay the fee yourself"]));
+  });
+
+  it.each<[string, () => void]>([
+    ["another account", () => void (session.account = `0x${"d0".repeat(20)}`)],
+    ["another sign-in of the same account", () => void (session.provider = wallet())],
+    ["no wallet, as an email account", () => void (session.provider = null)],
+  ])("goes, and hands the action back, once there is %s", async (_, change) => {
+    const { again } = open("high_congestion", {}, kind);
+    await readyToPay();
+    change();
+    again();
+    expect(onEnds).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+  });
+
+  describe("while the wallet moves to Polygon", () => {
+    async function switching(fee: { balance?: bigint; fails?: boolean } = {}) {
+      let moved = () => {};
+      let chain = "0x1";
+      session.provider = wallet(async ({ method }) => {
+        if (method === "wallet_switchEthereumChain") await new Promise<void>((done) => (moved = done)).then(() => (chain = "0x89"));
+        return method === "eth_chainId" ? chain : null;
+      });
+      const page = open("high_congestion", fee, kind);
+      await payTheFee();
+      await screen.findByRole("button", { name: "Switching to Polygon…" });
+      return { ...page, move: () => act(async () => moved()) };
+    }
+
+    it("sends once it is there", async () => {
+      const { move } = await switching();
+      await move();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    });
+
+    it("sends nothing when the same account signed in again", async () => {
+      const { again, move } = await switching();
+      session.provider = wallet();
+      again();
+      await move();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing when the balance fell short", async () => {
+      const fee = { balance: 10n ** 18n };
+      const { move } = await switching(fee);
+      fee.balance = 1n;
+      // The wallet's window took the focus, and gives it back.
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await waitFor(() => expect(names()).toEqual(["Close"]));
+      await move();
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("a call the network rejects, read slowly", () => {
+  it("is never one to pay for, though the reads outlast the fee's deadline", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let estimates = 0;
+    restore = setRpcTransport(async (_chain, method) => {
+      if (method === "eth_estimateGas") {
+        // The first says no; the next ones never answer.
+        if (++estimates > 1) return new Promise(() => {});
+        throw new RpcError("execution reverted", 3);
+      }
+      return { eth_blockNumber: "0x64", eth_getCode: "0x", eth_getBalance: "0xde0b6b3a7640000", eth_feeHistory: { baseFeePerGas: ["0x1"] }, eth_maxPriorityFeePerGas: "0x1" }[method];
+    });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <PayFeeBody testId="pays" chainId={CHAIN.POLYGON} offer={refused("high_congestion")} unavailable="" onLater={() => {}} onFails={onFails} onEnds={onEnds} send={send}>
+          an item
+        </PayFeeBody>
+      </QueryClientProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(WALLET_FEE_DEADLINE_MS + 1_000));
+    expect(screen.getByRole("button", { name: "Pay the fee yourself" })).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS + 1_000));
+    expect(screen.getByRole("button", { name: "Pay the fee yourself" })).toBeDisabled();
+    expect(onFails).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the wallet that pays", () => {
+  const tx = { from: call.from, to: call.to, data: call.data };
+  const ask = (provider: Eip1193Provider, over: object = {}) => provider.request({ method: "eth_sendTransaction", params: [{ ...tx, ...over }] });
+
+  it("sends the call that was turned down, and no other", async () => {
+    const provider = wallet();
+    const paying = payingOnly(provider, call, () => true);
+    for (const over of [{ data: "0x13" }, { to: call.from }, { from: call.to }, { value: "0x1" }]) await expect(ask(paying, over)).rejects.toThrow("This can't be done right now, and nothing was sent. Try again later.");
+    expect(provider.request.mock.calls.map(([{ method }]) => method)).not.toContain("eth_sendTransaction");
+    await ask(paying);
+    expect(provider.request).toHaveBeenLastCalledWith({ method: "eth_sendTransaction", params: [tx] });
+  });
+
+  it("sends nothing on another network, nor under another sign-in", async () => {
+    const elsewhere = wallet(async () => "0x1");
+    await expect(ask(payingOnly(elsewhere, call, () => true))).rejects.toThrow("nothing was sent");
+    const provider = wallet();
+    const paying = payingOnly(provider, call, () => false);
+    await expect(ask(paying)).rejects.toThrow("Your sign-in changed before this was sent, so it wasn't. Try again.");
+    // What was sent is still looked up.
+    await paying.request({ method: "eth_getTransactionByHash", params: ["0x1"] });
+    expect([elsewhere, provider].flatMap(({ request }) => request.mock.calls.map(([{ method }]) => method))).not.toContain("eth_sendTransaction");
+  });
+});
+
+describe("what the shared relay client turned down", () => {
+  const refusedAs = (reason: GaslessUnavailableError["reason"], detail?: string) => Object.assign(new GaslessUnavailableError("no", reason, { error: "invalid_transaction" }), { call, detail });
+
+  it("isn't paid for when the relay was never asked", () => {
+    for (const reason of ["disabled", "contract-account", "signing-failed"] as const) expect(payOffer(refusedAs(reason))).toBeNull();
+  });
+
+  it("is paid for when only the signed nonce went stale, not when the call would fail", () => {
+    expect(payOffer(refusedAs("relayer-rejected", "stale_meta_transaction_nonce"))).toMatchObject({ call });
+    expect(payOffer(refusedAs("relayer-rejected"))).toBeNull();
   });
 });

@@ -136,6 +136,8 @@ export type ShopWalletState = WalletChain & {
   walletUnread: boolean;
   resolving: boolean;
   revision: string;
+  /** The sign-in as it is when asked, for what goes on after the component that began it is gone. */
+  now(): Pick<ShopWalletState, "host" | "session" | "account">;
 };
 
 const SIGNED_OUT_STATE: ShopWalletState = {
@@ -151,6 +153,7 @@ const SIGNED_OUT_STATE: ShopWalletState = {
   pendingChainId: null,
   switchTo: async () => {},
   revision: "out",
+  now: () => SIGNED_OUT_STATE,
 };
 
 export const ShopWalletContext = createContext<ShopWalletState>(SIGNED_OUT_STATE);
@@ -187,8 +190,12 @@ export function ShopWalletProvider({
   // account first.
   const accountMismatch = !!account && (walletAccount ? walletAccount !== account : signInUnknown && !!provider && walletRead);
   const resolving = !!host.resolving;
+  const latest = useRef({ host, session, account });
+  latest.current = { host, session, account };
+  const now = useCallback(() => latest.current, []);
   const value = useMemo<ShopWalletState>(
     () => ({
+      now,
       ...chain,
       host,
       session,
@@ -200,7 +207,7 @@ export function ShopWalletProvider({
       resolving,
       revision: `${session.kind}:${account ?? "-"}:${walletAccount ?? "-"}:${chain.chainId ?? "-"}`,
     }),
-    [chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
+    [now, chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
   );
   return createElement(ShopWalletContext.Provider, { value }, children);
 }

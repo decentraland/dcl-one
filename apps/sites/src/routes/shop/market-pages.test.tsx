@@ -2440,6 +2440,20 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           expect([posts(), m.wallet.sent.length, m.posted.length]).toEqual([1, 1, 1]);
         });
 
+        it("goes back to the form, with nothing sent, when the other open offers changed after it was turned down", async () => {
+          let open = [100];
+          const m = await start({ bids: { method: "GET", path: /^\/v1\/bids$/, reply: (request) => others(...open).reply(request) } });
+          answers({ code: "high_congestion", not_sent: true });
+          press("Authorize");
+          const pays = await screen.findByTestId("shop-offer-pays");
+          open = [100, 50];
+          await act(() => m.client.refetchQueries({ queryKey: ["offer-allowance"] }));
+          await payTheFee(pays);
+          expect(await screen.findByRole("form", { name: /^Offer on/ })).toBeInTheDocument();
+          expect(screen.queryByTestId("shop-offer-pays")).toBeNull();
+          expect(m.wallet.sent).toHaveLength(0);
+        });
+
         it.each([
           ["the relay doesn't say that it sent nothing", { code: "high_congestion" }, 503],
           ["it only asks to wait", { code: "rate_limited", not_sent: true }, 429],

@@ -14,12 +14,14 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { catalystBase } from "@web-core/catalyst/client";
 import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { pageOverride } from "@web-core/shop-chain-env";
-import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
+import { holdRelayed } from "@shop/checkout/chain/relayed-calls";
+import { payInstead, type RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import type { ContractData } from "@shop/market/lib/contracts";
-import { rpc } from "./rpc";
-import { bounded, chainSalt, isTxReverted, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
+import { mayStillRun, readNonce } from "./relayedCalls";
+import { bounded, chainSalt, EarlierMayRunError, isTxReverted, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
 
-const NONCE_ABI = parseAbi(["function getNonce(address user) view returns (uint256 nonce)"]);
+export { readNonce } from "./relayedCalls";
+
 const EXECUTE_ABI = parseAbi([
   "function executeMetaTransaction(address userAddress, bytes functionSignature, bytes32 sigR, bytes32 sigS, uint8 sigV) payable returns (bytes)",
 ]);
@@ -119,16 +121,11 @@ export function executeMetaTransactionData(kind: MetaTxKind, from: string, signa
   return encodeFunctionData({ abi: EXECUTE_ABI, functionName: "executeMetaTransaction", args: [from as `0x${string}`, functionData, r, s, v] });
 }
 
-/** The contract's meta-transaction nonce for `from`: the one its next meta-transaction signs. */
-export async function readNonce(contract: ContractData, from: string, block?: bigint): Promise<bigint> {
-  const data = encodeFunctionData({ abi: NONCE_ABI, functionName: "getNonce", args: [from as `0x${string}`] });
-  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, block === undefined ? "latest" : `0x${block.toString(16)}`]);
-  return BigInt(raw);
-}
-
 /**
  * Signs `functionData` as a meta-transaction on `contract` and hands it to the relay. Returns the relay's
  * transaction hash (the relay may re-submit with a higher fee: confirm by effect where one is readable).
+ * Throws `EarlierMayRunError` when the relay sent nothing of this one while an earlier call on the same thing may still
+ * run: paying for it could do it twice.
  */
 export async function sendMetaTransaction(opts: {
   provider: Eip1193Provider;
@@ -181,6 +178,8 @@ export async function sendMetaTransaction(opts: {
   // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(opts.review);
   checkCooldown();
+  const call: RefusedCall = { chainId: opts.contract.chainId, from, to: opts.contract.address, data: opts.functionData };
+  const letGo = holdRelayed(call, nonce);
   const res = await (opts.fetchImpl ?? fetch)(`${base}/transactions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -193,7 +192,12 @@ export async function sendMetaTransaction(opts: {
     const refusal = readRelayRefusal(base, res, body);
     const code = refusal.error ?? String(res.status);
     const reason = typeof body?.reason === "string" ? body.reason : undefined;
-    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, { chainId: opts.contract.chainId, from, to: opts.contract.address, data: opts.functionData });
+    const error = new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, call);
+    if (error.notSent) {
+      letGo();
+      if (payInstead(error) && (await mayStillRun(call))) throw new EarlierMayRunError(error);
+    }
+    throw error;
   }
   return body.txHash;
 }

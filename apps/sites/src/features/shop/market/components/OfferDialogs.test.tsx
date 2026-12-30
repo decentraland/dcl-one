@@ -87,6 +87,7 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Rec
 
 // A permission kept in page memory by one test is not the next one's.
 beforeEach(() => {
+  localStorage.clear();
   resetPendingPermissionsForTests();
   resetApprovalQueueForTests();
 });

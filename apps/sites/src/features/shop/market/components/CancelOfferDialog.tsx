@@ -18,6 +18,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import type { Bid } from "@shop/market/lib/api";
@@ -32,7 +33,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Di
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
-import { declined, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { declined, failureFor, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
@@ -103,7 +104,8 @@ const NOT_THE_BIDDER_TEXT = "This account isn't the one that made the offer.";
 const COULD_NOT_CANCEL = "We couldn't cancel this offer.";
 
 /** How a cancellation that threw ended. `web3`: the wallet can send it itself. `switches`: the offer is the signed-in account's, and its own wallet can go back to that account. `inApp`: an email account's signer signed it, with no wallet to unlock. */
-function cancelFailure(error: unknown, bid: Bid, web3: boolean, switches: boolean, inApp: boolean): Phase {
+function cancelFailure(thrown: unknown, bid: Bid, web3: boolean, switches: boolean, inApp: boolean): Phase {
+  const error = failureFor(thrown, !web3);
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   /** Nothing is left to try: the only way on is to close. */
@@ -159,8 +161,9 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   // Confirming it locks the offer in the offers store before anything is asked, even once this dialog closes: its rows stop
   // offering Cancel, so a second fee is never asked for it. The lock stays when it went out, or may have, and ends when
   // nothing was sent, a relay's refusal included: paying for it is confirmed again.
-  async function cancel(mode: "gasless-only" | "direct") {
-    if (!provider || block || busy) return;
+  async function cancel(mode: "gasless-only" | "direct", paying?: Eip1193Provider) {
+    const wallet = paying ?? provider;
+    if (!wallet || block || busy) return;
     // Signed in anew since it was read, even as the same account: it is read again under this sign-in, and only a later
     // press, once that read is done, cancels anything.
     if (prepared.kind === "ready" && !prepared.signedIn()) {
@@ -194,9 +197,9 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
           venue: venue.address,
           trade: onChainTrade(trade, openedAs.toLowerCase()) as unknown as OnChainTrade,
         });
-        txHash = await cancelBid({ provider: intentProvider(provider, confirmed, () => review.live()), review, bid, reviewed: trade, mode, wait, onAnswered });
+        txHash = await cancelBid({ provider: intentProvider(wallet, confirmed, () => review.live()), review, bid, reviewed: trade, mode, wait, onAnswered });
       } else {
-        txHash = await cancelBid({ provider, review: attempts.begin(), bid, mode, wait, onAnswered });
+        txHash = await cancelBid({ provider: wallet, review: attempts.begin(), bid, mode, wait, onAnswered });
       }
       setPhase({ kind: "done", txHash });
       markOfferCancelled(offerKey(bid));
@@ -323,7 +326,8 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
           onLater={close}
           onFails={(error) => setPhase(cancelFailure(error, bid, !managed, false, inApp))}
           readTimeoutMs={wait?.readTimeoutMs}
-          send={() => void cancel("direct")}
+          onEnds={() => setPhase({ kind: "review" })}
+          send={(from) => void cancel("direct", from)}
           after={avoid}
         >
           {row}

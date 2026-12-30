@@ -25,7 +25,7 @@ import { overBy } from "@shop/market/lib/sent";
 import { MetaTransactionError, readNonce, sendMetaTransaction } from "./metaTx";
 import { BlockFloors, newestBlock, readSince } from "./readSince";
 import { readContract, rpc } from "./rpc";
-import { bounded, chainSalt, declined, isTxPending, isTxReverted, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions, minedBlock, waitForMined } from "./tx";
+import { bounded, chainSalt, declined, isTxPending, isTxReverted, EarlierMayRunError, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions, minedBlock, waitForMined } from "./tx";
 import { serialized } from "@web-core/approvalQueue";
 import { shopClient } from "@play/shop/api";
 
@@ -665,7 +665,7 @@ async function decidePermission(
         return "";
       }
       // Handed to the relay, which didn't say it sent nothing: it may still run at that nonce.
-      if (posted && !(e instanceof MetaTransactionError && e.notSent)) pendingPermissions.set(key, { nonce, at: Date.now() });
+      if (posted && !(e instanceof MetaTransactionError && e.notSent) && !(e instanceof EarlierMayRunError)) pendingPermissions.set(key, { nonce, at: Date.now() });
       throw e;
     }
   } else {

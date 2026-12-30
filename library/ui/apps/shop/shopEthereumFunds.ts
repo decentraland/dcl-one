@@ -125,7 +125,7 @@ export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined
 /** A fee in USD beside its figure. One on Polygon is often a fraction of a cent, which a cent rounded up would overstate. */
 function feeUsd(wei: bigint, rate: ShopUsdRate | null, token: ShopFeeToken): string | null {
   const about = formatUsdAbout(wei, rate)
-  return token === 'POL' && rate && about && manaUsdCentsCeil(wei as ManaWei, rate) === 1 ? 'less than $0.01' : about
+  return token === 'POL' && rate && about && wei * rate.rate * 100n < 10n ** BigInt(18 + rate.decimals) ? 'less than $0.01' : about
 }
 
 /**

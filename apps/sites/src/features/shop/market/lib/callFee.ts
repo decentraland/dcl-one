@@ -1,7 +1,7 @@
 // The network fee of a call the relay turned down, for the wallet that may send it instead: read before its owner chooses.
 import type { ShopEthereumFunds } from "@dcl/one-ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { bounded } from "@web-core/bounded";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 
 import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import type { ChainId } from "@shop/model/chain";
@@ -15,36 +15,42 @@ const REVERT_TRIES = 3;
 const REVERT_GAP_MS = 1_500;
 
 /**
- * What `call` is likely to cost and what its account holds for it. "fails": the network would reject it as it is now. Null
- * when it can't be told: a read failed, or the account has code, and whoever sends its transactions may pay for them. A
- * failed balance read alone leaves `balance` null.
+ * What `call` is likely to cost and what its account holds for it. "fails": the network would reject it as it is now, told
+ * as soon as that is known, whatever the price and the balance say or how long they take. Null when it can't be told: a read
+ * failed, or the account has code, and whoever sends its transactions may pay for them. A failed balance read alone leaves
+ * `balance` null. `onRevert`: the network rejected it once, which is read again before it is told, and stands when those reads fail.
  */
-export async function readCallFee(call: RefusedCall, sleep: Sleep = realSleep): Promise<Funds | "fails"> {
+export async function readCallFee(call: RefusedCall, sleep: Sleep = realSleep, onRevert?: () => void): Promise<Funds | "fails"> {
   const chainId = call.chainId as ChainId;
-  const at = async () => {
-    const block = await headBlock(chainId);
-    // A failed estimate waits for the code: a call of an account with code says nothing by failing here.
-    const [code, balance, terms, gas] = await Promise.all([
-      onceBlockIsThere(() => codeAt(chainId, call.from, block), sleep),
-      onceBlockIsThere(() => balanceAt(chainId, call.from, block), sleep).catch(() => null),
-      quoteFeeTerms(chainId, null),
-      onceBlockIsThere(() => estimateGasAt(chainId, call, block), sleep).catch((e: unknown) => {
-        if (isRevert(e)) return "fails" as const;
-        throw e;
-      }),
-    ]);
-    if (code !== "0x") return null;
-    if (gas === "fails") return gas;
-    const fee = gas * (terms.baseFeePerGas + terms.maxPriorityFeePerGas);
-    return { likelyFee: fee, maxFee: fee, balance };
-  };
+  const terms = quoteFeeTerms(chainId, null).catch(() => null);
+  let rejected = false;
   try {
     for (let left = REVERT_TRIES; ; await sleep(REVERT_GAP_MS)) {
-      const read = await at();
-      if (read !== "fails" || --left === 0) return read;
+      const block = await headBlock(chainId);
+      const balance = onceBlockIsThere(() => balanceAt(chainId, call.from, block), sleep).catch(() => null);
+      // A failed estimate waits for the code: a call of an account with code says nothing by failing here.
+      const [code, gas] = await Promise.all([
+        onceBlockIsThere(() => codeAt(chainId, call.from, block), sleep),
+        onceBlockIsThere(() => estimateGasAt(chainId, call, block), sleep).catch((e: unknown) => {
+          if (isRevert(e)) return "fails" as const;
+          throw e;
+        }),
+      ]);
+      if (code !== "0x") return null;
+      if (gas === "fails") {
+        rejected = true;
+        onRevert?.();
+        if (--left === 0) return gas;
+        continue;
+      }
+      const price = await terms;
+      if (!price) return null;
+      const fee = gas * (price.baseFeePerGas + price.maxPriorityFeePerGas);
+      return { likelyFee: fee, maxFee: fee, balance: await balance };
     }
   } catch {
-    return null;
+    // Nothing read since says that it would go through now.
+    return rejected ? "fails" : null;
   }
 }
 
@@ -70,7 +76,10 @@ export function useCallFee(call: RefusedCall | undefined): CallFee {
     staleTime: 0,
     gcTime: 0,
     queryFn: async () => {
-      const read = await bounded(readCallFee(call!), WALLET_FEE_DEADLINE_MS).catch(() => null);
+      let rejected = false;
+      const reading = readCallFee(call!, realSleep, () => void (rejected = true));
+      // Once the network rejected it, slow reads don't make it one to pay for.
+      const read = await bounded(reading, WALLET_FEE_DEADLINE_MS).catch(() => (rejected ? bounded(reading, READ_TIMEOUT_MS).catch(() => "fails" as const) : null));
       if (read === "fails") return read;
       const last = qc.getQueryData<Funds | "fails">(queryKey);
       const known = last === "fails" ? undefined : last;

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { readFileSync } from "node:fs";
+import { resetRelayedCallsForTests } from "@shop/checkout/chain/relayed-calls";
 import { reviewAttempt } from "@shop/model/review";
 import { join } from "node:path";
 
@@ -13,6 +14,7 @@ import {
   recoverTypedDataAddress,
   toBytes,
   toFunctionSelector,
+  type Abi,
   type Hex,
 } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,9 +28,9 @@ import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import type { BidIntent, SigningIntent } from "@shop/market/lib/signingIntent";
-import { collectionV2, COLLECTION_V2_ABI, COUPON_MANAGER_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { collectionV2, COLLECTION_V2_ABI, COUPON_MANAGER_ABI, ERC20_ABI, ERC721_ABI, manaToken, latestOffChainMarketplace, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { executeMetaTransactionData, MetaTransactionError, metaTransactionTypedData, normalizeV, sendMetaTransaction } from "./metaTx";
-import { OutcomeUnknownError, ReadTimeoutError, signTypedData, WalletAccountChangedError, type WaitOptions } from "./tx";
+import { OutcomeUnknownError, ReadTimeoutError, sendCall, signTypedData, WalletAccountChangedError, type WaitOptions } from "./tx";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import {
   cancelTrade,
@@ -52,6 +54,7 @@ import {
   type Trade,
 } from "./trades";
 
+const [BOOK_ITEM, SPENDER] = [`0x${"c1".repeat(20)}`, `0x${"5e".repeat(20)}`] as const;
 const FIXTURES = join(__dirname, "../../../../../../../services/catalyst/tests/fixtures/shop/offchain-marketplace-contract@87350c63e/derived");
 const selectors = JSON.parse(readFileSync(join(FIXTURES, "selectors.json"), "utf8")) as Record<string, { functions: Record<string, string> }>;
 const eip712 = JSON.parse(readFileSync(join(FIXTURES, "eip712.json"), "utf8")) as {
@@ -76,6 +79,7 @@ function selectorOf(contract: string, prefix: string): string {
 let restore: (() => void) | null = null;
 afterEach(() => {
   restore?.();
+  resetRelayedCallsForTests();
   restore = null;
 });
 
@@ -478,6 +482,45 @@ describe("cancelling a listing", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each<[string, () => { contract: ReturnType<typeof collectionV2>; abi: Abi; functionName: string; args: readonly unknown[]; other: readonly unknown[] | null }]>([
+    ["an approval of a collection", () => ({ contract: collectionV2(CHAIN.POLYGON, BOOK_ITEM), abi: ERC721_ABI as Abi, functionName: "setApprovalForAll", args: [SPENDER, true], other: null })],
+    ["a sellers' permission", () => ({ contract: collectionV2(CHAIN.POLYGON, BOOK_ITEM), abi: COLLECTION_V2_ABI as Abi, functionName: "setMinters", args: [[SPENDER], [true]], other: null })],
+    ["an approval of MANA, for another amount", () => ({ contract: manaToken(CHAIN.POLYGON) as ReturnType<typeof collectionV2>, abi: ERC20_ABI as Abi, functionName: "approve", args: [SPENDER, 5n], other: [SPENDER, 9n] })],
+  ])("never sends %s from the wallet while a lost one may still run, whatever the relay says of the next", async (_, of) => {
+    const { contract, abi, functionName, args, other } = of();
+    let nonce = 3n;
+    restore = fakeChain({ contracts: { [contract.address]: { abi: COLLECTION_V2_ABI, answer: () => nonce } } });
+    const provider = fakeWallet();
+    let answer: () => Response = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    const relay = (values: readonly unknown[]) =>
+      sendMetaTransaction({ review: reviewAttempt(), provider, contract, kind: "collection", functionData: encodeFunctionData({ abi, functionName, args: values }), fetchImpl: async () => answer() });
+    const next = other ?? args;
+    const pay = () => sendCall(provider, { review: reviewAttempt(), chainId: CHAIN.POLYGON, to: contract.address, abi, functionName, args: next });
+    await expect(relay(args)).rejects.toThrow("Failed to fetch");
+    answer = () => new Response(JSON.stringify({ ok: false, not_sent: true, error: "high_congestion" }), { status: 503 });
+    await expect(relay(next)).rejects.toBeInstanceOf(OutcomeUnknownError);
+    await expect(pay()).rejects.toBeInstanceOf(OutcomeUnknownError);
+    expect(provider.sent).toHaveLength(0);
+    // The lost one ran, or was replaced: its nonce is past.
+    nonce = 4n;
+    await expect(relay(next)).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
+    await pay();
+    expect(provider.sent).toHaveLength(1);
+  });
+
+  it("never sends from the wallet while one the relay took is still confirming", async () => {
+    const contract = collectionV2(CHAIN.POLYGON, BOOK_ITEM);
+    restore = fakeChain({ contracts: { [contract.address]: { abi: COLLECTION_V2_ABI, answer: () => 3n } } });
+    const provider = fakeWallet();
+    const call = { abi: ERC721_ABI as Abi, functionName: "setApprovalForAll", args: [SPENDER, true] };
+    const fetchImpl = async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"d".repeat(64)}` }));
+    await sendMetaTransaction({ review: reviewAttempt(), provider, contract, kind: "collection", functionData: encodeFunctionData(call), fetchImpl });
+    await expect(sendCall(provider, { review: reviewAttempt(), chainId: CHAIN.POLYGON, to: contract.address, ...call })).rejects.toBeInstanceOf(OutcomeUnknownError);
+    expect(provider.sent).toHaveLength(0);
+  });
+
   it("blocks a new seller write until Retry-After without treating the first send as refused", async () => {
     const contract = latestOffChainMarketplace(CHAIN.POLYGON)!;
     restore = fakeChain({ contracts: { [contract.address]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
@@ -545,12 +588,17 @@ describe("cancelling a listing", () => {
   it("gasless-only reports a failed relay instead of paying gas; a stranger cannot cancel", async () => {
     const trade = await storedTrade();
     const wallet = fakeWallet();
-    restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
+    let nonce = 3n;
+    restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => nonce } } });
     const original = globalThis.fetch;
     globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "relay down", code: "UNKNOWN" }), { status: 503 })) as typeof fetch;
     try {
       await expect(cancelTrade({ review: reviewAttempt(), provider: wallet, trade, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(GaslessCancelFailedError);
       expect(wallet.sent).toHaveLength(0);
+      // The relay didn't say that it sent nothing: paying for it waits until that one can't run any more.
+      await expect(cancelTrade({ review: reviewAttempt(), provider: wallet, trade, mode: "direct", wait: noWait })).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
+      expect(wallet.sent).toHaveLength(0);
+      nonce = 4n;
       const hash = await cancelTrade({ review: reviewAttempt(), provider: wallet, trade, mode: "direct", wait: noWait });
       expect(wallet.sent).toHaveLength(1);
       expect(wallet.sent[0]!.data.slice(0, 10)).toBe(selectorOf("DecentralandMarketplacePolygon", "cancelSignature"));
@@ -1011,7 +1059,7 @@ describe("a permission still confirming", () => {
         state.posts += 1;
         return new Response(JSON.stringify({ ok: false, not_sent: true, message: "refused" }), { status: 400 });
       }) as unknown as typeof fetch;
-      await expect(ask()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
+      await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
       // The first may still run at that nonce: a node behind it tells nothing, and nothing is asked.
       state.nonce = 4n;
       await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
@@ -1105,7 +1153,7 @@ describe("a permission still confirming", () => {
               state.posts += 1;
               return new Response(JSON.stringify({ ok: false, not_sent: true, message: "refused" }), { status: 400 });
             }) as unknown as typeof fetch;
-            await expect(ask()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
+            await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
           }
           // The next call reads 5 and signs there. The first runs at 5 meanwhile: the permission shows once this one failed.
           globalThis.fetch = relay;

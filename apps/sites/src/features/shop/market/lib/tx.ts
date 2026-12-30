@@ -11,12 +11,13 @@ import { encodeFunctionData, type Abi } from "viem";
 import { RefusedBeforeWallet, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
 import { askingFor, isUserRejection, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { endedByReport, ReportedTokenError, sellsReported } from "./reported";
+import { mayStillRun } from "./relayedCalls";
 import { rpc } from "./rpc";
 
 export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
@@ -190,6 +191,19 @@ export class OutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * This one went nowhere, but one the relay was handed before on the same thing may still run: nothing else is sent for it.
+ * `refused`: the relay's own refusal of this one, when it was asked.
+ */
+export class EarlierMayRunError extends OutcomeUnknownError {
+  constructor(readonly refused?: Error) {
+    super(undefined, true);
+  }
+}
+
+/** What `error` says to its owner. An email account (`relaysOnly`) never pays for it instead, so it reads the relay's refusal. */
+export const failureFor = (error: unknown, relaysOnly: boolean): unknown => (relaysOnly && error instanceof EarlierMayRunError && error.refused ? error.refused : error);
+
 export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
 
 /**
@@ -277,6 +291,8 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   if (call.account && from !== call.account.toLowerCase()) throw new WalletAccountChangedError();
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
+  // A relayed one on the same thing that may still run: this would be a second one, or be undone by it.
+  if (isPolygon(call.chainId) && (await mayStillRun({ chainId: call.chainId, from, to: call.to, data }))) throw new EarlierMayRunError();
   assertReviewLive(call.review);
   call.onAsk?.();
   const hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;

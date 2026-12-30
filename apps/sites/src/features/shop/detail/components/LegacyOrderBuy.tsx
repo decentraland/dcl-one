@@ -13,6 +13,7 @@
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
@@ -195,9 +196,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     onDone?.(hash);
   }
 
-  /** `paid`: the step the buyer chose to send from the wallet and pay the fee for. */
-  async function buy(paid?: Step) {
-    if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !wallet.account) return;
+  /** `paid`: the step the buyer chose to send from the wallet (`paying`) and pay the fee for. */
+  async function buy(paid?: Step, paying?: Eip1193Provider) {
+    const from = paying ?? provider;
+    if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !from || busy || !wallet.account) return;
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress, paysToAuthorize: paid === "approval" }));
     let sent: string | null = null;
@@ -206,7 +208,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
       const hash = await executeLegacyOrder({
-        provider,
+        provider: from,
         account: wallet.account,
         review: attempts.begin(),
         order: { id: order.id, contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
@@ -215,7 +217,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         paid,
         onPhase: (next) => {
           step = next === "approving" ? "approval" : "sale";
-          setPhase((from) => movedTo(next, from));
+          setPhase((now) => movedTo(next, now));
         },
         onSubmitted: (h) => {
           sent = h;
@@ -380,7 +382,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           disabled={!ready || !mana.covers || seller.reading}
           onLater={close}
           onFails={(error) => setPhase({ kind: "error", message: relayFailure(error, phase.step) })}
-          send={() => void buy(phase.step)}
+          onEnds={() => setPhase({ kind: "review" })}
+          send={(wallet) => void buy(phase.step, wallet)}
           readTimeoutMs={wait?.readTimeoutMs}
           after={
             <>

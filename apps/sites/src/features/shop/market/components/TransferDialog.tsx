@@ -13,6 +13,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
@@ -41,12 +42,13 @@ import { useEthereumAfterSignIn } from "../signerAway";
 import { keptTransfer } from "../ethereum/persisted";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
-import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { declined, failureFor, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
 import { EthereumTransfer } from "./EthereumTransfer";
-import { SIGN_IN_CHANGED, useShopProvider, useSignsInApp } from "./kit";
+import { SIGN_IN_CHANGED } from "../lib/paidCall";
+import { useShopProvider, useSignsInApp } from "./kit";
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { AddressCard, AddressName, BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
@@ -80,7 +82,8 @@ type Phase =
  * How a transfer that threw ended. `sent`, its hash once it went out: unless it reverted it may still complete. `web3`: the
  * wallet can send it itself. `inApp`: an email account's signer signed it, with no wallet to switch or unlock.
  */
-function transferFailure(error: unknown, sent: string | null, token: TokenRecord, web3: boolean, inApp: boolean): Phase {
+function transferFailure(thrown: unknown, sent: string | null, token: TokenRecord, web3: boolean, inApp: boolean): Phase {
+  const error = failureFor(thrown, !web3);
   const txHash = sent ?? (isTxPending(error) ? error.txHash : null);
   if (isTxReverted(error))
     return {
@@ -193,16 +196,17 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   const at = useQuery({ queryKey: ["transfer-recipient", terms], queryFn: () => readRecipient(terms), enabled: phase.kind === "review" && !!account && !problem, retry: false, staleTime: 0, refetchOnWindowFocus: false });
   const refuses = at.data?.refuses === true;
 
-  /** `paid`: the wallet sends it, for its fee. */
-  async function send({ paid = false }: { paid?: boolean } = {}) {
-    if (!provider || block || problem || !recipient || busy) return;
+  /** `paying`: the wallet that sends it, for its fee. */
+  async function send(paying?: Eip1193Provider) {
+    const wallet = paying ?? provider;
+    if (!wallet || block || problem || !recipient || busy) return;
     setPhase({ kind: "working", sent: false });
     const review = attempts.begin();
     let sent: string | null = null;
     try {
       // The wallet signs this transfer and no other: this token, to the address confirmed here.
       const confirmed = confirmIntent({ kind: "transfer", account: account ?? "", chainId: token.chainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), to: recipient.toLowerCase(), call: "safeTransferFrom" });
-      const bound = intentProvider(provider, confirmed, () => review.live());
+      const bound = intentProvider(wallet, confirmed, () => review.live());
       const txHash = await transferItem({
         provider: bound,
         review,
@@ -212,7 +216,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         tokenId: token.tokenId,
         to: recipient,
         collection: relayed,
-        gasless: !paid,
+        gasless: !paying,
         wait,
         onSubmitted: (hash) => {
           sent = hash;
@@ -368,7 +372,8 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
           onLater={onClose}
           onFails={(error) => setPhase(transferFailure(error, null, token, web3, inApp))}
           readTimeoutMs={wait?.readTimeoutMs}
-          send={() => void send({ paid: true })}
+          onEnds={() => setPhase({ kind: "review" })}
+          send={(from) => void send(from)}
           after={<DialogHint>A transfer can&apos;t be undone.</DialogHint>}
         >
           <TokenAsset token={token} />

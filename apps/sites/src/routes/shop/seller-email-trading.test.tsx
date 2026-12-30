@@ -100,6 +100,8 @@ let refuses = false;
 let lost = false;
 /** Runs as the marketplace is asked for the account's nonce, right before it signs a cancellation. */
 let onNonce: () => void = () => undefined;
+/** The account's turn in the collection. */
+let approvals = 0n;
 /** The account's turn in an older book, which counts the calls relayed there. */
 let turn = 7n;
 
@@ -115,6 +117,7 @@ beforeEach(() => {
   onRelay = () => undefined;
   onNonce = () => undefined;
   turn = 7n;
+  approvals = 0n;
   approved = true;
   network = "confirms";
   ahead = 0;
@@ -143,7 +146,7 @@ beforeEach(() => {
       ...Object.fromEntries(BOOKS.map((market) => [market, { abi: [...LEGACY_MARKETPLACE_ABI, ...COLLECTION_V2_ABI], answer: (fn: string) => (fn === "getNonce" ? (onNonce(), turn) : held(market)) }])),
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : (fn === "getNonce" && onNonce(), 0n) },
       [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : approvals) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
   });
@@ -316,7 +319,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const { wallet, host } = emailAccount();
       // Turned off elsewhere as the listing is refused: the next review reads it as missing.
       const refused: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: () => ((approved = false), { status: 400, body: { ok: false, message: "no" } }) };
-      onRelay = () => void (approved = true);
+      onRelay = () => void ((approved = true), (approvals = 1n));
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), refused] });
       press(await review("3"));
       await dialog().findByRole("alert");

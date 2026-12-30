@@ -17,6 +17,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText, reportedText } from "@shop/checkout/lib/errors";
@@ -64,9 +65,8 @@ import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
-import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
 import { SellPriceWarning, useBelowRecentSales } from "../components/SellPriceWarning";
@@ -74,7 +74,7 @@ import { ActiveListings, UNREADABLE, useSellerListings, useSignedPrice } from ".
 import { SellOnEthereum } from "../components/SellOnEthereum";
 import { BookCheckFailed, otherOrder, recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, listingRefused, postListingWithRetry } from "../lib/import";
-import { matchListing, matchOrder, preparedPrice, type PreparedListing, samePreparedListing } from "../lib/emailResale";
+import { ListingNotShownError, matchListing, matchOrder, preparedPrice, type PreparedListing, samePreparedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
 import { dateAhead, forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
@@ -143,13 +143,14 @@ class EmailTradingOffError extends Error {
  * being changed and the listing on sale wasn't taken down, which is all that is said of it: it may be sold, or reach its own
  * date, while the message is on screen.
  */
-function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false): Phase {
+function sellFailure(thrown: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false, stillUp = false): Phase {
+  const error = failureFor(thrown, relaysOnly);
   const held = cancellationFailure(error, true);
   if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: held };
   if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: "We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed." };
   if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: "We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute." };
   if (error instanceof OtherOrderRemovedError) return { kind: "error", headline: "We couldn't change its price.", retry: false, over: true, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one, and nothing was listed. Check My items to see if it&apos;s still for sale.</> };
-  if (error instanceof ListingChangedError) return { kind: "changed" };
+  if (error instanceof ListingChangedError || error instanceof ListingNotShownError) return { kind: "changed" };
   if (error instanceof TokenMovedError) return { kind: "error", headline: "Nothing was listed.", retry: false, over: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{removed ? " The earlier listing was removed." : null}</> };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
@@ -368,14 +369,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   useLeaveHold(busy);
 
   /**
-   * `paid`: the wallet sends the cancellation of the current listing, for its fee. `at`: the step it was pressed in, once the
+   * `paying`: the wallet that sends the cancellation of the current listing, for its fee. `at`: the step it was pressed in, once the
    * Marketplace's permission was found missing: `authorize` asks for that alone, and lists nothing.
    */
-  async function list({ paid = false, at }: { paid?: boolean; at?: At } = {}) {
+  async function list({ paying, at }: { paying?: Eip1193Provider; at?: At } = {}) {
+    const paid = !!paying;
+    const wallet = paying ?? provider;
     if (busy) return;
     // The day chosen came since the dialog was drawn: only the form can take another date, and drawn again it says so.
     if (dayPassed()) return setPhase({ kind: "form" });
-    if (!provider || !account || !ready || amount === null) return;
+    if (!wallet || !account || !ready || amount === null) return;
     // The listing an email account replaces, as prepared. Signed in anew since it was read, even as the same account: it is
     // read again under this sign-in, and only a later press, once that read is done, goes on.
     const replaced = replacesPrepared && prepared.kind === "ready" ? prepared : null;
@@ -483,7 +486,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       };
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
-      const given = await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
+      const given = await guardStep(intentProvider(wallet, permission, () => review.live()), (to) =>
         ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, onMissing: turnedOff, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized, paid: paid && at === "authorize" }),
       );
       if (at === "authorize") {
@@ -512,9 +515,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             if (!venue) throw new ListingChangedError();
             const signer = account.toLowerCase();
             const cancellation = bound({ kind: "tradeCancel", account: signer, chainId, venue: venue.address, trade: onChainTrade(trade, signer) as unknown as OnChainTrade });
-            await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(intentProvider(provider, cancellation, () => review.live()), (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode: "gasless-only", wait })));
+            await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(intentProvider(wallet, cancellation, () => review.live()), (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode: "gasless-only", wait })));
           } else {
-            await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(provider, (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait })));
+            await removeOnce(target, (onSubmitted, reserveNonce) => guardStep(wallet, (to) => cancelTrade({ ...to, reserveNonce, onSubmitted, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait })));
           }
           down = true;
           setRemoval("trade");
@@ -525,11 +528,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           if (resale) {
             // What the account confirmed: this token's order on its book, which the read above found to be the one reviewed.
             const cancellation = bound({ kind: "orderCancel", account: account.toLowerCase(), chainId, venue: order.marketplaceAddress.toLowerCase(), contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) });
-            await removeOrderOnce(target, intentProvider(provider, cancellation, () => review.live()), { order, review, wait });
-          } else if (isPolygon(chainId) && !paid) {
-            await removeOrderOnce(target, provider, { order, review, wait });
+            await removeOrderOnce(target, intentProvider(wallet, cancellation, () => review.live()), { order, token, review, wait });
           } else {
-            await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait })));
+            await removeOrderOnce(target, wallet, { order, token, review, direct: paid || !isPolygon(chainId), wait });
           }
           down = true;
           cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
@@ -554,7 +555,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         expiresAtMs,
       });
       const trade = await createManaListing({
-        provider: intentProvider(provider, confirmed, () => review.live()),
+        provider: intentProvider(wallet, confirmed, () => review.live()),
         review,
         account,
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
@@ -862,7 +863,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           disabled={!ready}
           onLater={onClose}
           onFails={(error) => setPhase({ ...sellFailure(error, phase.step, current !== null && removed, token, undefined, false, current !== null && !removed), ...(phase.step === "approve" ? { at: "authorize" } : {}) } as Phase)}
-          send={() => void list({ paid: true, at: phase.step === "approve" ? "authorize" : undefined })}
+          onEnds={() => setPhase(phase.step === "approve" ? { kind: "steps", at: "authorize" } : { kind: "form" })}
+          send={(from) => void list({ paying: from, at: phase.step === "approve" ? "authorize" : undefined })}
           readTimeoutMs={wait?.readTimeoutMs}
           after={<DialogHint>{phase.step === "approve" ? "This only authorizes the Marketplace. You sign the listing in the next step." : <>The current listing stays on until it&apos;s taken down. Then you sign the new one.</>}</DialogHint>}
         >

@@ -11,6 +11,7 @@ import { useLinkClickHandler } from "react-router";
 
 import { Alert, Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { shortAddress } from "@shop/model/address";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
@@ -69,21 +70,22 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   const canPublish = valid && !write.busy && enabled !== null;
   const asset = <CartItem art={<ItemThumb image={item.thumbnail || undefined} rarity={cardRarity(item.rarity)} size={137} />} title={item.name} creator={creatorName ? { name: `By ${creatorName}` } : undefined} price={null} />;
 
-  /** `paid`: its creator chose to send the collection's approval from the wallet and pay the fee. The listing is only signed. */
-  function publish(paid = false) {
-    if (!provider) return;
+  /** `paying`: the wallet whose owner chose to send the collection's approval and pay the fee. The listing is only signed. */
+  function publish(paying?: Eip1193Provider) {
+    const wallet = paying ?? provider;
+    if (!wallet) return;
     // What this press showed: "ready" promised no approval, so one found missing now is not asked for on it.
     const shownReady = enabled === true;
     let approvalNotShown = false;
     void (async () => {
       const done = await write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
         const approval = await ensureMinter({
-          provider,
+          provider: wallet,
           review,
           account: account ?? undefined,
           contractAddress: item.contractAddress,
           chainId,
-          paid,
+          paid: !!paying,
           beforeEnable: () => {
             if (shownReady) throw new ApprovalNotShownHereError();
           },
@@ -114,7 +116,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           expiresAtMs,
         });
         const trade = await createPrimaryUsdPeggedListing({
-          provider: intentProvider(provider, confirmed, () => review.live()),
+          provider: intentProvider(wallet, confirmed, () => review.live()),
           review,
           account: account ?? undefined,
           item: { contractAddress: item.contractAddress, itemId: item.blockchainItemId, chainId },
@@ -191,7 +193,8 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           unavailable="Enabling sales for this collection with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
           onFails={write.fail}
-          send={() => publish(true)}
+          onEnds={write.reset}
+          send={publish}
           after={<p className={styles.note}>This only enables sales for “{item.collectionName}”. You sign the listing in the next step.</p>}
         >
           {asset}

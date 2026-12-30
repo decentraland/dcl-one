@@ -6,6 +6,7 @@
 // authorized for it yet authorizes and signs in two steps, each its own press; an email account, which is asked nothing
 // more, sends it all in one. The page that opens it owns the item; this owns the offer's reads and its write.
 
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -254,6 +255,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   });
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
+  /** The open offers the last authorization was for: paying for it once refused is for these, whatever was read since. */
+  const refusedFor = useRef<OfferTerms | null>(null);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
   const openMyOffers = useLinkClickHandler<HTMLAnchorElement>(myOffersHref);
 
@@ -267,16 +270,19 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
 
   /**
    * Sends the approval alone (`authorize`), the offer whose MANA is authorized (`sign`), or both in one press (`all`), each
-   * after the same checks. `paid`: the approval is sent from the wallet, whose owner chose to pay the fee.
+   * after the same checks. `paying`: the wallet whose owner chose to send the approval and pay the fee, for the offers it was refused with.
    */
-  const send = (part: "authorize" | "sign" | "all", paid = false) => {
+  const send = (part: "authorize" | "sign" | "all", paying?: Eip1193Provider) => {
+    const paid = !!paying;
+    const wallet = paying ?? provider;
     const authorized = part === "sign" ? (completing?.authorized ?? null) : null;
     // What was authorized is known, whatever a read since then says.
-    if (!amount || !(authorized ? estate.ready : ready) || busy || sending.current || !provider) return;
+    if (!amount || !(authorized ? estate.ready : ready) || busy || sending.current || !wallet) return;
     if (dayPassed()) return askAnotherDate();
     const target = subject.target;
     // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
-    const shown = authorized ? authorized.terms : offers;
+    const shown = authorized ? authorized.terms : paid ? refusedFor.current : offers;
+    if (part === "authorize") refusedFor.current = shown;
     const all = shown ? offerTotal(shown, amount) : null;
     const warned = completing ? completing.warned : beyond !== null;
     const mana = approves === null ? null : formatMana(approves, { group: true });
@@ -326,7 +332,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         priceWei: amount,
         expiresAtMs,
       });
-      const bound = intentProvider(provider, confirmed, () => review.live());
+      const bound = intentProvider(wallet, confirmed, () => review.live());
       const phases: BidPhase[] = [];
       const onPhase = (phase: BidPhase) => {
         phases.push(phase);
@@ -622,7 +628,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           unavailable="Authorizing your MANA with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
           onFails={permit.fail}
-          send={() => send("authorize", true)}
+          onEnds={permit.reset}
+          send={(from) => send("authorize", from)}
           after={<DialogHint>This only authorizes your MANA. You sign the offer in the next step.</DialogHint>}
         >
           <TokenAsset token={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }} price={amount === null ? null : <ShopManaAmount wei={amount} chainId={chainId} size={20} unit="hidden" />} />

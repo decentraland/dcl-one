@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
@@ -1848,6 +1848,27 @@ describe("Discounts, issuance and the listing import", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(says);
       expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
       expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("never offers to pay for the copies while an earlier request may still go through", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await issue();
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through");
+      expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+      expect([relay.posts, wallet.sent.length]).toEqual([2, 0]);
     });
 
     const EMAIL_WRITES: [string, React.ReactElement, () => Promise<void>][] = [

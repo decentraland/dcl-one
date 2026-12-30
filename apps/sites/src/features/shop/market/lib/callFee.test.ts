@@ -29,6 +29,30 @@ describe("readCallFee", () => {
     expect(calls.filter(({ method }) => method === "eth_estimateGas")).toHaveLength(3);
   });
 
+  // A revert is told whatever the reads it doesn't need do.
+  it.each<[string, string, () => unknown]>([
+    ["the fee history fails", "eth_feeHistory", () => Promise.reject(new RpcError("busy", -32005))],
+    ["the tip fails", "eth_maxPriorityFeePerGas", () => Promise.reject(new RpcError("busy", -32005))],
+    ["the fee history never answers", "eth_feeHistory", () => new Promise(() => {})],
+    ["the balance never answers", "eth_getBalance", () => new Promise(() => {})],
+  ])("tells a call that would fail though %s", async (_, down, answer) => {
+    restore = setRpcTransport(async (_chain, method) => {
+      if (method === down) return answer();
+      if (method === "eth_estimateGas") throw new RpcError("execution reverted", 3);
+      return { eth_blockNumber: "0x64", eth_getCode: "0x", eth_getBalance: "0x1", eth_feeHistory: { baseFeePerGas: ["0x1"] }, eth_maxPriorityFeePerGas: "0x1" }[method];
+    });
+    expect(await readCallFee(CALL, noSleep)).toBe("fails");
+  });
+
+  it("tells a call that would fail when the reads after the first rejection aren't answered", async () => {
+    let estimates = 0;
+    restore = setRpcTransport(async (_chain, method) => {
+      if (method === "eth_estimateGas") throw ++estimates > 1 ? new RpcError("busy", -32005) : new RpcError("execution reverted", 3);
+      return { eth_blockNumber: "0x64", eth_getCode: "0x", eth_getBalance: "0x1", eth_feeHistory: { baseFeePerGas: ["0x1"] }, eth_maxPriorityFeePerGas: "0x1" }[method];
+    });
+    expect(await readCallFee(CALL, noSleep)).toBe("fails");
+  });
+
   it("takes the estimate of a node that catches up with the step before", async () => {
     const fee: { fails?: boolean } = { fails: true };
     restore = fakeChain({ calls, fee });

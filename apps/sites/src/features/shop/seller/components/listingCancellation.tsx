@@ -12,13 +12,14 @@ import { endOf, readReceipt, useTxWatch } from "../../market/components/useTxWat
 import { readContract } from "../../market/lib/rpc";
 import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
 import { onChainTrade } from "../../market/lib/trades";
-import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, type WaitOptions } from "../../market/lib/tx";
-import { relayCancelOrder } from "../../market/purchase/executeOrder";
+import { bounded, EarlierMayRunError, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, type WaitOptions } from "../../market/lib/tx";
+import { cancelLegacyOrder, relayCancelOrder } from "../../market/purchase/executeOrder";
 import { guardStep } from "../../market/purchase/outcome";
 import { verifyOwnTrade, orderGone, type ListingRef, removedOrder, type SellerOrder } from "../../market/purchase/ownListing";
 import {
   canRetryCancellation, type CancellationAttempt, cancellationAttempt, CancellationBusy, CancellationUnavailable, endedCancellation, onCancellationUnlock, settleCancellation, useCancellationAttempt, withCancellation,
 } from "../../market/store/cancellationAttempts";
+import { ListingNotShownError, matchOrder } from "../lib/emailResale";
 
 type Token = { owner: string; chainId: number; contractAddress: string; tokenId: string };
 type Target = { key: string; lock: string; listing: ListingRef; market?: string };
@@ -55,7 +56,7 @@ export function removeOnce(target: Target, send: (onSubmitted: (hash: string) =>
       return await send(submitted, reserveNonce);
     } catch (error) {
       if (isTxPending(error)) submitted(error.txHash);
-      else if (!(error instanceof OutcomeUnknownError)) release();
+      else if (error instanceof EarlierMayRunError || !(error instanceof OutcomeUnknownError)) release();
       throw error;
     }
   }, target.lock, retry);
@@ -67,14 +68,18 @@ export class OtherOrderRemovedError extends Error {
 }
 
 /**
- * Takes an on-chain order down through the relay, once (`removeOnce`). The call names only the token, so it counts as the
+ * Takes an on-chain order down, once (`removeOnce`): through the relay, or from the wallet with `direct`. The call names only the token, so it counts as the
  * order's removal only when the receipt names that order. `provider`: an email account's is bound to this cancellation as
- * confirmed. `onAnswered`: it signed it.
+ * confirmed. `onAnswered`: it signed it. Its book is read again before each request: another order there since isn't the one confirmed.
  */
-export function removeOrderOnce(target: Target, provider: Eip1193Provider, step: { order: SellerOrder; review: ReviewToken; wait?: WaitOptions }, retry?: CancellationAttempt, onAnswered?: () => void): Promise<string> {
+export function removeOrderOnce(target: Target, provider: Eip1193Provider, step: { order: SellerOrder; token: Token; review: ReviewToken; direct?: boolean; wait?: WaitOptions }, retry?: CancellationAttempt, onAnswered?: () => void): Promise<string> {
+  const { order, token, review, wait } = step;
+  const check = async () => {
+    if (!(await matchOrder(order, token, order.owner))) throw new ListingNotShownError();
+  };
   return removeOnce(target, async (onSubmitted, reserveNonce) => {
-    const { hash, removed } = await guardStep(provider, (to) => relayCancelOrder({ ...to, ...step, reserveNonce, onSubmitted }), onAnswered);
-    if (removed === null) throw new OutcomeUnknownError(undefined, true);
+    const { hash, removed } = await guardStep(provider, (to) => (step.direct ? cancelLegacyOrder({ provider: to.provider, order, review, wait, check, onSubmitted }) : relayCancelOrder({ ...to, order, review, wait, check, reserveNonce, onSubmitted })), onAnswered);
+    if (removed === null) throw new OutcomeUnknownError(undefined, !step.direct);
     if (removed !== step.order.id.toLowerCase()) throw new OtherOrderRemovedError();
     return hash;
   }, retry);
