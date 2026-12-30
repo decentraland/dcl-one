@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { encodeAbiParameters, encodeFunctionData } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +24,12 @@ vi.hoisted(() => {
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
 
 import AuthRequestRoute from "./auth.requests.$id";
+
+/** The page's own query cache, as the root gives each tab. */
+function withQueries() {
+  const queries = new QueryClient();
+  return ({ children }: { children: ReactNode }) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>;
+}
 
 const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
 const ACCOUNT = "0x1234567890abcdef1234567890abcdef12345678";
@@ -148,7 +156,7 @@ function open() {
   const Stub = createRoutesStub([
     { id: "request", path: "/auth/requests/:id", Component: AuthRequestRoute, loader: (() => loaded) as LoaderFunction },
   ]);
-  return render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />);
+  return render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />, { wrapper: withQueries() });
 }
 
 function signInWithEmail() {
