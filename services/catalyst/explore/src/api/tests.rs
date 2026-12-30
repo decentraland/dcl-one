@@ -5098,8 +5098,9 @@ fn land_rows_sorted(rows: &map::build::LandSnapshot) -> map::build::LandSnapshot
 /// mints, approvals and operator grants, estates gaining and losing LAND
 /// (an emptied estate drops out), estate transfers and documents, folds that
 /// run ahead of the published block, and rewinds, after which the read is
-/// whole. The grids composed from both are byte for byte equal, at the
-/// clock and past an order's expiry.
+/// whole. Compare every tile at the clock and past an order's expiry.
+/// Check the full wire format at the start and on each rewind, and the
+/// LAND tiles and estate documents on every step.
 #[tokio::test]
 async fn a_continued_map_land_read_is_a_whole_read() {
     let Some(db) = scratch_database().await else {
@@ -5360,14 +5361,25 @@ async fn a_continued_map_land_read_is_a_whole_read() {
             "step {step}: the continued rows are the whole read's"
         );
         for now_ms in [NOW_MS, NOW_MS + 120_000] {
-            let body = |rows: &map::build::LandSnapshot| {
-                let (tiles, docs) =
-                    map::build::compose_grid(&land, &estate, rows, &market, now_ms, published);
-                map::build::canonical_body_with_estates(&tiles, &docs)
-            };
+            let grid =
+                |rows| map::build::compose_grid(&land, &estate, rows, &market, now_ms, published);
+            let (mut continued_tiles, continued_docs) = grid(&next);
+            let (mut whole_tiles, whole_docs) = grid(&whole);
+            // Compare every tile, including the atlas roads and plazas. Between
+            // rewinds, serialize only LAND and priced tiles. A price can have
+            // distinct JSON spellings even when two floats compare equal.
+            assert!(
+                continued_tiles == whole_tiles,
+                "step {step} at {now_ms}: different tiles"
+            );
+            if step != 0 && !rewind {
+                for tiles in [&mut continued_tiles, &mut whole_tiles] {
+                    tiles.retain(|_, tile| tile.nft_id.is_some() || tile.price.is_some());
+                }
+            }
             assert_eq!(
-                body(&next),
-                body(&whole),
+                map::build::canonical_body_with_estates(&continued_tiles, &continued_docs),
+                map::build::canonical_body_with_estates(&whole_tiles, &whole_docs),
                 "step {step} at {now_ms}: the same grid"
             );
         }
