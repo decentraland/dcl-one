@@ -790,7 +790,7 @@ export async function startBlocksSession(
     if (hit) {
       const { solid } = hit.b.block.shapes[hit.shape];
       if (normalize(sceneNormal(hit.b, solid, hit.faceId))[1] < 0.999) {
-        return 'Start on the ground or on a level top, not on a side.';
+        return 'Start on the ground or on a flat top, not on a side.';
       }
       const level = toScene(hit.b.placement, hit.point)[1];
       const at = onLevel(ray, level);
