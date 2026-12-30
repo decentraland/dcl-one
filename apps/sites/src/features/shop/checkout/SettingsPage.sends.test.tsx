@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // What the settings page sends, and when: a permission turned off once, whichever tab, row or node answers.
 import "../test-setup";
-import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
+import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { deployedOffChainMarketplaces } from "@shop/market/lib/contracts";
+import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
@@ -20,6 +22,7 @@ const BIDS = requireContracts(CHAIN.ETHEREUM).bids!.address;
 const RENTALS = requireContracts(CHAIN.ETHEREUM).rentals!.address;
 const MARKET = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
 const STORE = requireContracts(CHAIN.POLYGON).collectionStore!.address;
+const OLDER_MARKET = deployedOffChainMarketplaces(CHAIN.POLYGON).find(({ address }) => address.toLowerCase() !== MARKET)!.address;
 const OFFERS = /Decentraland Offers on Ethereum/;
 const V3 = /Marketplace V3 on Polygon/i;
 const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
@@ -380,6 +383,44 @@ describe("what the relay sent", () => {
     expect([screen.queryByText(ANOTHER), prompts(demo), demo.relay.posts.length]).toEqual([null, 1, 1]);
   });
 
+  it("goes on when the other permission's row goes while it is checked, for that one is off", async () => {
+    let client!: QueryClient;
+    const Client = () => ((client = useQueryClient()), null);
+    const demo = open({}, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH);
+      const receipt = d.chain.receipt.bind(d.chain);
+      d.chain.receipt = (chain, hash, ...rest) => (hash === HASH ? new Promise(() => {}) : receipt(chain, hash, ...rest));
+    }, <Client />);
+    await press(await button(V3));
+    expect(await screen.findByText("Turning it off…")).toBeInTheDocument();
+    allow(demo, 137, STORE, 0n);
+    await act(async () => void (await client.invalidateQueries({ queryKey: permissionKeys.state(BOOK.buyer, id(137, STORE)) })));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]);
+  });
+
+  it("isn't held back by another permission's transaction that the wallet sent itself, which takes no place in the relay's order", async () => {
+    const demo = open({}, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH, true);
+    });
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]));
+    expect(screen.queryByText(ANOTHER)).toBeNull();
+  });
+
+  it.each([
+    ["the relay refused it", { relay: "refuse" }, true],
+    ["the relay sent it", { confirm: "none" }, undefined],
+    ["the relay didn't answer, and may still send it", { relay: "down", confirm: "none" }, undefined],
+  ] as const)("keeps it as the wallet's own only when nothing signed for the relay may still land (%s)", async (_when, scenario, fromWallet) => {
+    open({ ...scenario, handlers: HOLDS }, approve);
+    await press(await button(V3));
+    await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)).not.toBeNull());
+    expect(sentPermission(BOOK.buyer, COLLECTION)?.fromWallet).toBe(fromWallet);
+  });
+
   it("holds back no other permission on Ethereum, where the wallet orders its own", async () => {
     const demo = open({ walletChainId: 1 }, (d) => {
       [BIDS, RENTALS].forEach((spender) => allow(d, 1, spender));
@@ -530,6 +571,21 @@ describe("without a connection, or the page", () => {
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection went and came back during its wait (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    let release = () => {};
+    const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
+    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    await press(await button(V3));
+    await later();
+    await act(async () => onlineManager.setOnline(false));
+    await act(async () => onlineManager.setOnline(true));
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
   it.each([
     ["web3", "right after the press"],
     ["web3", "after a wait"],
@@ -567,6 +623,45 @@ describe("without a connection, or the page", () => {
     demo.chain.callAt = async (...args) => (onlineManager.setOnline(false), callAt(...args));
     await press(target);
     expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection it lost while it checked the token's others is back (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => [MARKET, STORE, OLDER_MARKET].forEach((spender) => allow(d, 137, spender)));
+    const target = await button(V3);
+    await checked();
+    // Another tab turned both off meanwhile.
+    [STORE, OLDER_MARKET].forEach((spender, i) => {
+      const hash = `0x${`${i + 1}f`.repeat(32)}`;
+      keepSentPermission(BOOK.buyer, id(137, spender), hash);
+      demo.chain.receipts.set(hash, "success");
+      allow(demo, 137, spender, 0n);
+    });
+    const receipt = demo.chain.receipt.bind(demo.chain);
+    // The connection goes during the first one's check.
+    demo.chain.receipt = async (...args) => (onlineManager.setOnline(false), receipt(...args));
+    await press(target);
+    await later();
+    demo.chain.receipt = receipt;
+    await act(async () => onlineManager.setOnline(true));
+    await later();
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+  });
+
+  it.each([
+    ["web3", RETRY],
+    ["web2", "We couldn't turn this off right now. Try again later. It's still on."],
+  ] as const)("asks for nothing by itself when the connection goes and comes back while the signature is prepared (%s)", async (session, said) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    const target = await button(V3);
+    await checked();
+    const code = demo.chain.code.bind(demo.chain);
+    demo.chain.code = async (...args) => (onlineManager.setOnline(false), onlineManager.setOnline(true), code(...args));
+    await press(target);
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 

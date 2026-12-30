@@ -1,4 +1,4 @@
-import { createDataLayerHost } from '../host';
+import { createLocalDataLayer } from '../host';
 import type { DataLayerRpcClient } from '../types';
 import { feededFileSystem } from './feeded-local-fs';
 import { setStorage } from './storage';
@@ -11,6 +11,5 @@ import { setStorage } from './storage';
 export async function createLocalDataLayerRpcClient(): Promise<DataLayerRpcClient> {
   const { fs, storage } = await feededFileSystem();
   setStorage(storage);
-  const localDataLayerHost = await createDataLayerHost(fs);
-  return localDataLayerHost.rpcMethods as DataLayerRpcClient;
+  return createLocalDataLayer(fs);
 }

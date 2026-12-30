@@ -178,7 +178,7 @@ describe("fetchProfileCreations", () => {
 
   describe("when the item is on Ethereum, where nothing sells it new", () => {
     it.each([
-      // The item catalogue's own row of one, which names no resale (`Item` and its credit price in `market/items.rs`).
+      // The item catalogue's own row of one, which names no resale (`Item` and its credit price in `services/catalyst/shop/src/market/items.rs`).
       ["that its resales are unknown", { price: "0", priceCredits: 0, isOnSale: false, available: 296, tradeId: null }, { kind: "resalesUnknown" }],
       ["the same, whatever sale its row names", {}, { kind: "resalesUnknown" }],
       ["what its cheapest resale costs, from a row that says it", { minListingPrice: MANA(80) }, { kind: "mana", mana: "80" }],

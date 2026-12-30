@@ -1,5 +1,5 @@
 /**
- * Reading the inspected scene's `/scene_logs` for runtime errors (#1448).
+ * Telling the inspected scene's runtime errors (#1448) in its log (`scene-logs.ts`).
  *
  * The SDK wraps `main()` and each system in a try/catch that `console.error`s the
  * throw, so a scene error is a log entry the engine's console shim writes as
@@ -11,16 +11,6 @@
  * (`src/lib/renderer/bevy/agent-scene-errors.spec.ts`); this project has no test
  * runner of its own.
  */
-
-/** A scene error in a `/scene_logs` line, keyed on its seq. An engine without the log
- * cursor writes `[<ts>] SceneError|SystemError: <message>` with no seq; that entry is
- * keyed on the whole line. `s`: a message may carry a `\r`, which `.` alone does not match. */
-export function sceneError(line: string): { key: string; message: string } | undefined {
-  const entry = line.match(/^(\d+) \[[\d.]+\] \[scene\] error (.*)$/s);
-  if (entry) return { key: entry[1], message: entry[2] };
-  const older = line.match(/^\[[\d.]+\]\s+(?:SceneError|SystemError):\s*(.*)$/s);
-  return older ? { key: line, message: older[1] } : undefined;
-}
 
 /** Whether an error entry is a framework development warning rather than a failure.
  * React (and react-ecs) log their warnings through `console.error`, so they arrive as
