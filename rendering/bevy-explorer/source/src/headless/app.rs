@@ -4,6 +4,7 @@
 use avatar::AvatarCorePlugin;
 use bevy::{
     diagnostic::{DiagnosticsPlugin, FrameCountPlugin},
+    gizmos::gizmos::GizmoStorage,
     gltf::GltfPlugin,
     input::InputPlugin,
     prelude::*,
@@ -185,11 +186,20 @@ pub fn assemble(
         .init_asset::<Image>()
         .register_asset_loader(StubImageLoader);
 
-    // the models' materials, which nothing draws, and the gizmos that a scene's raycasts name
+    // Raycasts take Gizmos even with no renderer. Disable drawing so the deferred buffer
+    // stays empty without the systems that normally clear it and build meshes.
+    let mut gizmos = GizmoConfigStore::default();
+    gizmos.insert(
+        GizmoConfig {
+            enabled: false,
+            ..default()
+        },
+        DefaultGizmoConfigGroup,
+    );
     app.init_asset::<StandardMaterial>()
         .init_asset::<SceneMaterial>()
-        .init_asset::<GizmoAsset>()
-        .init_gizmo_group::<DefaultGizmoConfigGroup>()
+        .insert_resource(gizmos)
+        .init_resource::<GizmoStorage<DefaultGizmoConfigGroup, ()>>()
         .add_plugins(UtilsPlugin)
         .add_plugins(SceneRunnerPlugin)
         // the render-free part of the avatar stack: foreign avatar bevy transforms (without
@@ -451,6 +461,19 @@ mod tests {
         assert!(shows(true, "https://realm.example.test/main"));
         assert!(shows(false, "http://127.0.0.1:8000"));
         assert!(!shows(false, "https://realm.example.test/main"));
+    }
+
+    #[test]
+    fn headless_raycasts_can_issue_debug_lines_without_buffering_them() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = assembled(true, "https://realm.example.test/main");
+        app.world_mut()
+            .run_system_once(|mut gizmos: Gizmos| {
+                gizmos.line(Vec3::ZERO, Vec3::X, Color::WHITE);
+                assert!(gizmos.buffer().list_positions.is_empty());
+            })
+            .unwrap();
     }
 
     #[test]

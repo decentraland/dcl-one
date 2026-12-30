@@ -12,6 +12,10 @@ struct PreviewOnly;
 
 #[test]
 fn a_scene_server_registers_no_console_command() {
+    fn must_not_run() {
+        panic!("server ran a console command system");
+    }
+
     common::structs::set_server_mode();
     let mut app = App::new();
     // in a preview too, where a client has the preview-only commands
@@ -22,7 +26,8 @@ fn a_scene_server_registers_no_console_command() {
     .add_plugins(ConsolePlugin {
         add_bevy_console: false,
     })
-    .add_preview_console_command::<PreviewOnly, _>(|| {});
+    .add_preview_console_command::<PreviewOnly, _>(must_not_run);
+    app.update();
     app.update();
 
     let commands = &app.world().resource::<ConsoleConfiguration>().commands;

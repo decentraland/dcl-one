@@ -2392,6 +2392,16 @@ fn active_entities_from_response(body: &[u8]) -> Result<Vec<EntityDefinition>, a
 }
 
 impl IpfsIo {
+    fn read_state<'a>(&'a self, path: &'a Path) -> IpfsIoReadState<'a> {
+        IpfsIoReadState {
+            path,
+            #[cfg(feature = "ipfs_debug")]
+            sender: &self.debug_overlay_sender,
+            #[cfg(feature = "ipfs_debug")]
+            start: (!self.debug_overlay_sender.is_closed()).then(web_time::Instant::now),
+        }
+    }
+
     /// Read an asset: a plain path from the default reader, an ipfs path from the cache or the
     /// remote (`download`).
     pub async fn read<'a>(
@@ -2409,14 +2419,7 @@ impl IpfsIo {
                 }
             };
 
-            let start = web_time::Instant::now();
-            let ipfs_io_read_state = IpfsIoReadState {
-                #[cfg(feature = "ipfs_debug")]
-                sender: &self.debug_overlay_sender,
-                path: Cow::Borrowed(path),
-                #[cfg(feature = "ipfs_debug")]
-                start,
-            };
+            let ipfs_io_read_state = self.read_state(path);
 
             debug!("request: {:?}", path);
 
@@ -2794,20 +2797,21 @@ fn ipfs_diagnostics(mut diagnostics: ResMut<DiagnosticsStore>, ipfs: Res<IpfsRes
 struct IpfsIoReadState<'a> {
     #[cfg(feature = "ipfs_debug")]
     sender: &'a tokio::sync::mpsc::UnboundedSender<IpfsDebug>,
-    path: Cow<'a, Path>,
+    path: &'a Path,
     #[cfg(feature = "ipfs_debug")]
-    start: web_time::Instant,
+    start: Option<web_time::Instant>,
 }
 
 impl<'a> IpfsIoReadState<'a> {
     #[cfg(feature = "ipfs_debug")]
     fn send(&self, length: usize, status: IpfsDebugStatus) {
-        let duration = web_time::Instant::now() - self.start;
-        // fails where there is no overlay to receive it
+        let Some(start) = self.start else {
+            return;
+        };
         let _ = self.sender.send(IpfsDebug {
             path: self.path.to_path_buf(),
             status,
-            duration,
+            duration: start.elapsed(),
             length,
         });
     }
@@ -2912,6 +2916,34 @@ mod tests {
         active_entities_from_response, b64_split_at_key, ContentMap, EndpointConfig, IpfsContext,
         IpfsModifier, ServerAbout,
     };
+
+    #[cfg(all(feature = "ipfs_debug", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn reads_keep_working_when_the_download_overlay_is_gone() {
+        use super::*;
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+
+        let root = Dir::default();
+        let path = Path::new("example.txt");
+        root.insert_asset_text(path, "example");
+        let (sender, mut overlay) = tokio::sync::mpsc::unbounded_channel();
+        let io = Arc::new(IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader { root }),
+            None,
+            default(),
+            1,
+            sender,
+        ));
+        io.read(path).await.unwrap();
+        let event = overlay.try_recv().unwrap();
+        assert_eq!(event.path, path);
+        assert!(matches!(event.status, IpfsDebugStatus::NonIpfs));
+
+        drop(overlay);
+        io.read(path).await.unwrap();
+        assert!(io.read(Path::new("missing.txt")).await.is_err());
+    }
 
     #[test]
     fn an_active_entity_without_an_id_is_left_out_and_the_others_stay() {
