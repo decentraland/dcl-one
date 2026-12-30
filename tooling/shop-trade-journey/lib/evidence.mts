@@ -23,7 +23,7 @@ const MOST_SCREENS = 20;
 /** For a page's init script: covers each address it writes whole, of a wallet or of the tests' inbox, or that someone types in
  * a field, before it is drawn, and the code of a sign-in, so no picture or video shows one. */
 export const COVER_ADDRESSES = `(() => {
-  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@]+[+][^\\s@]+@[^\\s@]+/;
+  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@+]{1,64}[+][^\\s@]{1,200}@[^\\s@]/;
   const field = (node) => node.matches?.("input, textarea") && node.toggleAttribute("data-e2e-address", whole.test(node.value));
   const cover = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -46,6 +46,9 @@ export const COVER_ADDRESSES = `(() => {
 
 /** Pages shown something that a key signed for real: no trace of them is kept, since it would hold the signature. */
 export const untraced = new WeakSet<Page>();
+
+/** Pages that go through a place whose pictures would show what no report may: they are pictured only while this says so. */
+export const pictured = new WeakMap<Page, () => boolean>();
 
 /** The run ends here: a wallet that holds declined what the scenario would have sent. */
 export class Held extends Error {}
@@ -179,7 +182,9 @@ export class Evidence {
     this.#agreeToNothing();
     for (const a of actors) this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
     // No film strip: the video has it, and it is nearly all of a trace's size.
-    await Promise.all(actors.map((a) => a.context.tracing.start({ snapshots: true })));
+    // A trace is on the disk from its start, so one already known not to be kept is never begun. A page that a step
+    // adds to them later has its own dropped at the end.
+    await Promise.all(actors.filter((a) => !untraced.has(a.page)).map((a) => a.context.tracing.start({ snapshots: true })));
   }
 
   save(): void {
@@ -224,7 +229,14 @@ export class Evidence {
       actors.map(async (a) => {
         const file = `${n}-${a.name}.png`;
         try {
-          await a.page.screenshot({ path: join(this.dir, file), timeout: SHOT_TIMEOUT_MS });
+          const may = () => pictured.get(a.page)?.() ?? true;
+          const picture = may() && (await a.page.screenshot({ timeout: SHOT_TIMEOUT_MS }));
+          // It may have moved on meanwhile, so nothing is written before this.
+          if (!picture || !may()) {
+            record.notes.push(`No picture of ${a.name}'s window: it is at a page that shows a private address`);
+            return null;
+          }
+          writeFileSync(join(this.dir, file), picture);
           return { window: a.name, file, ...(caption ? { caption } : {}) };
         } catch (e) {
           record.notes.push(`No picture of ${a.name}'s window: ${(e as Error).message.split("\n")[0]}`);
@@ -240,6 +252,8 @@ export class Evidence {
     const record: StepRecord = { name, actor, at: Date.now(), permissions: 0, ok: false, ms: 0, waits: [], notes: [], tx: [], shots: [], ...(onFailure === "aside" ? { aside: true } : {}) };
     this.run.steps.push(record);
     const before = this.#actors.map((a) => ({ a, sent: a.wallet.sent.length, relay: a.relay.length, cut: a.cut.length }));
+    // One given before is for no purchase of this step.
+    for (const a of this.#actors) a.wallet.credits = [];
     // The page asked for these by itself, before anything that this step does.
     const early = new Set(this.#news().map(({ w }) => w));
     const cleans = this.run.planned[this.run.steps.length - 1]!.part === "after";
@@ -395,6 +409,16 @@ export class Evidence {
     const at = planned.findIndex((p, n) => n >= steps.length && p.name === name);
     if (at < 0) throw new Error(`“${name}” is not planned`);
     planned.splice(steps.length, 0, ...planned.splice(at, 1));
+  }
+
+  /** Runs what a run that broke still has to clean up. One that fails, or that waits for the site, doesn't keep the next from
+   * running, nor the run from adding up what it spent: each has said why in its own record. */
+  async cleansUp(steps: readonly { name: string; actor: string; run: (tools: StepTools) => Promise<string | void>; onFailure?: OnFailure }[]): Promise<void> {
+    for (const { name, actor, run, onFailure } of steps) {
+      if (this.run.steps.some((s) => s.name === name)) continue;
+      this.goTo(name);
+      await this.step(name, actor, run, onFailure).catch(() => {});
+    }
   }
 
   /** Closes the windows, which is when Playwright finishes their videos, and lets `finish` add up the run. */

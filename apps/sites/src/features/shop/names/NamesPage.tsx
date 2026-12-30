@@ -20,7 +20,7 @@ import { readBannedNames } from "./reads";
 import NameBuyModal, { type NameBuyModalProps } from "./NameBuyModal";
 import NamesLiveAvatar from "./NamesLiveAvatar";
 import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, sanitizeNameInput, validateName } from "./names";
-import { NAME_TAKEN_TEXT, nameClaimLine } from "./claimLine";
+import { NAME_UNCHECKED_TEXT, nameClaimLine } from "./claimLine";
 import { useOfferSource } from "../detail/offers";
 import { interimNameOffer, NameAlreadyRegisteredError, nameLabel, seamNameOffer, type NameOfferSource } from "./offer";
 import { takeNameResume } from "./resume";
@@ -93,8 +93,8 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
   }, [client]);
 
   useEffect(() => {
-    // A link may name the NAME to register (`?name=`, the in-world Shop's CLAIM NAME): taken out of the URL
-    // once read, as a navigation's resume is.
+    // A link may name the NAME to register (`?name=`: the in-world Shop's CLAIM NAME, or this page's own way back from
+    // signing in): taken out of the URL once read, as a navigation's resume is.
     const params = new URLSearchParams(location.search);
     const linked = params.get("name");
     params.delete("name");
@@ -188,7 +188,10 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
   const claim = () => {
     if (!canClaim) return;
     if (wallet.session.kind === "signedOut") {
-      wallet.host?.onSignIn?.();
+      // Back here once signed in, on this NAME: read as any link that names one, which opens the purchase on Confirm.
+      const params = new URLSearchParams(location.search);
+      params.set("name", value);
+      wallet.host?.onSignIn?.({ returnTo: `${location.pathname}?${params}` });
       return;
     }
     setAddedCredits(null);
@@ -214,12 +217,12 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
         onClaim={claim}
         claimLabel={claimLabel}
         {...line}
-        reserve={NAME_TAKEN_TEXT}
+        reserve={NAME_UNCHECKED_TEXT}
         announcement={
           status.kind === "available" ? (
             <>
               <span>{value} is available!</span>
-              {bothMethods ? <span> Pay with Credits, or with MANA from your wallet.</span> : null}
+              {bothMethods ? <span> Pay with Credits, or with MANA.</span> : null}
             </>
           ) : null
         }

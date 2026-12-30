@@ -479,7 +479,8 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
     expect(screen.getByRole("link", { name: "List for sale" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(screen.getByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
-    expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
+    expect(screen.getByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
+    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
   });
 });

@@ -7,7 +7,7 @@ import type { OptionState } from "./presentation";
 
 const REASON_TEXT: Record<Reason, string> = {
   creditsFirst: "Pay with Credits.",
-  manaSecond: "You can also pay with MANA from your wallet.",
+  manaSecond: "You can also pay with MANA.",
   signInForCredits: "Sign in to pay with Credits.",
   secondarySale: "This is a resale: the seller is paid in MANA.",
   landOrRental: "LAND, estates and rentals are sold in MANA.",
@@ -51,9 +51,10 @@ export function optionStateText(method: "credits" | "mana", state: OptionState):
     case "topUpRequired":
       return "Your Credits balance does not cover this. Top up to continue.";
     case "insufficientMana":
-      return "Your wallet does not hold enough MANA for this purchase.";
+      return "You don't have enough MANA for this purchase.";
     case "walletRequired":
-      return "Connect a web3 wallet to pay with MANA.";
+      // No screen says it: a visitor is asked to sign in, and an email account that can't pay is offered no way to.
+      return null;
     case "unavailable":
       return outageText(method, state.missing, state.withheld);
   }

@@ -14,7 +14,8 @@ class TerrainPageObject {
   async open() {
     await actUntil(
       () => page.locator(TOOL_BUTTON).click(),
-      () => toolbar().or(gallery()).waitFor({ state: 'visible', timeout: 3_000 }),
+      // A page still busy loading opens it late, and a second click would close it again.
+      () => toolbar().or(gallery()).waitFor({ state: 'visible', timeout: 15_000 }),
     );
   }
 

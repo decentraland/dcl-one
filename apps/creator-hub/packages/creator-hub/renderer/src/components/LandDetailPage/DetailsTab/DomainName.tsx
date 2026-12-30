@@ -12,9 +12,9 @@ import { fetchENSList } from '/@/modules/store/ens';
 import { buildLinkName, encodeLandRedirect } from '/@/modules/store/ens/names';
 import { getLandName } from '/@/modules/store/management/utils';
 import { t } from '/@/modules/store/translation/utils';
+import { CLAIM_NAME_URL } from '/@/modules/utils';
 import type { ManagedProject } from '/shared/types/manage';
 
-import { CLAIM_NAME_URL } from '../../Holdings/links';
 import { DefaultModal } from '../../Modals/DefaultModal';
 import { TxState, txCorner } from '../../Modals/TxState';
 import { EditIcon } from '../../Icons';

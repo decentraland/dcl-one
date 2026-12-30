@@ -31,6 +31,7 @@ struct Endpoint {
     slow: AtomicBool,
     /// The wallet holds none of the chain's own money.
     no_gas_money: AtomicBool,
+    name_taken: AtomicBool,
 }
 
 impl Endpoint {
@@ -82,6 +83,31 @@ async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -
         "eth_estimateGas" => "0x30d40".into(),
         "eth_getBalance" if node.no_gas_money.load(Ordering::SeqCst) => "0x0".into(),
         "eth_getBalance" => "0xde0b6b3a7640000".into(),
+        "eth_call" if node.chain_id.load(Ordering::SeqCst) == crate::types::ChainId::SEPOLIA.0 => {
+            let call = &request["params"][0];
+            let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+            let contracts = &pins["sepolia"];
+            let target = call["to"].as_str().unwrap();
+            let is = |key: &str| target.eq_ignore_ascii_case(contracts[key].as_str().unwrap());
+            let data = call["data"].as_str().unwrap();
+            let value = if is("DCLRegistrar") {
+                assert!(data.starts_with("0x6352211e")); // ownerOf(uint256)
+                u128::from(node.name_taken.load(Ordering::SeqCst))
+            } else if is("DCLControllerV2") {
+                assert_eq!(
+                    data,
+                    format!(
+                        "0x{}",
+                        hex::encode(&alloy_primitives::keccak256("PRICE()")[..4])
+                    )
+                );
+                100_000_000_000_000_000_000
+            } else {
+                assert!(is("MANAToken"));
+                200_000_000_000_000_000_000
+            };
+            format!("0x{value:064x}")
+        }
         "eth_call" => format!("0x{:064x}", 5_000_000_000_000_000_000u64),
         other => panic!("unexpected {other}"),
     };
@@ -130,9 +156,81 @@ async fn node(chain_id: u64) -> Option<(SharedState, Arc<Endpoint>)> {
         market,
         rentals,
         super::super::Settings::default(),
-        super::super::venues::Book::production(|id| (id == chain_id).then(|| url.clone())),
+        if chain_id == crate::types::ChainId::SEPOLIA.0 {
+            super::super::venues::Book::testnet(|id| (id == chain_id).then(|| url.clone()))
+        } else {
+            super::super::venues::Book::production(|id| (id == chain_id).then(|| url.clone()))
+        },
     ));
     Some((state, endpoint))
+}
+
+#[tokio::test]
+async fn sepolia_only_quotes_registration_in_mana_and_distinguishes_taken_names() {
+    use crate::types::{ChainId, NameLabel};
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+    let contracts = &pins["sepolia"];
+    let label = NameLabel::parse("PixelGolf").unwrap();
+    let line = json!({
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": contracts["DCLRegistrar"],
+            "token": { "kind": "token", "tokenId": label.token_id().to_string() } },
+        "listing": { "name": label.as_str() }
+    });
+    let free = offers(&state, vec![line.clone()]).await.remove(0);
+    assert_eq!(free["eligibility"]["allowed"], json!(["mana"]), "{free}");
+    assert_eq!(free["quotes"].as_array().unwrap().len(), 1);
+    let mana = &free["mana"];
+    assert_eq!(mana["chainId"], ChainId::SEPOLIA.0);
+    assert_eq!(mana["amount"], "100000000000000000000");
+    assert_eq!(mana["executable"], true, "{free}");
+    assert_eq!(mana["nativeGasRequired"], true);
+    for (field, key) in [
+        (&mana["call"]["to"], "DCLControllerV2"),
+        (&mana["allowance"]["spender"], "DCLControllerV2"),
+        (&mana["allowance"]["token"], "MANAToken"),
+    ] {
+        assert_eq!(field, &contracts[key].as_str().unwrap().to_lowercase());
+    }
+    assert_eq!(mana["allowance"]["amount"], mana["amount"]);
+    endpoint.name_taken.store(true, Ordering::SeqCst);
+    let taken = offers(&state, vec![line]).await.remove(0);
+    assert_eq!(taken["refusal"]["code"], "nameTaken", "{taken}");
+}
+
+#[tokio::test]
+async fn sepolia_other_listings_are_refused_before_any_rpc() {
+    use crate::types::ChainId;
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let mut lines = vec![];
+    for contract in [
+        crate::land_authz::LAND_REGISTRY_SEPOLIA,
+        crate::land_authz::ESTATE_REGISTRY_SEPOLIA,
+    ] {
+        for listing in [
+            json!({"tradeId":"unused"}),
+            json!({"orderId":"unused"}),
+            json!({"rentalId":"unused"}),
+        ] {
+            lines.push(json!({"asset": {"chainId": ChainId::SEPOLIA, "contract": contract, "token":{"kind":"token","tokenId":"7"}}, "listing":listing}));
+        }
+    }
+    let mut item = mint(1);
+    item["asset"]["chainId"] = json!(ChainId::SEPOLIA);
+    lines.push(item);
+    let results = offers(&state, lines).await;
+    assert_eq!(results.len(), 7);
+    for result in results {
+        assert_eq!(
+            result["message"], "chain 11155111 is not one the Shop settles on",
+            "{result}"
+        );
+    }
+    assert!(endpoint.asked.lock().is_empty());
 }
 
 fn mint(item: usize) -> Value {
@@ -371,6 +469,49 @@ async fn a_line_that_is_not_offered_reads_no_chain() {
     let line = land_resale(&state).await;
     let offers = offers(&state, vec![line]).await;
     assert_eq!(offers[0]["error"], "Forbidden", "{}", offers[0]);
+    assert_eq!(*node.asked.lock(), Vec::<String>::new());
+}
+
+/// A listing its seller took down, or one already sold, is answered like one
+/// this node never held, with no read of the chain. While no verdict is
+/// published it keeps its quotes.
+#[tokio::test]
+async fn a_trade_that_ended_is_offered_no_more_than_a_missing_one() {
+    let Some((state, node)) = node(137).await else {
+        return;
+    };
+    let mut lines = Vec::new();
+    for (token, status) in [(1, "open"), (2, "cancelled"), (3, "sold")] {
+        let line = dollar_resale(&state, token, 1_000_000_000_000_000_000).await;
+        let id = line["listing"]["tradeId"].as_str().unwrap();
+        crate::test_db::trade_verdict(&state.pool, id, status).await;
+        lines.push(line);
+    }
+    let mut missing = lines[0].clone();
+    missing["listing"]["tradeId"] = json!(uuid::Uuid::new_v4().to_string());
+    lines.push(missing);
+
+    let unpublished = offers(&state, lines[..3].to_vec()).await;
+    for offer in &unpublished {
+        assert_eq!(offer["quotes"].as_array().map(Vec::len), Some(1), "{offer}");
+    }
+
+    crate::market::trade_events::tests::publish_cursors(&state.pool).await;
+    let answers = offers(&state, lines.clone()).await;
+    assert_eq!(
+        answers[0]["quotes"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        answers[0]
+    );
+    for ended in &answers[1..] {
+        assert_eq!(ended["error"], "Bad Request", "{ended}");
+        assert_eq!(ended.get("source"), answers[3].get("source"), "{ended}");
+        assert_eq!(ended.get("refusal"), answers[3].get("refusal"), "{ended}");
+        assert!(ended.get("quotes").is_none(), "{ended}");
+    }
+    node.asked.lock().clear();
+    offers(&state, lines[1..3].to_vec()).await;
     assert_eq!(*node.asked.lock(), Vec::<String>::new());
 }
 
