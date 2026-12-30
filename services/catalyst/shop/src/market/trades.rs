@@ -1591,6 +1591,18 @@ pub async fn trades_of_address(
         .collect())
 }
 
+/// Why a trade can't be taken at `now_ms` by its signed dates (milliseconds;
+/// an `expiration` of zero is none), or `None` when it can.
+pub fn outside_its_dates(expiration: i64, effective: i64, now_ms: i64) -> Option<&'static str> {
+    if expiration != 0 && expiration <= now_ms {
+        Some("expired")
+    } else if effective > now_ms {
+        Some("not yet effective")
+    } else {
+        None
+    }
+}
+
 /// Which stored trades a lookup by id may answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TradeScope {
