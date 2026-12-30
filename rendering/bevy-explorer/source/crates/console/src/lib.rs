@@ -6,7 +6,6 @@ use bevy_console::{
     ConsoleSet, PrintConsoleLine,
 };
 use clap::Parser;
-#[cfg(not(test))]
 use common::structs::server_mode;
 use common::sync::MutexExt;
 use common::{rpc::RpcResultReceiver, sets::SceneSets};
@@ -127,24 +126,24 @@ impl Plugin for ConsolePlugin {
             app.add_event::<PrintConsoleLine>();
         }
 
-        app.add_systems(
-            Update,
-            remove_default_commands.run_if(|mut once: Local<bool>| {
-                let run = !*once;
-                *once = true;
-                run
-            }),
-        )
-        .add_console_command::<ClearCommand, _>(clear_command)
-        .add_console_command::<HelpCommand, _>(help_command)
-        .init_resource::<debug_panel::DebugSections>()
-        .add_console_command::<debug_panel::DebugPanelCommand, _>(debug_panel::debug_panel)
-        .add_console_command::<ExitCommand, _>(exit_command)
-        .init_resource::<PendingCommands>()
-        .add_systems(Update, send_pending);
+        app.add_console_command::<ClearCommand, _>(clear_command)
+            .add_console_command::<HelpCommand, _>(help_command)
+            .init_resource::<debug_panel::DebugSections>()
+            .add_console_command::<debug_panel::DebugPanelCommand, _>(debug_panel::debug_panel)
+            .add_console_command::<ExitCommand, _>(exit_command)
+            .init_resource::<PendingCommands>()
+            .init_resource::<PendingConsoleResponses>();
 
-        app.init_resource::<PendingConsoleResponses>()
-            .add_systems(Update, poll_console_responses);
+        if !server_mode() {
+            app.add_systems(
+                Update,
+                (
+                    remove_default_commands.run_if(run_once),
+                    send_pending,
+                    poll_console_responses,
+                ),
+            );
+        }
 
         app.configure_sets(
             Update,

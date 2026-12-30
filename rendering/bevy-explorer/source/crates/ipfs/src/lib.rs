@@ -2988,12 +2988,14 @@ mod tests {
             1,
             sender,
         ));
+        assert!(io.read_state(path).start.is_some());
         io.read(path).await.unwrap();
         let event = overlay.try_recv().unwrap();
         assert_eq!(event.path, path);
         assert!(matches!(event.status, IpfsDebugStatus::NonIpfs));
 
         drop(overlay);
+        assert!(io.read_state(path).start.is_none());
         io.read(path).await.unwrap();
         assert!(io.read(Path::new("missing.txt")).await.is_err());
     }

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy_console::{ConsoleCommand, ConsoleConfiguration};
 use common::structs::PreviewMode;
-use console::{ConsolePlugin, DoAddConsoleCommand};
+use console::{ConsolePlugin, DoAddConsoleCommand, PendingConsoleResponses};
 
 /// A command for previews only.
 #[derive(clap::Parser, ConsoleCommand)]
@@ -27,6 +27,11 @@ fn a_scene_server_registers_no_console_command() {
         add_bevy_console: false,
     })
     .add_preview_console_command::<PreviewOnly, _>(must_not_run);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    sender.send(()).unwrap();
+    app.world_mut()
+        .resource_mut::<PendingConsoleResponses>()
+        .push_oneshot(receiver, |()| panic!("server polled a console reply"), None);
     app.update();
     app.update();
 
