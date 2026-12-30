@@ -29,7 +29,8 @@ const wallet = (request: (asked: Asked) => Promise<unknown> = async ({ method })
 
 const call = { chainId: CHAIN.POLYGON, from: `0x${"b0".repeat(20)}`, to: `0x${"c0".repeat(20)}`, data: "0x12" as const };
 const refused = (code: string) => payOffer(new MetaTransactionError("no", code, 503, true, { error: code }, true, undefined, call))!;
-const FEES = "https://polygonscan.com/gastracker";
+const LEARN_MORE = "https://docs.decentraland.org/blockchain-integration/blockchain-integration/transactions-in-polygon";
+const learnMore = () => screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href"), link.getAttribute("target")]);
 let restore: () => void = () => {};
 const onFails = vi.fn();
 const [onEnds, send] = [vi.fn(), vi.fn()];
@@ -65,22 +66,21 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     expect(screen.getByTestId("pays-fee")).toHaveTextContent(kind === "body" ? "About 0.01 POL · you have 1" : "Network fee: about 0.01 POL · you have 1");
     expect(screen.getByText(/One step only\./)).toBeInTheDocument();
     expect(names()).toEqual(["Try again later", "Pay the fee yourself"]);
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(learnMore()).toEqual([[expect.stringMatching(/^Learn more/), LEARN_MORE, "_blank"]]);
+    expect(screen.getByRole("alert")).toContainElement(screen.getByRole("link"));
   });
 
   it.each([
-    ["high_congestion", "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. Try again later.", true],
-    ["relay_disabled", "We can't cover the network fee right now, and nothing was sent. Try again later.", false],
-    ["sale_price_too_low", "This is priced too low for us to cover the network fee. You need about 0.01 POL on Polygon.", false],
-  ])("offers nothing to pay to a wallet short of POL after %s", async (code, says, link) => {
+    ["high_congestion", "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. Try again later."],
+    ["relay_disabled", "We can't cover the network fee right now, and nothing was sent. Try again later."],
+    ["sale_price_too_low", "This is priced too low for us to cover the network fee. You need about 0.01 POL on Polygon."],
+  ])("offers nothing to pay to a wallet short of POL after %s", async (code, says) => {
     open(code, { balance: 5n * 10n ** 15n }, kind);
     await waitFor(() => expect(names()).toEqual(["Close"]));
     expect(screen.getByRole("alert")).toHaveTextContent(says);
     expect(screen.getByTestId("pays-fee")).toHaveTextContent(/about 0\.01 POL · you have 0\.005/i);
     expect(screen.queryByText(/One step only\./)).toBeNull();
-    const fees = screen.queryByRole("link", { name: /See current network fees/ });
-    if (link) expect(fees).toHaveAttribute("href", FEES);
-    else expect(fees).toBeNull();
+    expect(learnMore()).toEqual([[expect.stringMatching(/^Learn more/), LEARN_MORE, "_blank"]]);
     // The button that paid is gone: the focus is on the one that is left.
     expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
   });
@@ -121,6 +121,17 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     again();
     expect(onEnds).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+  });
+
+  it("says how to change network without the link, which doesn't help there", async () => {
+    session.provider = wallet(async ({ method }) => {
+      if (method === "wallet_switchEthereumChain") throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+      return method === "eth_chainId" ? "0x1" : null;
+    });
+    open("high_congestion", {}, kind);
+    await payTheFee();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Your wallet didn't switch to Polygon"));
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   describe("while the wallet moves to Polygon", () => {

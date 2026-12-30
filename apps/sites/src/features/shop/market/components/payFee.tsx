@@ -94,12 +94,12 @@ function shortText(offer: PayOffer, funds: CallFee["funds"], chainId: ChainId): 
   return offer.why ?? "We can't cover the network fee right now, and nothing was sent. Try again later.";
 }
 
-/** Where the network's fees are shown as they are now, for who waits for them to come down. */
-const FEES_URL = "https://polygonscan.com/gastracker";
-const FeesLink = () => (
+/** Who covers the network fee and when, and what to do when nobody does. For wallets: an email account never sees this choice. */
+const LEARN_MORE_URL = "https://docs.decentraland.org/blockchain-integration/blockchain-integration/transactions-in-polygon";
+const LearnMore = () => (
   <>
     {" "}
-    <NewTabLink href={FEES_URL}>See current network fees</NewTabLink>
+    <NewTabLink href={LEARN_MORE_URL}>Learn more</NewTabLink>
   </>
 );
 
@@ -157,7 +157,7 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
       {fee.short ? (
         <DialogWarning key="short" alert testId={`${testId}-short`}>
           {shortText(offer, fee.funds, chainId)}
-          {offer.kind === "high-fees" ? <FeesLink /> : null}
+          <LearnMore />
         </DialogWarning>
       ) : state === "refused" || state === "unavailable" ? (
         <DialogWarning key="network" alert testId={`${testId}-network`}>
@@ -166,6 +166,7 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
       ) : (
         <DialogWarning key="why" alert>
           {choiceText(offer, unavailable)}
+          <LearnMore />
         </DialogWarning>
       )}
       <div data-testid={`${testId}-fee`}>
@@ -221,7 +222,7 @@ export function PayFeeAlert({ testId, chainId, offer, unavailable, before, after
       {before ? `${before} ` : ""}
       {why}
       {after && !fee.short ? ` ${after}` : ""}
-      {fee.short && offer.kind === "high-fees" ? <FeesLink /> : null}
+      {fee.short || (state !== "refused" && state !== "unavailable") ? <LearnMore /> : null}
       <span className={styles.cost} data-testid={`${testId}-fee`}>
         {fee.reading || fee.funds === null || fee.funds.balance === null ? cost : `Network fee: ${cost.replace(/^About/, "about")}`}
       </span>
