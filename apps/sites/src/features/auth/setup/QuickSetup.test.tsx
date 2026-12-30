@@ -67,6 +67,18 @@ it("recovers a failed read without writing over an existing profile", async () =
   expect(saveInitialProfile).not.toHaveBeenCalled();
 });
 
+it("names each body type and shows an avatar of the chosen one", async () => {
+  vi.mocked(starterAvatars).mockResolvedValue([starter, { ...starter, body: "BaseFemale", image: "/feminine.png" }]);
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  render(<QuickSetup target={target} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Body type A" }));
+  expect(screen.getByRole("menuitemradio", { name: "Body type A" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Body type B" }));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Body type B" }));
+  expect(screen.getByAltText("Your avatar").getAttribute("src")).toBe("/feminine.png");
+});
+
 it("requires a valid name and consent before publishing once", async () => {
   render(<QuickSetup target={target} />);
   const field = await screen.findByLabelText("Display name");

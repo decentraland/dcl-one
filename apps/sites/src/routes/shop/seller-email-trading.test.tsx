@@ -999,11 +999,11 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(within(blocked).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
   });
 
-  it("should be a web3 wallet's for anything but a Polygon collection's wearable or emote", async () => {
+  it("should not be available for anything but a Polygon collection's wearable or emote", async () => {
     const { wallet, host } = emailAccount();
     const land = nftRow({ tokenId: "105312", name: "Parcel", category: "parcel", owner: wallet.address });
     mountShop({ path: `/shop/token/${BOOK.land}/105312/sell`, who: "web2", wallet, host, routes: [nfts(land), book()] });
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item isn't available from this account.");
   });
 });
 

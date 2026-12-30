@@ -273,7 +273,7 @@ describe('PublishToWorld', () => {
 
       it('should open the claim page', () => {
         expect(misc.openExternal).toHaveBeenCalledWith(
-          'https://decentraland.org/marketplace/names/claim',
+          'https://decentraland.org/shop/items?category=names',
         );
       });
 

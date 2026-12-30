@@ -637,6 +637,26 @@ pub(super) async fn backed_resale(
     .unwrap();
 }
 
+/// An Ethereum collection resale with the wearable name and serial from its Issue.
+pub(super) async fn backed_ethereum_wearable(
+    pool: &PgPool,
+    contract: &str,
+    token: &str,
+    wearable: &str,
+) {
+    backed_resale(pool, "ethereum", 1, contract, token).await;
+    sqlx::query(
+        "UPDATE shop.nft SET wearable_id = $3, issued_id = $2::text::numeric \
+         WHERE network = 'ethereum' AND contract_address = $1 AND token_id = $2::text::numeric",
+    )
+    .bind(contract)
+    .bind(token)
+    .bind(wearable)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// An open primary listing of `item` at `contract` on `network` (`ETHEREUM`
 /// or `MATIC`), signed by the item's creator there, for `price` wei of
 /// USD-pegged MANA. Returns the trade's id.
@@ -1282,6 +1302,33 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         (Some(3), Some("primary"), Some("male"))
     );
     assert!(listing["coupon"].is_null() && listing["compareAtCredits"].is_null());
+    // Each feed's row tells a smart wearable from another.
+    for (item_type, smart) in [("smart_wearable_v1", true), ("wearable_v2", false)] {
+        sqlx::query(
+            "UPDATE shop.items SET item_type = $1 WHERE contract_address = $2 AND item_id = 1",
+        )
+        .bind(item_type)
+        .bind(&c1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for feed in [
+            "/v3/catalog/shop?",
+            "/v3/catalog/unified?",
+            "/v3/catalog/unified?groupBy=item&",
+        ] {
+            let filter = if smart { "&isSmart=true" } else { "" };
+            let uri = format!("{feed}contractAddress={c1}&itemId=1&source=native{filter}");
+            let (status, body) = get(app(), &uri).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let row = &body["data"][0];
+            assert_eq!(
+                (row["itemId"].as_str(), row["isSmart"].as_bool()),
+                (Some("1"), Some(smart)),
+                "{uri}: {body}"
+            );
+        }
+    }
     // `creator` takes a comma-separated list, any of which matches, in any case (the Shop's creators filter).
     let stranger = "0x00000000000000000000000000000000000000aa";
     for feed in ["/v3/catalog/shop?", "/v3/catalog/unified?groupBy=item&"] {
@@ -2929,20 +2976,53 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
-    // The wire counts joined grants even though each distinct pick appears once.
+    // The total is the picks a viewer can page through, whatever the grants.
     grant(&pool, &shared, "view", &wallet_a).await;
     grant(&pool, &shared, "view", "*").await;
-    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+    for viewer in [Some(wallet_b.as_str()), None] {
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
             .await
             .unwrap();
-        assert_eq!((picks.len(), total), (2, expected));
+        assert_eq!((picks.len(), total), (2, 2));
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
             .await
             .unwrap();
         assert!(picks.is_empty());
         assert_eq!(total, 0);
     }
+
+    // A list counts and previews each item once: whatever its grants, and picked by its owner and the caller.
+    grant(&pool, &shared, "edit", &format!("0x{:e>40}", &t[..20])).await;
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        std::slice::from_ref(&shared),
+        &[],
+    )
+    .await
+    .unwrap();
+    for viewer in [Some(wallet_a.as_str()), Some(wallet_b.as_str()), None] {
+        let list = lists::get_list(&pool, &shared, viewer, Some(lists::Permission::View), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(list.items_count, Some(2), "{viewer:?}");
+        let mut preview = list.preview_of_item_ids.unwrap();
+        preview.sort();
+        let mut both = vec![item_x.clone(), item_y.clone()];
+        both.sort();
+        assert_eq!(preview, both, "{viewer:?}");
+    }
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        &[],
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap();
 
     // The routes: signed picks and lists.
     let signer = sf::address();
@@ -18445,6 +18525,28 @@ async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thu
     own.drop().await;
 }
 
+async fn assert_item_book_scope(pool: &PgPool, app: Router, network: &str, paths: [&str; 2]) {
+    for (other, expected) in [
+        (true, StatusCode::OK),
+        (false, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '7 days'
+                     WHERE indexer = 'trade_events' AND (network <> $1) = $2",
+        )
+        .bind(network)
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+        for path in paths {
+            let (code, body) = get(app.clone(), path).await;
+            assert_eq!(code, expected, "{network}, other={other}: {path} {body}");
+        }
+        super::trade_events::tests::publish_cursors(pool).await;
+    }
+}
+
 #[tokio::test]
 async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     use super::chain_walk::ChainNet;
@@ -18486,7 +18588,7 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     sqlx::query(
         "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id,
          minted_block, minted_at, transferred_block, transferred_log, transferred_at)
-         VALUES ('ethereum',$1,7,$2,'hat',1,1,1,0,1),('ethereum',$1,8,$2,'hat',1,1,1,0,1)",
+         VALUES ('ethereum',$1,7,$2,'hat',1,1,1,0,1),('ethereum',$1,48127,$2,'hat',1,1,1,0,1)",
     )
     .bind(&contract)
     .bind(WALLET_A)
@@ -18508,28 +18610,36 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     super::owned_items::test_support::publish(pool, &[ChainNet::Ethereum], false, Duration::ZERO)
         .await;
     super::trade_events::tests::publish_cursors(pool).await;
-    insert_trade_on(
-        pool,
-        "ETHEREUM",
-        1,
-        "public_nft_order",
-        WALLET_A,
-        Asset {
-            asset_type: 3,
-            contract: contract.clone(),
-            value: "8".into(),
-        },
-        Asset {
-            asset_type: 1,
-            contract: listings::mana_token(1).unwrap().to_owned(),
-            value: "2000000000000000000".into(),
-        },
-    )
-    .await;
+    // A mirror receives a token ID and no item number.
+    let mut row = super::trades::fixtures::list_row();
+    row["network"] = json!("ETHEREUM");
+    row["chain_id"] = json!(1);
+    row["type"] = json!("public_nft_order");
+    row["signer"] = json!(WALLET_A);
+    row["contract"] = json!(listings::offchain_marketplace_v3(1).unwrap().address);
+    let now = chrono::Utc::now();
+    row["expires_at"] = json!(now + chrono::Duration::days(1));
+    row["effective_since"] = json!(now - chrono::Duration::days(1));
+    row["created_at"] = json!(now);
+    row["checks"] = json!({"uses": 1});
+    let head = super::trades::parse_list_row(&row).unwrap();
+    let mut detail = super::trades::fixtures::detail();
+    detail["sent"][0]["contractAddress"] = json!(contract);
+    detail["sent"][0]["tokenId"] = json!("48127");
+    detail["received"][0]["contractAddress"] = json!(listings::mana_token(1).unwrap());
+    detail["received"][0]["amount"] = json!("2000000000000000000");
+    detail["received"][0]["beneficiary"] = json!(WALLET_A);
+    let assets = super::trades::parse_detail_assets(&detail).unwrap();
+    assert!(
+        super::trades::insert_trade(pool, &head, &assets, "test")
+            .await
+            .unwrap()
+    );
+    crate::test_db::open_trade_verdict(pool, &head.id).await;
 
     // Ethereum serials and item IDs come from the Issue. A sequential
     // token must never land in item zero just because its high bits are zero.
-    sqlx::query("UPDATE shop.nft SET issued_id=3 WHERE token_id=8")
+    sqlx::query("UPDATE shop.nft SET issued_id=3 WHERE token_id=48127")
         .execute(pool)
         .await
         .unwrap();
@@ -18543,11 +18653,20 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     republish_nft(pool).await;
     let scope = format!("network=ETHEREUM&contractAddress={contract}&itemId=42");
     let list = format!("/v3/catalog/item-listings?{scope}&sortBy=issueNumber");
-    let buy = format!("/v3/catalog/token-resale?{scope}&tokenId=8");
+    let buy = format!("/v3/catalog/token-resale?{scope}&tokenId=48127");
+    assert_item_book_scope(
+        pool,
+        market_router(state.clone()),
+        "ethereum",
+        [&list, &buy],
+    )
+    .await;
     let (status, page) = get(market_router(state.clone()), &list).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 2, "{page}");
-    assert_eq!(page["data"][0]["tokenId"], "8");
+    assert_eq!(page["data"][0]["listingId"], head.id);
+    assert_eq!(page["data"][0]["manaWei"], "2000000000000000000");
+    assert_eq!(page["data"][0]["tokenId"], "48127");
     assert_eq!(page["data"][0]["issuedId"], "3");
     assert_eq!(page["data"][1]["tokenId"], "7");
     assert!(page["data"][1]["issuedId"].is_null());
@@ -18562,6 +18681,8 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     )
     .await;
     assert_eq!(zero["total"], 0);
+    assert_eq!(zero.get("singleCopy"), Some(&serde_json::Value::Null));
+    assert_eq!(zero.get("soleSeller"), Some(&serde_json::Value::Null));
     let (_, wrong) = get(
         market_router(state.clone()),
         &buy.replace("itemId=42", "itemId=0"),
@@ -18578,10 +18699,32 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
         assert_eq!(data["total"], 1, "{data}");
         assert_eq!(data["data"][0]["itemId"], "42");
         assert_eq!(data["data"][0]["listings"], version);
+        if version == 2 {
+            assert_eq!(data["data"][0]["minPrice"], "2000000000000000000");
+        }
+    }
+    for group in ["listing", "item"] {
+        let base = format!(
+            "/v3/catalog/unified?network=ETHEREUM&contractAddress={contract}&groupBy={group}&includeLegacySecondary=true&listingType=secondary"
+        );
+        let (status, data) = get(market_router(state.clone()), &base).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        assert_eq!(data["total"], 1, "{data}");
+        let winner = &data["data"][0];
+        assert_eq!(winner["itemId"], "42");
+        assert_eq!(winner["tokenId"], "48127");
+        assert_eq!(winner["issuedId"], "3");
+        assert_eq!(winner["tradeId"], head.id);
+        assert_eq!(winner["manaWei"], "2000000000000000000");
+        if group == "item" {
+            assert_eq!(winner["listingCount"], 1);
+        }
+        let (_, wrong) = get(market_router(state.clone()), &format!("{base}&itemId=0")).await;
+        assert_eq!(wrong["total"], 0, "{wrong}");
     }
     // The first-wear lookup attributes the v1 tokens alike: the hat (item
-    // 42, tokens 7 and 8) is buyable, the shoes (item 0) are not, also once
-    // only the v3 resale of token 8 is left open.
+    // 42, tokens 7 and 48127) is buyable, the shoes (item 0) are not, also once
+    // only the v3 resale of token 48127 is left open.
     let on_sale = |wearable: &'static str| {
         let state = state.clone();
         async move {
@@ -18656,7 +18799,7 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     assert_eq!(
         (on_sale("hat").await, on_sale("shoes").await),
         (Some("42".to_string()), None),
-        "the v3 resale of token 8 alone"
+        "the v3 resale of token 48127 alone"
     );
     for relation in ["shop.items", "shop.collections"] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -18852,7 +18995,9 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     let (status, trade) = get(app.clone(), &buy).await;
     assert_eq!(status, StatusCode::OK, "{trade}");
+    assert_item_book_scope(pool, app.clone(), "matic", [&list, &buy]).await;
     assert_eq!(trade["tradeId"], keys[1040].3);
+    assert_eq!(trade["priceCredits"], serde_json::Value::Null);
     assert_eq!(trade["tokenId"], "1040");
     assert_eq!(trade["chainId"], 137);
     assert_eq!(trade["itemId"], "0");
@@ -18880,6 +19025,8 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
             let (status, body) = get(app.clone(), &uri).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["total"], keys.len(), "{body}");
+            assert_eq!(body["soleSeller"], WALLET_A);
+            assert_eq!(body["singleCopy"], false);
             let rows = body["data"].as_array().unwrap();
             assert_eq!(rows.len(), 5.min(keys.len().saturating_sub(skip)));
             for (row, (price, issue, classic, id)) in rows.iter().zip(keys.iter().skip(skip)) {
@@ -18930,6 +19077,29 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     ] {
         assert_eq!(get(app.clone(), &bad).await.0, StatusCode::BAD_REQUEST);
     }
+    // A different seller on the last page changes the action even on page one.
+    for update in [
+        "UPDATE shop.nft SET owner=$1 WHERE token_id = 1039",
+        "UPDATE shop.legacy_order SET seller=$1 WHERE token_id = 1039",
+    ] {
+        sqlx::query(update)
+            .bind(WALLET_B)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    republish_nft(pool).await;
+    let (_, first) = get(app.clone(), &format!("{list}&sortBy=issueNumber")).await;
+    assert_eq!(first["total"], 1043);
+    assert_eq!(first["soleSeller"], serde_json::Value::Null);
+    assert!(
+        first["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["seller"] == WALLET_A)
+    );
+
     sqlx::query("UPDATE shop.nft SET owner=$1 WHERE token_id = 1040")
         .bind(WALLET_B)
         .execute(pool)
@@ -18938,6 +19108,19 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     assert!(get(app.clone(), &buy).await.1.is_null());
     assert_eq!(get(app.clone(), &list).await.1["total"], 1041);
+
+    // Keep only token 2, which has both a trade and a classic order.
+    sqlx::query("DELETE FROM shop.nft WHERE contract_address=$1 AND token_id <> 2")
+        .bind(&contract)
+        .execute(pool)
+        .await
+        .unwrap();
+    republish_nft(pool).await;
+    let (_, both) = get(app.clone(), &list).await;
+    assert_eq!(both["total"], 2, "{both}");
+    assert_eq!(both["soleSeller"], WALLET_A);
+    assert_eq!(both["singleCopy"], true);
+
     sqlx::query("DELETE FROM shop.legacy_order_cursor WHERE network='matic'")
         .execute(pool)
         .await

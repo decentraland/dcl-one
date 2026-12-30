@@ -48,7 +48,10 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { manaNetworkOf } from "../../market/components/kit";
+import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
+import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
+import { listedTokens } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
@@ -71,6 +74,7 @@ const TEXT = {
   close: "Close",
   cancel: "Cancel",
   buy: "Buy",
+  tryAgain: "Try again",
   completing: "Completing transaction...",
   completingResume: "Completing Purchase…",
   stillConfirming: "Your purchase is still being confirmed. It can take a few minutes; nothing is charged twice.",
@@ -356,6 +360,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   useEffect(() => {
     if (sent && tokenId !== null) removeSentToken(buyerCart, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
   }, [sent, buyerCart, buyer, tokenChain, tokenContract, tokenId]);
+  // A token is its seller's until it is sold, and they may have stopped letting the marketplace take it.
+  const seller = useSellerPermission(tokenId === null || !cartLine ? null : [tokenChain, tokenContract, tokenId, line.listing?.tradeId ?? ""], async () => {
+    const trade = await services.resolvers.trade(cartLine!);
+    return trade ? readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
+  });
+  const stopped = changed ? null : seller.stop;
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
@@ -415,9 +425,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
   // its own line.
   const reason = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
-  // An email account whose sign-in can't sign: signing in again takes the place of Buy. A listing that changed can't be
-  // bought from here even so, and its notice is all there is to say.
-  const signedOff = reason?.kind === "reconnect" && co.session.kind === "web2";
+  // A sign-in that can't sign here (an email account's, or one nobody recorded): signing in again takes the place of Buy.
+  // A listing that changed can't be bought from here even so, and its notice is all there is to say.
+  const signedOff = !!reason && (co.wallet.signInUnknown ? HELD[reason.kind]?.action !== undefined : reason.kind === "reconnect" && co.session.kind === "web2");
   const held = signedOff && changed ? null : reason;
   const signInAgain = signedOff && !changed ? co.wallet.host?.onSignIn : undefined;
   const pay = () => {
@@ -463,6 +473,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const asked = changed ? null : (splitAuthorization(combined, name) ?? (co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], () => name)));
   const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
+  // What stopped it can't be tried again now: only closing is offered.
+  const ended = run.kind !== "error" && !outage && !gone && result?.status === "failed" && !!result.failure.final;
   const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);
@@ -470,7 +482,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
     steps || manaOnly
@@ -532,12 +544,16 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           <ErrorBody
             message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? TEXT.gone : result?.status === "failed" ? result.failure.message : null}
             link={run.kind === "error" && run.held ? { href: run.held.href, label: `Open ${run.held.name}` } : undefined}
+            closeLabel={ended ? TEXT.close : undefined}
             onClose={close}
-            onRetry={() => {
+            onRetry={ended ? undefined : () => {
               // The split's failure goes back to the method step; the checkout's own retries in its place.
               if (run.kind === "error") combined.reset();
               else if (outage || gone) co.revalidate();
-              else void co.discardCheckout();
+              else {
+                seller.again();
+                void co.discardCheckout();
+              }
             }}
           />
         ) : null}
@@ -598,7 +614,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               priceMana={manaOnly ? { network: manaNetwork, wei: priceManaWei } : undefined}
               testId="buy-modal-asset"
             />
-            {manaShort ? (
+            {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+            {stopped ? null : manaShort ? (
               <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
             ) : manaOnly ? (
               <Alert tone="info">
@@ -606,7 +623,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                 {co.session.kind === "web2" ? " There's no network fee." : pricedOffer && belowRelayMinimum(pricedOffer) ? " Your wallet also pays the network fee." : ""}
               </Alert>
             ) : null}
-            {held ? (
+            {held && !stopped ? (
               <DialogWarning testId="buy-modal-held">
                 <HeldText block={held} wallet={co.wallet} web3={co.session.kind === "web3"} />
               </DialogWarning>
@@ -623,14 +640,18 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             ) : null}
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
-                {TEXT.cancel}
+                {stopped === "off" || stopped === "moved" ? TEXT.close : TEXT.cancel}
               </DialogButton>
-              {signInAgain ? (
+              {stopped === "off" || stopped === "moved" ? null : stopped === "unread" ? (
+                <DialogButton variant="primary" onClick={seller.again} data-testid="order-check-again">
+                  {TEXT.tryAgain}
+                </DialogButton>
+              ) : signInAgain ? (
                 <DialogButton variant="primary" onClick={() => signInAgain()} data-testid="buy-modal-sign-in">
                   {TEXT.signIn}
                 </DialogButton>
               ) : (
-                <DialogButton variant="primary" onClick={pay} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
+                <DialogButton variant="primary" onClick={pay} loading={seller.reading} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
                   {TEXT.buy}
                 </DialogButton>
               )}
@@ -693,16 +714,19 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   );
 }
 
-/** Why Buy waits, and the way back when it is the wallet: sign in with the wallet's account, or connect it again. */
+/** Why Buy waits, and the way back when it is what signs: sign in again, with the wallet's account, or connect the wallet. */
 function HeldText({ block, wallet, web3 }: { block: Blocker; wallet: ReturnType<typeof useCheckout>["wallet"]; web3: boolean }) {
   const how = HELD[block.kind] ?? {};
   const host = wallet.host;
   const action =
-    how.action === "signInWithWallet" && host?.onSwitchAccount
-      ? { label: TEXT.switchAccount, run: host.onSwitchAccount }
-      : how.action === "connectWallet" && web3 && host?.onConnectWallet
-        ? { label: TEXT.connectWallet, run: host.onConnectWallet }
-        : null;
+    // One nobody recorded signs in again with the dialog's own button.
+    wallet.signInUnknown
+      ? null
+      : how.action === "signInWithWallet" && host?.onSwitchAccount
+        ? { label: TEXT.switchAccount, run: host.onSwitchAccount }
+        : how.action === "connectWallet" && web3 && host?.onConnectWallet
+          ? { label: TEXT.connectWallet, run: host.onConnectWallet }
+          : null;
   return (
     <>
       {how.text ?? block.text}

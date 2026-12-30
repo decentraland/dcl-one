@@ -245,16 +245,28 @@ class CompileWorkflowTest(unittest.TestCase):
         self.assertIn("'git+file:.?lfs=1#image-apis'", self.build['Build the APIs and Sites images with our Bevy artifact'])
         self.assertNotIn('--impure', compile_step)  # the export steps compare both evaluations
 
-    def test_only_bevy_ci_runs_the_image_workflows_on_a_main_push(self):
+    def test_main_and_pr_image_builds_have_separate_queues(self):
         root = Path(__file__).parents[2] / '.github/workflows'
         callers = {path.name for path in root.glob('*.y*ml')
                    if re.search(r'uses:\s*\S*\.github/workflows/apis-sites-(compile|images)\.ya?ml', path.read_text())}
-        self.assertEqual(callers, {'bevy-explorer-ci.yml'})
+        self.assertEqual(callers, {'bevy-explorer-ci.yml', 'apis-sites-main.yml'})
+        main = (root / 'apis-sites-main.yml').read_text()
+        self.assertIn('group: apis-sites-main', main)
+        self.assertIn('cancel-in-progress: false', main)
+        self.assertIn('branches: [main]', main)
+        self.assertIn('needs: [changes, images-compile]', main)
+        self.assertNotIn('build-deploy-web', main)
+        self.assertIn("if: github.event_name == 'pull_request'", (root / 'bevy-explorer-ci.yml').read_text()
+                      .split('      - name: Select image consumers', 1)[1].split('        env:', 1)[0])
         def triggers(text):
             return text.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
 
         self.assertEqual(triggers(self.workflow).strip(), 'workflow_call:')
         images = triggers((root / 'apis-sites-images.yml').read_text())
+        # workflow_run reads each name as a glob pattern, so its special characters are escaped.
+        name = re.search(r'(?m)^name: (.+)$', main).group(1)
+        pattern = re.sub(r'([*+?!\[\]])', r'\\\1', name)
+        self.assertIn(f"workflows: ['{pattern}']", images)
         self.assertEqual(re.search(r'(?m)^  push:\n((?:    .*\n)*)', images).group(1).strip(), "tags: ['v*']")
 
     def test_the_dependency_caches_the_gate_and_the_saves_are_those_of_the_image_build(self):
@@ -434,7 +446,7 @@ class WorkflowSetupTest(unittest.TestCase):
         self.assertNotIn('image-nix', self.build)
         streams = self.build.index("nix build --impure 'git+file:.?lfs=1#image-apis-stream' 'git+file:.?lfs=1#image-sites-stream'")
         images = self.build.index("nix build --impure 'git+file:.?lfs=1#image-apis' 'git+file:.?lfs=1#image-sites'")
-        self.assertLess(self.build.index('tooling/fetch-play.py --wait 0'), streams)
+        self.assertLess(self.build.index('tooling/fetch-play.py --wait "$wait"'), streams)
         self.assertLess(streams, images)
         self.assertEqual(self.build.count('nix build --impure'), 2)
         self.assertNotIn('nix build .#image-apis', self.build)

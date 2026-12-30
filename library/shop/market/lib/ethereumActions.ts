@@ -9,6 +9,7 @@ import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
 
 import { landCategoryOf, landNetwork } from "../../land/contracts";
 import { RENTALS_ABI } from "../../land/rentalsAbi";
+import { registrarAbi } from "../../names/name";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderMarketplaces } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, isContractSignature, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { soldCollections } from "./sendable";
@@ -37,6 +38,11 @@ export type EthereumActionArgs = {
   allowRentals: RentalsPermission;
   /** The account's `token` given for an offer signed on `marketplace`, for `price`. `trade`: as reviewed, paid to the account. */
   acceptOffer: { marketplace: string; token: { contract: string; tokenId: bigint }; price: bigint; trade: OnChainTrade };
+  /**
+   * The ENS record of a NAME that `owner` holds, taken over by it: who controls the record decides where the NAME points, and
+   * buying the NAME doesn't hand it over.
+   */
+  takeRecord: { owner: string; token: { contract: string; tokenId: bigint } };
 };
 
 export type SalesPermission = { owner: string; collection: string; marketplace: string };
@@ -214,8 +220,24 @@ const allowRentals: EthereumActionEntry<EthereumActionArgs["allowRentals"]> = {
   call: ({ collection }) => encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [rentalsOf(collection) as Hex, true] }),
 };
 
+/** The NAMEs' own contract gives a NAME's record to whoever its owner names: here, only to that owner. */
+const takeRecord: EthereumActionEntry<EthereumActionArgs["takeRecord"]> = {
+  contracts: (chainId) => [landNetwork(chainId).nameRegistrar.toLowerCase()],
+  contract: ({ token }) => token.contract.toLowerCase(),
+  selector: toFunctionSelector("reclaim(uint256,address)"),
+  value: 0n,
+  // At most 44,266 as mainnet estimates it over 24 NAMEs. A purchase confirms this for it, as the call can't be estimated
+  // before the NAME is the account's.
+  gasCeiling: 80_000n,
+  check({ owner, token }, _chainId, account) {
+    if (!same(owner, account)) mismatch("from");
+    if (token.tokenId < 0n || token.tokenId > MAX_UINT) mismatch("intent");
+  },
+  call: ({ owner, token }) => encodeFunctionData({ abi: registrarAbi, functionName: "reclaim", args: [token.tokenId, owner as Hex] }),
+};
+
 /** Every action, by name. */
-export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, removeOrder, withdrawRental, takeBack, allowSales, allowRentals, acceptOffer });
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, removeOrder, withdrawRental, takeBack, allowSales, allowRentals, acceptOffer, takeRecord });
 
 function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");

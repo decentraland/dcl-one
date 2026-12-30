@@ -167,7 +167,7 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
       onEnded={onEnded}
       errorText={(error) => (error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined)}
       onConfirm={async () => {
-        if (!provider) throw new Error("Sign in with your wallet to end the discount.");
+        if (!provider) throw new Error("The discount can't be ended from this account.");
         try {
           await endSale({ provider, review: attempts.begin(), sale });
         } catch (error) {

@@ -294,6 +294,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.quoteFailed": "Checkout prices could not be loaded.",
   "itemDetail.accountMismatch": "Your wallet is on {wallet}, but you're signed in as {account}. Sign in with the wallet's account to buy with it.",
   "itemDetail.switchAccount": "Switch account",
+  "itemDetail.signInAgain": "Sign in again to continue.",
   "itemDetail.previewLoading": "Loading preview",
   "itemDetail.preview3dLoading": "Loading 3D preview…",
   "itemDetail.previewUnavailable": "Preview unavailable for this item",

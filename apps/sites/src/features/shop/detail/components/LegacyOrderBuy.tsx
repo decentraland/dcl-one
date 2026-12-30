@@ -14,8 +14,10 @@ import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
+import { orderSellerPermission, type OrderFound } from "../../market/purchase/sellerPermission";
+import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -45,8 +47,11 @@ import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { isNameRegistrar } from "@shop/land/contracts";
+import { BoughtNameCtas, useAssignName } from "../../names/AssignName";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
+import { useKeptFromReviewer } from "../lib/reviewer";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
 import { manaNetworkOf } from "../../market/components/kit";
 import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
@@ -76,6 +81,8 @@ export type LegacyOrderBuyProps = {
   changed?: boolean;
   /** The token was reported as stolen: nothing more is asked for either. */
   reported?: boolean;
+  /** Who opened it (`useReviewer`): anyone else who signs in meanwhile never sees it. */
+  openedBy?: string;
   /** How often a purchase still confirming is looked at; tests shorten it. */
   watchMs?: number;
 };
@@ -88,7 +95,10 @@ type Phase =
   | Extract<PurchaseFailure, { kind: "error" }>
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
-export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, watchMs }: LegacyOrderBuyProps) {
+/** How many reviews this page has opened: each one's number tells its check from the others'. */
+let openings = 0;
+
+export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, openedBy, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -97,7 +107,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
-  const changed = listingChanged || reported;
+  const kept = useKeptFromReviewer(openedBy, phase.kind === "working" || phase.kind === "pending" || phase.kind === "approval-pending", onClose);
+  const changed = listingChanged || reported || kept;
   const reportedNow = useRef(reported);
   reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
@@ -114,7 +125,16 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     : wallet.accountMismatch
       ? WALLET_ON_ANOTHER_ACCOUNT
       : estate.blocked;
-  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+  const listing = [chainId, order.marketplaceAddress.toLowerCase(), contractAddress.toLowerCase(), tokenId, order.price, order.id];
+  // The order this dialog found on chain, held to by its purchase: another one may take its place at the same price. The check
+  // that finds it is this dialog's own, never one another opening started.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- one for each listing the page shows
+  const { found, opening } = useMemo(() => ({ found: {} as OrderFound, opening: ++openings }), [listing.join("|")]);
+  const seller = useSellerPermission([...listing, opening], () =>
+    orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id, found }),
+  );
+  const stopped = changed || blocked ? null : seller.stop;
+  const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaPayment(provider ? wallet.account : null, chainId, price);
@@ -128,8 +148,17 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const manaNetwork = manaNetworkOf(chainId);
   // On Ethereum the index shows a purchase in My Items only minutes after it lands: say so, so an empty list doesn't read as a loss.
   const arriving = manaNetwork === "ethereum" ? `${name} is on its way to your wallet and shows in My Items in a few minutes.` : `${name} is on its way to your wallet.`;
+  // Who bought it: the wallet may move to another account while the last screen waits.
+  const buyer = useRef<string | null>(null);
   const close = () => {
     if (!busy) onClose();
+  };
+  const isName = isNameRegistrar(contractAddress);
+  const assign = useAssignName(phase.kind === "success" && isName ? { name, account: buyer.current } : null, close);
+  // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
+  const retry = () => {
+    seller.again();
+    setPhase({ kind: "review" });
   };
   useLeaveHold(busy);
 
@@ -141,17 +170,19 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
 
   async function buy() {
-    if (!ready || !mana.covers || fee.short || fee.reading || !provider || busy || !wallet.account) return;
+    if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !wallet.account) return;
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress }));
     let sent: string | null = null;
+    buyer.current = wallet.account;
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
       const hash = await executeLegacyOrder({
         provider,
         account: wallet.account,
         review: attempts.begin(),
-        order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
+        order: { id: order.id, contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
+        found,
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
@@ -213,10 +244,14 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 ? CHECKING_MANA
                 : phase.kind === "review" && ready && fee.reading
                   ? CHECKING_FEE
-                  : "";
+                  : phase.kind === "review" && ready && seller.reading
+                    ? CHECKING_SELLER
+                    : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
-  if (typeof document === "undefined") return null;
+  const myItems = () => navigate(myItemsRouteFor([shown.category]));
+  if (typeof document === "undefined" || kept) return null;
+  if (assign.dialog) return assign.dialog;
   // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
@@ -251,29 +286,34 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
-          <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />
-          <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />
+          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
+          {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
           {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
-          {!blocked && wrongNetwork ? (
+          {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+          {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas stack={!blocked && wrongNetwork}>
+          <DialogCtas stack={!blocked && !stopped && wrongNetwork}>
             <DialogButton variant="secondary" onClick={close}>
-              Cancel
+              {stopped === "off" || stopped === "moved" ? "Close" : "Cancel"}
             </DialogButton>
-            {!blocked && wrongNetwork ? (
+            {stopped === "off" || stopped === "moved" ? null : stopped === "unread" ? (
+              <DialogButton variant="primary" onClick={seller.again} data-testid="order-check-again">
+                Try again
+              </DialogButton>
+            ) : !blocked && wrongNetwork ? (
               <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading)} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading || seller.reading)} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -299,21 +339,25 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} closeLabel={changed || phase.final ? "Close" : undefined} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
           lines={[{ key: "order", display: shown, quantity: 1 }]}
           ctas={
-            <DialogCtas stack>
-              <DialogButton variant="secondary" onClick={close}>
-                Continue shopping
-              </DialogButton>
-              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
-                Go to my items
-              </DialogButton>
-            </DialogCtas>
+            isName ? (
+              <BoughtNameCtas assign={assign.action} onMyItems={myItems} onClose={close} />
+            ) : (
+              <DialogCtas stack>
+                <DialogButton variant="secondary" onClick={close}>
+                  Continue shopping
+                </DialogButton>
+                <DialogButton variant="primary" onClick={myItems}>
+                  Go to my items
+                </DialogButton>
+              </DialogCtas>
+            )
           }
         >
           Your purchase was successful! {arriving}
