@@ -42,13 +42,16 @@ inventory=
 targets=(--lib)
 needed=()
 if [ "${1:-}" = "--write-inventory" ]; then
-  usage='usage: catalyst-test.sh --write-inventory FILE [TEST ...] -- [CARGO_ARGS ...]'
+  usage='usage: catalyst-test.sh --write-inventory FILE [TEST | lib/NAME ...] -- [CARGO_ARGS ...]'
   [ -n "${2:-}" ] && [ "$2" != "--" ] || { echo "$usage" >&2; exit 2; }
   inventory="$2"
   shift 2
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
-    targets+=(--test "$1")
-    needed+=("test/$1")
+    case "$1" in
+      # --lib already selects these harnesses. Keep their packages in the first build.
+      lib/*) needed+=("$1") ;;
+      *) targets+=(--test "$1"); needed+=("test/$1") ;;
+    esac
     shift
   done
   [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }

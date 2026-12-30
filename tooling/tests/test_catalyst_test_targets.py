@@ -126,9 +126,9 @@ class TargetPlanTests(unittest.TestCase):
                 (workspace / name / "src/lib.rs").touch()
             inventory = root / "inventory"
 
-            def build(index):
+            def build(index, *extra):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace, check=True)
-                subprocess.run([tooling / "catalyst-test.sh", "--write-inventory", inventory, "--", "--workspace"],
+                subprocess.run([tooling / "catalyst-test.sh", "--write-inventory", inventory, *extra, "--", "--workspace"],
                                env={**os.environ, "CATALYST_TEST_SHARD": f"{index}/2", "CATALYST_TEST_DOC_SHARD": "1",
                                     "CARGO_TARGET_DIR": str(workspace / "target")}, check=True)
                 return {(unit["target"]["name"], unit["target"]["kind"][0])
@@ -137,6 +137,8 @@ class TargetPlanTests(unittest.TestCase):
 
             self.assertEqual(build(1), {("catalyst_a", "lib"), ("sample", "lib")})
             self.assertEqual(build(2), {("catalyst_b", "lib"), ("sample", "lib"), ("sample", "bin")})
+            # The provisioned inventory needs b even when another shard runs its ordinary tests.
+            self.assertEqual(build(1, "lib/catalyst_b"), {("catalyst_a", "lib"), ("catalyst_b", "lib"), ("sample", "lib")})
             # Removing b would now disable a feature in the assigned library.
             with (workspace / "a/Cargo.toml").open("a") as manifest:
                 manifest.write('[features]\nextra=[]\n')

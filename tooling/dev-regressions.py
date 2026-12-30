@@ -726,7 +726,9 @@ def check_auth_stress():
 def regression_targets(required):
     if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") == "1/1":
         return compiled_targets(SELECTION.split(), ROOT / "services/catalyst", selected=required, kind="test")
-    names = set(required) | {name for name, kind in external_targets() if kind == "test"}
+    # Compile the libraries needed by the post-suite inventory alongside the test binaries.
+    # Cargo still verifies the artifacts in the provisioned step before it runs them.
+    names = set(required) | {name if kind == "test" else f"{kind}/{name}" for name, kind in external_targets()}
     with tempfile.TemporaryDirectory() as temporary:
         inventory = Path(temporary) / "artifacts.jsonl"
         subprocess.run([str(ROOT / "tooling/catalyst-test.sh"), "--write-inventory", str(inventory),
