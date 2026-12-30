@@ -488,11 +488,16 @@ and mirrored copies add blocks along a line or beside one that is there.
   back at them. Creator Hub deletes them when it next opens the scene, before the editor has an
   undo history. The tool cannot do it: the scene host counts loading the scene as a step to
   undo. A block file stays while the scene's code, a composite, a custom item or any JSON file
-  names it; a texture stays while a model that stays shows it. When something can't be read,
+  names it; a texture stays while a model that stays shows it. A draft of a blueprint with
+  unsaved edits (`.editor/blueprints/*.json`) keeps its block files too, though a deploy leaves
+  them out. When something can't be read,
   nothing is deleted. Files saved in the last minute wait for the next time.
 - **Deployment:** Creator Hub lists the unused files in the scene's `.dclignore` for the time
   of a deploy, so a deploy in the same session does not upload them. When a file that can name
   one was saved meanwhile, it collects the files again with nothing left out.
+- **In an open blueprint** ([blueprints](2026-12-23-creator-hub-blueprints.md)): blocks become
+  parts of it, on the undo history of its tab. It has no parcels, so there is no gauge and no
+  limit on where a block goes. The block that holds the rest of the blueprint can't be deleted.
 - **Edit shape:** a tool can offer a way in from an entity's model (`EditorTool.editModel`).
   The inspector shows its button on the entity's GLTF section.
 - **Files just saved:** the list of the scene's files is read again when a tool closes. Until

@@ -10,7 +10,9 @@ import {
 } from '../logic/ground';
 import { markOwnWrite } from '../logic/own-writes';
 import type { Operations } from '../sdk/operations';
+import { canHoldChildren, canRearrange } from '../sdk/blueprints';
 import { EditorComponentNames } from '../sdk/components';
+import { isTop } from '../sdk/stage';
 import { getLatestVersionName } from '../sdk/components/versioning/registry';
 import { resolveActiveSceneComponent } from '../sdk/components/scene-metadata-version';
 import type { RendererToolSurface } from '../renderer/types';
@@ -125,12 +127,21 @@ export function createToolContext(options: {
         refs.add(edit.ref);
         for (const name of Object.keys(edit.components ?? {})) component(name);
         component(TRANSFORM);
+        if (typeof edit.parent === 'number' && !canHoldChildren(engine, edit.parent)) {
+          throw new Error(`Entity ${edit.parent} is in a blueprint copy, which takes no new parts`);
+        }
       } else if (edit.op === 'put') {
         component(edit.component);
         if (isRef(edit.entity) && !refs.has(edit.entity.ref)) {
           throw new Error(`Unknown entity ref "${edit.entity.ref}"`);
         }
       } else if (edit.op === 'removeEntity') {
+        if (isTop(engine, edit.entity)) {
+          throw new Error('This one holds the rest of the blueprint, so it has to stay.');
+        }
+        if (!canRearrange(engine, edit.entity)) {
+          throw new Error(`Entity ${edit.entity} is a part of a blueprint copy`);
+        }
         if (!ownsWholeEntity(edit.entity)) {
           throw new ToolPermissionError(
             manifest.id,

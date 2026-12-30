@@ -226,7 +226,7 @@ const goesOn = (c: Context, name: string, items: () => Item[], shown: () => numb
 const starts = (c: Context, email: boolean): Step[] => (email ? [holdsCredits(c, c.a, 1, true)] : []);
 /** `staged`: what a run without gas makes up, besides what an email account has. Empty for a case that ends before its Credits pay. */
 const short = (v: string, title: string, steps: (c: Context) => Step[], email = false, staged = STAGED_CREDIT): Variant => ({
-  v, title, note: TESTED, unfilmed: true, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, ...(email ? { staged: `${STAGED_CREDITS} ${STAGED_CREDIT}` } : staged ? { staged } : {}),
+  v, title, note: TESTED, unfilmed: true, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, ...(email || staged ? { staged: [email && STAGED_CREDITS, staged].filter(Boolean).join(" ") } : {}),
   ...(email ? { email: true, shares: ITS_CREDITS } : { newcomer: true }), steps: (c) => [...starts(c, email), ...steps(c)],
 });
 const itemGoesOn = (c: Context): Step[] => {

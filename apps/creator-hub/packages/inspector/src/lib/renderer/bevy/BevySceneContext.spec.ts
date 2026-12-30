@@ -1,5 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 
+import { createStageContainer } from '../../sdk/stage';
+import type { Stage } from '../types';
 import { BevySceneContext } from './BevySceneContext';
 
 /**
@@ -118,6 +120,27 @@ describe('BevySceneContext', () => {
       off();
       ctx.tick();
       expect(calls).toBe(1);
+    });
+  });
+
+  describe('isInView', () => {
+    it('should be the scene, or the blueprint that is shown in place of it', () => {
+      const { generateEntity } = createStageContainer(() => {});
+      const [gate, door, tower] = [generateEntity(), generateEntity(), generateEntity()];
+      const house = 600 as Entity;
+      for (const entity of [house, gate, tower]) ctx.Transform.create(entity);
+      ctx.Transform.create(door, { parent: gate });
+      const inView = () => [house, gate, door, tower].filter(entity => ctx.isInView(entity));
+      const onChange = vi.fn();
+      const off = ctx.onStageChange(onChange);
+
+      expect(inView()).toEqual([house]);
+      ctx.setStage({ root: gate } as Stage);
+      expect(inView()).toEqual([gate, door]);
+      ctx.setStage(null);
+      expect(inView()).toEqual([house]);
+      expect(onChange).toHaveBeenCalledTimes(2);
+      off();
     });
   });
 

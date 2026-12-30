@@ -159,6 +159,29 @@ describe('scanForUnusedAssets', () => {
     });
   });
 
+  describe('when the scene has blueprints', () => {
+    const blueprint = 'assets/blueprints/door/blueprint.json';
+    const door = 'assets/scene/door.png';
+    const all = [blueprint, door, 'assets/scene/spare.png'].map(path => ({ path, size: 1 }));
+    const scan = (success: boolean) => {
+      const content = new TextEncoder().encode(JSON.stringify({ src: door }));
+      const getFilesSizes = async () => ({ files: [] });
+      const getFilesList = async ({ paths }: { paths: string[] }) => ({
+        files: paths.map(path => ({ path, content, success })),
+      });
+      return scanForUnusedAssets(emptySdk, all, dataLayerWith({ getFilesSizes, getFilesList }));
+    };
+
+    it('should keep them and the files they name, with no copy in the scene', async () => {
+      const { assets } = await scan(true);
+      expect(unused(assets)).toEqual(['assets/scene/spare.png']);
+    });
+
+    it('should fail when one cannot be read, so its files are not offered for deletion', async () => {
+      await expect(scan(false)).rejects.toThrow(blueprint);
+    });
+  });
+
   describe('when the scene has a terrain folder', () => {
     const chunk = 'assets/terrain/chunks/0_0.0123abcd.glb';
     const settingsPath = 'assets/terrain/terrain.json';

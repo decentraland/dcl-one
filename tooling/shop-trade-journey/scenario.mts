@@ -24,7 +24,7 @@ import { inboxFrom } from "./lib/inbox.mts";
 import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
-import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
+import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
@@ -105,8 +105,6 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
   });
 }
 
-/** The contracts the wallets may send transactions to, on each testnet. */
-const allowedTo = (o: Setup) => ({ [AMOY.chain.id]: contractsAt(AMOY, [o.item.contract]), [SEPOLIA.chain.id]: contractsAt(SEPOLIA) });
 const isJourney = (scenario: Scenario) => SCENARIOS.includes(scenario);
 /** The last step of a use case that sends, which runs even when another one failed. */
 const tidies = (c: Context, people: Person[]): Step => ({
@@ -156,7 +154,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, ...(scenario.unfilmed ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, holds: o.holds });
+      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o.item.contract, o.gas), sites: origin, ...(scenario.unfilmed ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, holds: o.holds });
       const actor: Person = "key" in by ? { ...window, address, key } : noKey({ ...window, address });
       opened.push(actor);
       return actor;
@@ -328,7 +326,7 @@ async function main(): Promise<boolean> {
   const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
   const sent: Record<Place["name"], Map<Hex, (Hex | null)[]>> = { Amoy: new Map(), Sepolia: new Map() };
   const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
-    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup) })];
+    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup.item.contract, true) })];
     const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
     return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
   })));

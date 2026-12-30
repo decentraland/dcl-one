@@ -7,6 +7,8 @@ import log from 'electron-log/main';
 
 const BLOCKS_DIR = 'assets/blocks';
 const MAIN_COMPOSITE = 'assets/scene/main.composite';
+/** The edits of blueprints that were not saved, which the editor brings back. */
+const DRAFTS_DIR = '.editor/blueprints';
 const BLOCKS_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|composite)$/i;
 const COMPOSITE_FILE = /(\.|(^|\/))composite(\.json)?$/i;
@@ -46,9 +48,9 @@ function isJson(file: string): boolean {
  * Block models and textures that no composite, code or JSON of the scene names. Their names carry
  * a hash of their content, so a mention of the name anywhere counts. A texture stays while a model
  * that stays names it. None while the main composite is missing or a composite is damaged: what the
- * scene uses is then not known.
+ * scene uses is then not known. `alsoNamedBy`: other files whose mention counts.
  */
-export function unusedBlocksFiles(dir: string): string[] {
+export function unusedBlocksFiles(dir: string, alsoNamedBy: string[] = []): string[] {
   if (!fs.existsSync(path.join(dir, BLOCKS_DIR))) return [];
   const files = sceneFiles(dir);
   const written = files
@@ -70,7 +72,7 @@ export function unusedBlocksFiles(dir: string): string[] {
       if (!used.has(other) && content.includes(path.posix.basename(other))) used.add(other);
     }
   };
-  texts.forEach(keepNamedBy);
+  [...texts, ...alsoNamedBy].forEach(keepNamedBy);
   [...used].filter(file => file.endsWith('.glb')).forEach(keepNamedBy);
   return written.filter(file => !used.has(file));
 }
@@ -78,9 +80,20 @@ export function unusedBlocksFiles(dir: string): string[] {
 /** How old a file has to be to delete it: the scene that names a newer one may still be saving. */
 const SETTLED_MS = 60_000;
 
-/** Delete the unused files. Only while no undo history can bring one back. */
+function draftFiles(dir: string): string[] {
+  const folder = path.join(dir, DRAFTS_DIR);
+  if (!fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder)
+    .flatMap(name => (TEXT_FILE.test(name) ? `${DRAFTS_DIR}/${name}` : []));
+}
+
+/**
+ * Delete the unused files. Only while no undo history can bring one back. What an unsaved blueprint
+ * names stays, though a deploy leaves it out.
+ */
 export function deleteUnusedBlocksFiles(dir: string): void {
-  for (const file of unusedBlocksFiles(dir)) {
+  for (const file of unusedBlocksFiles(dir, draftFiles(dir))) {
     const full = path.join(dir, file);
     if (Date.now() - fs.statSync(full).mtimeMs > SETTLED_MS) fs.rmSync(full);
   }

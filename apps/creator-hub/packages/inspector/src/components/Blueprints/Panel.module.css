@@ -1,0 +1,286 @@
+/* The tab in the assets panel. */
+.browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: var(--s-1);
+}
+
+.toolbar {
+  flex-wrap: wrap;
+}
+
+.cards {
+  --card-width: calc(var(--tile-size, 80px) + 44px);
+
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 10px;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 10px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.card {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--card-width);
+  overflow: hidden;
+  border: 2px solid transparent;
+  border-radius: 9px;
+  background-color: var(--palette-neutral-onyxDark1);
+  transition:
+    transform 150ms,
+    background-color 150ms;
+}
+
+.card:hover {
+  background-color: var(--palette-neutral-onyx);
+  transform: translateY(-2px);
+}
+
+.card.selected {
+  border-color: var(--blueprint);
+}
+
+.dragged {
+  opacity: 0.5;
+}
+
+.fresh {
+  animation: appear 500ms cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+.face {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: grab;
+}
+
+.card:has(.face:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.face:focus-visible {
+  outline: none;
+}
+
+.picture {
+  width: 100%;
+  aspect-ratio: 120 / 78;
+}
+
+.name,
+.usage {
+  overflow: hidden;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  padding-top: 5px;
+  color: var(--palette-neutral-softWhite);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.usage {
+  padding-bottom: 7px;
+  color: var(--palette-neutral-gray3);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.renaming {
+  display: flex;
+  flex-direction: column;
+}
+
+.nameInput {
+  box-sizing: border-box;
+  height: 18px;
+  margin: 3px 4px 0;
+  padding: 0 3px;
+  border: 1px solid var(--blueprint);
+  border-radius: 4px;
+  outline: none;
+  background-color: var(--base-20);
+  color: var(--palette-neutral-softWhite);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.card .open:global(.btn) {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  background-color: color-mix(in srgb, var(--base-20) 88%, transparent);
+  color: var(--blueprint-text);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.card:hover .open:global(.btn),
+.card:focus-within .open:global(.btn) {
+  opacity: 1;
+}
+
+.card .open:global(.btn):hover {
+  background-color: var(--blueprint);
+  color: var(--base-20);
+}
+
+.dropItem {
+  display: flex;
+}
+
+.drop {
+  display: flex;
+  box-sizing: border-box;
+  width: var(--card-width);
+  min-height: 122px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1.5px dashed var(--base-13);
+  border-radius: 9px;
+  background: none;
+  color: var(--palette-neutral-gray3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color 150ms,
+    color 150ms,
+    background-color 150ms;
+}
+
+.drop:hover,
+.drop.over {
+  border-color: var(--blueprint);
+  background-color: var(--blueprint-tint);
+  color: var(--blueprint-text);
+}
+
+.drop:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.intro {
+  max-width: 260px;
+  align-self: center;
+  padding-left: 8px;
+  color: var(--palette-neutral-gray4);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.browser .empty {
+  margin: auto;
+  color: var(--palette-neutral-gray4);
+  font-size: 12px;
+}
+
+.menuMark:global(svg) {
+  color: var(--blueprint);
+}
+
+.menuKey {
+  margin-left: auto;
+  color: var(--palette-neutral-gray3);
+  font: inherit;
+}
+
+/* The pane beside the cards. */
+.preview {
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 10px;
+  overflow-y: auto;
+}
+
+.previewPicture {
+  flex: 1 1 92px;
+  width: 100%;
+  min-height: 72px;
+  border-radius: 7px;
+}
+
+.previewName {
+  flex: none;
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.previewFacts {
+  flex: none;
+  margin: 0;
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+}
+
+.previewActions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.previewActions > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .card .open:global(.btn),
+  .drop {
+    transition: none;
+  }
+
+  .card:hover {
+    transform: none;
+  }
+
+  .fresh {
+    animation: none;
+  }
+}

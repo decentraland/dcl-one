@@ -13,8 +13,10 @@ import {
   resetEntityIdFloor,
   parseMaxLiveEntityId,
 } from '../../sdk/entity-id-floor';
+import { getSelectedCopy } from '../../sdk/blueprints';
+import { isStaged } from '../../sdk/stage';
 import { snapManager } from '../../babylon/decentraland/snap-manager';
-import { connectReverseChannel } from '../reverse-channel';
+import { connectStagedReverseChannel } from '../reverse-channel';
 import { registerRenderer } from '../plugin';
 import { isTransformInputArmed } from '../../logic/transform-input';
 import { consoleCommand } from './console';
@@ -36,7 +38,7 @@ import { createShiftSnapToggle } from './shift-snap-toggle';
 import { setEngineAudioMuted } from './engine-audio';
 import { createAreaSelectBridge } from './area-select-bridge';
 import type { AreaSelectBridge } from './area-select-bridge';
-import { createEntityHulls } from './entity-hulls';
+import { createEntityHulls, getBounds } from './entity-hulls';
 import { createPickBridge } from './pick-bridge';
 import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
@@ -45,10 +47,10 @@ import { createSceneBaseBridge } from './scene-base-bridge';
 import { createSceneConsole } from './scene-console';
 import { createSceneRunBridge } from './scene-run-bridge';
 import { createSceneRunPoster } from './scene-run-poster';
-import { createSelectionBridge } from './selection-bridge';
+import { createSelectionBridge, createSelectionHighlights } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
-import { hasSceneFile } from '../../tools/active';
+import { getActiveTool, hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -151,7 +153,7 @@ export function registerBevyRenderer(): void {
       let lastUnauthoredToast = 0;
       // Throttle runtime-error toasts (#1448): a per-tick throw shouldn't spam.
       let lastSceneErrorToast = 0;
-      const disconnect = connectReverseChannel(
+      const reverseChannel = connectStagedReverseChannel(
         {
           engine: bevy.context.engine,
           operations: bevy.context.operations,
@@ -207,7 +209,7 @@ export function registerBevyRenderer(): void {
       } catch (error) {
         // Undo the pre-boot setup (canvas hidden, reverse channel, BevyRenderer)
         // so a boot failure doesn't leave the viewport blank with live listeners.
-        disconnect();
+        reverseChannel.disconnect();
         bevy.dispose();
         canvas.style.display = previousDisplay;
         throw error;
@@ -311,6 +313,9 @@ export function registerBevyRenderer(): void {
           hideCameraAttachments: isEditingWithFreeCamera,
           requestReload: reason => buildReload.requestReload(reason),
         });
+        forwardBridge
+          .showStage(bevy.context.stage?.root ?? null)
+          .catch(error => console.warn('[bevy] could not show the open blueprint:', error));
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged
         // by the reverse-channel, not written to the CRDT). Push each straight to
@@ -333,6 +338,11 @@ export function registerBevyRenderer(): void {
           // Axis letters and digits are ordinary scene input until numeric
           // transform entry is armed (#1087).
           isTransformInputArmed,
+          isToolActive: () => getActiveTool() !== null,
+          isEnterShortcut: () => getSelectedCopy(bevy.context.stage?.sdk ?? bevy.context) !== null,
+          onDoubleClick: () => {
+            if (bevy.interaction.isEditingEnabled()) bevy.events.emit('doubleClick', undefined);
+          },
         });
 
         // Fly-camera keys: while the free camera is active the host owns WASD /
@@ -380,6 +390,7 @@ export function registerBevyRenderer(): void {
       const disconnectPick = createPickBridge({
         events: bevy.events,
         isMultiSelect: () => modifiers.isMultiSelect(),
+        isAlt: () => modifiers.isAlt(),
         isDrag: () => areaSelect?.isDrag() ?? false,
         // Convert committed/previewed gizmo world positions into each entity's
         // local frame so nested children don't jump by their parent's offset.
@@ -437,8 +448,10 @@ export function registerBevyRenderer(): void {
         onShiftChange: cb => modifiers.onShiftChange(cb),
         snap: snapManager,
       });
+      const highlights = createSelectionHighlights();
       const disconnectSelection = createSelectionBridge({
         context: bevy.context,
+        highlights,
         gizmos: bevy.gizmos,
         snap: {
           getSnap: () =>
@@ -512,6 +525,7 @@ export function registerBevyRenderer(): void {
         // (the "camera really far from the scene" bug). Fires again after a reboot —
         // which also restarts the agent, so its avatar-visibility state is re-sent.
         onReady: () => {
+          cameraBridge.setStageShown(!!bevy.context.stage, bevy.context.stage?.backdrop);
           bevy.camera.reset();
           syncEditCameraVisibility();
           // A rebooted agent starts with editing on; restate the Interact toggle so
@@ -540,6 +554,7 @@ export function registerBevyRenderer(): void {
       bevy.setFocusPoster(position => cameraBridge.focus(position));
       bevy.setResetPoster(position => cameraBridge.reset(position));
       bevy.setZoomPoster(delta => cameraBridge.zoom(delta));
+      bevy.setFlyPoster((position, target, seconds) => cameraBridge.fly(position, target, seconds));
       // "Interact" toggle (#1458): forward editing-enabled to the agent so it stops
       // intercepting viewport clicks for pick/gizmo — clicks reach the running scene.
       bevy.setEditingEnabledPoster(enabled => cameraBridge.setEditingEnabled(enabled));
@@ -644,7 +659,7 @@ export function registerBevyRenderer(): void {
           loadBurstOver = true;
         }
         lastEcsChangeAt = now;
-        if (component?.componentName !== scriptComponentName) return;
+        if (component?.componentName !== scriptComponentName || isStaged(entity)) return;
         const previous = seenScripts.get(entity);
         const current = value === undefined ? undefined : JSON.stringify(value);
         if (current === undefined) seenScripts.delete(entity);
@@ -658,6 +673,7 @@ export function registerBevyRenderer(): void {
         createSceneRunPoster({
           iframe: engine.iframe,
           takeDeferredReload: () => buildReload.takeDeferredReload(),
+          takeStage: () => forwardBridge?.takeStage() ?? false,
           reset: () => void bevy.sceneRun.reload(),
           requestRunning: running => bevy.sceneRun.setRunning(running),
           postRunning: running => sceneRunBridge.setRunning(running),
@@ -771,7 +787,8 @@ export function registerBevyRenderer(): void {
       // The spawn markers show only while the scene is stopped, and not while a Play
       // waits for a reload to finish: a hot reload while playing stops the scene and
       // asks to play again at once, so the markers stay hidden through it.
-      const spawnMarkersShown = () => sceneRunBridge.isStopped() && !bevy.hasPendingRun();
+      const spawnMarkersShown = () =>
+        sceneRunBridge.isStopped() && !bevy.hasPendingRun() && !bevy.context.stage;
       // The spawn point's move-handle goes with them: a paused scene keeps a spawn
       // point selected, and its handle would float where no marker is drawn.
       let spawnGizmoPosition: { x: number; y: number; z: number } | null = null;
@@ -814,6 +831,37 @@ export function registerBevyRenderer(): void {
           spawnAreas.refresh();
           showSpawnGizmo();
         });
+      bevy.setOutlined = highlights.setOutlined;
+      bevy.setSelectionVisible = visible => {
+        highlights.setVisible(visible);
+        toolSurface.setMarksVisible(visible);
+      };
+      bevy.getBounds = async top => {
+        const { engine, Transform } = bevy.context;
+        const isWithin = (entity: Entity | undefined): boolean =>
+          entity === top || (!!entity && isWithin(Transform.getOrNull(entity)?.parent));
+        const within = [...engine.getEntitiesWith(Transform)]
+          .map(([entity]) => entity)
+          .filter(isWithin);
+        return getBounds([...(await entityHulls.read(new Set(within))).values()].flat(2));
+      };
+      bevy.whenDrawn = () => cameraBridge.whenDrawn();
+      let cameraOfScene = bevy.editorCamera.getMode();
+      bevy.showStage = async stage => {
+        reverseChannel.showStage(stage);
+        const wasShown = !!bevy.context.stage;
+        bevy.context.setStage(stage);
+        syncSpawnMarkers();
+        // The player is in the scene, so its camera doesn't see an open blueprint.
+        if (stage && !wasShown) cameraOfScene = bevy.editorCamera.getMode();
+        if (stage) bevy.editorCamera.setMode('free');
+        cameraBridge.setStageShown(!!stage, stage?.backdrop);
+        try {
+          await forwardBridge?.showStage(stage?.root ?? null);
+        } finally {
+          if (!stage && wasShown) bevy.editorCamera.setMode(cameraOfScene);
+        }
+      };
       const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(syncSpawnMarkers);
       const offSpawnMarkersPendingRun = bevy.onPendingRunChange(syncSpawnMarkers);
 
@@ -885,7 +933,7 @@ export function registerBevyRenderer(): void {
           // scene) isn't held above this scene's ids (#1468).
           resetEntityIdFloor();
           forwardBridge?.disconnect();
-          disconnect();
+          reverseChannel.disconnect();
           engine.dispose();
           bevy.dispose();
           canvas.style.display = previousDisplay;

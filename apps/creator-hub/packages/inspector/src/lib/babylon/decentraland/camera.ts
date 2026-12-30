@@ -24,6 +24,7 @@ type AnimationData = {
   endQuat: Quaternion;
   timePassed: number;
   duration: number;
+  isEased?: boolean;
 };
 
 export class CameraManager {
@@ -32,6 +33,8 @@ export class CameraManager {
   private speeds: Array<number>;
   private speedIndex: number;
   private minY: number;
+  /** How low the camera can be now: under `minY` only where `flyTo` took it. */
+  private lowestY: number;
   private zoomSensitivity: number;
   private camera: BABYLON.FreeCamera;
   private speedChangeObservable: Emitter<SpeedChangeEvent>;
@@ -49,6 +52,7 @@ export class CameraManager {
     this.speeds = speeds;
     this.speedIndex = initialSpeedIndex;
     this.minY = minY;
+    this.lowestY = minY;
     this.zoomSensitivity = zoomSensitivity;
     this.speedChangeObservable = createEmitter<SpeedChangeEvent>();
     this.getAspectRatio = () => {
@@ -128,6 +132,26 @@ export class CameraManager {
       endQuat: Quaternion.fromLookAt(position, center),
       duration: 0.2,
       timePassed: 0,
+    };
+  }
+
+  /** Moves the camera to a pose in that many seconds, or at once with 0. */
+  flyTo(position: Vector3, target: Vector3, duration: number) {
+    this.lowestY = Math.min(this.minY, position.y);
+    if (duration <= 0) {
+      this.animation = null;
+      this.camera.position.set(position.x, position.y, position.z);
+      this.camera.setTarget(new BABYLON.Vector3(target.x, target.y, target.z));
+      return;
+    }
+    this.animation = {
+      startPos: this.camera.position,
+      endPos: position,
+      startQuat: Quaternion.fromLookAt(this.camera.position, this.camera.target),
+      endQuat: Quaternion.fromLookAt(position, target),
+      duration,
+      timePassed: 0,
+      isEased: true,
     };
   }
 
@@ -278,7 +302,8 @@ export class CameraManager {
       const dt = scene.getEngine().getDeltaTime();
       this.animation.timePassed += dt / 1000;
       this.animation.timePassed = Math.min(this.animation.duration, this.animation.timePassed);
-      const t = this.animation.timePassed / this.animation.duration;
+      const linear = this.animation.timePassed / this.animation.duration;
+      const t = this.animation.isEased ? linear * linear * (3 - 2 * linear) : linear;
 
       const position = Vector3.lerp(this.animation.startPos, this.animation.endPos, t);
       this.camera.position = new BABYLON.Vector3(position.x, position.y, position.z);
@@ -292,8 +317,9 @@ export class CameraManager {
       if (this.animation.timePassed >= this.animation.duration) this.animation = null;
     }
 
-    if (this.camera.position.y <= this.minY) {
-      this.camera.position.y = this.minY;
+    if (this.animation === null && this.camera.position.y > this.minY) this.lowestY = this.minY;
+    if (this.camera.position.y <= this.lowestY) {
+      this.camera.position.y = this.lowestY;
     }
   }
 }

@@ -74,6 +74,10 @@ export async function buyLand(c: Context, x: Person, land: Token, price: string,
   await onSaleAt(x, price);
   await s.shot("the LAND on sale, on its page");
   await x.page.getByTestId("land-buy").click();
+  await paysOnEthereum(x, s);
+}
+/** The dialog that sells a token on Ethereum, a LAND or not, from its opening to its end. */
+export async function paysOnEthereum(x: Person, s: StepTools): Promise<void> {
   const dialog = x.page.getByTestId("land-trade-buy");
   const buy = dialog.locator('[data-testid="order-buy"]:not([disabled])');
   await appears(x.page, s, buy);
@@ -204,8 +208,9 @@ export async function paysRental(x: Person, s: StepTools): Promise<void> {
 }
 
 type Rental = { id: string; status: string; lessor: string | null; tenant: string | null; startedAt: number | null; rentedDays: number | null; tokenId: string; periods: { minDays: number; maxDays: number; pricePerDay: string }[] };
-/** The rental the Shop shows on a LAND, null when it has none, or undefined while it doesn't answer. */
-export const rentalOf = async (sites: string, land: Token): Promise<Rental | null | undefined> => (await shopApi<{ data?: { rental: Rental | null }[] }>(sites, `nfts?contractAddress=${land.contract}&tokenId=${land.tokenId}`))?.data?.[0]?.rental;
+/** The newest rental of a LAND that is on offer or taken, null when it has none, or undefined while the Shop doesn't answer. It
+ * tells only of those on offer unless it is asked for both, as its pages do. */
+export const rentalOf = async (sites: string, land: Token): Promise<Rental | null | undefined> => (await shopApi<{ data?: { rental: Rental | null }[] }>(sites, `nfts?contractAddress=${land.contract}&tokenId=${land.tokenId}&rentalStatus=open&rentalStatus=executed`))?.data?.[0]?.rental;
 const told = (periods: { days: number; wei: bigint }[]) => periods.map((p) => `${label(p.days)} at ${formatEther(p.wei)}`).sort().join(", ");
 /** The Shop's API offering it for rent at `periods`, or at nothing. */
 export const forRentAt = (c: Context, s: StepTools, land: Token, periods: Period[] | null) =>

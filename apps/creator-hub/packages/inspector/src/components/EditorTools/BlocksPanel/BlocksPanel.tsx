@@ -125,7 +125,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [, setOpened] = useState(0);
   const slow = useLasting(state.busy, SLOW_SAVE_MS);
-  const { counts, worst } = budgetOf(state);
+  const budget = state.budget && budgetOf(state.usage, state.budget);
   /** The mode each task was last in, to come back to. */
   const last = useRef<Partial<Record<BlocksTask, BlocksMode>>>({});
   last.current[task] = mode;
@@ -324,18 +324,20 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
       </div>
 
       <div className={overlay.bottom}>
-        {budgetOpen && <BudgetList counts={counts} />}
+        {budget && budgetOpen && <BudgetList counts={budget.counts} />}
         <div className={overlay.bottomRow}>
-          <BudgetGauge
-            hint={`Scene budget: ${worst.label.toLowerCase()} are nearest their limit`}
-            level={worst.level}
-            share={worst.share}
-            used={worst.used}
-            limit={worst.limit}
-            what={worst.label.toLowerCase()}
-            open={budgetOpen}
-            onToggle={() => setBudgetOpen(!budgetOpen)}
-          />
+          {budget && (
+            <BudgetGauge
+              hint={`Scene budget: ${budget.worst.label.toLowerCase()} are nearest their limit`}
+              level={budget.worst.level}
+              share={budget.worst.share}
+              used={budget.worst.used}
+              limit={budget.worst.limit}
+              what={budget.worst.label.toLowerCase()}
+              open={budgetOpen}
+              onToggle={() => setBudgetOpen(!budgetOpen)}
+            />
+          )}
           <ShortcutsChip />
         </div>
       </div>

@@ -7,7 +7,12 @@ import type {
 import { Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import type { AssetComposite } from '@dcl/asset-packs';
-import { COMPONENTS_WITH_ID, ComponentName } from '@dcl/asset-packs';
+import {
+  COMPONENTS_WITH_ID,
+  ComponentName,
+  mapEntityReferences,
+  readMethodInputs,
+} from '@dcl/asset-packs';
 
 import { createEngineContext } from '../../data-layer/host/utils/engine';
 import { CoreComponents, EditorComponentNames } from '../components';
@@ -39,6 +44,7 @@ const IGNORED_COMPONENTS: ReadonlySet<string> = new Set([
   EditorComponentNames.Tile,
   EditorComponentNames.CustomAsset,
   EditorComponentNames.SmartItem,
+  EditorComponentNames.BlueprintInstance,
   EditorComponentNames.InspectorUIState,
   ComponentName.ACTION_TYPES,
   ComponentName.COUNTER,
@@ -121,7 +127,7 @@ export function readEntities(composite: AssetComposite): CompositeEntity[] {
 
 const fileName = (path: string) => path.split('/').pop();
 
-const withoutSuffix = (name: string) =>
+export const withoutSuffix = (name: string) =>
   (getSuffixDigits(name) === -1 ? name : name.slice(0, name.lastIndexOf('_'))).toLowerCase();
 
 const component = (engine: IEngine, name: string) =>
@@ -210,8 +216,6 @@ export function placeInScratchEngine(
   return { engine, entities: matchEntities(engine, composite, root) };
 }
 
-const ENTITY_KEY = /^entity$|Entity$/;
-
 const entityToken = (id: number) => `{entity:${id}}`;
 const ENTITY_TOKEN = /^\{entity:(\d+)\}$/;
 const idToken = (id: number, name: string) => `{${id}:${name}}`;
@@ -239,6 +243,8 @@ export function createTokens(
   engine: IEngine,
   entities: ItemEntities,
   nextId: () => number = () => 0,
+  /** What stands for an entity that isn't one of `entities`. It stays as it is by default. */
+  mapOther: (entity: Entity) => unknown = () => undefined,
 ): Tokens {
   const idOf = (entity: Entity, name: string): number | undefined =>
     component(engine, name)?.getOrNull(entity)?.id;
@@ -250,6 +256,7 @@ export function createTokens(
       if (own !== undefined) tokenOfId.set(own, idToken(id, name));
     }
   }
+  const methods = readMethodInputs(engine);
   const idOfToken = new Map([...tokenOfId].map(([id, token]) => [token, id]));
 
   const read: Tokens['read'] = (name, value) => {
@@ -259,12 +266,17 @@ export function createTokens(
       );
       return { components: names.sort() };
     }
-    return mapJson(value, (key, item) => {
-      if (key === 'id' && typeof item === 'number') return tokenOfId.get(item) ?? item;
-      if (ENTITY_KEY.test(key) && typeof item === 'number') {
-        const id = compositeIds.get(item as Entity);
-        return id === undefined ? item : entityToken(id);
-      }
+    const definition = component(engine, name);
+    const toToken = (entity: Entity) => {
+      const id = compositeIds.get(entity);
+      return id === undefined ? mapOther(entity) : entityToken(id);
+    };
+    const withTokens = definition
+      ? mapEntityReferences(definition, value, toToken, methods)
+      : value;
+    const hasIds = COMPONENTS_WITH_ID.includes(name) || name === ComponentName.TRIGGERS;
+    return mapJson(withTokens, (key, item) => {
+      if (hasIds && key === 'id' && typeof item === 'number') return tokenOfId.get(item) ?? item;
       if (key === 'jsonPayload' && typeof item === 'string') return parseJson(item);
       if (key === 'layout' && typeof item === 'string') return parseJson(item);
       return item;
@@ -335,11 +347,16 @@ function normalize(definition: ComponentDefinition<unknown>, value: Json): Json 
 }
 
 /** Every component of the entity that an update looks at, with ids and entities as tokens. */
-export function readValues(engine: IEngine, entity: Entity, tokens: Tokens): EntityValues {
+export function readValues(
+  engine: IEngine,
+  entity: Entity,
+  tokens: Tokens,
+  isSkipped: (name: string) => boolean = isIgnored,
+): EntityValues {
   const values: EntityValues = new Map();
   for (const definition of engine.componentsIter()) {
     const name = definition.componentName;
-    if (isIgnored(name) || !definition.has(entity)) continue;
+    if (isSkipped(name) || !definition.has(entity)) continue;
     const value = normalize(definition, (definition as AnyComponent).get(entity));
     values.set(name, tokens.read(name, JSON.parse(JSON.stringify(value))));
   }

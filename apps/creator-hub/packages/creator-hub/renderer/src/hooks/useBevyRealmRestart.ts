@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import type { BevyRealmSupervisionEvent } from '/shared/types/ipc';
+import type { BevyRealmSupervisionEvent, RealmUrls } from '/shared/types/ipc';
 
 import { editor } from '#preload';
 
@@ -11,7 +11,7 @@ export type BevyRealmRestartHandlers = {
   onStopped: (event: StoppedEvent) => void;
   /** Main is replacing the realm now; the current realm URLs stop working. */
   onRestarting: () => void;
-  onRestarted: (realm: { url: string; wsUrl: string }) => void;
+  onRestarted: (realm: RealmUrls) => void;
 };
 
 /**

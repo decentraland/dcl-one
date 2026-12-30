@@ -1,0 +1,27 @@
+.button:global(.btn) {
+  --ctl-fs-sm: 12px;
+  --ctl-pad-sm: 0 10px;
+  --ctl-weight: 600;
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.tinted:global(.btn) {
+  background-color: var(--blueprint-tint);
+  color: var(--blueprint-text);
+}
+
+.tinted:global(.btn):hover:not(:disabled) {
+  background-color: var(--blueprint-tint-strong);
+}
+
+.button:global(.btn):focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
