@@ -14,22 +14,36 @@ const ANNOUNCEMENT_MAX = 90;
 
 type Player = ReturnType<(typeof players)['getPlayer']>;
 
-/** Sends the draft and empties it. A draft that could not be sent stays. */
-function share(text: string, player: Player): boolean {
-  if (!text || !announce(text.slice(0, ANNOUNCEMENT_MAX), player?.name ?? '')) return false;
+/** The draft this admin shared last, and the announcement that was up before it. */
+let shared: { draft: string; before: string | undefined } | undefined;
+// Another number mounts the Input again, which empties it.
+let emptied = 0;
+
+function emptyDraft() {
+  shared = undefined;
   setAnnouncementText('');
-  return true;
+  emptied += 1;
 }
 
-function clearAll(): boolean {
-  if (!clearAnnouncement()) return false;
-  setAnnouncementText('');
-  return true;
+/** Sends the draft. It stays in its field until the server announces it, as it may be refused. */
+function share(draft: string, player: Player) {
+  const before = currentAnnouncement()?.id;
+  if (draft && announce(draft.slice(0, ANNOUNCEMENT_MAX), player?.name ?? '')) {
+    shared = { draft, before };
+  }
+}
+
+/** Empties the draft once the server announced it, unless the admin changed it meanwhile. */
+function emptySharedDraft() {
+  const up = currentAnnouncement();
+  if (!shared || !up || up.id === shared.before) return;
+  if (up.text !== shared.draft.slice(0, ANNOUNCEMENT_MAX)) return;
+  if (state.textAnnouncementControl.text === shared.draft) emptyDraft();
+  else shared = undefined;
 }
 
 export function TextAnnouncementsControl({ player }: { player: Player }) {
-  // Bumping this key mounts the Input again, so it empties when the draft is cleared.
-  const [clearNonce, setClearNonce] = ReactEcs.useState(0);
+  emptySharedDraft();
   const length = state.textAnnouncementControl.text.length;
 
   return (
@@ -62,10 +76,11 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
       </UiEntity>
 
       <Input
-        key={`announcement-input-${clearNonce}`}
+        key={`announcement-input-${emptied}`}
         onSubmit={value => {
-          if (!value) return;
-          if (share(value, player)) setClearNonce(n => n + 1);
+          // The explorer can submit a text without a change before it.
+          if (value) setAnnouncementText(value);
+          share(value, player);
         }}
         onChange={value => setAnnouncementText(value)}
         fontSize={TYPE.body}
@@ -96,7 +111,7 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
           iconName="trash"
           color={COLORS.textSecondary}
           onClick={() => {
-            if (clearAll()) setClearNonce(n => n + 1);
+            if (clearAnnouncement()) emptyDraft();
           }}
         />
         <PillButton
@@ -104,9 +119,7 @@ export function TextAnnouncementsControl({ player }: { player: Player }) {
           label="Share"
           iconName="send"
           variant="filled"
-          onClick={() => {
-            if (share(state.textAnnouncementControl.text, player)) setClearNonce(n => n + 1);
-          }}
+          onClick={() => share(state.textAnnouncementControl.text, player)}
         />
       </UiEntity>
     </UiEntity>

@@ -11,8 +11,14 @@ export type AdminConfig = Pick<
 
 let current: { config: AdminConfig; owner: Entity } | undefined;
 
-export function setAdminConfig(config: AdminConfig, owner: Entity) {
+/**
+ * Sets the scene's settings, and returns whether it did: while an Admin Tools item is in the scene,
+ * those of a second one are not taken.
+ */
+export function setAdminConfig(config: AdminConfig, owner: Entity): boolean {
+  if (current && current.owner !== owner) return false;
   current = { config, owner };
+  return true;
 }
 
 /** Drops the settings that `owner` set, when its Admin Tools item is removed. */

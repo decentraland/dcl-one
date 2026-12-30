@@ -138,6 +138,7 @@ describe('who the panel shows for', () => {
 describe('when an admin removes someone from a list', () => {
   it('should remove the admin, then have everyone read the list again', async () => {
     expect(await moderation.removeAdmin(ADMIN)).toBeUndefined();
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
     expect(requests()).toEqual([
       ['DELETE', '/scene-admin', { admin: ADMIN }],
       ['GET', '/scene-admin', undefined],
@@ -157,10 +158,46 @@ describe('when an admin removes someone from a list', () => {
       .mockResolvedValueOnce(answer({}))
       .mockResolvedValueOnce(answer({ results: [] }));
     expect(await moderation.unbanUser(VISITOR)).toBe(true);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
     expect(requests()).toEqual([
       ['DELETE', '/scene-bans', { banned_address: VISITOR }],
       ['GET', '/scene-bans', undefined],
     ]);
+  });
+
+  describe('and the lists can not be read after that', () => {
+    const BANS = answer({ results: [ADMIN, VISITOR].map(bannedAddress => ({ bannedAddress })) });
+    const never = () => new Promise(() => {});
+    const REFUSED = { ok: false, status: 503, body: 'unavailable' };
+
+    it.each([
+      ['never answers', never],
+      ['fails', async () => REFUSED],
+    ])('should be done, and not list them, when the read %s', async (_, read) => {
+      mocks.signedFetch.mockResolvedValueOnce(listed(ADMIN, VISITOR)).mockResolvedValueOnce(BANS);
+      await moderation.refreshAdmins();
+      await moderation.refreshBans();
+      mocks.signedFetch.mockImplementation(({ init }) => (init ? answer({}) : read()));
+      expect(await moderation.removeAdmin(VISITOR)).toBeUndefined();
+      expect(await moderation.unbanUser(ADMIN)).toBe(true);
+      expect((await moderation.addAdmin([], { address: VISITOR })).ok).toBe(true);
+      expect((await moderation.banUser([], { address: VISITOR })).ok).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(moderation.sceneAdmins().map(({ address }) => address)).toEqual([ADMIN]);
+      expect(moderation.bannedUsers().map(ban => ban.bannedAddress)).toEqual([VISITOR]);
+    });
+
+    it('should follow the newest read of the bans when an older one answers last', async () => {
+      let answerFirst = (_: unknown) => {};
+      mocks.signedFetch.mockReturnValueOnce(new Promise(resolve => (answerFirst = resolve)));
+      const first = moderation.refreshBans();
+      await vi.waitFor(() => expect(mocks.signedFetch).toHaveBeenCalledTimes(1));
+      mocks.signedFetch.mockResolvedValue(answer({ results: [] }));
+      await moderation.refreshBans();
+      answerFirst(BANS);
+      await first;
+      expect(moderation.bannedUsers()).toEqual([]);
+    });
   });
 
   it('should say that a ban was not lifted', async () => {

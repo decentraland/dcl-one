@@ -24,6 +24,10 @@ const world = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   storageDown: false,
   storageWrites: 0,
+  /** While set, each call to the storage waits here for the test to let it go on. */
+  heldStorage: undefined as (() => void)[] | undefined,
+  /** The runtime never says which deployment this is. */
+  sceneInformationHangs: false,
   deployment: 'scene-1',
 }));
 
@@ -101,10 +105,14 @@ vi.mock('@dcl/sdk/network', async () => {
 vi.mock('@dcl/sdk/server', () => ({
   Storage: {
     get: async (key: string) => {
+      const { heldStorage } = world;
+      if (heldStorage) await new Promise<void>(resolve => heldStorage.push(resolve));
       if (world.storageDown) throw new Error('storage is down');
       return JSON.parse(world.storage.get(key) ?? 'null');
     },
     set: async (key: string, value: unknown) => {
+      const { heldStorage } = world;
+      if (heldStorage) await new Promise<void>(resolve => heldStorage.push(resolve));
       if (world.storageDown) return false;
       world.storageWrites += 1;
       world.storage.set(key, JSON.stringify(value));
@@ -116,7 +124,8 @@ vi.mock('@dcl/sdk/server', () => ({
 vi.mock('~system/SignedFetch', async original => ({
   ...(await original<object>()),
   getRealm: async () => ({ realmInfo: { isPreview: world.preview, networkId: 1, baseUrl: '' } }),
-  getSceneInformation: async () => ({ urn: world.deployment }),
+  getSceneInformation: async () =>
+    world.sceneInformationHangs ? new Promise(() => {}) : { urn: world.deployment },
   signedFetch: async ({ url, init }: { url: string; init?: { method: string } }) => {
     if (!url.endsWith('/scene-admin') || init) throw new Error(`unexpected request: ${url}`);
     world.adminReads += 1;
@@ -183,11 +192,14 @@ async function load(id: string, settings: { videoControl?: object } = {}) {
   createComponents(engine);
   const { VideoScreen, Actions } = getComponents(engine);
   // The engine of an SDK with the multiplayer server has this check on every component.
-  const checks = new Map<string, (change: object) => boolean>();
+  type Check = (change: object) => boolean;
+  const checks = new Map<string, Check>();
   for (const component of engine.componentsIter()) {
     Object.assign(component, {
-      validateBeforeChange: (entity: Entity, check: (change: object) => boolean) =>
-        checks.set(`${component.componentName}:${entity}`, check),
+      validateBeforeChange: (...args: [Entity, Check] | [Check]) => {
+        const [entity, check] = args.length === 1 ? ['every entity', args[0]] : args;
+        checks.set(`${component.componentName}:${entity}`, check);
+      },
     });
   }
 
@@ -302,6 +314,8 @@ beforeEach(() => {
   world.storage.clear();
   world.storageDown = false;
   world.storageWrites = 0;
+  world.heldStorage = undefined;
+  world.sceneInformationHangs = false;
   world.deployment = 'scene-1';
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
@@ -737,6 +751,31 @@ describe('when something else writes a screen in a player scene', () => {
   });
 });
 
+describe("when a visitor gives an entity of their own a screen's network id", () => {
+  it('should refuse it, and leave the network ids of other entities to the scene', async () => {
+    const server = await startServer();
+    const { NetworkEntity } = (await vi.importActual<typeof Ecs>('@dcl/ecs')).components;
+    const Network = NetworkEntity(server.engine);
+    const id = (entityId: number, networkId = 0) => ({ networkId, entityId: entityId as Entity });
+    Network.create(server.screen, id(7));
+    const own = server.engine.addEntity();
+    const check = (entity: Entity, newValue?: object) =>
+      server.checks.get('core-schema::Network-Entity:every entity')!({
+        entity,
+        newValue,
+        senderAddress: VISITOR,
+      });
+    expect(check(own, id(7))).toBe(false);
+    expect(check(own, id(7, 99))).toBe(true);
+    expect(check(own, id(8))).toBe(true);
+    // The SDK asks this with no value before a player's scene deletes an entity of its own.
+    expect(check(own, undefined)).toBe(true);
+    // A listed screen that is on the network only later is guarded too.
+    Network.create(server.other, id(8));
+    expect(check(own, id(8))).toBe(false);
+  });
+});
+
 describe('when an admin restarts a video', () => {
   it('should pause every player before it plays from the start, and not seek again later', async () => {
     await startServer();
@@ -1040,6 +1079,57 @@ describe('when the server starts again', () => {
     expect(stored.screens).toEqual([
       { entity: alice.screen, src: SHOW_URL, playing: true, volume: 0.5 },
     ]);
+  });
+
+  it.each(['the storage', 'the runtime'])(
+    'should read the stored screens again when %s never answers',
+    async which => {
+      const server = await startServer();
+      const alice = await join(ALICE);
+      alice.client.setScreen(alice.screen, { src: SHOW_URL });
+      await run(2);
+      if (which === 'the storage') world.heldStorage = [];
+      else world.sceneInformationHangs = true;
+      await restart(server);
+      await run(12, 0.5);
+      // The server answers meanwhile, with what the scene was published with.
+      expect(alice.client.screenSrc(alice.screen)).toBe(DEFAULT_URL);
+      world.heldStorage = undefined;
+      world.sceneInformationHangs = false;
+      await run(15, 0.5);
+      expect(alice.client.screenSrc(alice.screen)).toBe(SHOW_URL);
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining('could not be read'),
+        expect.objectContaining({ message: 'no answer after 20 seconds' }),
+      );
+    },
+  );
+
+  it('should write again when a write never ends, and once more if it lands later', async () => {
+    await startServer();
+    const alice = await join(ALICE);
+    const storedSrc = () =>
+      JSON.parse(world.storage.get('admin-tools:screens') ?? 'null')?.screens[0].src;
+    const held = (world.heldStorage = []) as (() => void)[];
+    alice.client.setScreen(alice.screen, { src: SHOW_URL });
+    await run(3, 0.5);
+    expect(held).toHaveLength(1);
+    world.heldStorage = undefined;
+    alice.client.setScreen(alice.screen, { src: STREAM, source: 'live' });
+    await run(30, 0.5);
+    expect(storedSrc()).toBe(STREAM);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('could not be stored'),
+      expect.objectContaining({ message: 'no answer after 20 seconds' }),
+    );
+    for (const land of held) land();
+    await run(0.1);
+    expect(storedSrc()).toBe(SHOW_URL);
+    await run(3, 0.5);
+    expect(storedSrc()).toBe(STREAM);
+    const writes = world.storageWrites;
+    await run(30, 0.5);
+    expect(world.storageWrites).toBe(writes);
   });
 
   it('should write again after a write that failed', async () => {

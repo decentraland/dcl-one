@@ -62,7 +62,10 @@ export class AdminTools {
     //
     // This smart item's composite keeps an `asset-packs::Placeholder`. It makes the scene one whose
     // smart items `@dcl/sdk-commands` starts, and the smart items tab plays their actions.
-    setAdminConfig(this, this.entity);
+    if (!setAdminConfig(this, this.entity)) {
+      console.error('[admin-tools] a scene has one Admin Tools item: this one does nothing');
+      return;
+    }
 
     // The scene's multiplayer server runs this same script. There it checks and shares what the
     // admins change (server.ts); for a player it draws the panel and follows the server (mount.ts).

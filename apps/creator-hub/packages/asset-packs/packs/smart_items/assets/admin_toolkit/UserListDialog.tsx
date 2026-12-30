@@ -53,11 +53,6 @@ function counterText(type: UserListType, count: number) {
   return `(${count} ${noun}${count === 1 ? '' : 's'})`;
 }
 
-function roleLabel(user: User) {
-  if (!('role' in user) || (user.role !== 'owner' && user.role !== 'operator')) return undefined;
-  return user.role.charAt(0).toUpperCase() + user.role.slice(1);
-}
-
 function UserRow({
   user,
   index,
@@ -70,7 +65,6 @@ function UserRow({
   type: UserListType;
   onRemove: (user: User) => void;
 }) {
-  const role = roleLabel(user);
   return (
     <UiEntity uiTransform={{ flexDirection: 'column' }}>
       <UiEntity
@@ -109,26 +103,6 @@ function UserRow({
                       color: Color4.White(),
                     }}
                   />
-                )}
-                {role && (
-                  <UiEntity
-                    uiTransform={{
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      width: 'auto',
-                      height: 20,
-                      padding: { left: 4 },
-                      margin: { left: 8 },
-                      borderRadius: 4,
-                    }}
-                    uiBackground={{ color: COLORS.border }}
-                  >
-                    <Label
-                      value={`<b>${role}</b>`}
-                      fontSize={12}
-                      color={COLORS.black}
-                    />
-                  </UiEntity>
                 )}
               </UiEntity>
             )}
@@ -169,8 +143,10 @@ export function ModalUserList({
   engine: IEngine;
   type: UserListType;
 }) {
-  const [page, setPage] = ReactEcs.useState(1);
-  const pages = Math.ceil(users.length / USERS_PER_PAGE);
+  const [pickedPage, setPage] = ReactEcs.useState(1);
+  const pages = Math.max(1, Math.ceil(users.length / USERS_PER_PAGE));
+  // The list can get shorter while its last page is open.
+  const page = Math.min(pickedPage, pages);
 
   ReactEcs.useEffect(() => {
     if (!state.moderationControl.unbanMessage) return;

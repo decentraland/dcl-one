@@ -6,6 +6,7 @@ import { COLORS } from '../packs/smart_items/assets/admin_toolkit/theme';
 import { clearAdminConfig, setAdminConfig } from '../packs/smart_items/assets/admin_toolkit/config';
 import { createComponents, getComponents } from '../src/definitions';
 import { ModerationControl } from '../packs/smart_items/assets/admin_toolkit/ModerationControl';
+import { ModalUserList } from '../packs/smart_items/assets/admin_toolkit/UserListDialog';
 import { TextAnnouncementsControl } from '../packs/smart_items/assets/admin_toolkit/Announcements';
 import {
   SmartItemsControl,
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   getSceneBans: vi.fn(),
   reportAdminsEdited: vi.fn(),
   announce: vi.fn(),
+  currentAnnouncement: vi.fn(),
   clearAnnouncement: vi.fn(),
   playAction: vi.fn(),
   setVisible: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('../packs/smart_items/assets/admin_toolkit/gatekeeper', () => ({
 vi.mock('../packs/smart_items/assets/admin_toolkit/client', () => ({
   reportAdminsEdited: mocks.reportAdminsEdited,
   announce: mocks.announce,
+  currentAnnouncement: mocks.currentAnnouncement,
   clearAnnouncement: mocks.clearAnnouncement,
   playAction: mocks.playAction,
   setVisible: mocks.setVisible,
@@ -105,6 +108,8 @@ function render(element: (engine: IEngine) => ReactEcs.JSX.Element) {
       if (at === undefined) throw new Error(`nothing to press: ${label}`);
       pointerDown.get(at)!();
     },
+    /** The first text field's entity. */
+    field: () => Array.from(engine.getEntitiesWith(UiInput))[0][0],
     /** Types into the `index`th text field. */
     type(value: string, index = 0) {
       const input = Array.from(engine.getEntitiesWith(UiInput))[index][0];
@@ -223,6 +228,50 @@ describe('the moderation tab', () => {
     expect(panel.texts()).toContain(
       "0xbbbb...bbbb has permissions on this scene and can't be banned.",
     );
+  });
+});
+
+describe('the admin and ban lists', () => {
+  const banned = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ bannedAddress: `0x${i}`, name: `User ${i}` }));
+
+  it('should show the last page that is left when the list gets shorter', async () => {
+    let users = banned(11);
+    panel = render(engine => ReactEcs.createElement(ModalUserList, { users, engine, type: 'ban' }));
+    await panel.frames();
+    panel.press('Next');
+    await panel.frames();
+    panel.press('Next');
+    await panel.frames();
+    expect(panel.texts()).toEqual(expect.arrayContaining(['3 / 3', 'User 10']));
+    users = banned(10);
+    await panel.frames();
+    expect(panel.texts()).toEqual(expect.arrayContaining(['2 / 2', 'User 5']));
+    panel.press('Prev');
+    await panel.frames();
+    expect(panel.texts()).toEqual(expect.arrayContaining(['1 / 2', 'User 0']));
+    panel.press('Next');
+    await panel.frames();
+    users = banned(5);
+    await panel.frames();
+    expect(panel.texts()).toContain('User 0');
+  });
+
+  it('should close the question once the admin is removed, before the list is read', async () => {
+    mocks.deleteSceneAdmin.mockResolvedValue([null, {}]);
+    mocks.getSceneAdmins.mockReturnValue(new Promise(() => {}));
+    panel = render(engine =>
+      ReactEcs.createElement(ModalUserList, { users: ADMINS, engine, type: 'admin' }),
+    );
+    await panel.frames();
+    panel.press('Remove');
+    await panel.frames();
+    expect(state.moderationControl.adminToRemove).toBe(ADMINS[0]);
+    panel.press('Remove');
+    await panel.frames();
+    expect(mocks.deleteSceneAdmin).toHaveBeenCalledWith(ADMIN);
+    expect(mocks.reportAdminsEdited).toHaveBeenCalledOnce();
+    expect(state.moderationControl.adminToRemove).toBeUndefined();
   });
 });
 
@@ -346,9 +395,43 @@ describe('the text announcements tab', () => {
     await panel.frames();
     panel.press('Share');
     expect(state.textAnnouncementControl.text).toBe('Doors open at nine');
-    mocks.announce.mockReturnValue(true);
-    panel.press('Share');
-    expect(state.textAnnouncementControl.text).toBe('');
+  });
+
+  describe('when an admin shares a draft', () => {
+    const DRAFT = 'Doors open at nine';
+    const announced = (id: string, text: string) =>
+      mocks.currentAnnouncement.mockReturnValue({ id, text, author: '' });
+
+    beforeEach(async () => {
+      mocks.announce.mockReturnValue(true);
+      announced('old', DRAFT);
+      panel = render(() => ReactEcs.createElement(TextAnnouncementsControl, { player: undefined }));
+      await panel.frames();
+      panel.type(DRAFT);
+      await panel.frames();
+      panel.press('Share');
+      await panel.frames();
+    });
+
+    it('should keep it until the server announces it, as it may refuse', async () => {
+      expect(state.textAnnouncementControl.text).toBe(DRAFT);
+      announced('other', "Another admin's");
+      await panel!.frames();
+      expect(state.textAnnouncementControl.text).toBe(DRAFT);
+      const field = panel!.field();
+      announced('new', DRAFT);
+      await panel!.frames();
+      expect(state.textAnnouncementControl.text).toBe('');
+      // The text field is a new one, so what the admin typed is gone from it too.
+      expect(panel!.field()).not.toBe(field);
+    });
+
+    it('should keep what the admin typed after sharing', async () => {
+      panel!.type('Doors open at ten');
+      announced('new', DRAFT);
+      await panel!.frames();
+      expect(state.textAnnouncementControl.text).toBe('Doors open at ten');
+    });
   });
 
   it('should clear the announcement for everyone', async () => {

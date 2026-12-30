@@ -17,8 +17,6 @@ import {
 export type SceneAdmin = {
   name?: string;
   address: string;
-  role?: 'owner' | 'operator' | 'admin';
-  verified?: boolean;
   canBeRemoved: boolean;
 };
 
@@ -32,6 +30,9 @@ let bans: BannedUser[] = [];
 /** Reads of the admin list started so far, and the one that gave the list above. */
 let adminReads = 0;
 let adminsFrom = 0;
+/** The same for the ban list. */
+let banReads = 0;
+let bansFrom = 0;
 
 export const sceneAdmins = (): readonly SceneAdmin[] => admins;
 export const bannedUsers = (): readonly BannedUser[] => bans;
@@ -56,23 +57,30 @@ export async function refreshAdmins(): Promise<boolean> {
     .map(({ name, admin, canBeRemoved }) => ({
       name,
       address: admin.toLowerCase(),
-      role: 'admin' as const,
-      verified: !name.includes('#'),
       canBeRemoved,
     }))
     .sort((a, b) => Number(a.canBeRemoved) - Number(b.canBeRemoved));
   return true;
 }
 
-/** Reads the ban list again. Only an admin may read it. */
+/** Reads the ban list again. Only an admin may read it. After a failed read the last one stays. */
 export async function refreshBans(): Promise<void> {
+  const read = ++banReads;
   const [error, list] = await getSceneBans();
-  bans = error === null ? (list.results ?? []) : [];
+  if (read < bansFrom) return;
+  if (error !== null) {
+    console.error('[admin-tools] the ban list could not be read:', error);
+    return;
+  }
+  bansFrom = read;
+  bans = list.results ?? [];
 }
 
-async function adminsEdited() {
-  await refreshAdmins();
+// An edit is done once the gatekeeper took it. The lists are read again after that, and nobody waits
+// for them: a read can be slow, or never end.
+function adminsEdited() {
   reportAdminsEdited();
+  void refreshAdmins();
 }
 
 /** The admin typed a NAME or a wallet address. */
@@ -161,7 +169,7 @@ export async function addAdmin(admins: readonly SceneAdmin[], target: Target): P
   if (listedAdmin(admins, target)) return { ok: false, message: alreadyAdmin(target) };
   const [error] = await postSceneAdmin('address' in target ? { admin: target.address } : target);
   if (error) return { ok: false, message: addAdminRefusal(error, target) };
-  await adminsEdited();
+  adminsEdited();
   return { ok: true, message: `${who(target)} is now an admin of this scene.` };
 }
 
@@ -177,7 +185,7 @@ export async function banUser(admins: readonly SceneAdmin[], target: Target): Pr
     'address' in target ? { banned_address: target.address } : { banned_name: target.name },
   );
   if (error) return { ok: false, message: banRefusal(error, target) };
-  await refreshBans();
+  void refreshBans();
   return { ok: true, message: `${who(target)} is banned from this scene.` };
 }
 
@@ -185,7 +193,8 @@ export async function banUser(admins: readonly SceneAdmin[], target: Target): Pr
 export async function removeAdmin(address: string): Promise<string | undefined> {
   const [error] = await deleteSceneAdmin(address);
   if (error) return refusalText(error) || 'We were unable to remove this admin';
-  await adminsEdited();
+  admins = admins.filter(admin => admin.address !== address.toLowerCase());
+  adminsEdited();
   return undefined;
 }
 
@@ -194,6 +203,7 @@ export async function unbanUser(address: string): Promise<boolean> {
   if (!address) return false;
   const [error] = await deleteSceneBan(address);
   if (error) return false;
-  await refreshBans();
+  bans = bans.filter(ban => ban.bannedAddress.toLowerCase() !== address.toLowerCase());
+  void refreshBans();
   return true;
 }

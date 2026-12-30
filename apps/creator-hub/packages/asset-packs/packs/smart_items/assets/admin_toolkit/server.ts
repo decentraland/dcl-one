@@ -27,8 +27,8 @@ import { itemActions } from './smartItems';
 const ADMINS_READ_SECONDS = 5;
 /** Reads that admins ask for start this far apart at least. */
 const ADMINS_READ_GAP_SECONDS = 1;
-/** A read with no answer after this long is given up. */
-const ADMINS_READ_TIMEOUT_SECONDS = 20;
+/** A call to the gatekeeper, the storage or the runtime with no answer after this long is given up. */
+const CALL_TIMEOUT_SECONDS = 20;
 /** While the list can't be read, the last one counts for this long. After that nobody is an admin. */
 const ADMINS_KEPT_SECONDS = 300;
 /** The server answers after this long even if its storage does not. */
@@ -64,6 +64,27 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
   let clock = 0;
   let stopped = false;
 
+  // The calls under way, and when each one is given up.
+  const calls = new Set<{ until: number; giveUp: () => void }>();
+  /** The answer of `call`, or an error once it takes too long. A later answer is dropped. */
+  function answerOf<T>(call: Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const entry = {
+        until: clock + CALL_TIMEOUT_SECONDS,
+        giveUp: () => reject(new Error(`no answer after ${CALL_TIMEOUT_SECONDS} seconds`)),
+      };
+      calls.add(entry);
+      call.then(resolve, reject).finally(() => calls.delete(entry));
+    });
+  }
+  function giveUpCalls() {
+    for (const entry of calls) {
+      if (clock <= entry.until) continue;
+      calls.delete(entry);
+      entry.giveUp();
+    }
+  }
+
   // ── What everybody sees ──────────────────────────────────────────────────────
 
   // The screens in the settings. Only what admins changed is kept, stored and sent: the rest stays
@@ -98,6 +119,22 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
     );
   }
 
+  // The SDK takes any `NetworkEntity` that a player's scene writes on an entity of its own. With a
+  // screen's network id there, that entity's components would reach who arrives later as the
+  // screen's. A component has one such check for all its entities, so this takes the place of one
+  // that the scene's own server code sets on `NetworkEntity`.
+  const Network = engine.getComponent(NetworkEntity.componentId) as typeof NetworkEntity;
+  Network.validateBeforeChange(({ entity, newValue }) => {
+    if (!newValue) return true;
+    for (const screen of screens) {
+      const id = Network.getOrNull(screen);
+      if (id?.networkId === newValue.networkId && id.entityId === newValue.entityId) {
+        return entity === screen;
+      }
+    }
+    return true;
+  });
+
   const send = (
     entity: Entity,
     { src, source, playing, volume, loop }: ScreenChange,
@@ -119,16 +156,18 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
   let adminsReadAt = 0;
   let nextAdminsRead = 0;
   let lastAdminsRead = -Infinity;
-  let reading: { since: number } | undefined;
+  let reading = false;
 
   async function readAdmins() {
-    const read = (reading = { since: clock });
+    reading = true;
     lastAdminsRead = clock;
     nextAdminsRead = clock + ADMINS_READ_SECONDS;
-    const [error, list] = await getSceneAdmins();
-    // A read that was given up.
-    if (stopped || reading !== read) return;
-    reading = undefined;
+    const [error, list] = await answerOf(getSceneAdmins()).catch((failure): [string, null] => [
+      String(failure),
+      null,
+    ]);
+    if (stopped) return;
+    reading = false;
     if (error !== null) {
       console.error('[admin-tools] the admin list could not be read:', error);
       return;
@@ -174,8 +213,8 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
     nextStorageRead = undefined;
     reads += 1;
     try {
-      deployment ||= (await getSceneInformation({})).urn;
-      const stored = await Storage.get<Stored>(SCREENS_RECORD);
+      deployment ||= (await answerOf(getSceneInformation({}))).urn;
+      const stored = await answerOf(Storage.get<Stored>(SCREENS_RECORD));
       if (stopped) return;
       // An entity's number names another thing in another deployment.
       const list = stored?.deployment === deployment ? stored.screens : [];
@@ -196,14 +235,28 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
     serve();
   }
 
+  const record = (): Stored => ({
+    deployment,
+    screens: [...changes].map(([entity, change]) => ({ entity: entity as number, ...change })),
+  });
+
   async function store() {
     nextWrite = undefined;
     writing = true;
-    const list = [...changes].map(([entity, change]) => ({ entity: entity as number, ...change }));
+    const written = record();
     let stored = false;
+    let givenUp = false;
     try {
-      stored = await Storage.set<Stored>(SCREENS_RECORD, { deployment, screens: list });
+      const write = Storage.set<Stored>(SCREENS_RECORD, written);
+      // A write that was given up can still land, over a newer one. The newest is then written again.
+      const landed = () => {
+        if (!givenUp || JSON.stringify(written) === JSON.stringify(record())) return;
+        nextWrite ??= clock + STORAGE_WRITE_DELAY_SECONDS;
+      };
+      write.then(landed, () => undefined);
+      stored = await answerOf(write);
     } catch (error) {
+      givenUp = true;
       console.error('[admin-tools] the screens could not be stored:', error);
     }
     writing = false;
@@ -313,10 +366,10 @@ export function startServer(engine: IEngine, playersHelper: typeof players): () 
 
   function tick(dt: number) {
     clock += dt;
+    giveUpCalls();
     if (!serving && clock > STORAGE_WAIT_SECONDS) serve();
     if (nextStorageRead !== undefined && clock >= nextStorageRead) void restore();
     if (restored && !writing && nextWrite !== undefined && clock >= nextWrite) void store();
-    if (reading && clock - reading.since > ADMINS_READ_TIMEOUT_SECONDS) reading = undefined;
     if (started && !isPreview() && !reading && clock >= nextAdminsRead) void readAdmins();
   }
   let started = false;

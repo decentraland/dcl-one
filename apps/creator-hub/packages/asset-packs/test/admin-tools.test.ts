@@ -35,6 +35,8 @@ describe('AdminTools', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    // The item that a test starts stays in its scene, so each test has its own copy of the files.
+    vi.resetModules();
     ecs = await loadScriptEngine();
     ({ getAdminConfig } = await import('../packs/smart_items/assets/admin_toolkit/config'));
     mocks.mountPanel.mockReturnValue(mocks.unmountPanel);
@@ -72,6 +74,51 @@ describe('AdminTools', () => {
       it('should drop its settings', () => {
         expect(() => getAdminConfig()).toThrow('no settings');
       });
+    });
+  });
+
+  describe('when the scene has a second Admin Tools item', () => {
+    let second: AdminToolsClass;
+
+    beforeEach(async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const { AdminTools } = await import('../packs/smart_items/assets/admin_toolkit/AdminTools');
+      second = new AdminTools('src', ecs.engine.addEntity());
+    });
+
+    it.each([false, true])(
+      'should leave the second one idle, and say so (on the server: %s)',
+      async isServer => {
+        mocks.isServer.mockResolvedValue({ isServer });
+        admin.start();
+        second.start();
+        await flushRoleCheck();
+        expect(mocks.startServer).toHaveBeenCalledTimes(isServer ? 1 : 0);
+        expect(mocks.mountPanel).toHaveBeenCalledTimes(isServer ? 0 : 1);
+        expect(getAdminConfig()).toBe(admin);
+        expect(console.error).toHaveBeenCalledWith(expect.stringContaining('one Admin Tools item'));
+      },
+    );
+
+    it('should keep the first one running when the second one is removed', async () => {
+      admin.start();
+      second.start();
+      await flushRoleCheck();
+      ecs.engine.removeEntity(second.entity);
+      await ecs.engine.update(1);
+      expect(mocks.unmountPanel).not.toHaveBeenCalled();
+      expect(getAdminConfig()).toBe(admin);
+    });
+
+    it('should start one that comes after the first was removed', async () => {
+      admin.start();
+      await flushRoleCheck();
+      ecs.engine.removeEntity(admin.entity);
+      await ecs.engine.update(1);
+      second.start();
+      await flushRoleCheck();
+      expect(mocks.mountPanel).toHaveBeenCalledTimes(2);
+      expect(getAdminConfig()).toBe(second);
     });
   });
 
