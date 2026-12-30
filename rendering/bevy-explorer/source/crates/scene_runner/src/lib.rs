@@ -2513,6 +2513,10 @@ fn receive_scene_updates(
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
+            // one reply is all that a late look takes, whatever else the scene has sent
+            if updates.movement_scene.taking_late_reply {
+                return;
+            }
         }
 
         if Instant::now() > updates.loop_end_time && !updates.movement_scene.taking_late_reply {

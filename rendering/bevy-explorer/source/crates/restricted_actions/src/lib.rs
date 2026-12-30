@@ -203,8 +203,22 @@ enum PlayerMoveKind {
 pub struct ActivePlayerMove {
     target: Vec3,
     elapsed: f32,
+    /// When it started, on the engine dispatch clock. A controller reply to a tick sent before
+    /// that knows nothing of the move, and neither cancels nor completes it.
+    started_at: f64,
     response: RpcResultSender<bool>,
     kind: PlayerMoveKind,
+}
+
+impl ActivePlayerMove {
+    /// The result of the walk, once the controller scene gives it.
+    fn walk_result(&self, movement: &ActivePlayerComponent<AvatarMovement>) -> Option<bool> {
+        let walk = matches!(self.kind, PlayerMoveKind::Walk { .. });
+        movement
+            .component
+            .walk_success
+            .filter(|_| walk && movement.sent_after(self.started_at))
+    }
 }
 
 /// Pending move data queued through the permission system.
@@ -579,6 +593,7 @@ fn apply_player_move(
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
                     target: world_target,
                     elapsed: 0.0,
+                    started_at: now,
                     response: response.unwrap(),
                     kind: PlayerMoveKind::Interpolate {
                         from,
@@ -634,6 +649,7 @@ fn apply_player_move(
             commands.entity(player_entity).try_insert(ActivePlayerMove {
                 target: world_target,
                 elapsed: 0.0,
+                started_at: now,
                 response,
                 kind: PlayerMoveKind::Walk {
                     stop_threshold,
@@ -689,7 +705,7 @@ pub fn update_player_move(
             &mut Transform,
             &mut AvatarDynamicState,
             &mut ActivePlayerMove,
-            Ref<ActivePlayerComponent<AvatarMovement>>,
+            &ActivePlayerComponent<AvatarMovement>,
             Option<&OutOfWorld>,
         ),
         With<PrimaryUser>,
@@ -729,8 +745,7 @@ pub fn update_player_move(
             arrival_rotation,
         } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
-            // Skip the first tick (elapsed just became > 0) to avoid cancelling immediately.
-            if active.elapsed > time.delta_secs() && movement.is_changed() {
+            if movement.sent_after(active.started_at) {
                 let v = movement.component.velocity;
                 if v.x != 0.0 || v.z != 0.0 || v.y.abs() > 2.0 {
                     debug!("player interpolation cancelled by scene movement controller: {v}");
@@ -813,12 +828,10 @@ pub fn update_player_move(
             }
 
             // The movement scene signals completion via walk_success on AvatarMovement.
-            if movement.is_changed() {
-                if let Some(success) = movement.component.walk_success {
-                    debug!("walk player completed via walk_success={success}");
-                    end_walk(&mut commands, entity, &active, &mut movement_info, success);
-                    return;
-                }
+            if let Some(success) = active.walk_result(movement) {
+                debug!("walk player completed via walk_success={success}");
+                end_walk(&mut commands, entity, &active, &mut movement_info, success);
+                return;
             }
 
             // Timeout.
@@ -845,25 +858,20 @@ pub fn update_player_move(
 /// target again first, and the movement scene would start the walk anew.
 fn end_walk_by_late_reply(
     mut commands: Commands,
-    mut player: Query<
+    player: Query<
         (
             Entity,
-            Option<&ActivePlayerMove>,
-            &mut ActivePlayerComponent<AvatarMovement>,
+            &ActivePlayerMove,
+            &ActivePlayerComponent<AvatarMovement>,
         ),
         With<PrimaryUser>,
     >,
     mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
-    let Ok((entity, active, mut movement)) = player.single_mut() else {
+    let Ok((entity, active, movement)) = player.single() else {
         return;
     };
-    // taken with no walk to end too: it would end one that starts before the scene's next reply
-    let movement = &mut movement.bypass_change_detection().component;
-    let (Some(success), Some(active)) = (movement.walk_success.take(), active) else {
-        return;
-    };
-    if matches!(active.kind, PlayerMoveKind::Walk { .. }) {
+    if let Some(success) = active.walk_result(movement) {
         end_walk(&mut commands, entity, active, &mut movement_info, success);
     }
 }
@@ -4420,6 +4428,7 @@ mod player_move_tests {
         app.world_mut().entity_mut(player).insert(ActivePlayerMove {
             target: Vec3::new(24.0, 0.0, -8.0),
             elapsed: 0.0,
+            started_at: 0.0,
             response,
             kind: PlayerMoveKind::Interpolate {
                 from,
