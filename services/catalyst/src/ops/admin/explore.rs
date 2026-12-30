@@ -633,8 +633,8 @@ pub async fn places_reports(
     .await
 }
 
-/// `POST /admin/api/places/report-resolve` `{id, status, resolution?, notes?,
-/// resolved_by?}`: the old `PATCH /api/reports/{id}` as a module call.
+/// `POST /admin/api/places/report-resolve` `{id, status, resolution?,
+/// notes?}`: the old `PATCH /api/reports/{id}` as a module call.
 pub async fn places_report_resolve(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -651,10 +651,12 @@ pub async fn places_report_resolve(
         return super::console::bad_segment("report-id");
     };
     let extra = body_without(&body, &["id"]).unwrap_or_else(|| json!({}));
-    let patch: ReportPatch = match serde_json::from_value(extra.clone()) {
+    let mut patch: ReportPatch = match serde_json::from_value(extra.clone()) {
         Ok(p) => p,
         Err(e) => return super::console::bad_body(e),
     };
+    // The operator signed in settles it, whoever the body names.
+    patch.resolved_by = Some(session.address().to_string());
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;
     }

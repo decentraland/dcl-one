@@ -1596,13 +1596,16 @@ pub(super) fn ethereum_offer_resales_sql(now: &str, since: &str) -> String {
 }
 
 /// What `unified_trades` sells from: the contracts of a `text[]` parameter
-/// or expression, the item keys of [`ItemKeysSql`], and the creators of a
-/// lowercase `text[]` parameter; each, when given, a restriction.
+/// or expression, the item keys of [`ItemKeysSql`], the creators of a
+/// lowercase `text[]` parameter, and the token of a `text` parameter; each,
+/// when given, a restriction.
 #[derive(Clone, Copy, Default)]
 pub(super) struct TradeScope<'a> {
     pub(super) contracts: Option<&'a str>,
     pub(super) items: Option<ItemKeysSql<'a>>,
     pub(super) creators: Option<&'a str>,
+    /// The trades that send this token ID.
+    pub(super) token: Option<&'a str>,
     /// Verify every trade kept before the read's joins. A read with one
     /// branch may otherwise start from the items, and verify the trades of a
     /// contract again for each of its items. A read of `creators` always does.
@@ -1626,6 +1629,24 @@ impl TradeScope<'_> {
         } else {
             "unified_trades AS"
         }
+    }
+
+    /// The trades of the token. An array, so that the read starts from
+    /// `trade_assets_erc721_token_idx` whatever the planner expects. Every
+    /// collection has the same token IDs, hence the contracts here too.
+    fn token_sql(&self) -> String {
+        let of = self
+            .contracts
+            .map(|p| format!(" AND a.contract_address = ANY({p}::text[])"))
+            .unwrap_or_default();
+        self.token
+            .map(|p| {
+                format!(
+                    " AND sent.trade_id = ANY(ARRAY(SELECT a.trade_id FROM shop.trade_assets_erc721 e \
+                     JOIN shop.trade_assets a ON a.id = e.asset_id WHERE e.token_id = {p} AND a.direction = 'sent'{of}))"
+                )
+            })
+            .unwrap_or_default()
     }
 
     /// The trades that can sell an item of the creators. An item order is
@@ -1743,7 +1764,8 @@ fn unified_trades_live_kind_sql(
         _ => String::new(),
     };
     let creators = sells.creators_sql(listing_type, "t.signer", "sent.contract_address");
-    let of = format!("{contracts}{items}{creators}");
+    let token = sells.token_sql();
+    let of = format!("{contracts}{items}{creators}{token}");
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
@@ -1854,7 +1876,11 @@ fn unified_trades_legs_sql(
         String::new()
     };
     let creators = sells.creators_sql(listing_type, "l.signer", "l.contract_address_sent");
-    let of = format!("{contracts}{items}{creators}{accepted}");
+    let token = sells
+        .token
+        .map(|p| format!(" AND l.token_id = {p}"))
+        .unwrap_or_default();
+    let of = format!("{contracts}{items}{creators}{token}{accepted}");
     // The legs of the networks whose legs are current. The item offers'
     // decision names a leg's network as `lower(l.network)`, the leading
     // expression of `trade_listing_legs_offer_item`, so that index serves
