@@ -11,7 +11,7 @@ def api(path):
     return json.loads(response.stdout)
 
 
-def covered(jobs, units):
+def covered(jobs, units, rust):
     # Job success alone does not say whether a conditional test step ran.
     web = [j for j in jobs if j['name'].startswith('Web tests and contracts')]
     names = sorted(j['name'] for j in web)
@@ -20,7 +20,13 @@ def covered(jobs, units):
         apps = ['play', 'sites']
         required += ['Run Sites unit tests', 'Run the /play web host unit tests',
                      'Run the /play web host browser tests', 'Run Sites browser tests']
-        if len(web) == 4:
+        if rust:
+            # Both runners must have completed their own half of Sites.
+            for job in web:
+                if [s['conclusion'] for s in job['steps'] if s['name'] == 'Run Sites unit tests'] != ['success']:
+                    return False
+            required.append('Run Sites unit tests')
+        elif len(web) == 4:
             apps = ['play', 'play-unit', 'sites', 'sites-unit-2']
             required.append('Run Sites unit tests')
     elif units == 'false':
@@ -85,9 +91,10 @@ def draft_run():
     if len(changes) != 1 or not any(s['name'] == marker and s['conclusion'] == 'success'
                                     for s in changes[0]['steps']):
         return
+    rust = env.get('RUST_PLAN') == 'true'
     if (any(j['name'] == 'CI gate' and j['conclusion'] == 'success' for j in jobs)
-            and covered(jobs, env['WEB_UNITS'])):
-        return prior, env.get('RUST_PLAN') == 'true' and rust_covered(jobs)
+            and covered(jobs, env['WEB_UNITS'], rust)):
+        return prior, rust and rust_covered(jobs)
 
 
 if __name__ == '__main__':

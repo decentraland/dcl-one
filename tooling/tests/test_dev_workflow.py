@@ -230,7 +230,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn("run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}\n", original)
+        self.assertIn("run: nix develop .#web --command pnpm --dir apps/sites test ${{ (needs.changes.outputs.split-web == 'true' || needs.changes.outputs.pair-web == 'true') && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -800,6 +800,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertLess(changes.index(step), changes.index('uses: actions/checkout@'))
         self.assertIn("if: github.event_name == 'pull_request'", step)
         self.assertIn("split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}", changes)
+        self.assertIn("pair-web: ${{ github.event_name == 'pull_request' && steps.plan.outputs.rust == 'true' && steps.web-coverage.outputs.run-web-unit-tests == 'true' }}", changes)
         source = textwrap.dedent(step.split("python3 - <<'PY'\n")[1].rsplit('\n          PY', 1)[0])
         base = dict(name='Changes', created_at='2026-01-01T00:00:00Z')
 
@@ -840,15 +841,15 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
         for app, command in [('play-unit', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', "sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}"),
+                             ('sites', "sites test ${{ (needs.changes.outputs.split-web == 'true' || needs.changes.outputs.pair-web == 'true') && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}"),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
             if app == 'play-unit':
-                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')\n", step)
+                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true' && needs.changes.outputs.pair-web != 'true') || (matrix.app == 'sites' && needs.changes.outputs.pair-web == 'true')\n", step)
             elif app == 'sites':
-                self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'\n", step)
+                self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || (matrix.app == 'play' && needs.changes.outputs.pair-web == 'true')\n", step)
             else:
                 self.assertIn(f"if: matrix.app == '{app}'\n", step)
         play = next(step for step in steps if 'pnpm --dir apps/bevy-explorer/src/play typecheck\n' in step)

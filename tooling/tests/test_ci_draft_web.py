@@ -72,15 +72,39 @@ esac
                                      conclusion='success' if index == 1 else 'skipped'))
         return jobs
 
+    def pair_web(self):
+        self.env['RUST_PLAN'] = 'true'
+        self.jobs[2:4] = [
+            web('sites', 'Run Sites unit tests', 'Run the /play web host unit tests',
+                'Check Sites types and generated artifacts'),
+            web('play', 'Run Sites unit tests', 'Run the /play web host browser tests',
+                'Run Sites browser tests', 'Check the /play web host types'),
+        ]
+
+    def test_rust_plan_requires_a_sites_shard_on_each_web_job(self):
+        self.env['RUST_PLAN'] = 'true'
+        self.assertEqual(self.invoke(), '')
+        self.pair_web()
+        self.assertEqual(self.invoke(), 'run=90\n')
+        for source, other in [(2, 3), (3, 2)]:
+            self.pair_web()
+            shard = self.jobs[source]['steps'][0]
+            shard['conclusion'] = 'skipped'
+            self.assertEqual(self.invoke(), '')
+            self.jobs[other]['steps'].append(dict(shard, conclusion='success'))
+            self.assertEqual(self.invoke(), '')
+        self.pair_web()
+        self.jobs[2]['steps'][1]['conclusion'] = 'skipped'
+        self.assertEqual(self.invoke(), '')
+
     def test_rust_needs_the_same_merge_and_exact_successful_shards(self):
         self.jobs += self.rust_jobs()
         self.assertEqual(self.invoke(), 'run=90\n')
-        self.env['RUST_PLAN'] = 'true'
-        self.assertEqual(self.invoke(), 'run=90\nrust=90\n')
         for entry, expected in [('false', 'run=90\n'), ('', 'run=90\n'), ('unknown', 'run=90\n')]:
             self.env['RUST_PLAN'] = entry
             self.assertEqual(self.invoke(), expected)
-        self.env['RUST_PLAN'] = 'true'
+        self.pair_web()
+        self.assertEqual(self.invoke(), 'run=90\nrust=90\n')
         self.env['GITHUB_SHA'] = 'c' * 40
         self.assertEqual(self.invoke(), '')
         self.env['GITHUB_SHA'] = 'a' * 40
@@ -88,7 +112,7 @@ esac
         self.assertEqual(self.invoke(), '')
 
     def test_cancelled_draft_then_green_draft_then_a_ready_run_cannot_chain_reuse(self):
-        self.env['RUST_PLAN'] = 'true'
+        self.pair_web()
         self.jobs += self.rust_jobs()
         # A ready event can cancel an unfinished draft that already has successful jobs.
         self.previous['conclusion'] = 'cancelled'
@@ -101,7 +125,7 @@ esac
         self.assertEqual(self.invoke(), '')
 
     def test_incomplete_rust_evidence_keeps_rust_running(self):
-        self.env['RUST_PLAN'] = 'true'
+        self.pair_web()
         regular = self.jobs.copy()
         def check(rows):
             self.jobs = regular + rows
