@@ -1125,6 +1125,18 @@ class InventoryTests(unittest.TestCase):
             build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
                                           selected={"required"}, kind="test")
 
+    def test_first_shard_build_requests_the_provisioned_libraries_too(self):
+        def inventory(command, *, check):
+            Path(command[2]).touch()
+
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+                mock.patch.object(subprocess, "run", side_effect=inventory) as build:
+            guard.regression_targets({"required"})
+        command = build.call_args.args[0]
+        requested = command[command.index("--write-inventory") + 2:command.index("--")]
+        labels = {name if "/" in name else f"test/{name}" for name in requested}
+        self.assertEqual(labels, {"test/required"} | {f"{kind}/{name}" for name, kind in guard.external_targets()})
+
     def test_provisioned_build_keeps_every_required_target(self):
         with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
