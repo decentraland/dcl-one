@@ -11,6 +11,7 @@ import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { payTheFee, readyToPay } from "../../market/components/payFee.testing";
 import { MetaTransactionError } from "../../market/lib/metaTx";
+import { fakeChain } from "../../market/testing";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
@@ -395,7 +396,7 @@ async function press(user: ReturnType<typeof userEvent.setup>, button: HTMLEleme
 }
 
 /** The relay's word that it sent nothing, and why. */
-const refusal = (code: string, status = 503, notSent = true) => new MetaTransactionError("no", code, status, true, { error: code }, notSent);
+const refusal = (code: string, status = 503, notSent = true) => new MetaTransactionError("no", code, status, true, { error: code }, notSent, undefined, { chainId: 137, from: BOOK.buyer, to: LEGACY_MARKETPLACE[137]!.address, data: "0x12" });
 /** Buy, once it can be pressed. */
 const buyButton = async () => {
   const button = await screen.findByTestId("order-buy");
@@ -404,7 +405,11 @@ const buyButton = async () => {
 };
 
 describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
-  beforeEach(() => void vi.mocked(executeLegacyOrder).mockClear());
+  beforeEach(() => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    // The network the fee is read from.
+    return fakeChain({});
+  });
   const paid = () => vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.paid);
 
   it("buys from a wallet on Ethereum with no switch, and says that there is no network fee", async () => {
@@ -536,6 +541,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
 
   it("the network switch of the fee it pays, pressed from the keyboard, keeps the focus in the dialog while the wallet asks", async () => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal("high_congestion"));
+    onTestFinished(fakeChain({}));
     const user = userEvent.setup();
     const dialog = open({ walletChainId: 1 });
     await act(async () => fireEvent.click(await buyButton()));
