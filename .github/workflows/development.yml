@@ -71,6 +71,7 @@ jobs:
     outputs:
       run: ${{ steps.plan.outputs.run }}
       split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}
+      pair-web: ${{ github.event_name == 'pull_request' && steps.plan.outputs.rust == 'true' && steps.web-coverage.outputs.run-web-unit-tests == 'true' }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
       index: ${{ steps.index.outputs.run }}
@@ -558,7 +559,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only split units when this PR explicitly skips Rust. Missing outputs keep two jobs.
+        # Only add runners when this PR explicitly skips Rust. Missing outputs keep two jobs.
         app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","play","play-unit"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && (github.run_attempt != '1' || needs.changes.outputs.draft-web == '') }}
@@ -595,9 +596,10 @@ jobs:
         run: |
           nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play install --frozen-lockfile
           nix develop .#web --command pnpm --dir apps/sites install --frozen-lockfile
+      # On Rust PRs, pair /play units with Sites shard 1 and both browsers with shard 2.
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')
+        if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true' && needs.changes.outputs.pair-web != 'true') || (matrix.app == 'sites' && needs.changes.outputs.pair-web == 'true')
         timeout-minutes: 20
         run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
@@ -606,14 +608,13 @@ jobs:
         run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'
+        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || (matrix.app == 'play' && needs.changes.outputs.pair-web == 'true')
         timeout-minutes: 20
-        run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
+        run: nix develop .#web --command pnpm --dir apps/sites test ${{ (needs.changes.outputs.split-web == 'true' || needs.changes.outputs.pair-web == 'true') && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop .#web --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
-      # Run Sites browser tests alongside its unit tests on separate runners.
       - name: Run Sites browser tests
         if: matrix.app == 'play'
         timeout-minutes: 10
