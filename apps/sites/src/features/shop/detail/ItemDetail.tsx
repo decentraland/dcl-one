@@ -127,7 +127,7 @@ function rarityMax(rarity: string, left: number | null): number | null {
 
 function rarityTip(rarity: string, left: number | null): string {
   const max = rarityMax(rarity, left);
-  return max ? `${rarityLabel(rarity)} rarity \u2014 only ${max.toLocaleString("en-US")} will ever exist` : t("rarity.plain", { rarity: rarityLabel(rarity) });
+  return max ? t("rarity.supply", { rarity: rarityLabel(rarity), max: max.toLocaleString("en-US") }) : t("rarity.plain", { rarity: rarityLabel(rarity) });
 }
 
 function genderLabel(gender: CatalogItem["gender"]): string | null {
@@ -999,7 +999,12 @@ export default function ItemDetail() {
   // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
   const offerOn = isTokenRoute ? { tokenId: routeTokenId! } : pageItemId && isPolygon(current.chainId as ChainId) ? { itemId: pageItemId } : null;
   const openOffer = offerOn && takesOffers && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
-  const othersOwn = !!ownersQ.data && (ownersQ.data.data.some((o) => !sameAddress(o.ownerId, account)) || ownersQ.data.total > Math.max(ownersQ.data.data.length, ownedCount));
+  const holders = ownersQ.data;
+  const countingOwn = !!account && ownedCountQ.data === undefined;
+  // Owners that can't be read may well be someone: the button leads to their tab, which says so and reads them again.
+  const othersOwn = holders
+    ? holders.data.some((o) => !sameAddress(o.ownerId, account)) || (!countingOwn && holders.total > Math.max(holders.data.length, ownedCount))
+    : !!ownersQ.error;
   const hasTaker = picksCopy ? othersOwn : !!openOffer;
   const makeOffer =
     showActivity && takesOffers && !owns && !reported && hasTaker ? (

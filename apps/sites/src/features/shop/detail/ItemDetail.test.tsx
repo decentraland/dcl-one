@@ -876,7 +876,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** The copies on resale can't be read while it's on. */
     let down = false;
     afterEach(() => void (down = false));
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean, owners: () => unknown = () => ({ data: [{ issuedId: "1", ownerId: catalogFixtures.RESELLER, tokenId: "1" }], total: 1 })) => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean, owners: () => unknown = () => ({ data: [{ issuedId: "1", ownerId: catalogFixtures.RESELLER, tokenId: "1" }], total: 1 }), held?: () => unknown) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
@@ -886,6 +886,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
         overrides: {
           "/v1/owners": owners,
+          ...(held && { "/v1/nfts": held }),
           "/v1/bids": { results: [], total: 0 },
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
           "/v3/catalog/unified": () => ({ data: rows, total: rows.length }),
@@ -1040,6 +1041,31 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const offers = await screen.findByRole("tabpanel", { name: /Offers/ });
       await waitFor(() => expect(within(offers).getByText("There are no offers yet")).toBeInTheDocument());
       expect(!!within(offers).queryByTestId("activity-make-offer")).toBe(shown);
+    });
+
+    it("should keep Make offer on Ethereum when the owners can't be read", async () => {
+      show(ETHEREUM, false, "web3", undefined, undefined, undefined, undefined, () => {
+        throw new Error("The owners can't be read.");
+      });
+      expect(await within(await screen.findByTestId("detail-not-for-sale")).findByTestId("cta-make-offer")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["all of them", 7, false],
+      ["all but one", 6, true],
+    ])("should count the visitor's own copies past the owners' first page: %s", async (_, own, shown) => {
+      let answer = () => {};
+      const read = new Promise<void>((resolve) => (answer = resolve));
+      const mine = { data: Array.from({ length: 5 }, (_, i) => ({ issuedId: String(i + 1), ownerId: BOOK.buyer, tokenId: String(i + 1) })), total: 7 };
+      const owners = vi.fn(() => mine);
+      show(ETHEREUM, false, "web3", undefined, undefined, undefined, undefined, owners, async () => (await read, { data: [], total: own }));
+      const section = await screen.findByTestId("detail-not-for-sale");
+      await waitFor(() => expect(owners).toHaveBeenCalled());
+      await waitFor(() => expect(within(section).queryByTestId("resales-loading")).toBeNull());
+      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      await act(async () => answer());
+      if (shown) expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
+      else expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
     });
 
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
@@ -2239,7 +2265,8 @@ describe("the token route (one existing copy)", () => {
     const [NEW, OLD] = ["trade-just-signed", "trade-token-42"];
     const token = { contractAddress: COLLECTION, tokenId: TOKEN_ID };
     /** What the server answers now: on sale under a trade at a price, off sale, or in someone else's hands. */
-    let served: { trade: string | null; mana?: number; owner?: string };
+    let served: { trade: string | null; order?: string; mana?: number; owner?: string };
+    let reads = 0;
     const qc = new QueryClient();
     const listed = (mana: number) => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "listed", price: { kind: "mana", wei: (BigInt(mana) * 10n ** 18n) as ManaWei }, tradeId: NEW });
     const open = async () => {
@@ -2252,8 +2279,10 @@ describe("the token route (one existing copy)", () => {
             const owner = served.owner ?? RESELLER;
             const asked = url.searchParams.get("owner");
             if (asked && asked.toLowerCase() !== owner.toLowerCase()) return { data: [], total: 0 };
+            reads++;
             const row = catalogFixtures.tokenNft(owner, true) as { order: object };
-            return { data: [{ ...row, order: served.trade && { ...row.order, id: served.trade, tradeId: served.trade, price: `${served.mana}${"0".repeat(18)}` } }], total: 1 };
+            // An on-chain order comes with an empty trade ID.
+            return { data: [{ ...row, order: served.trade === null ? null : { ...row.order, id: served.order ?? served.trade, tradeId: served.trade, price: `${served.mana}${"0".repeat(18)}` } }], total: 1 };
           },
           "/v3/catalog/unified": () => ({ data: [], total: 0 }),
         },
@@ -2326,6 +2355,23 @@ describe("the token route (one existing copy)", () => {
       act(() => listed(8));
       onSale(8);
       act(() => markListingCancelled(qc, NEW));
+      offSale();
+    });
+
+    it("should show an on-chain order taken down as off sale, and stop asking in the end", async () => {
+      served = { trade: "", order: "order-on-chain", mana: 5 };
+      await open();
+      onSale(5);
+      act(() => markListingCancelled(qc, "order-on-chain"));
+      offSale();
+      const before = reads;
+      await later(10_000);
+      offSale();
+      expect(reads).toBeGreaterThan(before);
+      await later(11 * 60_000);
+      const asked = reads;
+      await later(5 * 60_000);
+      expect(reads).toBe(asked);
       offSale();
     });
 

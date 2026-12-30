@@ -53,7 +53,7 @@ const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, ord
 
 /** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away names no owner. */
 export function withConfirmed(row: OwnedToken): OwnedToken {
-  const listing = row.tradeId ?? row.legacyOrder?.id;
+  const listing = row.tradeId || row.legacyOrder?.id;
   const change = changes.get(keyOf(row));
   if (change && change.owner === row.owner.toLowerCase() && Date.now() - change.at < CONFIRMED_FOR_MS) {
     if (change.kind === "gone") return { ...offSale(row), owner: "" };
@@ -73,8 +73,8 @@ export function useConfirmed(row: OwnedToken | null, read: () => Promise<OwnedTo
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const shown = useMemo(() => (row ? withConfirmed(row) : null), [row, seen]);
   const changed = shown !== row;
-  const calls = useRef({ read, onAgreed });
-  calls.current = { read, onAgreed };
+  const calls = useRef({ row, read, onAgreed });
+  calls.current = { row, read, onAgreed };
   useEffect(() => {
     if (row && !changed) forgetConfirmed(row);
   }, [row, changed]);
@@ -92,8 +92,9 @@ export function useConfirmed(row: OwnedToken | null, read: () => Promise<OwnedTo
           forgetConfirmed(next);
           return calls.current.onAgreed(next);
         }
-        // Nothing was read that has it in all that time: what the reads say stands.
-        if (Date.now() >= until) return notify();
+        // Nothing was read that has it in all that time: what the reads say stands, but for a listing taken down here, off sale
+        // for good.
+        if (Date.now() >= until) return calls.current.row && forgetConfirmed(calls.current.row);
         wait = Math.min(wait * 2, LAST_READ_MS);
         later();
       }, wait);
