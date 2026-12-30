@@ -107,6 +107,9 @@ export function getRevision({ components }: CompositeJson): string {
 export const isLevelPath = (path: string) =>
   path.startsWith(`${LEVELS_DIR}/`) && path.endsWith(`/${FILE_NAME}`);
 
+/** Folders that builds, or the ignore list of a published scene, leave out. */
+const LEFT_OUT = ['bin', 'dist', 'export', 'thumbnails', 'dclcontext', 'dockerfile', 'sdk-skills'];
+
 /** A path for a new level, in a folder that none of `taken` is in. */
 export function getNewLevelPath(name: string, taken: readonly string[]): string {
   const slug =
@@ -116,6 +119,7 @@ export function getNewLevelPath(name: string, taken: readonly string[]): string 
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'level';
   const used = new Set(taken.map(path => path.toLowerCase()));
+  for (const folder of LEFT_OUT) used.add(`${LEVELS_DIR}/${folder}/${FILE_NAME}`);
   for (let count = 1; ; count++) {
     const path = `${LEVELS_DIR}/${count === 1 ? slug : `${slug}-${count}`}/${FILE_NAME}`;
     if (!used.has(path)) return path;

@@ -97,6 +97,8 @@ The **Actions** component lists actions that the item can carry out. Each smart 
 - **Stop Audio Stream**: Stop any audio streams currently playing.
 - **Clone**: Duplicates an item in the designated position.
 - **Spawn Entity**: Creates a new copy of an item in the scene, at a position relative to the item performing the action. The item to spawn doesn't need to be placed in the scene. See [About spawning entities](/docs/creator/scene-editor/interactivity/smart-items-advanced/#about-spawning-entities).
+- **Load Level**: Loads a level where the item is, in place of the one it loaded before. See [About loading levels](/docs/creator/scene-editor/interactivity/smart-items-advanced/#about-loading-levels).
+- **Unload Level**: Removes the level that the item loaded, with everything in it.
 - **Remove**: Deletes an item from the scene.
 - **Show Image**: Displays an image on the UI, potentially for a limited time. It can also include caption.
 - **Hide Image**: Hides any image currently displayed in the UI via the Show Image action.
@@ -273,6 +275,30 @@ If the item you spawn is itself a smart item, each spawned copy keeps its own ac
 
 > [!NOTE]
 > **💡 Tip**: To spawn items from code instead, see [Composites](/docs/creator/sdk7/architecture/composites/). Items added to your project's files are stored as composites, the same format used by the SDK's spawn function.
+
+
+## About loading levels
+
+A level is a group of items that you make once and place as many times as you want, such as a room or an enemy. Use a **Load Level** action to bring one into the scene while it's running, for example to replace one room of a game with the next.
+
+Levels are experimental. To see them, turn on **Levels** under **Experimental** in the settings of the Creator Hub. The scene needs a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.
+
+A **Load Level** action has two fields:
+
+- **Level**: The level to load. Pick from the levels of your scene.
+- **Visible to**: **Everyone** loads it for all players, and those who arrive later see it too. **Only the player who triggers it** loads it for that player alone, and the others see no change.
+
+The level appears at the position of the item with the action, and turns, scales and moves with it. An invisible item works well for this. An item has one level at a time: loading another one takes its place, and loading the same one again changes nothing. **Unload Level** removes it, along with what its scripts and smart items made.
+
+A player's own level hides the one that everyone has at that item, for that player only. It stays in front if somebody then loads another level for everyone. **Unload Level** first removes the player's own level, and the player then sees what everyone has there. Without a level of their own, it removes the one for everyone. The hidden level goes on running, so you can still hear its sounds.
+
+Smart items and scripts inside a level start when it's loaded. Each copy has its own actions, triggers, states and counters.
+
+> [!WARNING]
+> **📔 Note**: In a scene with an [authoritative server](/docs/creator/sdk7/networking/authoritative-servers/), players can't share levels. Use **Only the player who triggers it** there.
+
+> [!NOTE]
+> **💡 Tip**: To load levels from code instead, see [Load and unload levels](/docs/creator/sdk7/architecture/composites/#load-and-unload-levels).
 
 
 ## About click triggers

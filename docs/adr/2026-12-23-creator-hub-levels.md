@@ -120,6 +120,9 @@ entity inside it, and an **override** is a value changed on one copy.
     at any depth. Pasting in the tab that it was copied from duplicates the entities as they are now,
     beside the originals.
 
+18. **A scene can load and unload its levels while it plays.** [Loading levels during
+    play](2026-12-30-loading-levels-during-play.md) records how.
+
 Custom Items keep their own format and behaviour. The level format takes nothing from it.
 
 ### Alternatives
@@ -157,4 +160,3 @@ Custom Items keep their own format and behaviour. The level format takes nothing
 - While a level is on screen the scene is stopped. Running it goes back to the scene first, and
   loads it again when a level was shown since the last load, so the scene's code never meets the
   parts of one.
-- Loading and unloading levels during play is a separate decision.
