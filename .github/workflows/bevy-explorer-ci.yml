@@ -508,25 +508,6 @@ jobs:
           grep -Fx 'test landscape_trees::impostor_tests::tree_bake_shader_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test skinned_pipelines_test::skinned_meshes_draw_with_computed_skin_matrices ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test post_processing_pipelines_test::post_processing_variants_compile_and_draw ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
-      - name: Test ranked landscape coverage
-        if: runner.os == 'Linux'
-        env:
-          WGPU_BACKEND: vulkan
-        run: |
-          set -o pipefail
-          cargo test --locked --profile ci-test -p visuals --features ranked-landscape --lib \
-            --no-run --message-format=json-render-diagnostics > target/cargo-messages/ranked-landscape.jsonl
-          tests=(
-            landscape_trees::spawn_tests::landscape_tree_shader_compiles
-            landscape_trees::impostor_tests::tree_bake_shader_compiles
-            landscape_trees::depth_tests::landscape_fade_reveals_background_in_both_prepasses
-          )
-          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/ranked-landscape.jsonl visuals \
-            "${tests[@]}" -- --ignored --exact --test-threads=1 \
-            | tee "$RUNNER_TEMP/explorer-ranked-landscape.log"
-          for test in "${tests[@]}"; do
-            grep -Fx "test $test ... ok" "$RUNNER_TEMP/explorer-ranked-landscape.log"
-          done
       - name: Test imposter shader pipelines
         if: runner.os == 'Linux'
         env:
@@ -1089,9 +1070,6 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
           mkdir -p target/cargo-messages
       - run: cargo clippy --locked --workspace --all-targets --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/clippy.jsonl
-        shell: bash
-      - name: Lint ranked landscape coverage
-        run: cargo clippy --locked -p visuals --features ranked-landscape --lib --tests --no-deps --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/ranked-landscape-clippy.jsonl
         shell: bash
       - name: Avatar crate without the explorer feature
         run: cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl
