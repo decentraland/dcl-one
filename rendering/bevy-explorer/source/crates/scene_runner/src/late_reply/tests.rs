@@ -196,6 +196,21 @@ fn poll_takes_a_reply_that_came_after_the_loop() {
 }
 
 #[test]
+fn an_answer_that_missed_its_frame_is_taken_before_the_next_ones_queue() {
+    let mut app = app(LateReplyMode::PollEarly, SLOW_FPS);
+    let scene = movement_scene(&mut app);
+    // nothing in flight, and a tick not answered yet: nothing changes and nothing waits
+    receive_earlier_reply(app.world_mut());
+    send_tick(&mut app, scene, -1.0);
+    receive_earlier_reply(app.world_mut());
+    assert!(in_flight(&app, scene));
+    answer(&app, scene, Duration::ZERO).join().unwrap();
+    receive_earlier_reply(app.world_mut());
+    assert!(!in_flight(&app, scene));
+    assert_eq!(waited(&app), 0.0);
+}
+
+#[test]
 fn a_scene_that_never_answers_holds_one_frame_for_the_bound() {
     // 50 fps: 5 ms
     let mut app = app(LateReplyMode::Step, 50);

@@ -49,14 +49,21 @@ pub enum LateReplyMode {
     Step,
     /// As `Step`, without the wait.
     Poll,
+    /// As `Step`, and an answer that missed its frame is taken as the next one starts
+    /// ([`receive_earlier_reply`]).
+    StepEarly,
+    /// As `StepEarly`, without the wait.
+    PollEarly,
 }
 
 impl LateReplyMode {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 6] = [
         (Self::Off, "off"),
         (Self::Collect, "collect"),
         (Self::Step, "step"),
         (Self::Poll, "poll"),
+        (Self::StepEarly, "step-early"),
+        (Self::PollEarly, "poll-early"),
     ];
 
     fn parse(name: &str) -> Option<Self> {
@@ -68,8 +75,10 @@ impl LateReplyMode {
     /// and its loop runs until every scene has answered.
     fn limit(self, frame_target: Option<Duration>) -> Duration {
         match self {
-            Self::Collect | Self::Step => frame_target.unwrap_or_default().mul_f64(WAIT_SHARE),
-            Self::Off | Self::Poll => Duration::ZERO,
+            Self::Collect | Self::Step | Self::StepEarly => {
+                frame_target.unwrap_or_default().mul_f64(WAIT_SHARE)
+            }
+            Self::Off | Self::Poll | Self::PollEarly => Duration::ZERO,
         }
     }
 }
@@ -201,12 +210,52 @@ pub fn collect_late_reply(world: &mut World) {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReceiveLateReply;
 
+/// Receives, without waiting, the answer to an earlier frame's tick that came after that frame had
+/// looked for it. It runs before the frame's raycasts and input for scenes (`SceneSets::Input`), so
+/// the scene is sent this frame's tick as if it had answered in time; received in the loop, whose
+/// queue is built by then, the answer would cost the scene this frame's tick.
+pub fn receive_earlier_reply(world: &mut World) {
+    let updates = world.resource::<SceneUpdates>();
+    let Some(scene) = updates
+        .priority_scenes
+        .values()
+        .copied()
+        .find(|scene| updates.jobs_in_flight.contains(scene))
+    else {
+        return;
+    };
+    if !world.resource_mut::<SceneUpdates>().has_answered(scene) {
+        return;
+    }
+    let mut schedule = std::mem::take(&mut world.resource_mut::<SceneLoopSchedule>().schedule);
+    world.resource_mut::<SceneUpdates>().late.only = Some(scene);
+    schedule.run(world);
+    world.resource_mut::<SceneLoopSchedule>().schedule = schedule;
+    let late = &mut world.resource_mut::<SceneUpdates>().late;
+    late.only = None;
+    // the column is for the answer to this frame's own tick
+    late.trace.set(Field::Received, 0.0);
+}
+
+fn as_the_frame_starts(updates: Res<SceneUpdates>) -> bool {
+    matches!(
+        updates.late.mode,
+        LateReplyMode::StepEarly | LateReplyMode::PollEarly
+    )
+}
+
 fn before_post_update(updates: Res<SceneUpdates>) -> bool {
     updates.late.mode == LateReplyMode::Collect
 }
 
 fn before_the_step(updates: Res<SceneUpdates>) -> bool {
-    matches!(updates.late.mode, LateReplyMode::Step | LateReplyMode::Poll)
+    matches!(
+        updates.late.mode,
+        LateReplyMode::Step
+            | LateReplyMode::Poll
+            | LateReplyMode::StepEarly
+            | LateReplyMode::PollEarly
+    )
 }
 
 fn ms(duration: Duration) -> f64 {
@@ -340,6 +389,13 @@ impl Plugin for LateReplyPlugin {
             .add_systems(
                 ReceiveLateReply,
                 collect_late_reply.run_if(before_post_update),
+            )
+            .add_systems(
+                Update,
+                receive_earlier_reply
+                    .run_if(as_the_frame_starts)
+                    .after(SceneSets::PostInit)
+                    .before(SceneSets::Input),
             )
             .add_systems(
                 PostUpdate,
