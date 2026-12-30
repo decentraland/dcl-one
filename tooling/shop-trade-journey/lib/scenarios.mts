@@ -101,13 +101,25 @@ export async function shownAsOwner(c: Context, s: StepTools, token: Token, x: Pe
   const shown = async () => ((await tokenRecord(c.sites, token))?.owner === lower(x.address) ? true : undefined);
   const what = `the Shop to show ${x.name} as the owner`;
   if (!isLand(token)) return void (await s.wait(what, shown, INDEXED_MS));
-  const block = Number(await c.chain.getBlockNumber());
-  let read: number | undefined;
-  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (await shown()) ?? ((read = await landReadTo(c.sites)) !== undefined && read >= block ? true : undefined), LAND_MS).catch((e) => {
-    if (e instanceof Held) throw e;
-    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === undefined ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
-  });
+  await landsRead(c, s, Number(await c.chain.getBlockNumber()), x, shown);
   await s.wait(what, shown, PAGE_MS);
+}
+/** Waits until the site has read who owns each LAND up to `block`, by when `x` got one, or until `sooner` tells enough. A site
+ * that says it is behind has failed nothing: the run is blocked. One that doesn't answer, or not as it should, has failed. */
+async function landsRead(c: Context, s: Pick<StepTools, "wait">, block: number, x: Person, sooner: () => Promise<true | undefined> = async () => undefined): Promise<void> {
+  let [read, broke]: [number | null | undefined, boolean] = [undefined, false];
+  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => {
+    // The time can run out while a request is on its way: only one that fails has broken.
+    try {
+      return (await sooner()) ?? ((read = await landReadTo(c.sites)) != null && read >= block ? true : undefined);
+    } catch (e) {
+      broke = true;
+      throw e;
+    }
+  }, LAND_MS).catch((e) => {
+    if (e instanceof Held || broke || read === undefined) throw e;
+    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === null ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
+  });
 }
 const mana = (wei: bigint) => `${formatEther(wei)} MANA`;
 
@@ -336,9 +348,8 @@ export async function hearsOfLand(c: Context, s: Pick<StepTools, "wait">, x: Per
 /** Waits until the site has read that `x` has its LAND or Estate back, after it went to `other`, and has told each of them once
  * that they got it. The next use case would start from the old owner, or find those notices. `known`: those from before it left. */
 export async function siteCaughtUp(c: Context, s: StepTools, token: Token, x: Person, other: Person, known: ReadonlySet<string>): Promise<void> {
-  const block = await c.chain.getBlockNumber({ cacheTime: 0 });
   // Its owner alone doesn't tell: the site may name `x` for not having read that it left.
-  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (((await landReadTo(c.sites)) ?? -1) >= block ? true : undefined), LAND_MS);
+  await landsRead(c, s, Number(await c.chain.getBlockNumber({ cacheTime: 0 })), x);
   await shownAsOwner(c, s, token, x);
   for (const p of [other, x]) await hearsOfLand(c, s, p, token, known);
 }

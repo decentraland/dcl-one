@@ -8,7 +8,7 @@ import { untraced } from "./evidence.mts";
 import { fakeCredits, fakeRelay, realRelay, restage, seesCredits, seesOwner, stage } from "./stage.mts";
 import { AMOY } from "./places.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
-import { showStaged, stagedTrade, TYPES } from "./staged.mts";
+import { lastOf, showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
 
 const key = generatePrivateKey();
@@ -310,4 +310,22 @@ describe("an item that changes while someone is buying it", () => {
     assert.match((await ask("/shop-api/v1/purchase-offers", {})).offers[0].message, /no longer available/);
     assert.deepEqual((await ask("/shop-api/v3/catalog/unified")).data.map((r: { itemId: string }) => r.itemId), ["2"]);
   });
+});
+
+it("the last trade about a token is the newest that its owner signed, or that was staged as its own", async () => {
+  // One with no window: here its listing can only be staged.
+  const seller = { ...x };
+  assert.equal(lastOf(seller, token), undefined);
+  assert.equal((await stagedTrade(c, "listing", seller, token, "1.5")).trade.signature, lastOf(seller, token)?.trade.signature);
+  const signed: { signature: string; message: object }[] = [];
+  const own = { ...x, wallet: { holds: true, signed } } as unknown as Person;
+  assert.equal(lastOf(own, token), undefined);
+  const s = await stagedTrade(c, "listing", own, token, "1.5");
+  assert.deepEqual([lastOf(own, token)?.trade.signature, lastOf(own, { ...token, tokenId: "8" })], [s.trade.signature, undefined]);
+  const about = (tokenId: string, signature: string) => signed.push({ signature, message: { sent: [{ assetType: "3", contractAddress: token.contract, value: tokenId }], received: [] } });
+  about(token.tokenId, "0x01");
+  about("8", "0x02");
+  assert.equal(lastOf(own, token)?.trade.signature, "0x01");
+  about(token.tokenId, "0x03");
+  assert.equal(lastOf(own, token)?.trade.signature, "0x03");
 });
