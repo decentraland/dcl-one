@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '../../../components/Button/Button'
-import { GeneralDownArrow } from '../../../foundations/icons/general'
+import { GeneralDownArrow, GeneralPlayers } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook } from '../../../../shop/market/manaUsd'
@@ -27,7 +27,7 @@ import {
 } from './StoreFigures'
 import type { StoreProfiles } from './StoreOverview'
 import {
-  StoreEmpty,
+  StoreEmpty, StoreUnavailable,
   StoreFeed,
   StoreItemCell,
   StoreListFoot,
@@ -331,7 +331,7 @@ export function StoreBuyers({
   return (
     <StorePanel title={t('myStore.buyers')} titleId="store-buyers-h" hint={t('myStore.buyersHint')} align="baseline">
       {!read ? (
-        <StoreEmpty testId="store-buyers-unavailable">{t('myStore.unavailable')}</StoreEmpty>
+        <StoreUnavailable testId="store-buyers-unavailable" icon={<GeneralPlayers size={32} />} />
       ) : buyers.length === 0 ? (
         <StoreEmpty testId="store-buyers-none">{t('myStore.noBuyers')}</StoreEmpty>
       ) : (

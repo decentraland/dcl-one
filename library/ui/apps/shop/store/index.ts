@@ -32,7 +32,7 @@ export {
   type StoreTab
 } from './StoreHeader'
 export { StoreBestSellers, StoreDuo, StoreRecentSales, StoreSalesNotice, StoreTiles, type StoreDown, type StoreProfiles } from './StoreOverview'
-export { StoreEmpty, StoreNote } from './StorePanel'
+export { StoreEmpty, StoreNote, StoreUnavailable } from './StorePanel'
 export { StoreSalesChart, niceTicks, type ChartSeries } from './StoreSalesChart'
 export { StoreSalesPanel, type StoreComparisonRead } from './StoreSalesPanel'
 export { StoreSkeleton } from './StoreSkeleton'

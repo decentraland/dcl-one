@@ -4,7 +4,7 @@ import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
-import { GeneralExternalLink } from '../../../foundations/icons/general'
+import { GeneralExternalLink, GeneralHistory, GeneralPodium } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook, type StoreCurrency } from '../../../../shop/market/manaUsd'
@@ -25,7 +25,7 @@ import {
   StoreUnknown
 } from './StoreFigures'
 import {
-  StoreEmpty,
+  StoreEmpty, StoreUnavailable,
   StoreFeed,
   StoreItemCell,
   StoreListFoot,
@@ -217,7 +217,7 @@ export function StoreBestSellers({
       }
     >
       {stats.fetched == null ? (
-        <StoreEmpty testId="store-best-unavailable">{t('myStore.unavailable')}</StoreEmpty>
+        <StoreUnavailable testId="store-best-unavailable" icon={<GeneralPodium size={32} />} />
       ) : best.length === 0 ? (
         <StoreEmpty>{t('myStore.noBestSellers')}</StoreEmpty>
       ) : (
@@ -349,7 +349,7 @@ export function StoreRecentSales({
       {rows.length === 0 && status === 'loading' ? (
         <StoreEmpty testId="store-sales-loading">{t('myStore.salesLoading')}</StoreEmpty>
       ) : rows.length === 0 && status === 'unavailable' ? (
-        <StoreEmpty testId="store-sales-unavailable">{t('myStore.unavailable')}</StoreEmpty>
+        <StoreUnavailable testId="store-sales-unavailable" icon={<GeneralHistory size={32} />} />
       ) : rows.length === 0 && status === 'failed' ? (
         <Alert
           tone="error"

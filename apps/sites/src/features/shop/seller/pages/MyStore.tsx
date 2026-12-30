@@ -6,8 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Alert, Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
-import { StoreDelta, StoreSalesNotice, StoreUnknown } from "@dcl/one-ui/apps/shop/store";
+import { Alert, Button, Chip, EmptyState, GeneralHistory, ShopManaText, Table } from "@dcl/one-ui";
+import { StoreDelta, StoreSalesNotice, StoreUnavailable, StoreUnknown } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { t } from "@shop/discovery/intl";
 import { shopPath } from "@shop/route-pages";
@@ -196,7 +196,7 @@ export function SalesHistory({ address, told = false }: { address: string; told?
       <h2 className="mk-panel__title">Recent sales</h2>
       <p className="mk-hint">The latest sales across your collections</p>
       {told && down(query) ? (
-        <p className="mk-hint">{UNAVAILABLE}</p>
+        <StoreUnavailable icon={<GeneralHistory size={32} />} />
       ) : query.isPending ? (
         <Loading label="Loading sales…" />
       ) : query.isError ? (

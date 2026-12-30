@@ -5,6 +5,7 @@
 
 import { useMemo, useState } from 'react'
 import { Dropdown } from '../../../components/Dropdown/Dropdown'
+import { GeneralCalendar } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { formatUsd, type RateBook, type StoreCurrency } from '../../../../shop/market/manaUsd'
 import type { SaleRow } from '../../../../shop/market/sales'
@@ -19,6 +20,7 @@ import {
 } from '../../../../shop/market/storeRange'
 import type { StoreCollection } from '../../../../shop/market/storeStats'
 import { ShopManaMark } from '../ShopManaMark'
+import { StoreUnavailable } from './StorePanel'
 import { StoreSalesChart } from './StoreSalesChart'
 import { formatDay, formatSpan } from './format'
 import styles from './MyStore.module.css'
@@ -253,9 +255,7 @@ export function StoreSalesPanel({
 
       <div className={styles.frame} data-fetching={fetching || comparison?.isFetching ? '' : undefined}>
         {!read ? (
-          <p className={styles.empty} data-testid="store-chart-unavailable">
-            {t('myStore.unavailable')}
-          </p>
+          <StoreUnavailable testId="store-chart-unavailable" icon={<GeneralCalendar size={32} />} />
         ) : hasSales ? (
           <StoreSalesChart
             current={{
