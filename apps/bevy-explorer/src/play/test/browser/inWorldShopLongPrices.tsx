@@ -1,6 +1,7 @@
 // A page for test/browser/inWorldShopLongPrices.browser.test.ts: the in-world Shop, in the app's iframe, laid out in a
 // real browser: copies of items on Ethereum and NAMEs resold for one wei (the longest amount the Shop shows) or for a
-// figure with all 18 decimals (shown with two), beside ordinary ones. This page is the shell: it answers who the buyer is.
+// figure with all 18 decimals (shown with two), beside ordinary ones, and items on Polygon with no price or the longest
+// discount. This page is the shell: it answers who the buyer is.
 // The frame is the app: the Shop's own reads are faked there.
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -54,6 +55,30 @@ const rows = ITEMS.map(({ name, rarity }, i) => ({
   isOnSale: false,
   urn: `urn:decentraland:ethereum:collections-v1:sample:${i + 1}`,
   data: { wearable: { category: 'hat', bodyShapes: [], isSmart: false } }
+}))
+
+/** Items on Polygon, from the listings: one whose Credits price is missing, and the longest price beside the one it replaces. */
+const LISTINGS = [
+  { name: 'Void Cloak', priceCredits: 0 },
+  { name: 'Grand Crown', priceCredits: 888_880, compareAtCredits: 999_990 }
+].map((item, i) => ({
+  tradeId: null,
+  listingType: 'primary',
+  source: 'native',
+  acquisition: 'store',
+  contractAddress: COLLECTION,
+  itemId: String(i + 1),
+  tokenId: null,
+  thumbnail: '',
+  rarity: 'epic',
+  category: 'wearable',
+  wearableCategory: 'hat',
+  creator: CREATOR,
+  manaWei: null,
+  available: 35,
+  network: 'MATIC',
+  chainId: 137,
+  ...item
 }))
 
 const names = NAMES.map(({ name, wei }, i) => ({
@@ -111,9 +136,10 @@ function app(): void {
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href)
     const { pathname } = url
-    if (pathname.endsWith('/dapps.json')) return Response.json({ flags: { 'dapps-shop-marketplace-features': true }, variants: {} })
+    if (pathname.endsWith('/dapps.json')) return Response.json({ flags: { 'dapps-shop-marketplace-features': true, 'dapps-shop-creator-sales': true }, variants: {} })
     if (pathname.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: null })
     if (pathname.endsWith('/v3/catalog/items')) return Response.json({ data: rows, total: rows.length })
+    if (pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: LISTINGS, total: LISTINGS.length })
     // The copies on sale of the items asked for, with the cheapest one's price.
     if (pathname.endsWith('/v2/catalog')) {
       const ids = url.searchParams.getAll('id')

@@ -86,14 +86,10 @@ const nameCard = (name: string) =>
     return { card: c, price: price(own), others };
   `);
 
-/** Opens the item panel of `name`: its box, its price and the box of the item's name. */
-const panel = async (name: string) => {
-  await inPage(`button(${JSON.stringify(name)}).click()`);
-  await until(`${APP}.querySelector('aside[aria-label=${JSON.stringify(name)}] [title$=" MANA"]')`);
-  return inPage<{ panel: Box; price: Price; name: Box; nameLines: string[] }>(`
-    const aside = ${APP}.querySelector('aside[aria-label=${JSON.stringify(name)}]');
-    const shown = aside.querySelector('[title=${JSON.stringify(name)}]');
-    // the name's lines as drawn, one character's box at a time
+// In the page: the item's name in its panel, its box and its lines as drawn, one character's box at a time.
+const NAME_SHOWN = `
+  const nameShown = (aside, name) => {
+    const shown = aside.querySelector('[title=' + JSON.stringify(name) + ']');
     const text = shown.firstChild, range = shown.ownerDocument.createRange(), lines = [];
     for (let i = 0; i < text.length; i++) {
       range.setStart(text, i); range.setEnd(text, i + 1);
@@ -101,7 +97,28 @@ const panel = async (name: string) => {
       const line = lines.find((l) => Math.abs(l.top - top) < 2);
       if (line) line.text += text.data[i]; else lines.push({ top, text: text.data[i] });
     }
-    return { panel: box(aside), price: price(aside), name: box(shown), nameLines: lines.map((l) => l.text.trim()) };
+    return { name: box(shown), nameLines: lines.map((l) => l.text.trim()) };
+  };
+`;
+
+/** Opens the item panel of `name`, whatever its price: the box and text of what stands beside the item's name. */
+const pricePanel = async (name: string) => {
+  await inPage(`button(${JSON.stringify(name)}).click()`);
+  await until(`${APP}.querySelector('aside[aria-label=${JSON.stringify(name)}]')`);
+  return inPage<{ panel: Box; price: Box; text: string; name: Box; nameLines: string[] }>(`${NAME_SHOWN}
+    const aside = ${APP}.querySelector('aside[aria-label=${JSON.stringify(name)}]');
+    const shown = aside.querySelector('[title=${JSON.stringify(name)}]').parentElement.nextElementSibling.firstElementChild.firstElementChild;
+    return { panel: box(aside), price: box(shown), text: shown.textContent.trim(), ...nameShown(aside, ${JSON.stringify(name)}) };
+  `);
+};
+
+/** Opens the item panel of `name`: its box, its price and the box of the item's name. */
+const panel = async (name: string) => {
+  await inPage(`button(${JSON.stringify(name)}).click()`);
+  await until(`${APP}.querySelector('aside[aria-label=${JSON.stringify(name)}] [title$=" MANA"]')`);
+  return inPage<{ panel: Box; price: Price; name: Box; nameLines: string[] }>(`${NAME_SHOWN}
+    const aside = ${APP}.querySelector('aside[aria-label=${JSON.stringify(name)}]');
+    return { panel: box(aside), price: price(aside), ...nameShown(aside, ${JSON.stringify(name)}) };
   `);
 };
 
@@ -180,12 +197,33 @@ describe("a MANA price in the in-world Shop", () => {
     expect(seen.price.text).toBe(ONE_WEI);
     expect(seen.price.lines.length).toBeGreaterThan(1);
     expectWithin(seen.price, 24, seen.panel.left + PANEL_INSET, seen.panel.right - PANEL_INSET);
-    // the price takes 60% of the row at most: the name keeps the rest, breaking between its words only, clear of it
+    // the price takes 62% of the row at most: the name keeps the rest, breaking between its words only, clear of it
     const start = Math.min(seen.price.mark!.left, ...seen.price.lines.map((l) => l.left));
     const row = seen.panel.right - seen.panel.left - 2 * PANEL_INSET;
-    expect(start).toBeGreaterThanOrEqual(seen.panel.left + PANEL_INSET + row * 0.4 - 0.5);
+    expect(start).toBeGreaterThanOrEqual(seen.panel.left + PANEL_INSET + row * 0.38 - 0.5);
     expect(seen.name.right).toBeLessThanOrEqual(start);
     for (const line of seen.nameLines) for (const word of line.split(" ")) expect(name.split(" ")).toContain(word);
+  });
+
+  describe("beside the prices of items on Polygon", () => {
+    beforeAll(async () => {
+      await pickNetwork("Polygon");
+      await until(btn("Void Cloak"));
+      await until(`[...${APP}.querySelectorAll('article')].some((a) => a.textContent.includes('999.99K'))`);
+    }, 60_000);
+
+    it.each([
+      ["Void Cloak", "Price unavailable"],
+      ["Grand Crown", "888.88K Was 999.99K"],
+    ])("keeps %s's %s on one line in the item panel, beside the item's name", async (name, text) => {
+      const seen = await pricePanel(name);
+      expect(seen.text).toBe(text);
+      // one line of the price's 24px at 1.25
+      expect(seen.price.bottom - seen.price.top).toBeLessThan(45);
+      expect(seen.price.right).toBeLessThanOrEqual(seen.panel.right - PANEL_INSET + 0.5);
+      expect(seen.name.right).toBeLessThanOrEqual(seen.price.left);
+      for (const line of seen.nameLines) for (const word of line.split(" ")) expect(name.split(" ")).toContain(word);
+    });
   });
 
   describe("on NAMEs resold", () => {

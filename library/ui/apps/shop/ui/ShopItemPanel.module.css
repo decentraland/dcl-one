@@ -170,15 +170,16 @@
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
-/* The prices, right-aligned 4px apart: the credits, and under them the MANA equivalent (Figma "Price"). At most 60% of
-   the row, so the name keeps room for a word: a longer price goes on over more lines. */
+/* The prices, right-aligned 4px apart: the credits, and under them the MANA equivalent (Figma "Price"). At most 62% of
+   the row, where "Price unavailable" fits on one line, so the name keeps room for a word: a longer MANA amount goes on
+   over more lines. */
 .prices {
   display: flex;
   flex: none;
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
-  max-width: 60%;
+  max-width: 62%;
 }
 .manaPrice {
   display: inline-flex;
