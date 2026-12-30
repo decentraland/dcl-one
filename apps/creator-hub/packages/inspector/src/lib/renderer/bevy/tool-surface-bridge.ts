@@ -537,8 +537,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const onKey = (event: Event) => {
     noteHeld(event);
     const key = event as KeyboardEvent;
-    if (key.type === 'keydown' && key.key === 'Escape') setCameraHeld(false);
-    if (keyListeners.size > 0) dispatchToolKey(keyListeners, event as KeyboardEvent);
+    const endsHold = cameraHeld && key.type === 'keydown' && key.key === 'Escape';
+    if (endsHold) setCameraHeld(false);
+    // An Escape that ended a hold counts as used, so the same press doesn't close the tool too.
+    if (keyListeners.size > 0) dispatchToolKey([...keyListeners, () => endsHold], key);
   };
 
   // After a click on a panel the host window still has the keyboard while the creator points at

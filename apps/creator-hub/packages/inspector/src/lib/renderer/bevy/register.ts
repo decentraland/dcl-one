@@ -50,7 +50,7 @@ import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge, createSelectionHighlights } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
-import { hasSceneFile } from '../../tools/active';
+import { getActiveTool, hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -338,6 +338,7 @@ export function registerBevyRenderer(): void {
           // Axis letters and digits are ordinary scene input until numeric
           // transform entry is armed (#1087).
           isTransformInputArmed,
+          isToolActive: () => getActiveTool() !== null,
           isEnterShortcut: () => getSelectedCopy(bevy.context.stage?.sdk ?? bevy.context) !== null,
           onDoubleClick: () => {
             if (bevy.interaction.isEditingEnabled()) bevy.events.emit('doubleClick', undefined);
