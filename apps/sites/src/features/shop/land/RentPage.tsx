@@ -125,12 +125,13 @@ type Phase =
   /** Nothing left to approve: the rent is the tenant's to press. */
   | { kind: "ready" }
   /**
-   * Rented by this account. `days`: the days it took, and `since`: when it was sent (epoch ms), if known.
+   * Rented by this account. `days`: the days it took, `since`: when it was sent (epoch ms), and `txUrl`: its transaction, if known.
    */
-  | { kind: "done"; rental: RentalListing | null; days: number | null; since: number | null }
+  | { kind: "done"; rental: RentalListing | null; days: number | null; since: number | null; txUrl: string | null }
   /**
    * Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing
-   * before it. `days` and `since`: the period sent and when, for a rental; `sentAs`: the kind of account that sent it.
+   * before it. `days` and `since`: the period sent and when, for a rental; `sentAs`: the kind of account that sent it;
+   * `short`: an earlier approval, for less than this rental takes.
    */
   | {
       kind: "pending";
@@ -141,6 +142,7 @@ type Phase =
       since: number | null;
       sentAs: ShopAccountKind;
       clears: boolean;
+      short: boolean;
       look: () => Promise<TxLook>;
       error: unknown;
     }
@@ -234,11 +236,15 @@ function RentOf(props: RentOfProps) {
 }
 
 /** What an account's draft holds once what it sent ended. */
-function endOfSent({ rented, txHash, clears, days, since }: Extract<Phase, { kind: "pending" }>, end: TxEnd): Partial<RentDraft> {
+const ALLOWANCE_SHORT: Partial<RentDraft> = { phase: { kind: "confirm", note: RENT_ALLOWANCE_SHORT }, typed: "", approved: false };
+
+function endOfSent({ rented, txHash, chainId, clears, short, days, since }: Extract<Phase, { kind: "pending" }>, end: TxEnd): Partial<RentDraft> {
   const at = rented ? "rent" : "confirm";
   if (end === "dropped") return { phase: { kind: "outcome", at, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : clears ? RENT_CLEARING_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null } };
   if (end === "reverted") return { phase: { kind: "outcome", at, outcome: REVERTED, txHash: rented ? txHash : null } };
-  if (rented) return { phase: { kind: "done", rental: rented, days, since }, approved: false };
+  if (rented) return { phase: { kind: "done", rental: rented, days, since, txUrl: txHref(chainId, txHash) }, approved: false };
+  // An earlier approval that doesn't reach this total: the one it takes is still to come, from Confirm.
+  if (short && !clears) return ALLOWANCE_SHORT;
   // The rental itself is the tenant's to press: the LAND may have changed while the approval confirmed. After a clearing,
   // the approval is still to come, from Confirm.
   return clears ? { phase: { kind: "confirm", note: RENT_ALLOWANCE_CLEARED }, approved: false } : { phase: { kind: "approved", txHash }, approved: true };
@@ -367,6 +373,14 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
     if (moved) change(me, () => ({ phase: { kind: "select", changed: true }, typed: "", terms: null }));
     // `change` only sets state.
   }, [moved, me]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A rental that confirmed before the index had it: once the page reads the LAND rented to this account, it is done.
+  const lagged = shown.kind === "outcome" && shown.outcome.kind === "indexing" ? shown : null;
+  const caughtUp = !!lagged && !!terms && !!rental && rental.id === terms.rental.id && isRentalExecuted(rental) && sameAddress(rental.tenant, wallet.account);
+  useEffect(() => {
+    if (caughtUp)
+      change(me, () => ({ phase: { kind: "done", rental, days: terms.rental.periods[terms.periodIndex]?.maxDays ?? null, since: null, txUrl: lagged.txHash && txHref(terms.chainId, lagged.txHash) } }));
+    // `change` only sets state.
+  }, [caughtUp, me]); // eslint-disable-line react-hooks/exhaustive-deps
   // The owner who listed it, as the dialog names them.
   const lessor = asset.data?.rental?.lessor ?? asset.data?.nft.owner ?? null;
   const { profile: lessorProfile } = useCreatorProfile(lessor);
@@ -424,6 +438,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
           step={{
             kind: "rented",
             until: mediumDateText(end.getTime()),
+            txHref: done.txUrl ?? undefined,
             myLand: {
               href: MY_RENTED_LAND,
               onClick: (event) => {
@@ -545,12 +560,12 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         return mine(ready.approval ? { phase: { kind: "approved", txHash: ready.approval } } : { phase: { kind: "ready" } });
       }
       const out = await acceptRentalListing({ ...input, rentOnly: true });
-      mine({ phase: { kind: "done", rental: out.rental, days: period.maxDays, since }, approved: false });
+      mine({ phase: { kind: "done", rental: out.rental, days: period.maxDays, since, txUrl: hash && txHref(terms.chainId, hash) }, approved: false });
     } catch (e) {
       // The account or the wallet changed before the wallet was asked: nothing more was sent, and it is reviewed again.
       if (e instanceof ReviewEndedError) return mine({ phase: { kind: "select", changed: true }, typed: "", terms: null });
       // The approval was spent or taken back since: a new one is the tenant's to confirm, never asked for by Rent.
-      if (e instanceof AllowanceShortError) return mine({ phase: { kind: "confirm", note: RENT_ALLOWANCE_SHORT }, typed: "", approved: false });
+      if (e instanceof AllowanceShortError) return mine(ALLOWANCE_SHORT);
       // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
       if (e instanceof RentalUnavailableError) {
         taken.reload();
@@ -567,7 +582,8 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       if (outcome.kind !== "pending")
         return mine({
           phase: { kind: "outcome", at, outcome: outcome.kind === "declined" && approved ? { ...outcome, text: DECLINED_RENTAL } : outcome, txHash: hash },
-          ...(e instanceof AllowanceClearedError ? { approved: false } : {}),
+          // Cleared, or spent by a rental that confirmed while the index lags.
+          ...(e instanceof AllowanceClearedError || outcome.kind === "indexing" ? { approved: false } : {}),
         });
       const { txHash, clears, allows } = outcome;
       const { rentals } = landNetwork(terms.chainId);
@@ -577,7 +593,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
           : clears
             ? lookAtClearing(terms.chainId as ChainId, txHash, tenant, rentals)
             : lookAtApproval(terms.chainId as ChainId, txHash, tenant, rentals, allows ?? totalWei);
-      mine({ phase: { kind: "pending", txHash, chainId: terms.chainId, rented: hash ? listing : null, days: period.maxDays, since, sentAs, clears, look, error: e }, ...(hash ? {} : { approved: false }) });
+      mine({ phase: { kind: "pending", txHash, chainId: terms.chainId, rented: hash ? listing : null, days: period.maxDays, since, sentAs, clears, short: allows !== null && allows < totalWei, look, error: e }, ...(hash ? {} : { approved: false }) });
     }
   };
 
@@ -669,7 +685,8 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
   const cant = rentable && notTaken && shown.kind !== "renting" && shown.kind !== "pending" && !renting;
   if (cant) {
     dialog = <ShopRentDialog item={item} step={{ kind: "cant", reason: shown.kind === "outcome" && shown.outcome.kind === "failed" ? shown.outcome.text : approved ? `${NOT_TAKEN} ${APPROVAL_STAYS}` : NOT_TAKEN }} onClose={close} />;
-  } else if (byEmail && renting && rentingFor) {
+  } else if (renting && rentingFor) {
+    // With the capability off too: what was sent stays on screen until it ends (`staysOnceSent`).
     dialog = (
       <EthereumRent
         rent={renting}
@@ -677,9 +694,9 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         shown={"kind" in renting ? undefined : item}
         now={now}
         onBack={() => endRent(rentingFor)}
-        onRented={(_txUrl, days, since) => {
+        onRented={(txUrl, days, since) => {
           endRent(rentingFor);
-          change(rentingFor.account, () => ({ phase: { kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), days, since } }));
+          change(rentingFor.account, () => ({ phase: { kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), days, since, txUrl } }));
           asset.reload();
         }}
         onClose={() => endRent(rentingFor)}
@@ -800,7 +817,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         details,
         days: stepPeriod.maxDays,
         busy: shown.kind === "renting" ? STAGE_TEXT[shown.stage] : undefined,
-        sent: !!shownPending,
+        sent: !!shownPending || !!lagged,
         canRent: canRent && !!terms && (retries || (shown.kind === "ready" && holds(terms))),
         onRent: () => void send("rent"),
         onBack: () => {

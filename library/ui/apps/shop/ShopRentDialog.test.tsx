@@ -272,3 +272,22 @@ describe('when the rent dialog shows how it ended', () => {
     expect(onClose).toHaveBeenCalled()
   })
 })
+
+describe('when the rent dialog goes from one step to another', () => {
+  it('should take the focus from the button that brought it, and leave it alone while the step stays', () => {
+    const back = { onBack: () => {} }
+    const review: ShopRentStep = { kind: 'review', details: DETAILS, canContinue: true, onContinue: () => {}, ...back }
+    const confirm: ShopRentStep = { kind: 'confirm', details: DETAILS, typed: '', onTyped: () => {}, canContinue: false, onContinue: () => {}, ...back }
+    const { rerender } = render(<ShopRentDialog item={ITEM} step={review} onClose={() => {}} />)
+    screen.getByRole('button', { name: 'Continue' }).focus()
+    rerender(<ShopRentDialog item={ITEM} step={confirm} onClose={() => {}} />)
+    expect(screen.getByRole('group', { name: 'Confirm' })).toHaveFocus()
+    const field = screen.getByLabelText('Enter 14 to confirm')
+    field.focus()
+    rerender(<ShopRentDialog item={ITEM} step={{ ...confirm, typed: '14', canContinue: true }} onClose={() => {}} />)
+    expect(field).toHaveFocus()
+    // Under way, the field and Continue are off.
+    rerender(<ShopRentDialog item={ITEM} step={{ ...confirm, typed: '14', busy: 'Checking your MANA allowance…' }} onClose={() => {}} />)
+    expect(screen.getByRole('group', { name: 'Confirm' })).toHaveFocus()
+  })
+})

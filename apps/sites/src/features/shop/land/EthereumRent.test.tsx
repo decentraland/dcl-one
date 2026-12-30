@@ -35,7 +35,7 @@ const REVIEW = { spender: "the Rentals contract", price: 30n * MANA, approve: 30
 const acts = () => ({ refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, sentHere: true, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 const lastPurchase = () => hook.seen.filter(Boolean).at(-1) as EthereumPurchase | undefined;
 const SENDING_KEPT = { kind: "sending", steps: [{ step: "rent", state: "sent" }] } as const;
@@ -233,9 +233,17 @@ describe("an email account's rent on Ethereum", () => {
   });
 
   it("should keep what was sent on screen if paying by email goes off while it goes", async () => {
-    open();
+    const page = open();
     await rent();
     expect(hook.options.at(-1)).toEqual({ staysOnceSent: true });
+    await confirm();
+    show({ review: null, send: SENDING_KEPT, mustStayOpen: true });
+    hook.capable = false;
+    page.rerender();
+    expect(await screen.findByText("Your rental was sent. Waiting for the network to confirm it…")).toBeInTheDocument();
+    show({ review: null, done: { kind: "rented", steps: [] }, txUrl: "https://etherscan.io/tx/0xb" });
+    page.rerender();
+    expect(await screen.findByRole("dialog", { name: "LAND rented!" })).toBeInTheDocument();
   });
 
   it("should offer an email account no way to rent when it can't send on Ethereum: its route doesn't let it in", async () => {
@@ -344,6 +352,7 @@ describe("an email account's rent on Ethereum", () => {
     const rented = await screen.findByRole("dialog", { name: "LAND rented!" });
     expect(rented).toHaveTextContent(`Parcel 12,-4 is yours to build on until ${mediumDateText(Date.now() + 30 * 86_400_000)}.`);
     expect(within(rented).getByRole("link", { name: "Go to My LAND" })).toBeInTheDocument();
+    expect(within(rented).getByRole("link", { name: "View transaction" })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
   });
 
   it("should not open on a rent the account put away, nor on one that ended", async () => {
@@ -414,6 +423,16 @@ describe("an email account's rent on Ethereum", () => {
       expect(dialog).toHaveTextContent(EARLIER);
       fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it("should say it of a rent another tab sent, found when this dialog confirmed its own", async () => {
+      const page = open();
+      await rent();
+      await confirm();
+      show({ review: null, send: SENDING, sentHere: false });
+      page.rerender();
+      expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toHaveTextContent(EARLIER);
+      expect(screen.queryByText(/for 30 days/)).toBeNull();
     });
 
     it("should not say it of the rental this dialog sent", async () => {

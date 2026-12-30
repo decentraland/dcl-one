@@ -20777,11 +20777,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopRentDialog.module.css",
-      "sha256": "8d1d46975c79c288234b4ddf0106f47d460ae0d2516441553f481d8610258bfd"
+      "sha256": "478596e236e8316d47bc7cb75c79d2e2ec6329a478472fb96aa7ef206c3dacff"
     },
     {
       "path": "library/ui/apps/shop/ShopRentDialog.tsx",
-      "sha256": "1669bf5eb42f273e275f810defe04fd175555ad6e12371bf87a1e36592626ca4"
+      "sha256": "b64f437bec83b573a3d71b9fb4d45109f7a4317ca6fcff2b8ab96213a799694a"
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.module.css",

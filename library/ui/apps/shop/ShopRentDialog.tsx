@@ -7,7 +7,7 @@
 // (such as why the rent was refused, or what an email account needs to pay), Change beside the operator and an email
 // account's network fee. The caller owns the rent, its reads and its writes; this only draws them.
 
-import { useId, type MouseEventHandler, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type MouseEventHandler, type ReactNode } from 'react'
 
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
@@ -127,6 +127,8 @@ export type ShopRentStep =
       /** It is rented, until `until`, such as "Dec 31, 2026". */
       kind: 'rented'
       until: string
+      /** The rental's transaction, which View transaction opens. */
+      txHref?: string
       myLand: { href: string; onClick?: MouseEventHandler<HTMLAnchorElement> }
       onDone: () => void
     }
@@ -239,6 +241,16 @@ function Busy({ text }: { text: string }) {
  */
 export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClose }: ShopRentDialogProps) {
   const formId = useId()
+  const content = useRef<HTMLDivElement>(null)
+  // Each step takes the focus from the button that brought it, and from its own while it is off. The first one leaves it
+  // where the dialog opened it.
+  const now = `${step.kind}${'busy' in step && step.busy !== undefined ? ' busy' : ''}`
+  const shown = useRef(now)
+  useEffect(() => {
+    if (shown.current === now) return
+    shown.current = now
+    content.current?.focus()
+  }, [now])
   const subject = item.kind === 'Estate' ? 'Estate' : 'LAND'
   if (step.kind === 'rented')
     return (
@@ -261,6 +273,11 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
           <p className={styles.text}>
             {item.name} is yours to build on until {step.until}.
           </p>
+          {step.txHref ? (
+            <a className={styles.link} href={step.txHref} target="_blank" rel="noopener noreferrer">
+              View transaction
+            </a>
+          ) : null}
         </div>
       </Modal>
     )
@@ -477,7 +494,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
       onClose={onClose}
       actions={actions}
     >
-      <div className={styles.body} data-step={step.kind}>
+      <div ref={content} className={styles.body} data-step={step.kind} tabIndex={-1} role="group" aria-label={STEPS[at - 1]}>
         <Stepper steps={STEPS} current={at} label="Your rental's steps" summary={`Step ${at} of 4 · ${STEPS[at - 1]}`} />
         {body}
         {notice}

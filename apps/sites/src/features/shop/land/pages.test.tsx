@@ -1858,6 +1858,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(await screen.findByRole("dialog", { name: "LAND rented!" })).toBeInTheDocument();
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "acceptListing"]);
     expect(screen.getByRole("link", { name: "Go to My LAND" })).toHaveAttribute("href", "/shop/my-items?section=land&tab=rented");
+    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", `https://etherscan.io/tx/0x${"2".padStart(64, "0")}`);
     noCredits();
   });
 
@@ -1959,6 +1960,29 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", parcelResult({ owner: NET.rentals, rental: endedRental() }), { wallet: fakeWallet({ account: TENANT, chainId: 1 }) });
     expect(await screen.findByText(/This LAND is not listed for rent right now/)).toBeInTheDocument();
     expect(screen.queryByText(/Rented until/)).toBeNull();
+  });
+
+  it("holds a rental that confirmed before the index had it, and says the LAND is rented once it does", async () => {
+    const wallet = fakeWallet({
+      account: TENANT,
+      chainId: 1,
+      reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA }, ...rentableReads(rentalListing())],
+      writes: [rentalsAbi],
+    });
+    const startedAt = Date.now();
+    let read = renting();
+    renderRent("web3", read, { wallet, extra: { "GET /shop-api/v1/nfts": () => ({ body: { data: [read], total: 1 } }), "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rentalListing() } } } });
+    await throughConfirm("7 days", "14");
+    fireEvent.click(await enabledButton("Rent"));
+    expect(await screen.findByText(/The transaction confirmed; the listing will update shortly\./)).toBeInTheDocument();
+    // It was paid: there is nothing to go back to, nor to send again.
+    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
+    read = parcelResult({ rental: rentalListing({ status: "executed", tenant: TENANT, startedAt, rentedDays: 7 }) });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("dialog", { name: "LAND rented!" })).toHaveTextContent(`until ${mediumDateText(startedAt + 7 * 86_400_000)}.`);
+    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", `https://etherscan.io/tx/0x${"1".padStart(64, "0")}`);
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
   });
 
   it("recognizes the owner", async () => {
@@ -2123,6 +2147,21 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
       // By what it allows too, as the wallet may have sent it again under another hash.
       expect(lookAtApproval).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals, 14n * MANA);
+    });
+
+    it("an earlier approval for less than the rental takes goes back to Confirm, which asks for the total again", async () => {
+      vi.mocked(lookAtApproval).mockResolvedValue("waiting");
+      const wallet = await confirm(0n, 0);
+      await screen.findByText(/Once it does, you can finish your rental here\./);
+      // The page is left while the approval of 14 confirms, and opened again for the 30 of another period.
+      cleanup();
+      looks("confirmed");
+      renderRent("web3", renting(), { wallet });
+      await throughConfirm("30 days", "30");
+      expect(await screen.findByText(/^Your MANA approval no longer covers this rental, so it wasn't sent\./)).toBeInTheDocument();
+      expect(screen.getByLabelText("Enter 30 to confirm")).toHaveValue("");
+      expect(screen.queryByText("Continue to pay the rent.")).toBeNull();
+      expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 14n * MANA]]);
     });
 
     describe("when another account signs in meanwhile", () => {

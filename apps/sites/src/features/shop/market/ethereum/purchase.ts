@@ -209,6 +209,8 @@ export type PurchaseView = {
    * confirmed for it: another purchase, a NAME whose record is the account's already, or one found again after a reload.
    */
   recordMax: bigint | null;
+  /** `send` is what this page sent, or is sending: false for one found in the records, which another tab or an earlier page sent. */
+  sentHere: boolean;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -231,7 +233,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, recordMax: null, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, recordMax: null, sentHere: false, mustStayOpen: false, busy: false };
 
 /** What a read says of the other send it waits for, where the token went and what a try left, before it answers. */
 const UNREAD_LEFT = { waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false } satisfies Partial<PurchaseView>;
@@ -251,6 +253,8 @@ export class EthereumPurchaseStore {
   private plan: Plan | null = null;
   private steps: Step[] = [];
   private pendingFee: Plan | null = null;
+  /** What this page's own tries sent. */
+  private readonly hashes = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private started = false;
   /** The read that is being made for the review, for whoever asks meanwhile. */
@@ -979,7 +983,7 @@ export class EthereumPurchaseStore {
     if (!provider) return this.fail("rejected", null);
     const mine = this.take();
     const wallet = intentProvider(provider, intent, () => !this.ended && this.deps.signedIn() && holds());
-    this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, send: { kind: "sending", steps: this.screenSteps() } });
+    this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, sentHere: true, send: { kind: "sending", steps: this.screenSteps() } });
     let another = false;
     for (const step of stepsOf(intent)) {
       const current = this.steps.find((s) => s.step === step)!;
@@ -1009,6 +1013,7 @@ export class EthereumPurchaseStore {
       if (step === "buy") void this.locked((records) => notePrice(records, this.deps.account, hash, plan.review.price));
       current.state = "sent";
       current.hash = hash;
+      this.hashes.add(hash);
       this.set({ busy: false, txUrlHash: hash, send: { kind: "sending", steps: this.screenSteps() } });
       const outcome = await this.watch(hash, mine, true);
       if (outcome.kind === "stale") return;
@@ -1297,7 +1302,7 @@ export class EthereumPurchaseStore {
     const hash = (buy ?? approve ?? reset)!.hash;
     if (newest) {
       const old = open.every((r) => now - r.sentAt >= UNCONFIRMED_AFTER_MS);
-      this.set({ review: null, txUrlHash: hash, replaceable, send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
+      this.set({ review: null, txUrlHash: hash, replaceable, sentHere: this.hashes.has(hash), send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
       if (!old) void this.follow(newest.hash, mine, !replaceable);
       return true;
     }

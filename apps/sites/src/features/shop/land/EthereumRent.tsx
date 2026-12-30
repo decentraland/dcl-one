@@ -80,9 +80,10 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
   const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
   useLeaveHold(view.mustStayOpen);
   const [reviewing, setReviewing] = useState(false);
-  // Whether this dialog sent its own rent: until then, a rent it shows on its way was sent earlier (another period, or
-  // operator, of the same LAND, which the store goes on following), and the screen says so.
+  // Whether the rent on its way is the one this dialog sent. Any other was sent earlier or from another tab (another period,
+  // or operator, of the same LAND, which the store goes on following), and the screen says so.
   const [confirmed, setConfirmed] = useState(false);
+  const own = confirmed && view.sentHere;
   const opened = useRef(false);
   useLayoutEffect(() => {
     if (opened.current || purchase === null) return;
@@ -139,7 +140,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
     );
     if (view.send) {
       // Only what this dialog sent goes on in its steps; a send of before, and how a send ended, on the Ethereum screens.
-      if (!confirmed || view.send.kind !== "sending") return null;
+      if (!own || view.send.kind !== "sending") return null;
       const approve = view.send.steps.find((step) => step.step === "approve");
       const rental = view.send.steps.find((step) => step.step === "rent");
       if (approve && approve.state !== "confirmed")
@@ -256,7 +257,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
         onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
-        earlier={asked !== null && !confirmed && (view.send.kind === "sending" || view.send.kind === "unconfirmed")}
+        earlier={asked !== null && !own && (view.send.kind === "sending" || view.send.kind === "unconfirmed")}
         onClose={close}
       />
     );
