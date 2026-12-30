@@ -10,7 +10,7 @@ use bevy::{
 use common::{
     dynamics::{landed, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS, PLAYER_GROUND_THRESHOLD},
     inputs::MOVE_SET,
-    sets::{PostUpdateSets, SceneSets},
+    sets::{MovementSceneSets, PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, names_local_file_paths, AppConfig, AvatarDynamicState,
         EngineMovementControl, GroundCarry, LocalFilePathsClip, LocomotionSpeeds, PermissionState,
@@ -83,7 +83,10 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<SceneDrivenAnimationFeedback>();
         app.init_resource::<UnplayedAnimation>();
 
-        app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
+        app.add_systems(
+            PreUpdate,
+            broadcast_movement_info.in_set(MovementSceneSets::Input),
+        );
 
         app.add_systems(
             Update,

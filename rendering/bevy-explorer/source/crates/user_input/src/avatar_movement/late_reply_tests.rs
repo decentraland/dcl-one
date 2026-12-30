@@ -3,6 +3,15 @@ use std::time::Duration;
 use bevy::{
     diagnostic::FrameCountPlugin,
     ecs::{schedule::Schedules, system::RunSystemOnce},
+    gizmos::{
+        config::{DefaultGizmoConfigGroup, GizmoConfig, GizmoConfigStore},
+        gizmos::GizmoStorage,
+    },
+    gltf::{Gltf, GltfMesh, GltfNode},
+    input::{
+        keyboard::{Key, KeyboardInput},
+        ButtonState, InputPlugin,
+    },
     state::app::StatesPlugin,
     time::TimePlugin,
 };
@@ -10,18 +19,31 @@ use bevy_console::PrintConsoleLine;
 use common::{
     inputs::InputMap,
     rpc::RpcCallEvent,
-    structs::{CurrentRealm, PreviewMode},
+    structs::{CurrentRealm, CursorLocks, PreviewMode},
 };
-use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
+use comms::{
+    global_crdt::{CrdtContexts, SceneRealms},
+    SceneRoomConnection, ServerSceneRooms,
+};
+use dcl_component::proto_components::sdk::components::{
+    common::{InputAction, PointerEventType},
+    pb_raycast, PbPointerEventsResult, PbRaycast,
+};
 use dcl_types::{
-    interface::CrdtStore, SceneCensus, SceneElapsedTime, SceneId, SceneResponse, SceneWake,
+    interface::CrdtStore, RendererResponse, SceneCensus, SceneElapsedTime, SceneId, SceneResponse,
+    SceneWake,
 };
-use input_manager::{CumulativeAxisData, InputPriorities};
+use input_manager::{CumulativeAxisData, InputManagerPlugin, InputPriorities};
 use ipfs::IpfsIoPlugin;
 use rapier3d_f64::prelude::ColliderBuilder;
 use scene_runner::{
-    renderer_context::SceneState, DeletedSceneEntities, SceneRunnerPlugin, SceneThreadHandle,
+    initialize_scene::{LiveScenes, PortableKind, PortableSource},
+    renderer_context::SceneState,
+    update_scene::raycast_budget::RaycastStats,
+    update_world::raycast::Raycast,
+    DeletedSceneEntities, SceneRunnerPlugin, SceneThreadHandle,
 };
+use system_bridge::SystemApi;
 
 use super::*;
 
@@ -229,4 +251,138 @@ fn a_scene_whose_entities_have_colliders_keeps_to_the_loop() {
         let updates = world.resource::<SceneUpdates>();
         assert_eq!(updates.movement_scene.entity, late);
     }
+}
+
+/// What the movement scene is sent in the next frame's `PreUpdate`, which W goes down in, with a
+/// HUD surface that takes the keys if `hud_focus`.
+fn sent_before_the_loop(hud_focus: bool) -> (App, CrdtStore) {
+    let (mut app, scene, _) = app();
+    app.add_plugins((InputPlugin, InputManagerPlugin))
+        .init_resource::<Assets<Gltf>>()
+        .init_resource::<Assets<GltfMesh>>()
+        .init_resource::<Assets<GltfNode>>()
+        .init_resource::<CrdtContexts>()
+        .init_resource::<CursorLocks>()
+        .init_resource::<GizmoStorage<DefaultGizmoConfigGroup, ()>>()
+        .add_event::<SystemApi>();
+    let world = app.world_mut();
+    let mut gizmos = GizmoConfigStore::default();
+    gizmos.insert(GizmoConfig::default(), DefaultGizmoConfigGroup);
+    world.insert_resource(gizmos);
+
+    let (sender, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+    let mut context = world.get_mut::<RendererSceneContext>(scene).unwrap();
+    context.state = SceneState::Live {
+        handle: SceneThreadHandle {
+            sender,
+            kill_guard: None,
+            wake: SceneWake::default(),
+        },
+        in_flight: false,
+    };
+    context.last_sent = 0.0;
+    world.entity_mut(scene).insert((
+        GlobalTransform::default(),
+        SceneColliderData::default(),
+        MovementPeriod {
+            requested_velocity: Some(Vector3::world_vec_from_vec3(&Vec3::X)),
+            ..default()
+        },
+    ));
+    world
+        .resource_mut::<SceneUpdates>()
+        .jobs_in_flight
+        .remove(&scene);
+    let mut live = world.resource_mut::<LiveScenes>();
+    live.scenes.insert(String::new(), scene);
+    let source = PortableSource {
+        pid: String::new(),
+        parent_scene: None,
+        ens: None,
+        super_user: false,
+        kind: PortableKind::Startup,
+        realm_name: None,
+    };
+    let mut portables = world.resource_mut::<PortableScenes>();
+    portables.insert(String::new(), source);
+    let down = pb_raycast::Direction::GlobalDirection(Vector3::world_vec_from_vec3(&Vec3::NEG_Y));
+    world.spawn((
+        SceneEntity {
+            root: scene,
+            scene_id: SceneId(scene),
+            id: RAY,
+        },
+        Raycast::from(PbRaycast {
+            direction: Some(down),
+            max_distance: 1.0,
+            ..default()
+        }),
+        GlobalTransform::default(),
+    ));
+
+    world.send_event(KeyboardInput {
+        key_code: KeyCode::KeyW,
+        logical_key: Key::Character("w".into()),
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+    if hud_focus {
+        world.send_event(SystemApi::SetUiFocus {
+            ui: true,
+            text: false,
+            scroll: false,
+            covered: false,
+            menu: None,
+        });
+    }
+    world.run_schedule(PreUpdate);
+    let Ok(RendererResponse::Ok(tick, ..)) = ticks.try_recv() else {
+        panic!("no tick was sent before the loop");
+    };
+    (app, tick)
+}
+
+const RAY: SceneEntityId = SceneEntityId {
+    id: 512,
+    generation: 0,
+};
+
+/// The buttons a tick tells the scene went down.
+fn pressed(tick: &CrdtStore) -> Vec<InputAction> {
+    let results = tick.go.get(&SceneComponentId::POINTER_RESULT);
+    let results = results.and_then(|results| results.0.get(&SceneEntityId::ROOT));
+    let results = results.into_iter().flatten().map(|entry| {
+        let mut data = DclReader::new(&entry.data);
+        data.read::<PbPointerEventsResult>().unwrap()
+    });
+    results
+        .filter(|result| result.state() == PointerEventType::PetDown)
+        .map(|result| result.button())
+        .collect()
+}
+
+#[test]
+fn the_tick_before_the_loop_has_the_frames_keys_and_what_the_scene_moves_by() {
+    let (app, tick) = sent_before_the_loop(false);
+    assert_eq!(pressed(&tick), [InputAction::IaForward]);
+
+    let info = &tick.lww[&SceneComponentId::AVATAR_MOVEMENT_INFO].last_write;
+    let info = DclReader::new(&info[&SceneEntityId::PLAYER].data)
+        .read::<PbAvatarMovementInfo>()
+        .unwrap();
+    assert!(info.controlled);
+    let applied = info.requested_velocity.unwrap().world_vec_to_vec3();
+    assert_eq!(applied, Vec3::X);
+
+    let rays = &tick.lww[&SceneComponentId::RAYCAST_RESULT].last_write;
+    assert!(rays.contains_key(&RAY));
+    assert_eq!(app.world().resource::<RaycastStats>().uncapped.ran, 1);
+}
+
+#[test]
+fn a_key_the_hud_takes_in_its_frame_is_not_in_the_tick() {
+    let (_, tick) = sent_before_the_loop(true);
+    assert!(pressed(&tick).is_empty());
 }

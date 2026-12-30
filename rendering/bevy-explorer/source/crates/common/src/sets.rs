@@ -19,6 +19,14 @@ pub enum SceneSets {
     RestrictedActions, // can do crazy stuff like modify player position, oow etc
 }
 
+/// The tick of the portable experience that moves the player, ahead of the frame's other scene work:
+/// at the end of `PreUpdate`, once the frame's input and what holds it from scenes are settled.
+#[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
+pub enum MovementSceneSets {
+    Input, // what that scene moves by: every scene's input events and movement info, its raycasts
+    Send,  // send it the frame's tick
+}
+
 // sets within the scene processing loop (SceneSets::RunLoop)
 #[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
 pub enum SceneLoopSets {

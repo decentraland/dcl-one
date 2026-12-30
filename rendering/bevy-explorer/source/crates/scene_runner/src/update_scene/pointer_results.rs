@@ -45,6 +45,7 @@ use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
     inputs::{Action, CommonInputAction, POINTER_SET},
     rpc::RpcStreamSender,
+    sets::MovementSceneSets,
     structs::{CursorLocks, DebugInfo, MonotonicTimestamp, PointerTargetType, PrimaryCamera},
     util::DespawnWith,
 };
@@ -148,16 +149,19 @@ impl Plugin for PointerResultPlugin {
                 .before(UiSystem::Focus),
         );
         app.add_systems(
-            Update,
+            PreUpdate,
             (
                 resolve_pointer_target,
                 send_hover_events,
                 send_proximity_events,
                 send_action_events,
-                debug_pointer,
-                handle_hover_stream,
-                handle_proximity_stream,
             )
+                .chain()
+                .in_set(MovementSceneSets::Input),
+        );
+        app.add_systems(
+            Update,
+            (debug_pointer, handle_hover_stream, handle_proximity_stream)
                 .chain()
                 .in_set(SceneSets::Input),
         );
@@ -1098,9 +1102,7 @@ fn debug_pointer_command(
 }
 
 /// What the pointer targets now, read from the last target and ray the pipeline resolved, as
-/// `/debug_pointer` answers it. The ray is cast in `PreUpdate` and the target resolved in
-/// `SceneSets::Input`, which the console commands are not ordered against, so the target can
-/// trail the ray by a frame; and with the cursor outside the window the ray is `None` while the
+/// `/debug_pointer` answers it. With the cursor outside the window the ray is `None` while the
 /// target keeps the last one.
 #[derive(SystemParam)]
 struct PointerReading<'w, 's> {

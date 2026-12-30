@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use bevy::{
     color::palettes::basic,
+    diagnostic::FrameCount,
     platform::collections::HashSet,
     prelude::*,
     tasks::{ComputeTaskPool, ParallelSliceMut},
@@ -17,6 +18,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     dynamics::{PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS},
+    sets::MovementSceneSets,
     structs::PrimaryUser,
 };
 use web_time::Instant;
@@ -54,7 +56,11 @@ pub struct RaycastResultPlugin;
 
 impl Plugin for RaycastResultPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, run_raycasts.in_set(SceneSets::Input));
+        app.add_systems(
+            PreUpdate,
+            run_raycasts::<true>.in_set(MovementSceneSets::Input),
+        );
+        app.add_systems(Update, run_raycasts::<false>.in_set(SceneSets::Input));
         app.init_resource::<DebugRaycast>();
         app.init_resource::<RaycastStats>();
         app.init_resource::<RaycastBudgetOverride>();
@@ -685,7 +691,9 @@ fn write_result(
     );
 }
 
-fn run_raycasts(
+/// Casts the raycasts that are due: with `MOVEMENT_SCENE` those of the movement scene alone, ahead
+/// of its tick, and later in the frame what is left of everyone's.
+fn run_raycasts<const MOVEMENT_SCENE: bool>(
     mut raycast_requests: RaycastRequests,
     target_positions: Query<&GlobalTransform>,
     mut scene_context: SceneContexts,
@@ -700,6 +708,7 @@ fn run_raycasts(
     budget_override: Res<RaycastBudgetOverride>,
     mut stats: ResMut<RaycastStats>,
     player: Query<Entity, With<PrimaryUser>>,
+    frame: Res<FrameCount>,
 ) {
     // redraw non-continuous gizmos for 1 sec
     gizmo_cache.retain(|(until, origin, end)| {
@@ -718,6 +727,9 @@ fn run_raycasts(
     let mut uncapped: Vec<Entity> = Vec::new();
     let mut capped: Vec<(Entity, Candidate)> = Vec::new();
     for (e, scene_ent, raycast, _) in raycast_requests.iter() {
+        if MOVEMENT_SCENE && updates.movement_scene.entity != Some(scene_ent.root) {
+            continue;
+        }
         let Ok((_, context, _, _, super_user)) = scene_context.get(scene_ent.root) else {
             continue;
         };
@@ -792,11 +804,12 @@ fn run_raycasts(
                 elapsed_secs,
             );
         }
-        stats.uncapped = TierStats {
-            ran,
-            deferred: 0,
-            spent: start.elapsed(),
-        };
+        if stats.uncapped_frame != frame.0 {
+            stats.uncapped_frame = frame.0;
+            stats.uncapped = TierStats::default();
+        }
+        stats.uncapped.ran += ran;
+        stats.uncapped.spent += start.elapsed();
     }
     // the frame target is the previous scene loop's, as raycasts run before the loop
     stats.budget = budget(updates.frame_target, *budget_override);
@@ -835,6 +848,91 @@ fn run_raycasts(
             }
         };
         stats.capped = run_within_budget(capped, stats.budget, &mut Instant::now, &mut cast_one);
+    }
+}
+
+#[cfg(test)]
+mod movement_scene_tests {
+    use super::*;
+    use crate::{get_ray_tests::world_with_scenes, scene_spawn_slice::tests::scene_updates};
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        gizmos::{
+            config::{DefaultGizmoConfigGroup, GizmoConfig, GizmoConfigStore},
+            gizmos::GizmoStorage,
+        },
+    };
+    use dcl_types::SceneId;
+
+    #[test]
+    fn the_movement_scenes_raycasts_run_once_a_frame_and_count_with_the_others() {
+        let (mut world, [movement_scene, other]) = world_with_scenes([(0, 0), (1, 0)]);
+        let mut gizmos = GizmoConfigStore::default();
+        gizmos.insert(GizmoConfig::default(), DefaultGizmoConfigGroup);
+        world.insert_resource(gizmos);
+        world.insert_resource(scene_updates(None));
+        world.insert_resource(FrameCount(7));
+        world.init_resource::<DebugRaycast>();
+        world.init_resource::<GizmoStorage<DefaultGizmoConfigGroup, ()>>();
+        world.init_resource::<RaycastBudgetOverride>();
+        world.init_resource::<RaycastStats>();
+        world.init_resource::<SuperUserRaycastScene>();
+        world.init_resource::<Time>();
+        // on the edge between the two scenes
+        let place = GlobalTransform::from_xyz(16.0, 0.0, -8.0);
+        world.spawn((PrimaryUser::default(), place));
+        let rays = [movement_scene, other].map(|root| {
+            let mut context = RendererSceneContext::new(
+                SceneId(root),
+                String::new(),
+                String::new(),
+                false,
+                0,
+                String::new(),
+                IVec2::ZERO,
+                Default::default(),
+                Vec::new(),
+                Default::default(),
+                Vec::new(),
+                root,
+                0.0,
+                false,
+                "",
+                false,
+                false,
+            );
+            context.last_update_frame = 6;
+            world.entity_mut(root).insert((
+                context,
+                SceneColliderData::default(),
+                GlobalTransform::default(),
+            ));
+            let raycast = PbRaycast {
+                continuous: Some(true),
+                direction: Some(Direction::GlobalDirection(Vector3 {
+                    x: 0.0,
+                    y: -1.0,
+                    z: 0.0,
+                })),
+                ..Default::default()
+            };
+            let scene_entity = SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId::ROOT,
+            };
+            world
+                .spawn((scene_entity, Raycast::from(raycast), place))
+                .id()
+        });
+        world.resource_mut::<SceneUpdates>().movement_scene.entity = Some(movement_scene);
+        let cast = |world: &World| rays.map(|ray| world.get::<Raycast>(ray).unwrap().last_run > 0);
+
+        world.run_system_once(run_raycasts::<true>).unwrap();
+        assert_eq!(cast(&world), [true, false]);
+        world.run_system_once(run_raycasts::<false>).unwrap();
+        assert_eq!(cast(&world), [true, true]);
+        assert_eq!(world.resource::<RaycastStats>().uncapped.ran, 2);
     }
 }
 
