@@ -345,7 +345,10 @@ pub struct State {
     /// Bounds the upstream fetches in flight.
     upstream_slots: tokio::sync::Semaphore,
     scenes: scenes::RealmScenes,
-    /// [`KEY_CHECKS_IN_FLIGHT`] permits.
+    /// One reader and one waiter per configured realm, including its aliases.
+    realm_checks:
+        parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// [`KEY_CHECKS_IN_FLIGHT`] permits across all realms.
     key_checks: Arc<tokio::sync::Semaphore>,
 }
 
@@ -489,6 +492,7 @@ impl State {
             scenes: scenes::RealmScenes::new(),
             #[cfg(test)]
             scenes: scenes::RealmScenes::taking_any_key(),
+            realm_checks: Default::default(),
             key_checks: Arc::new(tokio::sync::Semaphore::new(KEY_CHECKS_IN_FLIGHT)),
         }))
     }
@@ -524,12 +528,26 @@ impl State {
             }
             Some(_) => {}
         }
+        // Reserve locally first. Waiting for one realm's scene list must
+        // leave global slots for other realms, even across URL spellings.
+        let Some(name) = self.realms.resolve(&address) else {
+            return;
+        };
+        let slots = self
+            .realm_checks
+            .lock()
+            .entry(name.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(2)))
+            .clone();
+        let Ok(local) = slots.try_acquire_owned() else {
+            return;
+        };
         let Ok(permit) = self.key_checks.clone().try_acquire_owned() else {
             return;
         };
         let state = self.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let _permits = (local, permit);
             match state.scenes.give(&address, &archive).await {
                 Ok(true) => state.enqueue_bake(address, archive),
                 Ok(false) => {
@@ -2162,6 +2180,58 @@ mod tests {
             queued,
             "a request naming no realm queues none"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_realm_leaves_bake_checks_for_other_realms() {
+        let dir = tempdir("imp-stalled-realm");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = format!("http://{}", listener.local_addr().unwrap());
+        let (healthy, _) = scenes::tests::serve(scenes::tests::Realm {
+            scenes: vec![("a", vec!["2,4"])],
+            lists: true,
+            ..Default::default()
+        })
+        .await;
+        let pod = table_pod(
+            &dir,
+            &[("main", &[slow.as_str()]), ("other", &[healthy.as_str()])],
+            |settings| {
+                settings.bake_dir = Some(dir.0.join("bakes"));
+                settings.bake = Some(test_bake());
+            },
+        )
+        .await;
+        pod.scenes
+            .any_key
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let real = ImposterKey::new(1, 0, 2, 4, dcl_imposter_tiles::scene_key("a")).unwrap();
+        for n in 1..=KEY_CHECKS_IN_FLIGHT {
+            pod.maybe_enqueue_bake_for(
+                Some(&slow),
+                ImposterKey {
+                    key: k(u64::try_from(n).unwrap()),
+                    ..real
+                },
+            );
+        }
+        // Admission happens before spawning. The listener never answers.
+        pod.maybe_enqueue_bake_for(Some(&healthy), real);
+        assert_eq!(pod.key_checks.available_permits(), KEY_CHECKS_IN_FLIGHT - 3);
+        let (connection, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while pod.key_checks.available_permits() != KEY_CHECKS_IN_FLIGHT - 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(connection);
+        drop(listener);
+        assert_eq!(pod.bake_queue().await.0, vec![real.tile]);
     }
 
     /// A key the realm's scenes don't give its tile queues nothing, nor does

@@ -382,7 +382,10 @@ async fn a_realm_that_cannot_be_read_gives_no_key() {
     let address = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     let realm = RealmScenes::new();
-    assert!(realm.give(&address, &archive(0, 0, 0, 1)).await.is_err());
+    let tile = archive(0, 0, 0, 1);
+    assert!(realm.give(&address, &tile).await.is_err());
+    // A different tile at the same unavailable server shares its cooldown.
+    assert!(!realm.give(&address, &archive(0, 1, 0, 2)).await.unwrap());
 }
 
 /// The urns Worlds list, as the Explorer reads them.

@@ -211,6 +211,12 @@ enum Scenes {
     },
 }
 
+#[derive(Default)]
+struct Cache {
+    held: Option<Held>,
+    failed_at: Option<Instant>,
+}
+
 struct Held {
     read_at: Instant,
     scenes: Scenes,
@@ -220,7 +226,7 @@ struct Held {
 /// the bake loads: at most one entry for each address of the realm table.
 pub(crate) struct RealmScenes {
     http: reqwest::Client,
-    realms: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Held>>>>>,
+    realms: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Cache>>>>,
     /// [`MISMATCH_AGE`]; tests shorten it.
     mismatch_age: Duration,
     #[cfg(test)]
@@ -266,7 +272,29 @@ impl RealmScenes {
             .entry(address.to_string())
             .or_default()
             .clone();
-        let mut held = slot.lock().await;
+        let mut cache = slot.lock().await;
+        if cache
+            .failed_at
+            .is_some_and(|at| at.elapsed() < MISMATCH_AGE)
+        {
+            return Ok(false);
+        }
+        // A refresh can span many requests. Bound the whole read, then
+        // suppress repeated attempts during a short outage.
+        let result = tokio::time::timeout(MAX_AGE, self.check(address, archive, &mut cache.held))
+            .await
+            .context("realm scene refresh timed out")
+            .and_then(|result| result);
+        cache.failed_at = result.is_err().then(Instant::now);
+        result
+    }
+
+    async fn check(
+        &self,
+        address: &str,
+        archive: &ImposterKey,
+        held: &mut Option<Held>,
+    ) -> Result<bool> {
         for max_age in [MAX_AGE, self.mismatch_age] {
             if held
                 .as_ref()
