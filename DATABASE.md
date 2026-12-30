@@ -3541,7 +3541,8 @@ it is closed and replaced, as one that failed the ping was.
 
 - **Inside a read scope:** the market's GET and HEAD routes and its POST
   routes that only read (the lambdas profiles, the signature check, the
-  historical holdings reads, the profile faces). The connection gets two
+  historical holdings reads, profile faces and transaction publication checks).
+  The connection gets two
   session settings:
   - `statement_timeout` = min(10 s, the time the request has left before the
     node's request timeout), never under 100 ms;
@@ -19704,3 +19705,27 @@ and the reason that build's writes still pass:
 A note the base already has settles nothing for a later change. The check
 compares the catalogs; it does not run the older binary, so a note is a claim
 for the reviewer to verify.
+
+### Shop transaction publication checks
+
+A signed session checks a recent receipt after inclusion and on a bounded
+retry. The read uses the configured chain and a transaction hash. It returns
+a publication signal to the participant. It grants no permissions and
+records no operation. The server completes RPC calls before taking a
+database snapshot. The chain admission slot covers both. At one height a
+participant checks up to 32 movements or orders plus up to 32 execution
+markers. A legacy LAND or estate purchase needs both the registry transfer
+and the Shop order execution. Currency transfers supply neither.
+The event primary keys support these probes by block number and log index,
+with network where applicable. Transaction hashes are comparisons at those
+keys. A cursor past the height without the exact event is insufficient.
+For both Shop and LAND, a retained checkpoint hash at the inclusion
+height must match the receipt's block hash. LAND keeps the checkpoint
+height and hash on its cursor. Other checkpoint heights do not apply.
+Above that height the same transaction can reappear with different effects.
+Compare the published event with the decoded token and parties, order and
+terms or signed handle, caller and execution data. LAND transfers need the
+same token and both parties on the expected registries' ready publication.
+Before the LAND and event queries, the transaction limits the statement to
+the smaller of the read scope bound and what remains of the 2.5 s request.
+There are no new tables, indexes, writes or background polls.
