@@ -20,6 +20,9 @@ const cancelled = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
 
+/** What a listing is known by: a signed one by its trade, an on-chain order by its own id. The server gives an order's trade as null or empty. */
+export const listingId = (tradeId: string | null | undefined, orderId: string | null | undefined): string | undefined => tradeId || orderId || undefined;
+
 const keyOf = ({ contractAddress, tokenId }: Token) => `${contractAddress.toLowerCase()}-${tokenId}`;
 
 function notify() {
@@ -53,7 +56,7 @@ const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, ord
 
 /** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away names no owner. */
 export function withConfirmed(row: OwnedToken): OwnedToken {
-  const listing = row.tradeId || row.legacyOrder?.id;
+  const listing = listingId(row.tradeId, row.legacyOrder?.id);
   const change = changes.get(keyOf(row));
   if (change && change.owner === row.owner.toLowerCase() && Date.now() - change.at < CONFIRMED_FOR_MS) {
     if (change.kind === "gone") return { ...offSale(row), owner: "" };

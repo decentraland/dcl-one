@@ -1206,6 +1206,7 @@ describe("AcceptOfferDialog", () => {
     it.each<[string, string | null]>([
       ["a signed one", "own-1"],
       ["one on the marketplace's contract", null],
+      ["one on the marketplace's contract, whose trade the server gives as empty", ""],
     ])("should offer to remove its listing instead of accepting: %s", async (_, tradeId) => {
       const { wallet } = await review({}, fakeWallet(), 8, { onSale: { price: MANA(9), tradeId } });
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
@@ -1214,6 +1215,39 @@ describe("AcceptOfferDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Remove listing" }));
       expect(screen.getByTestId("where")).toHaveTextContent(`/shop/token/${BOOK.collection}/105312/cancel`);
       expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
+    });
+
+    /** The id that `nftRow` gives a token's order. */
+    const orderId = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", onSale: { price: MANA(9) } }).order!.id;
+
+    it.each<[string, string, string]>([
+      ["an order taken down on chain, whose trade the server gives as empty", "", orderId],
+      ["a signed listing taken down", "own-1", "own-1"],
+    ])("should review the offer once this page saw it come down, though its page still has it on sale: %s", async (_, tradeId, id) => {
+      const client = newClient();
+      markListingCancelled(client, id);
+      const { wallet } = await review({}, fakeWallet(), 8, { onSale: { price: MANA(9), tradeId }, client });
+      expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-accept-blocked")).toBeNull();
+      await accept();
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect([posts, wallet.sent.length]).toEqual([1, 0]);
+    });
+
+    it("should still refuse it when another order is open, or its listings can't be read, after one came down", async () => {
+      const client = newClient();
+      markListingCancelled(client, orderId);
+      const { wallet, locked } = await review({}, fakeWallet(), 8, { onSale: { price: MANA(9), tradeId: "" }, client });
+      await screen.findByTestId("shop-accept-confirm");
+      listings = () => { throw new Error("down"); };
+      await accept();
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. We couldn't check this offer, so nothing was sent. Try again in a moment.");
+      listings = () => [older(wallet.address)];
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByTestId("shop-accept-confirm");
+      await accept();
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      expect([posts, wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, 0, false]);
     });
 
     it.each<[string, (seller: string) => unknown, boolean, Partial<Bid> | undefined]>([
