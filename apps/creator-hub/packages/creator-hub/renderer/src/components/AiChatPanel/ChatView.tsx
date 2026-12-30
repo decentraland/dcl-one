@@ -1119,6 +1119,7 @@ export function ChatView(props: ChatViewProps) {
               label={t('editor.ai.pop_out')}
               side="bottom"
               portal
+              keepInViewport
             >
               <IconButton
                 className={styles.headerButton}
@@ -1134,6 +1135,7 @@ export function ChatView(props: ChatViewProps) {
             label={t('editor.ai.close')}
             side="bottom"
             portal
+            keepInViewport
           >
             <IconButton
               className={cx(styles.headerButton, styles.closeButton)}

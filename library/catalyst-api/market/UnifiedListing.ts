@@ -6,7 +6,7 @@ export type UnifiedListing = { source: "native" | "legacy", acquisition: "trade"
 /**
  * `None` for a CollectionStore mint: no trade exists and a fabricated id would reach the money ledger.
  */
-tradeId: string | null, listingType: string, contractAddress: string, itemId: string | null, tokenId: string | null, name: string, thumbnail: string, rarity: string, category: string, wearableCategory: string | null, 
+tradeId: string | null, listingType: string, contractAddress: string, itemId: string | null, tokenId: string | null, name: string, thumbnail: string, rarity: string, category: string, wearableCategory: string | null, isSmart: boolean, 
 /**
  * `None` is "not an emote", `false` is "plays once"; the key always reaches the wire.
  */

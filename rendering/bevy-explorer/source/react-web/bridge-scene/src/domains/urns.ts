@@ -4,17 +4,28 @@
 //   urn:decentraland:ethereum:collections-v1:<collection>:<slug>    legacy collectible (item form)
 //   urn:decentraland:matic:collections-v2:<contract>:<itemId>       collectible (item form)
 //   …:<tokenId>                                                     owned / deployed token form
+//   urn:decentraland:matic:collections-thirdparty:<provider>:<collection>:<item>   linked wearable (item form)
+//   …:<chain>:<contract>:<tokenId>                                  linked wearable, worn through an NFT
 
-// A deployed/owned urn may carry a tokenId (…:collections-v{1,2}:<contract>:<itemId>:<tokenId>);
-// the item form drops it. Both v1 (ethereum) and v2 (matic) items are 6 segments, so a trailing
-// token makes it >6 — strip it for either, else a by-urn resolve (which needs the bare item urn)
-// misses the item and its category slot renders empty. Base urns pass through.
+// Segments of an item urn, by collection type; the ones after them name the token.
+const ITEM_SEGMENTS: Readonly<Record<string, number | undefined>> = {
+  'collections-v1': 6,
+  'collections-v2': 6,
+  'collections-thirdparty': 7
+}
+
+// A deployed/owned urn may carry its token after the item (one segment, or three for a linked wearable);
+// the item form drops it, else a by-urn resolve (which needs the bare item urn) misses the item and its
+// category slot renders empty. Base urns pass through.
 export function itemUrn(urn: string): string {
   const parts = urn.split(':')
-  if ((parts[3] === 'collections-v2' || parts[3] === 'collections-v1') && parts.length > 6) {
-    return parts.slice(0, 6).join(':')
-  }
-  return urn
+  const segments = ITEM_SEGMENTS[parts[3]]
+  return segments != null && parts.length > segments ? parts.slice(0, segments).join(':') : urn
+}
+
+/** A linked wearable: an item of a third-party collection, worn through an NFT the player owns. */
+export function isLinked(urn: string): boolean {
+  return urn.split(':')[3] === 'collections-thirdparty'
 }
 
 // Collection items must be referenced in the DEPLOYED profile by their full token URN

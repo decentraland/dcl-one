@@ -5,6 +5,7 @@
 
 import { useMemo, useState } from 'react'
 import { Dropdown } from '../../../components/Dropdown/Dropdown'
+import { GeneralCalendar } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { formatUsd, type RateBook, type StoreCurrency } from '../../../../shop/market/manaUsd'
 import type { SaleRow } from '../../../../shop/market/sales'
@@ -19,11 +20,13 @@ import {
 } from '../../../../shop/market/storeRange'
 import type { StoreCollection } from '../../../../shop/market/storeStats'
 import { ShopManaMark } from '../ShopManaMark'
+import { StoreUnavailable } from './StorePanel'
 import { StoreSalesChart } from './StoreSalesChart'
 import { formatDay, formatSpan } from './format'
 import styles from './MyStore.module.css'
 
 const DAY_MS = 86_400_000
+const NO_ROWS: SaleRow[] = []
 
 type Metric = 'sales' | 'earnings'
 
@@ -48,7 +51,7 @@ export type StoreComparisonRead = { rows: SaleRow[]; truncated: boolean; isFetch
 
 export function StoreSalesPanel({
   range,
-  rows,
+  rows: read,
   truncated,
   fetching,
   collections,
@@ -60,7 +63,8 @@ export function StoreSalesPanel({
   onTrack = () => {}
 }: {
   range: ResolvedRange
-  rows: SaleRow[]
+  /** The period's sales; null when they could not be read, which draws no chart and no total. */
+  rows: SaleRow[] | null
   truncated: boolean
   fetching: boolean
   collections: StoreCollection[]
@@ -73,6 +77,7 @@ export function StoreSalesPanel({
   rateBook: RateBook
   onTrack?: (event: string, props?: Record<string, unknown>) => void
 }) {
+  const rows = read ?? NO_ROWS
   const [metric, setMetric] = useState<Metric>('sales')
   const [collection, setCollection] = useState<string>('all')
   const [item, setItem] = useState<string>('all')
@@ -136,7 +141,7 @@ export function StoreSalesPanel({
     previousTotal != null && previousTotal > 0 ? Math.round(((currentTotal - previousTotal) / previousTotal) * 100) : null
   const partial = truncated || !!comparison?.truncated
   const hasSales = current.some(point => point.sales > 0) || (previous?.some(point => point.sales > 0) ?? false)
-  const manaMark = metric === 'earnings' && !inDollars ? <ShopManaMark network="ethereum" size={16} /> : null
+  const manaMark = metric === 'earnings' && !inDollars ? <ShopManaMark network="ethereum" size={16} tip={false} /> : null
 
   return (
     <section className={styles.panel} aria-labelledby="store-chart-h" data-testid="store-chart-panel">
@@ -147,7 +152,7 @@ export function StoreSalesPanel({
           </h2>
           <p className={styles.panelSub}>{t('myStore.chart.sub')}</p>
         </div>
-        <div className={styles.chartControls}>
+        {read ? <div className={styles.chartControls}>
           <div className={styles.segmented} role="group" aria-label={t('myStore.chart.metric')}>
             {(['sales', 'earnings'] as Metric[]).map(key => (
               <button
@@ -221,10 +226,10 @@ export function StoreSalesPanel({
             />
             </span>
           ) : null}
-        </div>
+        </div> : null}
       </div>
 
-      <div className={styles.totals}>
+      {read ? <div className={styles.totals}>
         <span className={styles.total} data-testid="store-chart-total">
           <b>
             {manaMark}
@@ -246,10 +251,12 @@ export function StoreSalesPanel({
             <span>{formatSpan(against.from, against.to)}</span>
           </span>
         ) : null}
-      </div>
+      </div> : null}
 
       <div className={styles.frame} data-fetching={fetching || comparison?.isFetching ? '' : undefined}>
-        {hasSales ? (
+        {!read ? (
+          <StoreUnavailable testId="store-chart-unavailable" icon={<GeneralCalendar size={32} />} />
+        ) : hasSales ? (
           <StoreSalesChart
             current={{
               label: t('myStore.chart.thisPeriod'),
@@ -282,11 +289,11 @@ export function StoreSalesPanel({
         )}
       </div>
 
-      {partial ? <p className={styles.note}>{t('myStore.chart.partial')}</p> : null}
-      {unpriced > 0 && !fetching ? (
+      {read && partial ? <p className={styles.note}>{t('myStore.chart.partial')}</p> : null}
+      {read && unpriced > 0 && !fetching ? (
         <p className={styles.note}>{t('myStore.chart.unpriced', { count: unpriced })}</p>
       ) : null}
-      {unit !== 'day' ? (
+      {read && unit !== 'day' ? (
         <p className={styles.note}>{t(unit === 'week' ? 'myStore.chart.byWeek' : 'myStore.chart.byMonth')}</p>
       ) : null}
     </section>

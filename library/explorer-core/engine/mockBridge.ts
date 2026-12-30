@@ -838,6 +838,15 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const tellLobbyStagePresets = (): void => reply({ kind: 'lobbyStagePresets', ids: LOBBY_STAGE_PRESETS.map((p) => p.id) })
 
   let mockBeforePreview: Set<string> | null = null
+  let mockPreviewed = ''
+  const mockWorn = (): string => equippedNow().map((w) => w.urn).sort().join()
+  const mockRestorePreview = (): void => {
+    if (mockBeforePreview == null) return
+    const set = mockBeforePreview
+    mockBeforePreview = null
+    for (const w of wardrobe()) w.equipped = set.has(w.urn)
+    reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors })
+  }
   // A saved outfit's work takes a moment, as the scene's does, so the slot's busy state shows.
   const outfitWork = (slot: number, action: 'save' | 'delete' | 'preview' | 'equip', work: () => void): void => {
     reply({ kind: 'outfitBusy', slot, action, busy: true })
@@ -1469,7 +1478,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getEmotes') {
-      reply({ kind: 'emotes', emotes: mockEquippedEmotes() })
+      reply({ kind: 'emotes', emotes: mockEquippedEmotes(), ...(msg.requestId !== undefined ? { requestId: msg.requestId } : {}) })
       return
     }
     if (msg.kind === 'triggerEmote') return // no-op in the mock
@@ -1574,6 +1583,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'saveOutfit') {
+      // an outfit on preview is not the player's look, as in the scene
+      if (mockWorn() === mockPreviewed) mockRestorePreview()
       outfitWork(msg.slot, 'save', () => {
         // Capture the full current look (equippedNow includes the off-catalog item), so a saved slot
         // equals the equipped set and shows the "matches current look" marker.
@@ -1595,23 +1606,19 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'restoreOutfitPreview') {
-      if (mockBeforePreview != null) {
-        const set = mockBeforePreview
-        mockBeforePreview = null
-        for (const w of wardrobe()) w.equipped = set.has(w.urn)
-        reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors })
-      }
+      mockRestorePreview()
       return
     }
     if (msg.kind === 'equipOutfit' || msg.kind === 'previewOutfit') {
       if (msg.kind === 'equipOutfit') mockBeforePreview = null
-      else mockBeforePreview ??= new Set(equippedNow().map((w) => w.urn))
+      else if (mockBeforePreview == null || mockWorn() !== mockPreviewed) mockBeforePreview = new Set(equippedNow().map((w) => w.urn))
       outfitWork(msg.slot, msg.kind === 'equipOutfit' ? 'equip' : 'preview', () => {
         // Reflect the outfit's wearables as equipped so the Wearables tab updates too.
         const found = mockOutfits.outfits.find((o) => o.slot === msg.slot)
         if (found) {
           const set = new Set(found.outfit.wearables)
           for (const w of wardrobe()) w.equipped = set.has(w.urn)
+          if (msg.kind === 'previewOutfit') mockPreviewed = mockWorn()
           reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors })
         }
       })

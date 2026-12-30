@@ -256,6 +256,10 @@ The job tells these apart by the entity each derived row records (`raw.entity_id
 
 `PUT /api/places/{id}/rating` and `PUT /api/worlds/{id}/rating` take the old places service's rating codes. The stored code `RP`, which its PUT schema refuses, is accepted as well as `PR`; the code is answered verbatim. A disabled genesis place takes no rating or highlight, as the old service's update matched no such row; the rating audit row is written either way, and the route echoes the sent code as the old one did.
 
+## Disabled reason
+
+The read routes answer `disabled_reason` as one of four codes: `moderation`, `opt_out`, `undeployment` or `overwritten`. An operator who disables a place with a reason in their own words (`PATCH /api/places/{id}/disable`, or the console's place-disable form) makes a moderation disable: the reads answer `moderation`, and the wording is kept in `explore.place_moderation.reason`.
+
 ## Highlight images
 
 `PUT /api/places/{id}/highlight` and `PUT /api/worlds/{id}/highlight` (an admin wallet's signed fetch) take an optional `highlighted_image` beside `highlighted`: an `https://` URL or a root-relative path such as `/images/places/banner.jpg`, in printable ASCII (percent-encode anything else), at most 2048 characters. The character after `https://` or `/` may be neither `/` nor `\`, so a protocol-relative value (`//host`, or `/\host`, which browsers read the same way) is refused. `null` clears the image, and a body without the key leaves it as it is. A malformed image answers the body's 400 before the admin check.

@@ -3,17 +3,20 @@
 // on the foundation's table and fixture offers: requests are matched to ENDPOINTS by method and path
 // (canonical or legacy alias), and trades are shaped for payment/fixtures' BOOK assets.
 
-import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, pad, toHex, zeroAddress, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
 import { ENDPOINTS, SHOP_API_PREFIX, type EndpointName } from "@shop/api/endpoints";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ShopTransport, TransportRequest } from "@shop/api/signer";
+import { sameAddress } from "@shop/model/address";
+import { SIGNATURES_ABI } from "@shop/market/lib/signatureKeys";
 import { CHAIN } from "@shop/model/chain";
+import { MULTICALL3, MULTICALL_ABI } from "@shop/model/multicall";
 import { BOOK, ITEM, TOKEN } from "@shop/payment/fixtures";
 import { AGGREGATOR_ABI, ERC20_ABI, ERC721_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import type { ManaEvidence, ManaExecution } from "./chain/manaEvidence";
-import type { ChainReader, TxReceipt } from "./chain/rpc";
+import type { ChainReader, TxLog, TxReceipt } from "./chain/rpc";
 import { encodeExecuteMetaTransaction } from "./chain/metatx";
 import { ASSET_TYPE, encodeUseCredits, idToSalt, type SignedTrade } from "./purchase/encoding";
 import type { SplitSale } from "./purchase/splitEvidence";
@@ -128,16 +131,33 @@ export function resaleTrade(overrides: Partial<SignedTrade> = {}): SignedTrade {
   });
 }
 
+/** The rest of a receipt, for a transaction whose place in its block and logs don't matter. */
+export const NOTHING_LOGGED: Pick<TxReceipt, "blockHash" | "transactionIndex" | "logs"> = { blockHash: `0x${"b".repeat(64)}`, transactionIndex: 0, logs: [] };
+
+/** What a collection logs when it makes `to` the copy number `issued` of its item. */
+export const mintLog = (contract: string, itemId: string, to: string, issued = 1, logIndex = 0): TxLog => ({
+  address: contract.toLowerCase() as Hex,
+  topics: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef", pad("0x0"), pad(to.toLowerCase() as Hex), pad(toHex((BigInt(itemId) << 216n) | BigInt(issued)))],
+  data: "0x",
+  logIndex,
+});
+
 export type FakeChain = ChainReader & {
   /** Receipts by hash; a hash with no entry has none (pending). */
   receipts: Map<string, TxReceipt["status"]>;
+  /** What a transaction logged, by hash (lowercase); nothing without an entry. */
+  logs: Map<string, TxLog[]>;
   /** Transactions by hash (lowercase), as `transaction` answers them; a hash with no entry is unknown. */
   transactions: Map<string, { from: string | null; to: string | null; input: Hex }>;
   nonces: Map<string, bigint>;
   allowances: Map<string, bigint>;
-  /** `${chainId}:${collection}:${owner}:${operator}` -> approved. */
+  /** `${chainId}:${collection}:${owner}:${operator}` -> approved. Unset, only `BOOK.reseller` approves, and everyone. */
   approvals: Map<string, boolean>;
+  /** `${chainId}:${collection}:${tokenId}` -> who holds it: `BOOK.reseller`, unset. */
+  owners: Map<string, string>;
   manaBalances: Map<string, bigint>;
+  /** What `contract` keeps of a signature (`signatureKeys`), or with no key of every one, unless a test says: not cancelled, no use taken, index 0. */
+  signatures: { functionName: string; contract: string; arg?: string; result: bigint | boolean }[];
   calls: { chainId: number; to: string; data: Hex }[];
   /** The finalized block's time (unix seconds) `finalizedTime` answers; this moment's, unless a test sets it. */
   chainTime: number | null;
@@ -151,19 +171,25 @@ export type FakeChain = ChainReader & {
 /** A chain that answers the reads the rails make: getNonce, allowance, balanceOf, the MANA oracle. */
 export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {}): FakeChain {
   const receipts = new Map<string, TxReceipt["status"]>();
+  const logs: FakeChain["logs"] = new Map();
   const transactions: FakeChain["transactions"] = new Map();
   const nonces = new Map<string, bigint>();
   const allowances = new Map<string, bigint>();
   const manaBalances = new Map<string, bigint>();
   const approvals = new Map<string, boolean>();
+  const owners = new Map<string, string>();
+  const signatures: FakeChain["signatures"] = [];
   const calls: FakeChain["calls"] = [];
   const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000));
   return {
     receipts,
+    logs,
     transactions,
     nonces,
     allowances,
     approvals,
+    owners,
+    signatures,
     manaBalances,
     calls,
     chainTime: null,
@@ -186,11 +212,26 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
       if (selector === "0xe985e9c5") {
         const { args } = decodeFunctionData({ abi: ERC721_ABI, data });
         const key = `${chainId}:${to.toLowerCase()}:${String(args[0]).toLowerCase()}:${String(args[1]).toLowerCase()}`;
-        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", result: approvals.get(key) ?? false });
+        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", result: approvals.get(key) ?? sameAddress(String(args[0]), BOOK.reseller) });
       }
+      if (selector === "0x6352211e") {
+        const { args } = decodeFunctionData({ abi: ERC721_ABI, data });
+        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "ownerOf", result: (owners.get(`${chainId}:${to.toLowerCase()}:${args[0]}`) ?? BOOK.reseller) as Hex });
+      }
+      if (selector === "0x081812fc") return encodeFunctionResult({ abi: ERC721_ABI, functionName: "getApproved", result: zeroAddress });
       if (selector === "0x70a08231") {
         const { args } = decodeFunctionData({ abi: ERC20_ABI, data });
         return encodeFunctionResult({ abi: ERC20_ABI, functionName: "balanceOf", result: manaBalances.get(`${chainId}:${String(args[0]).toLowerCase()}`) ?? 0n });
+      }
+      if (sameAddress(to, MULTICALL3)) {
+        const { args } = decodeFunctionData({ abi: MULTICALL_ABI, data });
+        const results = args![1]!.map(({ target, callData }) => {
+          if (sameAddress(target, MULTICALL3)) return { success: true, returnData: encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "getCurrentBlockTimestamp", result: nowSeconds() }) };
+          const { functionName, args: [arg] = [] } = decodeFunctionData({ abi: SIGNATURES_ABI, data: callData });
+          const kept = signatures.find((s) => s.functionName === functionName && sameAddress(s.contract, target) && (s.arg === undefined || s.arg.toLowerCase() === String(arg).toLowerCase()));
+          return { success: true, returnData: encodeFunctionResult({ abi: SIGNATURES_ABI, functionName, result: kept?.result ?? (functionName === "cancelledSignatures" ? false : 0n) } as never) };
+        });
+        return encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", result: results });
       }
       if (selector === "0x05dec3e4") {
         return encodeFunctionResult({ abi: MARKETPLACE_ABI, functionName: "manaUsdAggregator", result: "0x00000000000000000000000000000000000a99e9" });
@@ -203,7 +244,7 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
     },
     async receipt(_chainId, txHash) {
       const status = receipts.get(txHash.toLowerCase());
-      return status ? { transactionHash: txHash as Hex, status, blockNumber: 1n } : null;
+      return status ? { transactionHash: txHash as Hex, status, blockNumber: 1n, ...NOTHING_LOGGED, logs: logs.get(txHash.toLowerCase()) ?? [] } : null;
     },
     // One block, as every receipt: a call pinned to it answers the chain as it is.
     blockNumber: async () => 1n,

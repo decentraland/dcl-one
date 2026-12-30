@@ -298,6 +298,8 @@ impl Market for LocalMarket {
         }
         // A named trade resolves whatever its copy's age: the chain checks
         // the purchase against the signature, its expiry and cancellations.
+        // One the index already saw cancelled or sold holds no credits
+        // (below); a status it can't tell leaves the check to the chain.
         let Some(trade) = crate::market::trades::get_trade_by_id(
             &self.pool,
             trade_id,
@@ -320,11 +322,14 @@ impl Market for LocalMarket {
             .get("effective")
             .and_then(json_as_i64)
             .unwrap_or(0);
-        if expiration != 0 && expiration <= now_ms {
-            return Ok(TradeLookup::Closed("expired".to_string()));
+        if let Some(why) = crate::market::trades::outside_its_dates(expiration, effective, now_ms) {
+            return Ok(TradeLookup::Closed(why.to_string()));
         }
-        if effective > now_ms {
-            return Ok(TradeLookup::Closed("not yet effective".to_string()));
+        let status = crate::market::trade_events::status_of(&self.pool, trade_id)
+            .await
+            .map_err(|e| ApiError::Internal(format!("trade status read failed: {e}")))?;
+        if let Some(ended) = status.ended() {
+            return Ok(TradeLookup::Closed(ended.to_string()));
         }
         Ok(TradeLookup::Open(serde_json::to_value(&trade).map_err(
             |e| ApiError::Internal(format!("trade encode failed: {e}")),

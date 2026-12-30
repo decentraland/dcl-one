@@ -64,6 +64,18 @@ export type SceneBuildEvent = { kind: 'rebuild'; file: string } | { kind: 'bundl
 
 export type BevyRealmBuildEvent = SceneBuildEvent & { path: string };
 
+/** How the editor wants the Bevy realm of a project (bevy-realm.ts) started. */
+export type RealmOptions = {
+  /** The inspector saves the scene, so the realm only builds and serves it. */
+  editorSaves?: boolean;
+};
+
+export type RealmUrls = {
+  url: string;
+  /** The realm's data layer. Missing when the inspector saves the scene itself. */
+  wsUrl?: string;
+};
+
 // What main does about the Bevy realm of a project after an unexpected stop (bevy-realm.ts).
 // Main owns the restart and its retry cap; the editor shows the outcome and reloads the
 // inspector on the new realm.
@@ -88,7 +100,7 @@ export type BevyRealmSupervisionEvent =
     }
   /** The realm is being replaced now; its URLs stop working. */
   | { kind: 'restarting'; path: string }
-  | { kind: 'restarted'; path: string; url: string; wsUrl: string };
+  | ({ kind: 'restarted'; path: string } & RealmUrls);
 
 // Asset files added/changed/removed in a project's `assets/` tree from OUTSIDE the editor
 // (main → renderer → the inspector, which re-fetches its asset catalog). Lets the project
@@ -172,9 +184,14 @@ export type AiWindowState = { open: boolean };
 // NOT mirrored: the detached window subscribes to the main-process debugger directly.
 export const CONSOLE_MIRROR_STATE = 'console.mirrorState';
 export const CONSOLE_WINDOW_STATE = 'console.windowState';
+// What the scene played inside the editor logs (main window → main → detached). Main keeps the
+// current run's lines, so a window opened mid-run starts with them.
+export const CONSOLE_SCENE_LOGS = 'console.sceneLogs';
 
 export type ConsoleWindowState = { open: boolean };
 export type ConsoleMirrorState = { previewRunning: boolean };
+// `newRun`: the lines replace those of the last run.
+export type ConsoleSceneLogs = { logs: string[]; newRun: boolean };
 
 // AI sign-in without a pre-installed CLI (#1531). Users with a Claude/ChatGPT subscription
 // who never installed a CLI can sign in from the setup panel: main installs the official CLI
@@ -242,6 +259,7 @@ export interface Ipc {
     verifier: string,
   ) => Promise<{ status: number; body: string }>;
   'electron.openExternal': (url: string) => Promise<void>;
+  'electron.trashItem': (path: string) => Promise<void>;
   'electron.relaunch': () => void;
   'electron.openDeepLink': (url: string) => Promise<boolean>;
   'electron.logDeployment': (entry: DeploymentLogEntry) => Promise<void>;
@@ -287,9 +305,9 @@ export interface Ipc {
     path: string,
   ) => Promise<{ eventName: string; backlog: string[] }>;
   'inspector.detachSceneDebugger': (path: string) => void;
-  'bevyRealm.start': (path: string) => Promise<{ url: string; wsUrl: string }>;
+  'bevyRealm.start': (path: string, options?: RealmOptions) => Promise<RealmUrls>;
   'bevyRealm.kill': (path: string) => Promise<void>;
-  'bevyRealm.ensure': (path: string) => Promise<{ url: string; wsUrl: string }>;
+  'bevyRealm.ensure': (path: string) => Promise<RealmUrls>;
   // Watch a project's assets/ tree for out-of-editor file changes, pushing
   // PROJECT_ASSETS_CHANGED_EVENT when one lands (#512). Idempotent per path.
   'projectWatcher.start': (path: string) => Promise<void>;
@@ -387,6 +405,8 @@ export interface Ipc {
   'console.closeWindow': () => Promise<void>;
   'console.isWindowOpen': () => Promise<boolean>;
   'console.mirrorPush': (state: ConsoleMirrorState) => void;
+  'console.pushSceneLogs': (output: ConsoleSceneLogs) => void;
+  'console.getSceneLogs': () => Promise<string[]>;
   'mobileDebug.getSessions': () => Promise<MobileDebugSessionInfo[]>;
   'mobileDebug.subscribeEntries': () => Promise<void>;
   'mobileDebug.unsubscribeEntries': () => Promise<void>;

@@ -12,7 +12,7 @@ import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint } from '../shared/Hint';
 
 type Rgba = [number, number, number, number];
 
@@ -152,7 +152,9 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
         />
         {body.empty && (
           <p className={styles.hint}>
-            Below the ground where it was placed: raise the level to see it.
+            {body.covered
+              ? 'Under other water: raise its level, or lower or remove the water over it, to see it.'
+              : 'Below the ground where it was placed: raise the level to see it.'}
           </p>
         )}
       </div>

@@ -1,22 +1,23 @@
 // @vitest-environment jsdom
+import { noteHead } from "@web-core/shop-rpc";
 import { keccak256, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
-import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
+import { ensRegistryAbi, NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
 import { RpcError } from "../lib/rpc";
 import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { ethereumWalletNow, walletHeld } from "./capability";
-import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
+import { EthereumPurchaseStore, readEthereumFee, readEthereumHeld, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { pairedCause, purchaseKey, venueOf, type EthereumPurchase } from "./venue";
 
 const net = landNetwork(TEST_CHAIN);
@@ -104,13 +105,13 @@ describe("an email account's Ethereum purchase", () => {
         spender: "the NAMEs contract",
         price: NAME_PRICE_WEI,
         approve: NAME_PRICE_WEI,
-        fee: { likely: (46_000n + 400_000n) * 11_000_000_000n, max: (55_200n + 400_000n) * 21_000_000_000n },
+        fee: { likely: (46_000n + 200_000n) * 11_000_000_000n, max: (55_200n + 400_000n) * 21_000_000_000n },
         steps: ["approve", "register"],
         allowanceLeft: null,
       });
       expect(s.snapshot().funds).toEqual({
         mana: { needed: NAME_PRICE_WEI, balance: 200n * 10n ** 18n },
-        eth: { likelyFee: (46_000n + 400_000n) * 11_000_000_000n, maxFee: (55_200n + 400_000n) * 21_000_000_000n, balance: 10n ** 18n },
+        eth: { likelyFee: (46_000n + 200_000n) * 11_000_000_000n, maxFee: (55_200n + 400_000n) * 21_000_000_000n, balance: 10n ** 18n },
       });
     });
 
@@ -327,7 +328,7 @@ describe("an email account's Ethereum purchase", () => {
 
   describe("when the fee moves after a step that was paid", () => {
     const LEFT = 3n * 10n ** 15n;
-    /** The approve is mined at block 101 and paid from the balance there; then the registration needs more gas. */
+    /** The approve is mined at block 101 and paid from the balance there; then the network's fee rises. */
     const moved = async (ethBalanceAt: FakeChain["ethBalanceAt"]) => {
       const s = store();
       await s.refresh();
@@ -340,7 +341,11 @@ describe("an email account's Ethereum purchase", () => {
         if (call.to.toLowerCase() === MANA.toLowerCase()) return 46_000n;
         // The next node asked is a block behind.
         chain.headAnswers = [100n];
-        return 500_000n;
+        return 300_000n;
+      };
+      mined = () => {
+        chain.baseFee = 50_000_000_000n;
+        return { status: 1 };
       };
       chain.ethBalanceAt = ethBalanceAt;
       await s.confirm();
@@ -377,6 +382,9 @@ describe("an email account's Ethereum purchase", () => {
       await s.confirm();
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }, { step: "register", state: "waiting" }] });
+      // The reset landed and nothing replaced what it took away: the approve step says so, at the reset's fee.
+      const [approve] = (s.snapshot().send as { steps: readonly { cleared?: boolean; fee?: bigint }[] }).steps;
+      expect(approve).toMatchObject({ cleared: true, fee: expect.any(BigInt) });
       expect(chain.sent).toHaveLength(1);
       await s.confirmFee();
       await settle(s);
@@ -492,7 +500,7 @@ describe("an email account's Ethereum purchase", () => {
       }) as unknown as EthereumPurchase;
     const reviewed = async (assetType: 1 | 2, allowance: bigint) => {
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       scriptCall(chain, MANA, ERC20_READS, "allowance", allowance);
       const s = store(trade(assetType));
       await s.refresh();
@@ -560,12 +568,117 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when the purchase is tried before its approve is paid for", () => {
+    const nothingPaid = async (s = store()) => {
+      await s.refresh();
+      expect(await s.confirm()).toBe(false);
+      expect([s.snapshot().review, chain.sent, signer.signed]).toEqual([null, [], []]);
+      return s.snapshot().send;
+    };
+    /** The registration as it answers with the approve's allowance given, and without it. */
+    const registration = (answer: () => bigint) => {
+      chain.estimate = (call) => {
+        if (call.to.toLowerCase() === MANA.toLowerCase()) return 46_000n;
+        if (!call.pretends || !chain.pretends) throw new RpcError("execution reverted", 3);
+        return answer();
+      };
+    };
+
+    it("should pay for nothing when it would take more than its limit", async () => {
+      registration(() => 400_001n);
+      expect(await nothingPaid()).toEqual({ kind: "failed", reason: "rejected", steps: [] });
+      chain.rules = "amsterdam";
+      registration(() => 1_330_001n);
+      expect(await nothingPaid()).toEqual({ kind: "failed", reason: "rejected", steps: [] });
+    });
+
+    it("should pay for nothing when it would be turned down", async () => {
+      registration(() => {
+        throw new RpcError("execution reverted", 3);
+      });
+      expect(await nothingPaid()).toEqual({ kind: "failed", reason: "rejected", steps: [] });
+    });
+
+    it("should go on when no node can tell, for its limit", async () => {
+      const expected = { likely: (46_000n + 400_000n) * 11_000_000_000n, max: (55_200n + 400_000n) * 21_000_000_000n };
+      registration(() => {
+        throw new RpcError("no answer", null);
+      });
+      const down = store();
+      await down.refresh();
+      expect(down.snapshot().review).toMatchObject({ steps: ["approve", "register"], fee: expected });
+      // A node that ignores the allowance it is given: its revert is only the missing approve's.
+      chain.pretends = false;
+      const deaf = store();
+      await deaf.refresh();
+      expect(deaf.snapshot().review).toMatchObject({ steps: ["approve", "register"], fee: expected });
+    });
+  });
+
+  describe("when the chain runs Amsterdam's rules", () => {
+    beforeEach(() => {
+      chain.rules = "amsterdam";
+      chain.estimate = (call) => (call.to.toLowerCase() === MANA.toLowerCase() ? 129_561n : 1_056_162n);
+    });
+
+    it("should reset, approve and register within their limits there", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 3n);
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ steps: ["approve", "register"], fee: { max: (2n * 165_000n + 1_330_000n) * 21_000_000_000n } });
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+      expect(signer.signed.map((tx) => tx.gas)).toEqual([165_000n, 155_474n, 1_267_395n]);
+    });
+
+    it("should pay for nothing while the sender doesn't read the same, and go once it does", async () => {
+      const s = store();
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      // The sender's own read of a block fails to say its rules: the lower limits.
+      chain.rules = "osaka";
+      expect(await s.confirm()).toBe(false);
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+      chain.rules = "amsterdam";
+      const again = store();
+      await again.refresh();
+      await again.confirm();
+      await settle(again);
+      expect(again.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should review nothing by Osaka's limits when its block can't be read", async () => {
+      chain.blockAnswer = () => {
+        throw new RpcError("no answer", null);
+      };
+      const s = store();
+      await s.refresh();
+      expect(await s.confirm()).toBe(false);
+      expect([s.snapshot().review, chain.sent]).toEqual([null, []]);
+    });
+  });
+
   describe("when the registration, estimated once the approve landed, needs more gas than was confirmed", () => {
-    it("should send nothing more until the new fee is confirmed", async () => {
+    it("should stop there past its limit, and keep the approve", async () => {
       const s = store();
       await s.refresh();
       mined = () => {
-        chain.estimate = (call) => (call.to.toLowerCase() === MANA.toLowerCase() ? 46_000n : 500_000n);
+        chain.estimate = (call) => (call.to.toLowerCase() === MANA.toLowerCase() ? 46_000n : 400_001n);
+        return { status: 1 };
+      };
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed" }, { step: "register", state: "waiting" }] });
+      expect(chain.sent).toHaveLength(1);
+    });
+
+    it("should send nothing more until the new fee is confirmed, when the chain's rules changed meanwhile", async () => {
+      const s = store();
+      await s.refresh();
+      mined = () => {
+        chain.rules = "amsterdam";
+        chain.estimate = (call) => (call.to.toLowerCase() === MANA.toLowerCase() ? 46_000n : 1_050_000n);
         return { status: 1 };
       };
       await s.confirm();
@@ -620,6 +733,250 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when another order takes the place of the one on the page, at the same price", () => {
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    const [A, B] = [`0x${"0a".repeat(32)}`, `0x${"0b".repeat(32)}`] as const;
+    const listed = (id: string | null): EthereumPurchase => ({ kind: "legacy", order: { id, contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } });
+    const onSale = (id: string) => scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [id as Hex, SELLER, net.land as Hex, 5n, 4_000_000_000n]);
+
+    beforeEach(() => scriptSeller(chain, net.land, SELLER));
+
+    it("should review nothing on a page that still shows the first one", async () => {
+      onSale(B);
+      const s = store(listed(A));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] } });
+    });
+
+    it.each([["the marketplace's ID", A], ["that ID in capitals", A.toUpperCase().replace("0X", "0x")], ["only the catalog's name for it", "order-1"], ["no ID", null]])("should buy the one it reviewed: %s", async (_, id) => {
+      onSale(A);
+      const s = store(listed(id));
+      await s.refresh();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send?.kind).toBe("complete");
+      expect(chain.sent).toHaveLength(2);
+    });
+
+    it.each([["the marketplace's ID", A], ["only the catalog's name for it", "order-1"], ["no ID", null]])("should send nothing of the one that came after the review: %s", async (_, id) => {
+      onSale(A);
+      const s = store(listed(id));
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ price: 5n });
+      onSale(B);
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", cause: "listing-ended" });
+      expect(chain.sent).toEqual([]);
+    });
+  });
+
+  describe("when a newer block is found while a sale is reviewed", () => {
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    const LAND: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } };
+    const ALL = `${net.land.toLowerCase()}:0xe985e9c5`;
+    const allowed = (yes: boolean) => `0x${(yes ? "1" : "0").padStart(64, "0")}` as Hex;
+
+    beforeEach(() => {
+      scriptSeller(chain, net.land, SELLER);
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, 5n, 4_000_000_000n]);
+    });
+
+    it("should review it again there, where its seller no longer sells it", async () => {
+      chain.calls.set(ALL, (call) => {
+        if (call.block! >= 101n) return allowed(false);
+        chain.block = 101n;
+        noteHead(TEST_CHAIN, 101n);
+        return allowed(true);
+      });
+      const s = store(LAND);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "not-selling" } });
+    });
+
+    it("should offer nothing when one is found at every try", async () => {
+      let reads = 0;
+      chain.calls.set(ALL, () => {
+        reads++;
+        chain.block += 1n;
+        noteHead(TEST_CHAIN, chain.block);
+        return allowed(true);
+      });
+      const s = store(LAND);
+      await s.refresh();
+      expect([s.snapshot().review, reads]).toEqual([null, 3]);
+    });
+
+    it("should review it again there when it is found while the fee is estimated", async () => {
+      chain.calls.set(ALL, (call) => allowed(call.block! < 101n));
+      chain.estimate = () => {
+        chain.block = 101n;
+        noteHead(TEST_CHAIN, 101n);
+        return 50_000n;
+      };
+      const s = store(LAND);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "not-selling" } });
+    });
+
+    it("should offer nothing when one is found at every estimate", async () => {
+      let estimates = 0;
+      chain.estimate = () => {
+        estimates++;
+        chain.block += 1n;
+        noteHead(TEST_CHAIN, chain.block);
+        return 50_000n;
+      };
+      const s = store(LAND);
+      await s.refresh();
+      expect([s.snapshot().review, estimates]).toEqual([null, 6]);
+    });
+  });
+
+  describe("when a wallet's fee for an order or a trade is read", () => {
+    const SELLER = `0x${"b2".repeat(20)}`;
+    const MARKET = latestOffChainMarketplace(TEST_CHAIN).address;
+    const STATE = parseAbi(["function paused() view returns (bool)", "function cancelledSignatures(bytes32) view returns (bool)", "function signatureUses(bytes32) view returns (uint256)", "function contractSignatureIndex() view returns (uint256)", "function signerSignatureIndex(address) view returns (uint256)"]);
+    const LISTED = {
+      order: (): Extract<EthereumPurchase, { kind: "legacy" }> => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } }),
+      trade: () =>
+        ({
+          kind: "trade",
+          trade: {
+            id: "t", contract: MARKET, signer: SELLER, signature: `0x${"11".repeat(65)}`, type: "public_nft_order", network: "ETHEREUM", chainId: TEST_CHAIN,
+            checks: { uses: 1, expiration: Number(chain.time + 3_600n) * 1000, effective: Number(chain.time) * 1000, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+            sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "" }],
+            received: [{ assetType: 1, contractAddress: MANA, amount: "5", extra: "", beneficiary: SELLER }],
+          },
+          manaQuote: null,
+          item: { name: "Parcel", kind: "LAND" },
+        }) as unknown as Extract<EthereumPurchase, { kind: "trade" }>,
+    };
+    const read = (purchase: Extract<EthereumPurchase, { kind: "legacy" | "trade" }>) => readEthereumFee(purchase, signer.address, TEST_CHAIN, async () => {});
+
+    beforeEach(() => {
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
+      scriptSeller(chain, net.land, SELLER);
+      scriptCall(chain, net.estate, parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), "getEstateSize", 10n);
+    });
+
+    it("should count an approve's estimate and what the purchase was measured to take when the allowance is short, its ceiling at most, against the ETH held", async () => {
+      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    it("should count what an Estate's purchase was measured to take, its own ceiling at most, when the allowance is short", async () => {
+      const estate: Extract<EthereumPurchase, { kind: "legacy" }> = { kind: "legacy", order: { contractAddress: net.estate, tokenId: "7", price: "5", chainId: TEST_CHAIN }, fingerprint: `0x${"cd".repeat(32)}`, item: { name: "Riverside", kind: "Estate" } } as Extract<EthereumPurchase, { kind: "legacy" }>;
+      expect(await read(estate)).toEqual({ likelyFee: (46_000n + 273_081n) * 11_000_000_000n, maxFee: (55_200n + 400_000n + 10n * 2_800n) * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    it("should count what an Estate's trade was measured to take, more than a LAND's, when the allowance is short", async () => {
+      const estate = LISTED.trade();
+      estate.trade.sent = [{ ...estate.trade.sent[0]!, contractAddress: net.estate }];
+      expect(await read(estate)).toEqual({ likelyFee: (46_000n + 339_013n) * 11_000_000_000n, maxFee: (55_200n + 480_000n + 10n * 2_800n) * 21_000_000_000n, balance: 10n ** 18n });
+      expect(await read(LISTED.trade())).toEqual({ likelyFee: (46_000n + 296_879n) * 11_000_000_000n, maxFee: (55_200n + 480_000n) * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    it("should estimate the purchase itself once the allowance covers it", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 21n);
+      expect(await read(LISTED.order())).toEqual({ likelyFee: 200_000n * 11_000_000_000n, maxFee: 240_000n * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    // What each purchase was measured to take, once its approve lands: a LAND's order, a trade.
+    const AFTER_APPROVE = { order: 230_766n, trade: 296_879n };
+
+    describe.each([
+      ["no allowance", 0n, true],
+      ["an allowance to clear first", 3n, true],
+      ["an allowance that covers it", 10n ** 21n, false],
+    ])("with %s", (_, allowance, approves) => {
+      it.each(["order", "trade"] as const)("should read for a %s what an email account's review counts, save the purchase's likely gas once its approve lands", async (kind) => {
+        scriptCall(chain, MANA, ERC20_READS, "allowance", allowance);
+        const s = store(LISTED[kind]());
+        await s.refresh();
+        const funds = s.snapshot().funds;
+        const shown = funds && funds !== "checking" ? funds.eth : null;
+        expect(shown).toBeTruthy();
+        const measured = AFTER_APPROVE[kind];
+        expect(await read(LISTED[kind]())).toEqual({ ...shown, likelyFee: shown!.likelyFee + (approves ? (measured - 200_000n) * 11_000_000_000n : 0n) });
+      });
+    });
+
+    it("should tell nothing when the purchase's estimate fails", async () => {
+      scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 21n);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      expect(await read(LISTED.trade())).toBeNull();
+    });
+
+    it("should tell nothing when the allowance can't be read", async () => {
+      chain.calls.delete([...chain.calls.keys()].find((k) => k.startsWith(`${MANA.toLowerCase()}:0xdd62ed3e`))!);
+      expect(await read(LISTED.order())).toBeNull();
+    });
+
+    describe("with an account that has code", () => {
+      const holding = (code: string) => (address: string) => (address.toLowerCase() === signer.address.toLowerCase() ? code : "0x");
+
+      it.each([
+        ["a contract (a Safe, a smart wallet)", `0x6080604052${"00".repeat(40)}`],
+        ["a key delegated to a contract (EIP-7702)", `0xef0100${"aa".repeat(20)}`],
+      ])("should tell nothing for %s with no ETH, so it can buy as it does today", async (_what, code) => {
+        chain.ethBalance = 0n;
+        chain.code = holding(code);
+        expect(await read(LISTED.order())).toBeNull();
+        expect(await read(LISTED.trade())).toBeNull();
+      });
+
+      it("should tell nothing when the account's code can't be read", async () => {
+        chain.ethBalance = 0n;
+        chain.code = () => {
+          throw new RpcError("header not found", -32000);
+        };
+        expect(await read(LISTED.order())).toBeNull();
+      });
+
+      it("should still count a plain account with no ETH as short of the fee, so it can't buy", async () => {
+        chain.ethBalance = 0n;
+        chain.code = holding("0x");
+        const told = await read(LISTED.order());
+        expect(told).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 0n });
+        expect(told!.balance! < told!.likelyFee).toBe(true);
+      });
+    });
+
+    describe("with the ETH read alone", () => {
+      const held = () => readEthereumHeld(signer.address, TEST_CHAIN, async () => {});
+
+      it("should read the account's ETH", async () => {
+        chain.ethBalance = 3n;
+        expect(await held()).toBe(3n);
+      });
+
+      it("should say its own ETH tells nothing once the account has code", async () => {
+        chain.code = (address: string) => (address.toLowerCase() === signer.address.toLowerCase() ? `0xef0100${"aa".repeat(20)}` : "0x");
+        expect(await held()).toBe("not-its-own");
+      });
+
+      it("should tell nothing while the code or the ETH can't be read", async () => {
+        chain.ethBalanceAt = () => {
+          throw new RpcError("header not found", -32000);
+        };
+        expect(await held()).toBeNull();
+        chain.code = () => {
+          throw new RpcError("header not found", -32000);
+        };
+        expect(await held()).toBeNull();
+      });
+    });
+
+    it("should keep the fee and leave the balance untold when only the ETH can't be read", async () => {
+      chain.ethBalanceAt = () => {
+        throw new RpcError("header not found", -32000);
+      };
+      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: null });
+    });
+  });
+
   describe("when this device's clock is wrong", () => {
     const YEAR = 365 * 86_400_000;
     const SELLER = `0x${"b2".repeat(20)}`;
@@ -644,7 +1001,7 @@ describe("an email account's Ethereum purchase", () => {
     beforeEach(() => {
       scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
     });
 
     describe.each([
@@ -680,6 +1037,86 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when it buys a used NAME", () => {
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    const ENS = `0x${"e5".repeat(20)}` as const;
+    const USED: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.nameRegistrar, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "nacho.dcl.eth", kind: "NAME" } };
+    const [NOW_FEE, TOP_FEE] = [11_000_000_000n, 21_000_000_000n];
+
+    beforeEach(() => {
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.nameRegistrar as Hex, 5n, chain.time + 3_600n]);
+      scriptSeller(chain, net.nameRegistrar, SELLER);
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "registry", ENS);
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "domainNameHash", `0x${"d0".repeat(32)}`);
+      scriptCall(chain, ENS, ensRegistryAbi, "owner", SELLER);
+    });
+    const reviewed = async () => {
+      const s = store(USED);
+      await s.refresh();
+      return s;
+    };
+
+    it("should count taking over its ENS record in the steps and the fee, and keep the most confirmed for it", async () => {
+      const own = await (async () => {
+        scriptCall(chain, ENS, ensRegistryAbi, "owner", signer.address as Hex);
+        const s = await reviewed();
+        scriptCall(chain, ENS, ensRegistryAbi, "owner", SELLER);
+        return s.snapshot().review!;
+      })();
+      expect(own.steps).toEqual(["approve", "buy"]);
+      const s = await reviewed();
+      const review = s.snapshot().review!;
+      expect(review.steps).toEqual(["approve", "buy", "take-record"]);
+      expect([review.fee.likely - own.fee.likely, review.fee.max - own.fee.max]).toEqual([44_266n * NOW_FEE, 80_000n * TOP_FEE]);
+      expect(s.snapshot().funds).toMatchObject({ eth: { maxFee: review.fee.max } });
+      expect(s.snapshot().recordMax).toBeNull();
+      const seen: unknown[] = [];
+      s.subscribe(() => {
+        const send = s.snapshot().send;
+        if (send?.kind === "sending") seen.push(send.steps.map(({ step, state }) => `${step} ${state}`));
+      });
+      await s.confirm();
+      await settle(s);
+      expect(seen[0]).toEqual(["approve waiting", "buy waiting", "take-record waiting"]);
+      // The purchase is complete with its own steps: the record is another send.
+      expect(s.snapshot()).toMatchObject({ recordMax: 80_000n * TOP_FEE, send: { kind: "complete", steps: [{ step: "approve" }, { step: "buy" }] } });
+      expect(chain.sent).toHaveLength(2);
+    });
+
+    it("should count it when who has it can't be read", async () => {
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "registry", `0x${"00".repeat(20)}`);
+      expect((await reviewed()).snapshot().review!.steps).toEqual(["approve", "buy", "take-record"]);
+    });
+
+    it("should confirm nothing for one the account has already", async () => {
+      scriptCall(chain, ENS, ensRegistryAbi, "owner", signer.address as Hex);
+      const s = await reviewed();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot()).toMatchObject({ recordMax: null, send: { kind: "complete" } });
+    });
+
+    it("should count it in a fee that moved, and keep the new most", async () => {
+      const s = await reviewed();
+      const confirmed = s.snapshot().review!.fee.max;
+      mined = () => {
+        chain.baseFee = 50_000_000_000n;
+        return { status: 1 };
+      };
+      await s.confirm();
+      await settle(s);
+      const send = s.snapshot().send as Extract<NonNullable<ReturnType<typeof s.snapshot>["send"]>, { kind: "fee-moved" }>;
+      expect(send.steps.map(({ step }) => step)).toEqual(["approve", "buy", "take-record"]);
+      // What is left of what was confirmed: all but the approve's.
+      expect(send.confirmedMax).toBe(confirmed - 55_200n * TOP_FEE);
+      const top = 101_000_000_000n;
+      expect(send.fee.max % top).toBe(0n);
+      await s.confirmFee();
+      await settle(s);
+      expect(s.snapshot()).toMatchObject({ recordMax: 80_000n * top, send: { kind: "complete" } });
+    });
+  });
+
   describe("when the page passes a newer listing while the review is being read", () => {
     const listed = (price: string): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price, chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } });
     const SELLER = `0x${"b2".repeat(20)}` as const;
@@ -691,7 +1128,7 @@ describe("an email account's Ethereum purchase", () => {
       const legacy = LEGACY_MARKETPLACE[TEST_CHAIN]!.address;
       // The seller asks 6 now.
       scriptCall(chain, legacy, LEGACY_ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, 6n, 4_000_000_000n]);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const key = [...chain.calls.keys()].find((k) => k.startsWith(legacy.toLowerCase()))!;
       const order = chain.calls.get(key) as Hex;
       reads = 0;
@@ -865,7 +1302,14 @@ describe("an email account's Ethereum purchase", () => {
       records.write(signer.address, [other()]);
       await s.confirm();
       expect(chain.sent).toHaveLength(0);
-      expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, busy: false, mustStayOpen: false });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, sentHere: false, busy: false, mustStayOpen: false });
+    });
+
+    it("should tell its own step on its way from the other tab's", async () => {
+      const s = store(NAME, () => new Promise(() => {}));
+      await s.refresh();
+      void s.confirm();
+      await vi.waitFor(() => expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, sentHere: true }));
     });
 
     it("should let the dialog close when that step reads as unconfirmed", async () => {
@@ -1323,6 +1767,232 @@ describe("an email account's Ethereum purchase", () => {
       s.start();
       for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { step: "register", state: "waiting" }] });
+    });
+  });
+
+  describe("when a failure that cleared an authorization is read again", () => {
+    it("should keep the authorization that was cleared and not replaced when the read ends in a refusal", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1" };
+      records.write(signer.address, [{ ...base, step: "reset", attempt: "a1", hash: `0x${"02".repeat(32)}`, nonce: 2, sentAt: clock - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - 3500 }]);
+      const s = store();
+      s.start();
+      for (let i = 0; i < 20 && s.snapshot().send === null; i++) await new Promise((r) => setTimeout(r, 0));
+      const cleared = [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { step: "register", state: "waiting" }];
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", steps: cleared });
+      // Someone else registered it since: it can't be bought, and the clearing still cost its fee.
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: cleared });
+    });
+  });
+
+  describe("when a purchase the network lost after its authorization went is tried again", () => {
+    it("should keep the authorization that went, with its fee, when the read ends in a refusal", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: `0x${"04".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      // The network never got the registration: its nonce is free.
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      // Someone else registered it since: it can't be bought, and the authorization still cost its fee.
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "waiting" }] });
+    });
+
+    it("should show the purchase through, not refused, when the lost registration landed after all", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      // The registration is mined after all, so the NAME is this account's: Try again finds it taken.
+      chain.receipts.set(lost, { status: 1, gasUsed: 3n, price: 1n, block: chain.block });
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "confirmed", fee: 3n }] });
+      // Read again, it is still through: the registration that landed stays why the NAME isn't available.
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should show the purchase through when the lost registration lands between the new review and its confirmation", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      // Mined after all once the new review was made: the NAME is this account's, and a new registration is refused.
+      chain.receipts.set(lost, { status: 1, gasUsed: 3n, price: 1n, block: chain.block });
+      chain.minedNonce = 6n;
+      chain.pendingNonce = 6;
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "confirmed", fee: 3n }] });
+      expect(chain.sent).toHaveLength(0);
+    });
+
+    it("should say once that the lost registration reverted when a new one is refused, and then why it was", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      // Mined once the new review was made, and reverted; someone else registered the NAME, so the new one is refused.
+      chain.receipts.set(lost, { status: 0, gasUsed: 3n, price: 1n, block: chain.block });
+      chain.minedNonce = 6n;
+      chain.pendingNonce = 6;
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "name-taken" });
+      expect(chain.sent).toHaveLength(0);
+    });
+
+    it("should keep the refusal when the lost registration is still lost after the read", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: `0x${"04".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "waiting" }] });
+    });
+
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    /** What a lost try had sent, in order, and what landed: the network never got the last one, and its nonce is free. */
+    const tries = [
+      ["its authorization landed and the purchase was lost", [["approve", "7"], ["buy"]], [{ step: "approve", state: "confirmed", fee: 7n }, { state: "waiting" }]],
+      ["the reset landed and the authorization after it was lost", [["reset", "8"], ["approve"]], [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { state: "waiting" }]],
+      ["the reset and the authorization landed and the purchase was lost", [["reset", "8"], ["approve", "7"], ["buy"]], [{ step: "approve", state: "confirmed", fee: 15n }, { state: "waiting" }]],
+      ["the reset was lost", [["reset"]], []],
+      ["the authorization was lost", [["approve"]], []],
+    ] as const;
+    /** How each purchase is refused when it is read again: a NAME someone registered, a LAND listing past its end. */
+    const refusals = [
+      ["a NAME", "name-taken", "register", (): EthereumPurchase => NAME, () => scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false), () => {}],
+      [
+        "a LAND on an order",
+        "listing-ended",
+        "buy",
+        (): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } }),
+        () => {
+          scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
+          scriptSeller(chain, net.land, SELLER);
+        },
+        () => void (chain.time += 3_600n),
+      ],
+    ] as const;
+
+    describe.each(refusals)("and %s is refused when read again", (_, cause, buyStep, purchase, listed, refuse) => {
+      it.each(tries)("should keep what went, with its fee, when %s", async (_, sent, kept) => {
+        listed();
+        const key = purchaseKey(purchase(), TEST_CHAIN);
+        const at = 4;
+        records.write(
+          signer.address,
+          sent.map(([step, fee], i) => ({
+            purchase: key, maxFee: "1", attempt: "a1", step, hash: `0x${(i + 1).toString(16).padStart(2, "0").repeat(32)}`, nonce: at + i, sentAt: clock - LOST_AFTER_MS - 4000 + i,
+            ...(fee ? { outcome: "success" as const, block: "91", fee, settledAt: clock - LOST_AFTER_MS - 3500 + i } : {}),
+          })),
+        );
+        chain.pendingNonce = at + sent.length - 1;
+        chain.minedNonce = BigInt(at + sent.length - 1);
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause, steps: kept.map((step) => ("step" in step ? step : { step: buyStep, ...step })) });
+      });
+
+      it("should keep why it was refused when the lost authorization landed since", async () => {
+        listed();
+        const approve = `0x${"01".repeat(32)}` as const;
+        records.write(signer.address, [{ purchase: purchaseKey(purchase(), TEST_CHAIN), maxFee: "1", attempt: "a1", step: "approve", hash: approve, nonce: 4, sentAt: clock - LOST_AFTER_MS }]);
+        chain.pendingNonce = 4;
+        chain.minedNonce = 4n;
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        // The authorization is mined after all, and the purchase is refused for a reason of its own: the authorization
+        // can't be that reason, so the screen keeps it, read after read.
+        chain.receipts.set(approve, { status: 1, gasUsed: 7n, price: 1n, block: chain.block });
+        chain.minedNonce = 5n;
+        chain.pendingNonce = 5;
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+      });
+
+      it("should say once that the lost purchase reverted, and then why it is refused", async () => {
+        listed();
+        const buy = `0x${"01".repeat(32)}` as const;
+        records.write(signer.address, [{ purchase: purchaseKey(purchase(), TEST_CHAIN), maxFee: "1", attempt: "a1", step: "buy", hash: buy, nonce: 4, sentAt: clock - LOST_AFTER_MS }]);
+        chain.pendingNonce = 4;
+        chain.minedNonce = 4n;
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        // The lost purchase is mined after all and reverts, and the purchase is refused for a reason of its own: the
+        // revert is said once, and the next read says that reason.
+        chain.receipts.set(buy, { status: 0, gasUsed: 7n, price: 1n, block: chain.block });
+        chain.minedNonce = 5n;
+        chain.pendingNonce = 5;
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+      });
     });
   });
 

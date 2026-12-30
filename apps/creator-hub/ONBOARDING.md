@@ -17,7 +17,7 @@ cd packages/creator-hub && pnpm run start   # run the app in watch mode
 make test          # unit tests (vitest)   ·  make typecheck  ·  make lint
 ```
 
-Node 22+. Read **`CLAUDE.md`** (architecture + hard-won gotchas), **`docs/coding-standards.md`**, and **`docs/testing-standards.md`** before touching code — they override defaults.
+Node 24+. Read **`CLAUDE.md`** (architecture and guardrails), **`docs/gotchas.md`**, **`docs/coding-standards.md`**, and **`docs/testing-standards.md`** before touching code — they override defaults.
 
 ---
 

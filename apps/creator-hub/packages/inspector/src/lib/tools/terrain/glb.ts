@@ -15,9 +15,14 @@ import type { ChunkMesh } from './mesh';
  */
 
 export type GlbTexture = {
-  /** Path relative to the model file. No `..`: older Bevy builds can't resolve it. */
+  /**
+   * Path relative to the model file. No `..`: older Bevy builds can't resolve it. With
+   * `bytes`, only the image's name.
+   */
   uri: string;
   mimeType: 'image/png' | 'image/jpeg';
+  /** The image itself, to keep it inside the model. */
+  bytes?: Uint8Array;
 };
 
 export type GlbMaterial = {
@@ -48,6 +53,8 @@ export type GlbNode = {
   material?: GlbMaterial;
   /** Where the node sits in the model, in scene axes. */
   translation?: { x: number; y: number; z: number };
+  /** The node's size where no animation sets it; 1 by default. */
+  scale?: number;
 };
 
 /**
@@ -84,6 +91,8 @@ export function writeGlb(
   nodes: GlbNode[],
   generator = 'Decentraland Creator Hub terrain',
   animation?: GlbAnimation,
+  /** Data of the tool's own, kept in the model's root `extras`; viewers ignore it. */
+  extras?: Record<string, unknown>,
 ): Uint8Array {
   const views: Array<{ bytes: Uint8Array; target?: number }> = [];
   const json: any = {
@@ -95,6 +104,7 @@ export function writeGlb(
     accessors: [],
     bufferViews: [],
     buffers: [],
+    ...(extras ? { extras } : {}),
   };
   const materials: GlbMaterial[] = [];
   const textures: GlbTexture[] = [];
@@ -211,6 +221,7 @@ export function writeGlb(
       const { x, y, z } = node.translation;
       gltfNode.translation = [-x, y, z];
     }
+    if (node.scale !== undefined) gltfNode.scale = [node.scale, node.scale, node.scale];
     json.nodes.push(gltfNode);
   }
 
@@ -269,7 +280,11 @@ export function writeGlb(
     json.samplers = [
       { magFilter: LINEAR, minFilter: LINEAR_MIPMAP_LINEAR, wrapS: REPEAT, wrapT: REPEAT },
     ];
-    json.images = textures.map(t => ({ uri: t.uri, mimeType: t.mimeType }));
+    json.images = textures.map(t =>
+      t.bytes
+        ? { name: t.uri, mimeType: t.mimeType, bufferView: addView(t.bytes) }
+        : { uri: t.uri, mimeType: t.mimeType },
+    );
     json.textures = textures.map((_, i) => ({ sampler: 0, source: i }));
   }
 

@@ -26,7 +26,8 @@
 //! `/v1/trades-mirror`. Rows carry `mirrored_from` and are inserted with
 //! `ON CONFLICT DO NOTHING`, so a trade signed into this node under the same
 //! signature is never overwritten. `mv_trades` (status, owner checks) needs
-//! the squid and is not copied: `GET /v1/trades/{id}` carries no `status`.
+//! the squid and is not copied: `GET /v1/trades/{id}` adds the `status` this
+//! node's own index gives (`trade_events::status_of`).
 //!
 //! Readiness ([`require_ready`]): a route that reads `shop.trades`
 //! (`/v1/trades`, `/v1/trades/{id}`, the v3 legs of `/v1/orders` and
@@ -37,9 +38,10 @@
 //! A route that lists, prices or reports the status of trades then answers
 //! the `trade-events-index` envelope until that index is current on every
 //! network (`trade_events::require_current`): without its verdicts a sold or
-//! cancelled trade cannot be told from an open one. `/v1/trades` and
-//! `/v1/trades/{id}` serve the stored records, which carry no status and
-//! read no verdict, so they wait for the mirror's pass only
+//! cancelled trade cannot be told from an open one. `/v1/trades` serves the
+//! stored records, which carry no status and read no verdict, and
+//! `/v1/trades/{id}` says `unknown` for a trade no published verdict
+//! settles, so they wait for the mirror's pass only
 //! ([`require_mirror_ready`]).
 //! Trades are money data, so a pass also has a freshness budget
 //! ([`max_age`]): past it (a dead or failing mirror) the same routes answer
@@ -665,9 +667,9 @@ pub async fn require_ready(state: &MarketplaceState) -> Result<(), Response> {
     ready(state).await.map(|_| ())
 }
 
-/// The gate of the routes that serve the stored trade records, which carry
-/// no status (`/v1/trades`, `/v1/trades/{id}`): the mirror's pass only. The
-/// trade-events verdicts do not change what they answer.
+/// The gate of the routes that serve the stored trade records (`/v1/trades`,
+/// `/v1/trades/{id}`): the mirror's pass only. No trade-events verdict holds
+/// one back; the one record of `/v1/trades/{id}` says what they make of it.
 pub async fn require_mirror_ready(state: &MarketplaceState) -> Result<(), Response> {
     readiness(state)
         .await
@@ -1358,6 +1360,15 @@ pub struct Trade {
     pub mirrored_from: Option<String>,
 }
 
+/// A stored trade as `GET /v1/trades/{id}` answers it: the signed record, and
+/// what the chain made of it since.
+#[derive(Debug, Serialize)]
+struct TradeWithStatus {
+    #[serde(flatten)]
+    trade: Trade,
+    status: super::trade_events::TradeStatus,
+}
+
 fn utc(r: &sqlx::postgres::PgRow, col: &str) -> DateTime<Utc> {
     r.try_get::<NaiveDateTime, _>(col)
         .map(|n| n.and_utc())
@@ -1580,6 +1591,19 @@ pub async fn trades_of_address(
         .collect())
 }
 
+/// Why a trade can't be taken at `now_ms` by its signed dates (milliseconds),
+/// or `None` when it can. An `expiration` of zero is a copy stored without
+/// one: no trade can be posted here with it.
+pub fn outside_its_dates(expiration: i64, effective: i64, now_ms: i64) -> Option<&'static str> {
+    if expiration != 0 && expiration <= now_ms {
+        Some("expired")
+    } else if effective > now_ms {
+        Some("not yet effective")
+    } else {
+        None
+    }
+}
+
 /// Which stored trades a lookup by id may answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TradeScope {
@@ -1715,7 +1739,13 @@ pub async fn get_trade(State(state): State<SharedState>, Path(id): Path<String>)
     }
     let since = mirrored_since(&state.settings, Utc::now().naive_utc());
     match get_trade_by_id(&state.pool, &id, since, TradeScope::Served).await {
-        Ok(Some(trade)) => Json(json!({ "ok": true, "data": trade })).into_response(),
+        Ok(Some(trade)) => match super::trade_events::status_of(&state.pool, &id).await {
+            Ok(status) => {
+                Json(json!({ "ok": true, "data": TradeWithStatus { trade, status } }))
+                    .into_response()
+            }
+            Err(e) => market_error(e),
+        },
         Ok(None) => (
             axum::http::StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": format!("Trade with id {id} not found"), "message": format!("Trade with id {id} not found") })),

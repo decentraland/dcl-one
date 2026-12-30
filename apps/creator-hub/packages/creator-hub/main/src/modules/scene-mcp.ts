@@ -979,6 +979,18 @@ const ASSISTANT_TOKEN = randomBytes(24).toString('hex');
 // that was handed out (on disk, pasted into an agent's config) without touching the assistant.
 let externalToken: string | null = null;
 
+export interface ExternalMcpClient {
+  name: string;
+  version: string;
+}
+
+// A listener, not an import of the analytics module: the assistant manifest script loads this
+// file in plain Node, where analytics cannot run.
+let externalClientListener: ((client: ExternalMcpClient) => void) | null = null;
+export function onExternalMcpClientConnected(listener: (client: ExternalMcpClient) => void): void {
+  externalClientListener = listener;
+}
+
 // Constant-time, so response timing can't be used to guess a token byte by byte.
 function matchesToken(authorization: string, token: string): boolean {
   const given = Buffer.from(authorization);
@@ -1157,6 +1169,7 @@ export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
                   sessions.set(sid, session);
                   // Reconcile against the latest tool set in case a preview started during init.
                   syncSessionExplorerTools(session);
+                  if (caller === 'external') externalClientListener?.(parsed.params.clientInfo);
                 },
               });
               transport.onclose = () => {

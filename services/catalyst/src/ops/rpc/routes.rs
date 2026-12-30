@@ -115,7 +115,8 @@ async fn ws_upgrade(
         dcl_metrics::ws::rejected("rpc_relay", "capacity");
         return busy(StatusCode::SERVICE_UNAVAILABLE);
     };
-    ws.max_message_size(relay::MAX_REQUEST_BYTES)
+    ws.read_buffer_size(crate::shared::rpc::ws::READ_BUFFER_BYTES)
+        .max_message_size(relay::MAX_REQUEST_BYTES)
         .max_frame_size(relay::MAX_REQUEST_BYTES)
         .on_upgrade(move |socket| async move {
             handle_socket(socket, state, network, client).await;

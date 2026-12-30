@@ -11,6 +11,7 @@ import { getScriptParams } from '../script-params';
 import { isTriggerAreaScript, triggerAreaPlaceholderSrc } from '../script-params/trigger-area';
 import { getInitialValue } from './add-component';
 import { getEntityScale, isAreaComponent, syncAreaWithScale } from './area-size';
+import { syncPlatformTween } from './platform-tween';
 
 type Resettable = {
   id?: number;
@@ -70,6 +71,7 @@ export function resetComponent(engine: IEngine) {
       value.parent = parent;
       // Area components mirror the scale, as on every other Transform write.
       if (value.scale) syncAreaWithScale(engine, entity, value.scale);
+      syncPlatformTween(engine, entity);
     }
   };
 }

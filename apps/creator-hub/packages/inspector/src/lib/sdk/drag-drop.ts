@@ -11,12 +11,15 @@ interface Drop<T, K = object> {
 export type LocalAssetDrop = Drop<string, { tree: Map<string, TreeNode> }>;
 export type CatalogAssetDrop = Drop<Asset>;
 export type CustomAssetDrop = Drop<CustomAsset>;
-export type IDrop = LocalAssetDrop | CatalogAssetDrop | CustomAssetDrop;
+/** The id of a level: one of My levels when it is shared, which the scene may not have yet. */
+export type LevelDrop = Drop<string, { isShared: boolean }>;
+export type IDrop = LocalAssetDrop | CatalogAssetDrop | CustomAssetDrop | LevelDrop;
 
 export enum DropTypesEnum {
   LocalAsset = 'local-asset',
   CatalogAsset = 'catalog-asset',
   CustomAsset = 'custom-asset',
+  Level = 'level',
 }
 
 export type DropTypes = `${DropTypesEnum}`;

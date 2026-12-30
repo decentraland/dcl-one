@@ -3,6 +3,7 @@ import { cx } from '../../../lib/utils/cx';
 import type { SpawnPointTarget } from '../../../lib/renderer/types';
 import { withSdk } from '../../../hoc/withSdk';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
+import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useArrayState } from '../../../hooks/useArrayState';
 import { recursiveCheck } from '../../../lib/utils/deep-equal';
 import { useSnackbar } from '../../../hooks/useSnackbar';
@@ -33,9 +34,11 @@ export default withSdk<Props>(({ sdk }) => {
   const { Scene } = sdk.components;
   const rootEntity = sdk.engine.RootEntity;
 
-  const [componentValue, setComponentValue, isComponentEqual] = useComponentValue<
-    EditorComponentsTypes['Scene']
-  >(rootEntity, Scene);
+  const hasScene = useHasComponent(rootEntity, Scene);
+  const [componentValue, setComponentValue] = useComponentValue<EditorComponentsTypes['Scene']>(
+    rootEntity,
+    Scene,
+  );
 
   const [spawnPoints, addSpawnPoint, modifySpawnPoint, removeSpawnPoint, setSpawnPoints] =
     useArrayState<SceneSpawnPoint>(componentValue?.spawnPoints ?? []);
@@ -192,11 +195,13 @@ export default withSdk<Props>(({ sdk }) => {
   // the marker + move gizmo track the field as you type. This is safe because the
   // fields' displayed value comes from local `spawnPoints` (not the CRDT), and the
   // render-time sync above is skipped while focused — so the async CRDT round-trip
-  // can't clobber the input mid-edit. isComponentEqual drops redundant writes.
+  // can't clobber the input mid-edit.
+  // Compared with `componentValue`, not with the engine: until the scene loads, or when it loads
+  // right before this effect, `componentValue` is an empty default that must not be written.
   useEffect(() => {
-    if (isComponentEqual({ ...componentValue, spawnPoints })) return;
+    if (!recursiveCheck(componentValue?.spawnPoints ?? [], spawnPoints, 2)) return;
     setComponentValue({ ...componentValue, spawnPoints });
-  }, [spawnPoints, componentValue, isComponentEqual, setComponentValue]);
+  }, [spawnPoints, componentValue, setComponentValue]);
 
   const handleFocusInput = useCallback(() => setIsFocused(true), []);
   const handleBlurInput = useCallback(() => setIsFocused(false), []);
@@ -394,7 +399,8 @@ export default withSdk<Props>(({ sdk }) => {
     ],
   );
 
-  if (componentValue === null) {
+  // Until the scene loads there is nothing to edit, and an edit would save over it.
+  if (!hasScene) {
     return null;
   }
 

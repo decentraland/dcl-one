@@ -202,6 +202,19 @@ describe('code-mode legacy single-file handling', () => {
       },
     );
 
+    it.each(['\n', ''])(
+      'drops a top-level call on the line after its import (ending %j)',
+      async end => {
+        const entry = `import { setupUi } from './ui'\nexport function main() { setupUi() }\nimport { setupGuis } from './ui/index'\nsetupGuis()${end}`;
+
+        const next = (await wired(entry)) as string;
+
+        expect(next.trimEnd()).toBe(
+          `import { setupUi } from './ui'\nexport function main() { setupUi() }`,
+        );
+      },
+    );
+
     it('keeps the lines around a dropped call apart', async () => {
       const entry = `import { setupGuis } from './ui/index'\nimport { setupUi } from './ui'\n\nexport function main() {\n  setupUi()\n  setupGuis();\n  (start)()\n}\n`;
 
@@ -236,6 +249,15 @@ describe('code-mode legacy single-file handling', () => {
 
       expect(await wired(entry, SCENE_UI_NO_SETUP)).toBe(
         `import { setupGuis } from './ui/index'\n\nexport function main() {\n  setupGuis()\n}\n`,
+      );
+    });
+
+    it('keeps the type of a parameter by the name it replaces', async () => {
+      const entry = (name: string, from: string) =>
+        `import { ${name} } from '${from}'\n\nexport function main() {\n  ${name}()\n}\nexport const run = (${name}: () => void) => ${name}()\n`;
+
+      expect(await wired(entry('setupUi', './ui'), SCENE_UI_NO_SETUP)).toBe(
+        entry('setupGuis', './ui/index'),
       );
     });
 

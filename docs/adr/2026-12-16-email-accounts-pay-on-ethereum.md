@@ -14,7 +14,11 @@ The page of one token on Ethereum offers it, and only there: its purchase when
 it is on sale, an offer on it, and its transfer when the account holds it. So
 does the rent page of a LAND or an Estate listed for rent, for its rent (below).
 What an owner does with a token there is under its own headings below. The
-cart and the in-world Shop keep asking for a web3 wallet.
+cart and the in-world Shop don't sell it one.
+
+What such an account can't do there isn't offered to it: a sale it can't pay
+shows its price, with no Buy. It has no wallet to connect or to switch to, so nothing it is
+shown names one.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -23,11 +27,10 @@ The lists lead to those pages. Such an account browses LAND, as everyone does.
 An item on Ethereum, which the catalogue's search finds for everyone, shows it
 the copies on sale. Resales on Polygon stay for who holds MANA there.
 
-Used NAMEs stay with web3 wallets for now, offers on them included. Their
-buyer has to reclaim the NAME's ENS record in another transaction. The Shop
-doesn't send that reclaim after a purchase yet, and an email account sends only
-what the Shop's screens confirm. A transfer is not that case: it hands the
-record over itself, as below.
+The account sees NAME resales in the lists and buys one on its page, with its
+ENS record (below). It transfers a NAME it holds, and one it holds with a
+listing, signed or older, it takes off sale as it does a LAND's. Offers on
+NAMEs, and listing one for sale, need a web3 wallet.
 
 The account qualifies while the switch is on and this browser holds its
 sign-in:
@@ -67,6 +70,27 @@ order is bound to that fingerprint, and a trade to the one its seller signed. A
 wallet's purchase of an Estate checks the same. A price that differs from the page's has to be accepted. A listing
 that changes while the dialog is open can't be confirmed, nor can an order made
 again at the same price.
+
+## Buying a NAME
+
+A sale moves the NAME and leaves its ENS record with whoever controlled it, who
+keeps deciding where the NAME points. The registrar lets only the NAME's owner
+take the record over (`reclaim`), so that is a transaction of its own after the
+purchase.
+
+- The review lists it as the last step, unless the account controls the record
+  already, and its fee counts it. It can't be estimated before the account owns
+  the NAME, so the review counts a measured amount as likely and the action's
+  cap, 80,000 gas, as the most. A record that can't be read counts as one to
+  take over.
+- Once the NAME is bought, the step is sent by itself, with the wallet that
+  confirmed the purchase and only up to the most confirmed for it. Past that, or
+  after a reload, the dialog asks first.
+- A purchase whose record wasn't taken over is complete. The dialog says that
+  another account still decides where the NAME points, and offers to try again.
+- The NAME's page tells its owner while another account has the record, and
+  offers to take it over: from an email account's address, or from a wallet. It
+  says nothing when the record can't be read.
 
 ## Offers
 
@@ -131,6 +155,27 @@ transfer this browser sent and hasn't seen end, after a reload too.
   it. A new try that stops before it is sent says that the earlier one can still
   go through.
 
+## Gas limits
+
+Every transaction has a fixed limit on the gas it may carry
+([`gasLimits.ts`](../../library/shop/market/lib/gasLimits.ts)), whatever the
+network estimates or the page asks for. It bounds the gas. The fee the account
+confirmed bounds the ETH, and a transaction has to be within both.
+
+- Each limit has two values, one for today's rules (Osaka) and one for
+  Amsterdam's, which make new storage several times dearer (EIP-8037). A block
+  made under Amsterdam's rules carries the hash of its access list (EIP-7928).
+  When a block has none, or can't be read, the lower values hold.
+- An Estate's purchase and its rent grow with its parcels. The purchase stops at
+  the limit of an accepted offer. Which token is an Estate is told by its
+  contract.
+- The sender reads the rules and the parcels by itself, and holds every step of
+  the purchase to its limit before the first one is signed.
+- Before an approval is paid for, the page tries the purchase after it with that
+  allowance given to the node. One that would be turned down, or would take more
+  than its limit, stops there with nothing paid. When no node can tell, the
+  purchase goes on, and the limit holds it once the approval landed.
+
 ## Other actions
 
 What else the account sends there is listed in one closed table
@@ -139,23 +184,32 @@ entry per action: the contract of the book its one call goes to, what it
 refuses, the call, and the most gas it may take. The sender compares each
 transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
-carries an address or calldata of its own. It has six:
+carries an address or calldata of its own. It has eight:
 
 - taking down a listing the account signed;
+- taking down an older listing, an order that the older marketplace keeps;
 - withdrawing the rental listings of a LAND or an Estate it owns;
 - claiming one back from the Rentals contract once its rental ended;
 - allowing the Rentals contract to move its LAND, or its Estates, when they are
   rented;
 - allowing a marketplace to move a collection's tokens when they sell;
-- accepting a signed offer on a token it holds.
+- accepting a signed offer on a token it holds;
+- taking over the ENS record of a NAME it holds, for itself.
 
 ### Taking a listing down
 
 Its dialog reads the listing and matches it to the account's list before it can
 be confirmed: who signed it, the token, the price and the date. It sends that
 one, whatever a later read says. The dialog shows the fee, and the day the
-listing ends by itself at no cost. A legacy order is still taken down from a web3
-wallet.
+listing ends by itself at no cost.
+
+An older listing is matched to the order its marketplace holds: the seller, the
+token, the price and the date. Its call names the token, not the order, and the
+marketplace removes whichever order it holds for that token. So the order is read
+again before the call is signed, and it counts as removed only when the receipt's
+`OrderCancelled` event names it. When the event names another one, the dialog
+says that another listing of the token was removed. When the event is missing,
+the marketplace is read again.
 
 A removal under way is kept in the purchase records, as every send from the
 account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
@@ -163,7 +217,7 @@ that wallets and the relay use doesn't cover it.
 
 ### Accepting an offer
 
-The last two sell, so they also need `dapps-shop-email-trading`. The sender
+Allowing a marketplace and accepting an offer sell, so they also need `dapps-shop-email-trading`. The sender
 reads that switch again before each signature. The dialog opens from the
 token's offers page.
 
@@ -194,7 +248,8 @@ token's offers page.
   highest tip, and the review says that the earlier one can still go through. A
   transfer offers more than a lost acceptance too.
 - An offer with conditions of its own, one signed by a contract wallet and one
-  of the older kind still need a web3 wallet.
+  of the older kind still need a web3 wallet, so an email account isn't offered
+  to accept them.
 
 ### Listing for sale
 
@@ -253,6 +308,9 @@ An account lists its LAND or Estate for rent from its manage page, behind
 The same store and sender rent a LAND or an Estate from its listing, from the
 account's own address.
 
+- The dialog has four steps: the period, a review with the operator, the total
+  typed to confirm it, and the rent. A signed-out visitor picks the period first
+  and signs in to go on.
 - The calls are MANA's `approve` to the Rentals contract, when the allowance is
   short, then the Rentals contract's `acceptListing`. That call takes the listing
   as its lessor signed it, the period and the days the page chose, the operator,
@@ -265,10 +323,11 @@ account's own address.
   contract on that chain, holds one only on the other chain, or couldn't be read
   there.
 - An Estate is rented with the parcels its page shows, read again with its
-  fingerprint. The gas sent for the rent stops at a cap that grows with the
-  Estate's size. One that needs more than that cap is refused (`too-large`), and
-  so is, before its approval, one whose cap would pass what one transaction may
-  carry (16,777,216 gas, EIP-7825): an Estate of more than 6,490 parcels.
+  fingerprint. The gas sent for the rent stops at a [limit](#gas-limits) that
+  grows with the Estate's size. One that needs more than that limit is refused
+  (`too-large`), and so is, before its approval, one whose limit would pass what
+  one transaction may carry (16,777,216 gas, EIP-7825): an Estate of more than
+  6,490 parcels, or 3,760 under Amsterdam's rules.
 - What the rent relies on is read before it is sent: the listing still open and
   as it was signed, and the LAND not rented already, by the account
   (`already-rented`) or by somebody else (`sold`).

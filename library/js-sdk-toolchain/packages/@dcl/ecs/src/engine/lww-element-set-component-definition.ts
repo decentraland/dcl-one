@@ -646,6 +646,9 @@ export function createComponentDefinitionFromSchema<T>(
       core.force!(componentId, forced.entityId, forced.timestamp, forced.data)
       return [null, value]
     },
+    __setLocally(entity, value) {
+      data.set(entity, value)
+    },
     __dry_run_updateFromCrdt(msg) {
       return core ? dryRunUpdateFromCrdtWithCore(core, msg) : dryRunUpdateFromCrdt(msg as PutComponentMessageBody)
     },
@@ -732,6 +735,11 @@ export function createComponentDefinitionFromSchema<T>(
     },
     __nativeCoreHoldsValues() {
       coreHoldsValues = !!core
+    },
+    __removeOnChange(entity, cb) {
+      const others = onChangeCallbacks.get(entity)?.filter((it) => it !== cb)
+      if (others?.length) onChangeCallbacks.set(entity, others)
+      else onChangeCallbacks.delete(entity)
     },
     __onChangeCallbacks(entity, value) {
       const cbs = onChangeCallbacks.get(entity)
