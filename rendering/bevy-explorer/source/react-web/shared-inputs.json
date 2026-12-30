@@ -14335,7 +14335,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/places.ts",
-      "sha256": "5d3d9601e09a18572b9184e1129811ea740c22088fc8ac54905dc0648d34dc6a"
+      "sha256": "2979b0c31fa5e3156cb872f75ebf71206eb1536f8f270dc29612820a5c2f5e7f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/pointer.ts",
@@ -14691,7 +14691,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
-      "sha256": "b28e87810125ce09c7910805bdb668a894fdba86e52cb1cc44d9e7e1aefb93ca"
+      "sha256": "e5f83123a9e0459468e78152ba23463d2dc69ac2fc403e9e7c7eecd9de4338f2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
@@ -18846,7 +18846,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "491b1e5472980880124376a378f37f7862673b0ab9f81279ac9d0b8521455161"
+      "sha256": "0c4c81861abacc941744073c744bde81da9ff728e3ef4c1985badecf0a2cdde2"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
@@ -18878,7 +18878,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/usePlaces.ts",
-      "sha256": "8e76888fa4b099e2ea5965c3cad91088748278f866f864d2902eaaa69c81bd80"
+      "sha256": "e0bcc78568254373edb679a01f3f08ff60d0d7481204cd8b615c55427fa62e0f"
     },
     {
       "path": "library/ui/apps/hud/features/pointer/Pointer.module.css",
@@ -20238,7 +20238,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "c53681178ead957bc14b5edf23ba6237bd09325c8aa179ecad5a07c7a417cfb9"
+      "sha256": "1a55a3c2ba73ee34a779b330de91057385de2e6702a6819a8a567f5b88db8337"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
