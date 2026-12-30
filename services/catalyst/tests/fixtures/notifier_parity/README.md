@@ -96,9 +96,8 @@ gap. Every other entry has `source.kind: "source"`.
 The notifier's multi-accounting detector (`event-parser.ts:110-179`), its
 anonymous-id denylist (`client-denylister.ts`) and its `/admin/anonids` routes
 are not part of the node and have no fixtures here: the node announces the
-stored events on the `social.client_events` channel. A leased writer applies
-`credits.wallet_flags` notifications when writes are enabled and
-`CREDITS_WALLET_FLAGS_API_ONLY` is off. No event is refused for its anonymous
+stored events on the `social.client_events` channel. Wallet decisions
+arrive separately through the audited credits API. No event is refused for its anonymous
 id and `/forward-web` answers `validationPassed: 1` for every stored identify.
 
 ## Entry schema

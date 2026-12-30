@@ -362,8 +362,9 @@ pub struct NodeConfig {
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
 /// Budget for one shared LISTEN session and the connector's lease session per
-/// serve process. This is an upper bound. An API-only process opens the first
-/// only with a cache subscriber, and only a connector candidate the second.
+/// serve process. This is an upper bound. Every process opens the first, API-only
+/// replicas included, to observe wallet flag notifications, and only a connector
+/// candidate the second.
 const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 2;
 
 impl NodeConfig {
