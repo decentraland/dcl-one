@@ -78,6 +78,9 @@ import { EnsureQueryClient } from "../../market/components/kit";
 import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
+import { BoughtTokenNote } from "../../market/components/BoughtNotice";
+import { useArrivals } from "../../market/lib/arrivals";
+import { boughtHere, usePurchases } from "../../market/lib/confirmed-sales";
 import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
@@ -87,7 +90,7 @@ import plazaIcon from "./landbranch-assets/plaza.svg";
 import roadIcon from "./landbranch-assets/road.svg";
 import districtIcon from "./landbranch-assets/district.svg";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
 import { nodeMapImage } from "@web-core/thumbnail";
 import "./landbranch.css";
 import "./landpdp.css";
@@ -267,7 +270,11 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
   const footprint = useMemo(() => landFootprint(tiles, parcels, estateId), [tiles, parcels, estateId]);
   // While the Rentals contract holds the LAND the page has no proof of whose it is, so it names nobody: the owner
   // row says where it is, and the offers' empty state invites no one.
-  const { owner, heldByRentals } = useLandHolder(nft, land);
+  const { owner: holder, heldByRentals } = useLandHolder(nft, land);
+  // Nor its last owner, once the account bought it here and the reads don't say so yet.
+  const purchases = usePurchases();
+  const bought = !!account && !sameAddress(nft.owner, account) && !!boughtHere(purchases, nft, account);
+  const owner = bought ? null : holder;
   const isOwner = !!owner && !!account && sameAddress(owner, account);
   const reported = useReportedToken(nft);
 
@@ -319,7 +326,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} onSignIn={onSignIn} />
+      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals || bought ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} onSignIn={onSignIn} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
@@ -705,11 +712,29 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   // An email account gives its LAND from its own address (TransferDialog), with no Manage page to reach it from.
   const byEmail = useEthereumByEmail();
   const navigate = useNavigate();
-  const { nft, order, rental } = result;
+  const { nft } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   // The LAND as its buy dialog shows it: its name, its map picture (from the node, as its card draws it) and whether it
   // is a parcel or an Estate.
   const landDisplay = { name: nft.name ?? "", thumbnail: nodeMapImage(nft.image), category: nft.category ?? undefined };
+  // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
+  // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
+  const [buyingFor, setBuyingFor] = useState<string | null>(null);
+  const buying = buyingFor !== null;
+  // Bought here, and the reads don't say so yet: its last owner's sale is over. Not under the dialog that bought it, which
+  // goes with the order.
+  const purchases = usePurchases();
+  const justBought = !buying && !!account && !sameAddress(nft.owner, account) && !!boughtHere(purchases, nft, account);
+  useArrivals(buying ? null : account, nft, async () => {
+    // Put in place of what the page shows, which reading it again would empty.
+    const [contract, tokenId] = [nft.contractAddress.toLowerCase(), nft.tokenId];
+    const read = await fetchNftResult(contract, tokenId, { client: shopClient() });
+    if (!read || tokenKey(read.nft) !== tokenKey(nft) || !sameAddress(read.nft.owner, account)) return false;
+    primeShopQuery(["land-token", contract, tokenId], read);
+    return true;
+  });
+  const order = justBought ? null : result.order;
+  const rental = justBought && isRentalOpen(result.rental) ? null : result.rental;
   const rentalOpen = isRentalOpen(rental);
   const isOwner = isOwnedBy(asset, account, rental);
   // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
@@ -722,10 +747,6 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
   const [picked, setView] = useState<"sale" | "rent" | null>(null);
-  // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
-  // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
-  const [buyingFor, setBuyingFor] = useState<string | null>(null);
-  const buying = buyingFor !== null;
   // And who opened it: another sign-in never sees it (lib/reviewer.ts).
   const reviewer = useReviewer();
   const [openedBy, setOpenedBy] = useState<string | undefined>(undefined);
@@ -788,7 +809,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   // What was picked counts while there are tabs to pick from: once only one of the two is left, that one shows.
   const view = (tabs ? picked : null) ?? (onSale || !rentalOpen ? "sale" : "rent");
   const offerButton =
-    !web3 && !offersHere ? null : offersLocked ? (
+    justBought ? <BoughtTokenNote /> : !web3 && !offersHere ? null : offersLocked ? (
       // A button that does nothing, so no menu or new tab reaches the bid page, yet it takes the focus and
       // its reason is read with it.
       <>
@@ -902,7 +923,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                   <div className="shop-landtoken__upper">
                     The rent of this {assetType} ended on <strong>{dateText(endDate.getTime())}</strong>.
                   </div>
-                ) : (
+                ) : justBought ? null : (
                   <div className="shop-landtoken__upper" data-testid="land-not-for-sale">
                     Currently not listed for sale
                   </div>
@@ -1011,7 +1032,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           ) : null}
         </div>
       </div>
-      {reported ? null : (
+      {reported || justBought ? null : (
         <p className="shop-landpdp__note">
           <GeneralInfoButton size={16} aria-hidden="true" />
           {noLand ? (

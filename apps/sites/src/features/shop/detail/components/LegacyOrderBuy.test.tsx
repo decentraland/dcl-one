@@ -11,6 +11,7 @@ import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attemp
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { payTheFee, readyToPay } from "../../market/components/payFee.testing";
+import * as confirmedSales from "../../market/lib/confirmed-sales";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { fakeChain } from "../../market/testing";
 import { ReportedTokenError } from "../../market/lib/reported";
@@ -522,6 +523,33 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
   });
 
+  it("sends to My items when the listing is gone once the earlier purchase is over", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, false, async () => false));
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    const again = await screen.findByRole("button", { name: "Check again" });
+    vi.mocked(orderSellerPermission).mockResolvedValue("moved");
+    await act(async () => fireEvent.click(again));
+    await waitFor(() => expect(screen.getByTestId("seller-permission")).toHaveTextContent(/^This listing is no longer available\. Check My items to see if you bought it\.$/));
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, () => Error]>([
+    ["the relay refused it, and its owner may pay", () => refusal("high_congestion")],
+    ["the relay refused it for good", () => refusal("invalid_transaction", 400)],
+    ["nobody can tell how it ended", () => new OutcomeUnknownError(undefined, true)],
+    ["an earlier one has finished", () => new AttemptEndedError()],
+    ["another one is open", () => new AttemptBusyError()],
+  ])("no longer counts the token as being bought once %s", async (_, error) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(error());
+    const stopped = vi.spyOn(confirmedSales, "stopBuying");
+    onTestFinished(() => stopped.mockRestore());
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    await waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+  });
+
   it("doesn't say that it failed when an earlier purchase has finished, or another one is open", async () => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new AttemptBusyError()).mockRejectedValueOnce(new AttemptEndedError());
     open();
@@ -596,7 +624,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet."));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is yours. You can find it in My Items."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -1143,13 +1171,13 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     expect(executeLegacyOrder).toHaveBeenCalledOnce();
   });
 
-  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+  it("says, once bought, that it is in My Items", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
     openOnEthereum();
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
-    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is yours. You can find it in My Items.");
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is yours. You can find it in My Items.");
   });
 
   it("reads an Estate's fee only once its parcels are read, with the fingerprint they give", async () => {

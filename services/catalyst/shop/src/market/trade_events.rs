@@ -496,7 +496,7 @@ const DIGEST_RETRY: &str = "10 minutes";
 /// signature of an EOA (this node's `POST /v1/trades`, marketplace-server's
 /// `resolveTradeSignature`), so a digest that fails here keys no
 /// cancellation of that trade.
-fn signed_over(digest: &str, signature: &str, signer: &str) -> bool {
+pub(super) fn signed_over(digest: &str, signature: &str, signer: &str) -> bool {
     let Ok(bytes) = hex::decode(digest.trim_start_matches("0x")) else {
         return false;
     };
