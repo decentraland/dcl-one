@@ -33,7 +33,8 @@ import type { BuiltUseCredits } from '@dcl/one-ui/apps/shop/checkout/purchase/cr
 import { buildAcceptCalldata, buildAcceptWithCouponCalldata, buildStoreBuyCalldata } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
 import { purchaseTargetFor } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
 import { claimSplitHold, clearSettledSplitHold, clearSplitHold, creditExpiredOnChain, findCreditRecord, findCreditRecords, readAccountSplitHolds, readSplitHoldRecord, splitCreditOverOnChain, splitHoldLine, splitInFlightMessage, splitsInFlight, splitToName, writeSplitHold, type SplitHold, type SplitHoldClearing } from '@dcl/one-ui/apps/shop/checkout/purchase/splitHold'
-import { AuthorizationPendingError, ensureAuthorization, exactAllowanceReady, exactGrantLock, ExactGrantUnavailableError, getManaSpendingAuthorization, GrantCancelledError, GrantNotInEffectError, GrantNotRecordedError, GrantUncheckedError } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
+import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
+import { AuthorizationPendingError, ensureAuthorization, exactAllowanceReady, exactGrantLock, ExactGrantUnavailableError, getManaSpendingAuthorization, GrantCancelledError, GrantReviewError, GrantNotInEffectError, GrantNotRecordedError, GrantUncheckedError } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { pageLocks, webLock as lockIfFree } from '@web-core/web-lock'
 import type { RailContext } from '@dcl/one-ui/apps/shop/checkout/purchase/rail'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
@@ -54,6 +55,7 @@ import { belowRelayMinimum } from '@shop/payment/rule'
 import { isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
+import type { Seen } from '@shop/checkout/chain/attempts'
 import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { itemAsset } from '@shop/model/asset'
 import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
@@ -3071,6 +3073,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
      */
     cart?: { part: QuotePart; terms: SplitQuote; priceWei: bigint; beforeApprove: () => boolean }
   ): Promise<SplitRun | { why: string } | 'stop'> => {
+    // Before its price and the allowance are read: another request for that allowance since makes the approval step old.
+    const seen = seenNow()
     const terms = cart?.terms ?? quote.split!
     const part = cart?.part ?? quote.parts[0]!
     show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
@@ -3131,7 +3135,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // unproven, holds this one (blockedNow below). The allowance is read again under it.
     let release: (() => void) | null = null
     if (!ready) {
-      release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, cart?.beforeApprove)
+      release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, seen, cart?.beforeApprove)
       if (!release) return 'stop'
     }
     if (op.state !== 'reviewing' || !slot.holds(op) || !current()) {
@@ -3201,6 +3205,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     gap: bigint,
     elsewhere: () => string | null,
     grantLock: string,
+    /** What this purchase knew of the allowance's requests before it read its terms. */
+    seen: Seen,
     /** Kept right before the approval may be asked for (a cart's plan): false, and nothing is asked. */
     beforeApprove?: () => boolean
   ): Promise<(() => void) | null> =>
@@ -3211,6 +3217,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       let heldBack: string | null = null
       let state: 'ready' | 'waiting' | 'failed' = 'ready'
       let message: string | undefined
+      // False once what was confirmed is old: only a new purchase asks again.
+      let retry = true
       const answer = (granted: (() => void) | null): void => {
         if (answered) {
           granted?.()
@@ -3238,7 +3246,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         if (!slot.holds(op)) return answer(null)
         show(
           op,
-          { step: 'authorize', venue: 'Decentraland Credits', network: chainLabel(auth.chainId), required: gap, allowance: 'exact', state, ...(message ? { message } : {}) },
+          { step: 'authorize', venue: 'Decentraland Credits', network: chainLabel(auth.chainId), required: gap, allowance: 'exact', state, ...(message ? { message } : {}), ...(retry ? {} : { retry: false as const }) },
           {
             onClose: () => {
               if (answered) return
@@ -3250,7 +3258,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         )
       }
       const grant = async (): Promise<void> => {
-        if (state === 'waiting' || answered) return
+        if (state === 'waiting' || answered || !retry) return
         state = 'waiting'
         message = undefined
         // Each AUTHORIZE is its own attempt: what held an earlier one back says nothing of this one.
@@ -3311,6 +3319,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             // lock: a CANCEL meanwhile leaves no grant, and neither does a split of this item held by another purchase or
             // another item's split that may still spend the allowance (an exact approve would take its MANA from under it).
             review: {
+              seen,
               live: () => {
                 heldBack = elsewhere()
                 return heldBack === null && approving && !answered && slot.holds(op) && current()
@@ -3328,6 +3337,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           // isRejection), then what Authorize MANA says of the rest: the relay's own refusal or limit read as the relay's,
           // whatever its words, the wallet's decline, else the generic failure.
           message = heldBack ?? (saysItself(e) ? e.message : authorizeFailure(e))
+          retry = !(e instanceof GrantReviewError)
           draw()
           return
         } finally {
@@ -3360,6 +3370,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * `reviewed`: its lines as the checkout already reviewed them, before any group ran.
    */
   const runPart = async (op: Operation, part: QuotePart, quote: Quote, wallet: Eip1193Provider, current: () => boolean, reviewed?: Resolved, split?: SplitRun, mixed?: MixedPart): Promise<PartOutcome> => {
+    // Before the part is read again.
+    const seen = seenNow()
     const { group } = part
     const chainId = group.key.chainId
     const manager = svc.manager(chainId)
@@ -3432,7 +3444,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           shopCheckout: op.cart || op.cartSplit || op.checkout?.cart ? 'cart' : 'buy_now',
           // The buyer's confirmation still stands while the sign-in, the wallet and the quote it was given on do
           // (`current`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
-          ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },
+          ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current, seen } },
           store,
           guard: createSpendGuard(),
           // A part of a cart paid by both: its credit asked for under the plan's id for it, each request and the credit kept

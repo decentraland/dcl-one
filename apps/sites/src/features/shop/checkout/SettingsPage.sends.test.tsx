@@ -11,7 +11,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { encodeFunctionData } from "viem";
 import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
-import { NO_REVIEW } from "@shop/model/review";
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import { deployedOffChainMarketplaces, ERC20_ABI, manaToken } from "@shop/market/lib/contracts";
 import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
@@ -573,17 +573,6 @@ describe("what the relay sent", () => {
     expect(await button(PAY)).toBeInTheDocument();
   });
 
-  it("can't tell, and offers no fee to pay, while an approval of the same permission may still go through", async () => {
-    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
-    const mana = manaToken(CHAIN.POLYGON).address;
-    const approval = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [MARKET, 5n] });
-    await inTurn({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: mana, data: approval }, "relay", { review: NO_REVIEW, reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => void turn.open(1_000n));
-    await press(await button(V3));
-    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
-    expect(demo.wallet.sent).toHaveLength(0);
-  });
-
   it("never offers an email account to pay the fee", async () => {
     const demo = open({ session: "web2", relay: "refuse" }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
     await press(await button(V3));
@@ -897,5 +886,86 @@ describe("the same account, signed in by email while its wallet was asked", () =
     await act(async () => settle());
     await later();
     expect(document.body.textContent).not.toMatch(/your wallet|network fee|POL\b/);
+  });
+});
+
+describe("an earlier request to turn it on that may still go through", () => {
+  const MANA = manaToken(CHAIN.POLYGON).address;
+  const NONCE = `${MANA.toLowerCase()}:${BOOK.buyer.toLowerCase()}`;
+  const COMES_BACK = /^An earlier request to turn this on may still go through\. If you turn it off now, it could come back on/;
+  const OFF = /^It's off now, but an earlier request to turn it on may still go through/;
+  /** Asked for before, here or in another tab, and never answered: by the relay at the owner's first nonce, or by the wallet. */
+  const earlier = (route: "relay" | "wallet" = "relay") =>
+    inTurn(
+      { chainId: CHAIN.POLYGON, from: BOOK.buyer, to: MANA, data: encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [MARKET, 5n] }) },
+      route,
+      { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } },
+      async (turn) => void turn.open(route === "relay" ? 0n : undefined),
+    );
+
+  it("is said on its row before anything is pressed, and it is still turned off", async () => {
+    await earlier("wallet");
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    expect(await screen.findByText(COMES_BACK)).toBeInTheDocument();
+    expect(demo.relay.posts).toHaveLength(0);
+    await press(await button(V3));
+    // Off by now, it stays listed: the earlier one can turn it on again.
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    expect(demo.relay.posts.map((post) => relayedApproval(post)?.amount)).toEqual([0n]);
+    expect(screen.queryByText(NOTHING)).toBeNull();
+    expect(screen.queryByRole("button", { name: V3 })).toBeNull();
+  });
+
+  it("found only on the press sends nothing, says it, and waits for another press", async () => {
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    await button(V3);
+    await earlier("wallet");
+    await press(await button(V3));
+    expect(await screen.findByText(COMES_BACK)).toBeInTheDocument();
+    expect([prompts(demo), demo.relay.posts.length]).toEqual([0, 0]);
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
+  });
+
+  it("that lands after it was turned off, even across a reload, shows it on again and signs nothing by itself", async () => {
+    await earlier("wallet");
+    const demo = open({}, (d) => allow(d, 137, MARKET), <FocusRefetches />);
+    await press(await button(V3));
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    cleanup();
+    page(demo, <FocusRefetches />);
+    expect(await screen.findByText(OFF)).toBeInTheDocument();
+    const asked = prompts(demo);
+    allow(demo, 137, MARKET, 5n);
+    await backInTheWindow();
+    expect(await button(V3)).toBeInTheDocument();
+    expect([prompts(demo), demo.relay.posts.length]).toEqual([asked, 1]);
+  });
+
+  it("that can no longer run leaves nothing listed once it is off", async () => {
+    await earlier();
+    const demo = open({}, (d) => allow(d, 137, MARKET));
+    await press(await button(V3));
+    // Turning it off spent the nonce the earlier one signed.
+    expect(demo.chain.nonces.get(NONCE)).toBe(1n);
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+  });
+
+  it("offers no fee to pay while it is open", async () => {
+    await earlier("wallet");
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await screen.findByText(COMES_BACK);
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts.length).toBeGreaterThan(0));
+    await later();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("never mentions a wallet to an email account", async () => {
+    await earlier();
+    open({ session: "web2" }, (d) => allow(d, 137, MARKET));
+    await screen.findByText(COMES_BACK);
+    expect(document.body.textContent).not.toMatch(/wallet/i);
   });
 });

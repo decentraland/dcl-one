@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { revisionNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { subjectOf } from "@shop/checkout/chain/attempts";
 import "../../test-setup";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { signInNow, useSignInTurns } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
@@ -259,6 +261,48 @@ describe("another sign-in than the one that asked", () => {
     view.rerender(<SignIn provider={second} />);
     view.rerender(<SignIn provider={first} />);
     await act(async () => moved());
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("another request for the same thing since the refusal", () => {
+  const subject = `dcl-shop-attempt-revision:v1:${subjectOf(call)}`;
+  const choice = () => {
+    restore = fakeChain({ fee: {} });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><PayFeeBody testId="pays" chainId={CHAIN.POLYGON} offer={{ ...refused("high_congestion"), call: { ...call, revision: revisionNow(call) } }} unavailable="No." onLater={() => {}} onFails={onFails} onEnds={onEnds} send={send}>an item</PayFeeBody></QueryClientProvider>);
+  };
+
+  it("puts the choice away on the press, before the wallet is asked for its network", async () => {
+    const provider = wallet(async ({ method }) => (method === "eth_chainId" ? "0x1" : null));
+    session.provider = provider;
+    choice();
+    const pay = await screen.findByRole("button", { name: "Pay the fee yourself" });
+    await waitFor(() => expect(pay).toBeEnabled());
+    localStorage.setItem(subject, "other");
+    await act(async () => fireEvent.click(pay));
+    expect(onEnds).toHaveBeenCalled();
+    expect(provider.request.mock.calls.map(([{ method }]) => method)).not.toContain("wallet_switchEthereumChain");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when it was made while the wallet switched", async () => {
+    let chain = "0x1";
+    let moved = () => {};
+    let asked = false;
+    session.provider = wallet(async ({ method }) => {
+      if (method === "eth_chainId") return chain;
+      asked = true;
+      await new Promise<void>((done) => (moved = done));
+      chain = "0x89";
+      return null;
+    });
+    choice();
+    await payTheFee();
+    await waitFor(() => expect(asked).toBe(true));
+    localStorage.setItem(subject, "other");
+    await act(async () => moved());
+    await waitFor(() => expect(onEnds).toHaveBeenCalled());
     expect(send).not.toHaveBeenCalled();
   });
 });

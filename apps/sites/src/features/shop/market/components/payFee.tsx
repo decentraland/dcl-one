@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 
 import { Alert, Button, formatEth, shopEthereumChecks, ShopEthereumFundsCheck, useMediaQuery, type ShopFeeToken } from "@dcl/one-ui";
+import { revisionNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { signInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isGaslessUnavailable } from "@shop/checkout/chain/metatx";
@@ -49,6 +50,9 @@ const wouldFail = () => new MetaTransactionError(`${CANT_COMPLETE} Nothing was s
 /** Whether the sign-in that asked for `call` isn't the one here any more, even if it looks the same. */
 const askedBefore = ({ signIn }: RefusedCall) => signIn !== undefined && signIn !== signInNow();
 
+/** Whether something else was asked for the same thing since `call` was refused, here or in another tab. */
+const movedSince = (call: RefusedCall) => call.revision !== undefined && (call.revision === "" || revisionNow(call) !== call.revision);
+
 /**
  * `payFee`: the wallet moves to `chainId` if it isn't there, and `send` runs once it is, with a wallet that sends the call of
  * `offer` and nothing else, for the web3 sign-in and the wallet that were asked. `ended`: another one is here now, and
@@ -83,6 +87,7 @@ export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { 
   async function payFee(send: (from: Eip1193Provider) => void) {
     const from = asked.provider;
     if (!from || ended || !payable || state === "switching") return;
+    if (movedSince(offer.call)) return ends.current();
     setState("switching");
     const switched = await switchChain(from, chainId, () => open.current && same(), readTimeoutMs);
     if (!open.current) return;
@@ -90,6 +95,7 @@ export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { 
     // The wallet's answer may have taken long: what was offered may be another, or not payable any more. Each refusal has
     // its own call, whatever the page drew again meanwhile.
     if (switched !== "done" || !same() || latest.current.ended || latest.current.offer.call !== offer.call || !latest.current.payable) return;
+    if (movedSince(offer.call)) return ends.current();
     send(payingOnly(from, offer.call, same));
   }
   return { state, payFee, ended };

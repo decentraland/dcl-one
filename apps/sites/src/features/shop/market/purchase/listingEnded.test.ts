@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import { decodeFunctionData, parseAbi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,6 @@ import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, COLL
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
-import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { setShopClient } from "@play/shop/api";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
@@ -110,13 +110,13 @@ function listen() {
 
 const quick = { ...noWait, readTimeoutMs: 20 };
 const buyOrder = (wallet: FakeWallet, onPhase?: (phase: string) => void, { token = TOKEN, fingerprint }: { token?: typeof TOKEN; fingerprint?: Hex } = {}) =>
-  executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, fingerprint, order: { ...token, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
+  executeLegacyOrder({ review: freshReview(), provider: wallet, account: wallet.address, fingerprint, order: { ...token, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, onPhase });
 async function buyTrade(wallet: FakeWallet, onPhase?: (phase: string) => void, { token = TOKEN, fingerprint, index = 0 }: { token?: typeof TOKEN; fingerprint?: Hex; index?: unknown } = {}) {
-  const creation = await createManaListing({ review: reviewAttempt(), provider: SELLER, nft: { ...token, chainId: CHAIN.ETHEREUM }, fingerprint, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
+  const creation = await createManaListing({ review: freshReview(), provider: SELLER, nft: { ...token, chainId: CHAIN.ETHEREUM }, fingerprint, priceWei: PRICE, expiresAtMs: ENDS * 1000 }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
   const checks = { ...creation.checks, contractSignatureIndex: index as number, signerSignatureIndex: index as number };
   const trade = { ...creation, checks, id: "t", contract: MARKET };
   chain.keys = tradeSignatureKeys(onChainTrade(trade, wallet.address) as unknown as OnChainTrade, MARKET, CHAIN.ETHEREUM);
-  return buyTradeWithMana({ review: reviewAttempt(), provider: wallet, account: wallet.address, trade, token, wait: quick, onPhase });
+  return buyTradeWithMana({ review: freshReview(), provider: wallet, account: wallet.address, trade, token, wait: quick, onPhase });
 }
 
 /** What the wallet was asked to send, by the name of each call. */
@@ -427,7 +427,7 @@ describe("a seller who doesn't let the marketplace take the token", () => {
 describe("an order that took the place of the one reviewed", () => {
   const REVIEWED: Hex = `0x${"01".repeat(32)}`;
   const buyThat = (wallet: FakeWallet, id?: string, more: Partial<Parameters<typeof executeLegacyOrder>[0]> = {}) =>
-    executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { id, ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, ...more });
+    executeLegacyOrder({ review: freshReview(), provider: wallet, account: wallet.address, order: { id, ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick, ...more });
 
   it("isn't bought, even at the same price", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
@@ -543,7 +543,7 @@ describe("the approval of an order on Polygon", () => {
   });
 
   const buy = (wallet: FakeWallet, onPhase?: (phase: string) => void) =>
-    executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { ...BOUGHT, price: PRICE.toString(), chainId: CHAIN.POLYGON, marketplaceAddress: POLYGON_LEGACY }, wait: quick, onPhase });
+    executeLegacyOrder({ review: freshReview(), provider: wallet, account: wallet.address, order: { ...BOUGHT, price: PRICE.toString(), chainId: CHAIN.POLYGON, marketplaceAddress: POLYGON_LEGACY }, wait: quick, onPhase });
 
   it("asks for no signature when the seller stops selling while its nonce is read", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });

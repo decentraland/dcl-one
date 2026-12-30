@@ -1,5 +1,6 @@
 // from: shop@94584a5c:app/src/lib/authorizations.ts; marketplace@f3956826:webapp/src/components/SettingsPage/SettingsPage.tsx
 //       (the MANA/NFT approvals a buyer and seller hold). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
+import { readerAttempts } from "@shop/checkout/chain/attempt-reads";
 import { AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { decodeFunctionResult, encodeFunctionData, maxUint256, type Hex } from "viem";
@@ -12,7 +13,7 @@ import { gaslessEnabled, rpcUrl } from "../chain/config";
 import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
 import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
-import { inTurn } from "../chain/attempts";
+import { checkOpen, inTurn, openGrants } from "../chain/attempts";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError, wasRefusedBeforeWallet } from "../chain/wallet";
 import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
@@ -180,6 +181,15 @@ export class AuthorizationPendingError extends Error {
   constructor(message = "The MANA approval was sent and is still confirming.") {
     super(message);
     this.name = "AuthorizationPendingError";
+  }
+}
+
+/** Nothing was sent: what was confirmed is old by now. Only a purchase reviewed again may ask for it, never this one again. */
+export class GrantReviewError extends AuthorizationPendingError {
+  constructor(message: string) {
+    super();
+    this.name = "GrantReviewError";
+    this.message = message;
   }
 }
 
@@ -430,12 +440,16 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
     const signed = target && decodeExecuteMetaTransaction(target.metaTx, grant.data);
     if (!signed) throw new AuthorizationPendingError();
     const call = { chainId: auth.chainId, from: account, to: grant.to, data: signed.functionData };
-    const reads = { nonce: () => readMetaTxNonce(reader, target, account), over: async () => false };
+    const reads = readerAttempts(reader, auth.chainId, account, () => readMetaTxNonce(reader, target, account));
     const txHash = await inTurn(call, "relay", { review: opts.review, reads }, async (turn) => {
       const nonce = BigInt(grant.nonce);
       if (turn.nonce !== undefined && turn.nonce !== nonce) throw new AuthorizationPendingError();
       const record = turn.open(nonce);
-      const hash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review });
+      const hash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review }).catch((e: unknown) => {
+        // This one never went. The first may still run, and keeps its own record.
+        if (provedNotSent(e) || e instanceof ReviewEndedError) record.refused();
+        throw e;
+      });
       record.sent(hash);
       return hash;
     });
@@ -455,11 +469,11 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
  * Sets `auth` on or off. A grant whose review ended before it was signed or sent (`ReviewToken`) throws
  * `GrantCancelledError`: nothing of it was recorded or sent.
  */
-export async function setAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint }): Promise<void> {
+export async function setAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint; told?: readonly string[] }): Promise<void> {
   return asGrantCancelled(() => setAuthorizationNow(opts));
 }
 
-async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint }): Promise<void> {
+async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint; told?: readonly string[] }): Promise<void> {
   const { auth, active, provider, account } = opts;
   if (opts.amount !== undefined && (auth.kind !== AuthorizationKind.Allowance || opts.amount <= 0n || !active)) {
     throw new Error("An exact amount is granted only as a positive MANA allowance");
@@ -488,6 +502,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
         // Read before the wallet is asked and again once it has signed, before the relay: a purchase gone meanwhile sends
         // no approval for it.
         review: opts.review,
+        told: opts.told,
         check: opts.check && (() => opts.check!()),
       });
       opts.onRelayed?.(txHash);
@@ -551,9 +566,24 @@ export async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
-    if (e instanceof AttemptEndedError || e instanceof AttemptStaleError) throw new AuthorizationPendingError();
+    if (e instanceof AttemptEndedError || e instanceof AttemptStaleError) throw new GrantReviewError(e.message);
     throw e instanceof ReviewEndedError && !(e instanceof GrantCancelledError) ? new GrantCancelledError() : e;
   }
+}
+
+const turningOff = (auth: ShopAuthorization, account: string) => ({ chainId: auth.chainId, from: account, to: auth.contractAddress, data: encodeAuthorizationCall(auth, false) });
+
+/**
+ * The requests to turn `auth` on that may still land, whatever the chain says of it now: turned off, one can turn it on
+ * again. Throws where that can't be told.
+ */
+export const openGrantsOf = (auth: ShopAuthorization, account: string): string[] => openGrants(turningOff(auth, account));
+
+/** Reads whether those of `openGrantsOf` are over, and lets go the ones that are. It sends nothing. */
+export async function settleOpenGrants(auth: ShopAuthorization, account: string, reader: ChainReader = readProvider()): Promise<void> {
+  const target = metaTxTargetFor(auth);
+  if (!target) return;
+  await checkOpen(turningOff(auth, account), readerAttempts(reader, auth.chainId, account, () => readMetaTxNonce(reader, target, account)));
 }
 
 export function needsApprovalStep(walletKind: WalletKind | null | undefined, isAuthorized: boolean): boolean {

@@ -19,21 +19,22 @@ function memoryStorage(): Storage {
 }
 
 function memoryLocks() {
-  const held = new Set<string>();
+  const held = new Map<string, Promise<unknown>>();
   return {
-    async request(name: string, options: LockOptions, run: (lock: unknown) => unknown) {
-      if (held.has(name)) {
-        if (!options.ifAvailable) throw new Error("These locks never wait.");
-        return run(null);
-      }
-      held.add(name);
+    async request(name: string, ...rest: [LockOptions, (lock: unknown) => unknown] | [(lock: unknown) => unknown]) {
+      const run = rest.at(-1) as (lock: unknown) => unknown;
+      const options = rest.length === 2 ? rest[0] : {};
+      if (held.has(name) && options.ifAvailable) return run(null);
+      while (held.has(name)) await held.get(name);
+      const running = (async () => run({ name }))();
+      held.set(name, running.catch(() => {}));
       try {
-        return await run({ name });
+        return await running;
       } finally {
         held.delete(name);
       }
     },
-    query: async () => ({ held: [...held].map((name) => ({ name })) }),
+    query: async () => ({ held: [...held.keys()].map((name) => ({ name })) }),
   };
 }
 
@@ -53,7 +54,7 @@ if (typeof navigator === "undefined") give(globalThis, "navigator", {});
 let requests = memoryLocks();
 const others = (navigator.locks as LockManager | undefined) ?? memoryLocks();
 const locks = {
-  request: (name: string, ...rest: [LockOptions, (lock: unknown) => unknown]) =>
+  request: (name: string, ...rest: [LockOptions, (lock: unknown) => unknown] | [(lock: unknown) => unknown]) =>
     name.startsWith("dcl-shop-attempt-lock:") ? requests.request(name, ...rest) : (others.request as (...args: unknown[]) => unknown)(name, ...rest),
   query: () => others.query(),
 };

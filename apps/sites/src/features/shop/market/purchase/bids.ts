@@ -21,8 +21,8 @@ import { isContractSignature, ZERO_ADDRESS } from "@shop/market/lib/intentParts"
 import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
-import { MIN_RELAYED_SALE_WEI, sendMetaTransaction, tooLowForRelay } from "../lib/metaTx";
-import { acceptCall, acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postingWith, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { MIN_RELAYED_SALE_WEI, sendMetaTransaction } from "../lib/metaTx";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postingWith, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readSince } from "../lib/readSince";
 import { refuseReported } from "../lib/reported";
 import { readContract } from "../lib/rpc";
@@ -505,13 +505,11 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     await closing(checkPays(marketplace.address));
     if (closed()) throw expired();
     const relayed = isPolygon(bid.chainId) && !opts.paid;
-    // Refused for certain, so nobody signs for it. The relay still has the last word on any other.
-    if (relayed && priceWei < MIN_RELAYED_SALE_WEI) throw tooLowForRelay(acceptCall(trade, opts.account));
     // `sendCall` asks this of whatever the wallet sends; the relayed one is asked here.
     if (relayed) await closing(refuseReported(token));
     opts.onStep?.("accept");
     const sent = { review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait };
-    return guardStep(opts.provider, (to) => closing(relayed ? relayAcceptTrade({ ...to, ...sent, account: opts.account }) : acceptTrade({ provider: to.provider, ...sent, buyer: opts.account })));
+    return guardStep(opts.provider, (to) => closing(relayed ? relayAcceptTrade({ ...to, ...sent, account: opts.account, tooLow: priceWei < MIN_RELAYED_SALE_WEI }) : acceptTrade({ provider: to.provider, ...sent, buyer: opts.account })));
   }
   // The older contract asks for no permission: the one request there is hands the token over.
   if (permissionOnly) throw new OfferMismatchError();

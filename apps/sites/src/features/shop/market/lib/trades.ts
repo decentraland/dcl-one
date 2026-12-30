@@ -795,7 +795,7 @@ export async function acceptTrade(opts: {
 }
 
 /** `account` accepting `trade`, as the relay or its wallet sends it. */
-export function acceptCall(trade: Trade, account: string): RefusedCall {
+function acceptCall(trade: Trade, account: string): RefusedCall {
   const from = account.toLowerCase();
   return { chainId: trade.chainId, from, to: tradeMarketplace(trade).address, data: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, from)]] }) };
 }
@@ -803,8 +803,9 @@ export function acceptCall(trade: Trade, account: string): RefusedCall {
 /**
  * Accepts a signed offer for `account`, the token's owner, through the relay alone, with no network fee: an email account's
  * wallet sends nothing itself. `onPosted`: the relay was handed the signed acceptance, which may land whatever it answers.
+ * `tooLow`: as `sendMetaTransaction`'s.
  */
-export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; account: string; wait?: WaitOptions; onPosted?: () => void; onSubmitted?: (hash: string) => void }): Promise<string> {
+export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; account: string; tooLow?: boolean; wait?: WaitOptions; onPosted?: () => void; onSubmitted?: (hash: string) => void }): Promise<string> {
   const { trade } = opts;
   if (!isPolygon(trade.chainId)) throw new Error("The relay accepts offers only on Polygon.");
   const { from: account, data } = acceptCall(trade, opts.account);
@@ -816,6 +817,7 @@ export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review
     functionData: data,
     fetchImpl: postingWith(opts.onPosted),
     account,
+    tooLow: opts.tooLow,
     readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS,
   });
   opts.onSubmitted?.(hash);

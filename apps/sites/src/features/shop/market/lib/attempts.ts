@@ -6,6 +6,7 @@ import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import { keepNonce, nonceUsed } from "@shop/market/lib/sent";
 import type { ChainId } from "@shop/model/chain";
 import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
+import { receiptOf } from "@web-core/shop-rpc";
 import { rpc } from "./rpc";
 import { EarlierMayRunError } from "./tx";
 
@@ -25,8 +26,10 @@ export function attemptReads(call: RefusedCall): AttemptReads {
     over: (hash, nonce) => {
       if (nonce !== null) keepNonce(hash, call.from, nonce);
       const ask = (method: string, params: unknown[]) => rpc<unknown>(chainId, method, params);
-      return bounded(ask("eth_getTransactionReceipt", [hash]).then(async (receipt) => !!receipt || nonceUsed(ask, hash)), READ_TIMEOUT_MS);
+      const mined = async () => receiptOf(await ask("eth_getTransactionReceipt", [hash]), hash) !== null;
+      return bounded(mined().catch(() => false).then((is) => is || nonceUsed(ask, hash)), READ_TIMEOUT_MS);
     },
+    block: () => bounded(rpc<string>(chainId, "eth_blockNumber", []).then(BigInt), READ_TIMEOUT_MS),
   };
 }
 

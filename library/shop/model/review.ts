@@ -7,8 +7,11 @@ import type { Seen } from "../checkout/chain/attempts";
 /** Whether the attempt it stands for may still start an action. */
 export interface ReviewToken {
   live(): boolean;
-  /** What its form knew of earlier requests when it read what it shows (`@shop/checkout/chain/attempts`). */
-  readonly seen?: Seen;
+  /**
+   * What its form knew of earlier requests when it read what it shows (`@shop/checkout/chain/attempts`). Said by every
+   * token: undefined is for what sends no Polygon request of its own, and one that does then sends nothing.
+   */
+  readonly seen: Seen | undefined;
   /** Which sign-in confirmed it, for what is only offered to that one afterwards (`RefusedCall`). */
   readonly signIn?: number;
 }
@@ -34,7 +37,7 @@ export function reviewAttempt(seen?: Seen, signIn?: number): ReviewAttempt {
 }
 
 /** A token that is never live: what reads (no action) are handed, so an action reached by mistake starts nothing. */
-export const NO_REVIEW: ReviewToken = { live: () => false };
+export const NO_REVIEW: ReviewToken = { live: () => false, seen: undefined };
 
 /** Live while `review` is and `also` holds (the same account, terms still agreed): read together, each time. */
 export function liveWhile(review: ReviewToken, also: () => boolean): ReviewToken {
@@ -50,6 +53,6 @@ export class ReviewEndedError extends Error {
 }
 
 /** Throws `ReviewEndedError` unless `review` is still live. */
-export function assertReviewLive(review: ReviewToken): void {
+export function assertReviewLive(review: Pick<ReviewToken, "live">): void {
   if (!review.live()) throw new ReviewEndedError();
 }

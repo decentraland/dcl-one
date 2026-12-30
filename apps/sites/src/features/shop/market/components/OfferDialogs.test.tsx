@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // How accepting an offer and cancelling one of one's own end, each with what can be done next.
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -19,7 +20,6 @@ import { toMyAsset, type Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_MARKETPLACE, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN, type ChainId } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
-import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { payTheFee, readyToPay } from "./payFee.testing";
@@ -118,7 +118,7 @@ const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
 /** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
 async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8, chainId: ChainId = CHAIN.POLYGON): Promise<Bid> {
   const market = latestOffChainMarketplace(chainId).address;
-  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId, tokenId: "105312" }, priceWei: BigInt(MANA(mana)), expiresAtMs: Date.now() + 86_400_000 });
+  const trade = await createBidTrade({ provider: bidder, review: freshReview(), asset: { contractAddress: BOOK.collection, chainId, tokenId: "105312" }, priceWei: BigInt(MANA(mana)), expiresAtMs: Date.now() + 86_400_000 });
   bidder.signed.length = 0;
   const own = { ...trade, id: "t-1", contract: market };
   const stored = typeof over === "function" ? over(own) : { ...own, ...over };
@@ -1873,7 +1873,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     approved = false;
     const owner = A();
     const bid = await signedOffer(bidderWallet());
-    await expect(acceptBid({ review: reviewAttempt(), checkToken: offSale, approvalShown: true, provider: B(), account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(acceptBid({ review: freshReview(), checkToken: offSale, approvalShown: true, provider: B(), account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect(posts).toBe(0);
   });
 
@@ -1885,7 +1885,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     let moved = false;
     relay = () => ((moved = true), took());
     const provider = naming(owner, () => (moved ? other.address : owner.address));
-    await expect(acceptBid({ review: reviewAttempt(), checkToken: offSale, approvalShown: true, provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(acceptBid({ review: freshReview(), checkToken: offSale, approvalShown: true, provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect([posts, owner.sent.length]).toEqual([1, 0]);
   });
 
@@ -1895,7 +1895,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     const other = B();
     const bid = await signedOffer(bidderWallet());
     const provider = { request: (request: { method: string; params?: unknown }) => (request.method === "eth_signTypedData_v4" ? other.request(request as never) : owner.request(request as never)) };
-    await expect(acceptBid({ review: reviewAttempt(), checkToken: offSale, approvalShown: true, provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(acceptBid({ review: freshReview(), checkToken: offSale, approvalShown: true, provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect(posts).toBe(0);
   });
 
@@ -1907,7 +1907,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     let reads = 0;
     // The first read is the bidder's check; by the send it is another account.
     const provider = naming(bidder, () => (++reads > 1 ? other.address : bidder.address));
-    await expect(cancelBid({ review: reviewAttempt(), provider, bid: row, mode: "direct", wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(cancelBid({ review: freshReview(), provider, bid: row, mode: "direct", wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect([bidder.sent.length, other.sent.length]).toEqual([0, 0]);
   });
 });
@@ -1921,12 +1921,12 @@ describe("a cancellation takes down the offer on screen and no other", () => {
     const bidder = A();
     const bid = row(await signedOffer(bidder, over.received ? null : {}));
     if (over.received) {
-      const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+      const trade = await createBidTrade({ provider: bidder, review: freshReview(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
       const extra = { ...trade.received[0]!, tokenId: "999" };
       setShopClient(fakeShop([openListings(() => listings()), { method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "t-1", contract: MARKET, received: [trade.received[0]!, extra] } } }) }], { signer: bidder.address }).client);
     }
     bidder.signed.length = 0;
-    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+    await expect(cancelBid({ review: freshReview(), provider: bidder, bid, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
     expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
   });
 
@@ -1936,11 +1936,11 @@ describe("a cancellation takes down the offer on screen and no other", () => {
   ])("should cancel nothing when the trade read is one %s", async (_what, over) => {
     const bidder = A();
     const bid = await signedOffer(bidder, null);
-    const made = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    const made = await createBidTrade({ provider: bidder, review: freshReview(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
     const trade = { ...made, id: "t-1", contract: MARKET } as Trade;
     setShopClient(fakeShop([openListings(() => listings()), { method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ body: { ok: true, data: { ...trade, ...over(trade) } } }) }], { signer: bidder.address }).client);
     bidder.signed.length = 0;
-    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+    await expect(cancelBid({ review: freshReview(), provider: bidder, bid, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
     expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
   });
 
@@ -1950,17 +1950,17 @@ describe("a cancellation takes down the offer on screen and no other", () => {
   ])("cancels %s offer that is the one on screen", async (_what, row) => {
     const bidder = A();
     const bid = row(await signedOffer(bidder));
-    await cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
+    await cancelBid({ review: freshReview(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
     expect(posts).toBe(1);
   });
 
   it("cancels an item's offer that is the one on screen", async () => {
     const bidder = A();
-    const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, itemId: "7" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    const trade = await createBidTrade({ provider: bidder, review: freshReview(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, itemId: "7" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
     bidder.signed.length = 0;
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-7$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "t-7", contract: MARKET } } }) }], { signer: bidder.address }).client);
     const bid = { ...RECEIVED_BIDS[0]!, id: "b-7", tradeId: "t-7", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(8), contractAddress: BOOK.collection, tokenId: undefined, itemId: "7", chainId: CHAIN.POLYGON } as Bid;
-    await cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
+    await cancelBid({ review: freshReview(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
     expect(posts).toBe(1);
   });
 
@@ -1971,7 +1971,7 @@ describe("a cancellation takes down the offer on screen and no other", () => {
     const bidder = A();
     const row = { ...LEGACY_BID_ROW, bidder: bidder.address };
     setChain({}, stub(row));
-    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: shown(row), mode: "direct", wait: noWait })).rejects.toBeInstanceOf(error as typeof Error);
+    await expect(cancelBid({ review: freshReview(), provider: bidder, bid: shown(row), mode: "direct", wait: noWait })).rejects.toBeInstanceOf(error as typeof Error);
     expect(bidder.sent).toHaveLength(0);
   });
 });
@@ -1981,7 +1981,7 @@ describe("an email account's cancellation of its own offer", () => {
   const EXPIRES = Date.now() + 86_400_000;
   /** The bidder's signed offer of 8 MANA for token 105312, the trade the server has, and the row the page shows. */
   async function offer(bidder: ReturnType<typeof fakeWallet>) {
-    const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(MANA(8)), expiresAtMs: EXPIRES });
+    const trade = await createBidTrade({ provider: bidder, review: freshReview(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(MANA(8)), expiresAtMs: EXPIRES });
     bidder.signed.length = 0;
     const stored: Trade = { ...trade, id: "t-1", contract: MARKET };
     const row: Bid = { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(8), contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, expiresAt: EXPIRES, fingerprint: "" };
@@ -2148,7 +2148,7 @@ describe("an email account's cancellation of its own offer", () => {
         await waitFor(() => expect(cancelButton()).toBeEnabled());
         fireEvent.click(cancelButton());
         expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
-      } else await cancelBid({ review: reviewAttempt(), provider: bidder, bid: row, mode: "gasless-only", wait: noWait });
+      } else await cancelBid({ review: freshReview(), provider: bidder, bid: row, mode: "gasless-only", wait: noWait });
       expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
       expect(JSON.stringify(bidder.signed)).toContain(other.slice(2));
     });
@@ -2180,7 +2180,7 @@ describe("an email account's cancellation of its own offer", () => {
       const bidder = A();
       const { stored, row } = await offer(bidder);
       serve(bidder, { ...stored, sent: [{ ...stored.sent[0]!, contractAddress: `0x${"de".padStart(40, "0")}` }] } as Trade);
-      await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: row, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+      await expect(cancelBid({ review: freshReview(), provider: bidder, bid: row, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
       expect([posts, bidder.signed.length]).toEqual([0, 0]);
     });
 
@@ -2197,7 +2197,7 @@ describe("an email account's cancellation of its own offer", () => {
       const bidder = A();
       const { stored, row } = await dollarOffer(bidder);
       serve(bidder, stored);
-      const cancel = (bid: Bid) => cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
+      const cancel = (bid: Bid) => cancelBid({ review: freshReview(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
       await expect(cancel({ ...row, priceInUsd: undefined })).rejects.toBeInstanceOf(OfferMismatchError);
       expect(posts).toBe(0);
       await cancel(row);
@@ -2209,7 +2209,7 @@ describe("an email account's cancellation of its own offer", () => {
       const { stored, row } = await dollarOffer(bidder);
       const owner = A();
       serve(owner, stored);
-      for (const bid of [row, { ...row, priceInUsd: undefined }]) await expect(acceptBid({ review: reviewAttempt(), provider: owner, bid, wait: noWait } as never)).rejects.toThrow();
+      for (const bid of [row, { ...row, priceInUsd: undefined }]) await expect(acceptBid({ review: freshReview(), provider: owner, bid, wait: noWait } as never)).rejects.toThrow();
       expect([posts, owner.signed.length, owner.sent.length]).toEqual([0, 0, 0]);
     });
   });

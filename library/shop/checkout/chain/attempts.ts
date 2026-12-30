@@ -57,6 +57,9 @@ export function turnsOff(data: `0x${string}`): boolean {
   }
 }
 
+/** Whether `data` names only its token: which order it is for, only its review says (`reviewed`). */
+const namesOnlyToken = (data: `0x${string}`): boolean => /^(cancel|execute)order:/.test(callSubject(data));
+
 /** Whether other calls act on the same thing as `data` does: one of any other kind is only ever sent again as itself. */
 export const isShared = (data: `0x${string}`): boolean => callSubject(data) !== data.toLowerCase();
 
@@ -69,8 +72,11 @@ export const subjectOf = (call: RefusedCall): string =>
   keccak256(stringToHex(`${call.chainId}:${call.to.toLowerCase()}:${call.from.toLowerCase()}:${callSubject(call.data)}`)).slice(2);
 
 export type Route = "relay" | "wallet";
-/** One request that may still run. `nonce`: the relay's, which its signature names, or the wallet transaction's own once learnt. */
-export type Attempt = { id: string; route: Route; call: string; nonce?: string; hash?: string; at: number };
+/**
+ * One request that may still run. `nonce`: the relay's, which its signature names, or the wallet transaction's own once learnt.
+ * `by` and `block`: the sign-in that asked for it and the newest block by then, to look for a transaction it may have become.
+ */
+export type Attempt = { id: string; route: Route; call: string; nonce?: string; hash?: string; at: number; by?: string; block?: string };
 
 const RECORD = "dcl-shop-attempt:v1:";
 const REVISION = "dcl-shop-attempt-revision:v1:";
@@ -108,6 +114,13 @@ export class AttemptOpenError extends AttemptError {
     super("An earlier request for this may still go through, so nothing new was sent. Wait a few minutes before you try again.");
   }
 }
+/** Nothing was sent: a permission given earlier may still land after it is taken away, and its owner wasn't told. `open`: which. */
+export class AttemptGrantOpenError extends AttemptError {
+  override name = "AttemptGrantOpenError";
+  constructor(readonly open: readonly string[]) {
+    super("An earlier request to turn this on may still go through, so nothing was sent. Review it and try again.");
+  }
+}
 /** `AttemptEndedError`'s own words, before where to check what the earlier one did. */
 export const EARLIER_ENDED = "An earlier request for this has finished, so nothing new was sent.";
 /** Nothing was sent: this found that the earlier request is over, whatever it did, and what it changed has to be read again. */
@@ -136,20 +149,27 @@ function decoded(id: string, text: string | null): Attempt {
   } catch {
     // Unreadable: it may be of a request that went out.
   }
-  const { route, call, nonce, hash, at } = kept ?? {};
-  if ((route !== "relay" && route !== "wallet") || typeof call !== "string" || typeof at !== "number" || !isNonce(nonce) || !isHash(hash) || (route === "relay" && nonce === undefined)) throw unreadable();
-  return { id, route, call, nonce, hash, at };
+  const { route, call, nonce, hash, at, by, block } = kept ?? {};
+  if ((route !== "relay" && route !== "wallet") || typeof call !== "string" || typeof at !== "number" || !isNonce(nonce) || !isHash(hash) || !isNonce(block) || (by !== undefined && typeof by !== "string") || (route === "relay" && nonce === undefined)) throw unreadable();
+  return { id, route, call, nonce, hash, at, by, block };
 }
+
+/** Each thing's revision at one moment; null when the storage couldn't be read. */
+export type Revisions = ReadonlyMap<string, string> | null;
+
 /**
- * What a form knew of every thing's requests when it read its data. A thing whose revision isn't that one any more had
- * another request since, over or not, and what the form shows of it is old. The form's own requests keep it up to date.
+ * What a form knew of every thing's requests when the data it shows was read. A thing whose revision isn't that one any more
+ * had another request since, over or not, and what the form shows of it is old. The form's own requests keep it up to date.
  */
 export type Seen = {
-  of(subject: string): string | null;
+  /** Undefined while what the form shows of it is old. */
+  of(subject: string): string | null | undefined;
   moved(subject: string, revision: string): void;
-  /** Whether a request was held back because what the form shows is old: it goes on only from data read again. */
+  /** Whether what the form shows of something is old: a request for it goes on only from data read again. */
   readonly old: boolean;
-  outdate(): void;
+  outdate(subject: string): void;
+  /** Goes on with what was old, once each of `reads`, the revisions as each data on screen began to be read, is of now. */
+  refresh(reads: readonly Revisions[]): void;
 };
 
 /** How the chain tells that a request is over. A read that fails throws, or answers false: the request stays open. */
@@ -158,6 +178,8 @@ export type AttemptReads = {
   nonce(): Promise<bigint>;
   /** Whether a wallet's transaction has a receipt, or another took its nonce. */
   over(hash: string, nonce: bigint | null): Promise<boolean>;
+  /** The newest block, kept with a request as it begins. */
+  block?(): Promise<bigint | null>;
 };
 
 async function isOver(attempt: Attempt, reads: AttemptReads, nonce: () => Promise<bigint | null>): Promise<boolean> {
@@ -184,6 +206,8 @@ export type Turn = {
   nonce: bigint | undefined;
   /** Whether an earlier request may still run beside this one, so that nothing may be paid for. */
   earlier: boolean;
+  /** Reads again whether an earlier one may still run, and only that (`AttemptOpenError.check`). */
+  check?: () => Promise<boolean>;
   /** Keeps this request's record, right before it goes out. Throwing, nothing may be sent. `refused`: it proved that it sent nothing. */
   open(nonce?: bigint): Opened;
 };
@@ -235,31 +259,60 @@ export function createAttempts(host: AttemptHost) {
 
   const revisionOf = (subject: string) => stored((storage) => storage.getItem(REVISION + subject));
 
-  /** What this page knows now, for a form that is about to read its data (`Seen`). With `before`, the data it has is from before. */
-  function seenNow(before = false): Seen {
-    let old = before;
-    const seen = new Map<string, string | null>();
-    let readable = true;
+  /** `call`'s thing's revision now, as a refusal keeps it (`RefusedCall`). Unread, it is one that no other equals. */
+  function revisionNow(call: RefusedCall): string | null {
     try {
-      for (const key of keysOf(REVISION)) seen.set(key.slice(REVISION.length), stored((storage) => storage.getItem(key)));
+      return revisionOf(subjectOf(call));
     } catch {
-      readable = false;
+      return "";
     }
+  }
+
+  /** Every thing's revision, taken as a read of the page's data begins. */
+  function revisionsNow(): Revisions {
+    try {
+      return new Map(keysOf(REVISION).map((key) => [key.slice(REVISION.length), stored((storage) => storage.getItem(key)) ?? ""]));
+    } catch {
+      return null;
+    }
+  }
+
+  /** What a form knows (`Seen`) that shows data read as of `reads`: with none, it is about to read it. */
+  function seenNow(reads: readonly Revisions[] = []): Seen {
+    let seen = new Map<string, string | null>();
+    /** The things it shows old data of; null when that can't be told of any. */
+    let old: Set<string> | null = null;
+    /** The things that changed since one of `reads` began. */
+    const changed = (now: ReadonlyMap<string, string>, reads: readonly Revisions[]) =>
+      new Set(reads.flatMap((read) => [...new Set([...now.keys(), ...read!.keys()])].filter((subject) => read!.get(subject) !== now.get(subject))));
+    const refresh = (reads: readonly Revisions[]) => {
+      const now = revisionsNow();
+      if (!now || reads.includes(null)) return;
+      const still = changed(now, reads);
+      if (old === null) seen = new Map(now);
+      else for (const subject of old) if (!still.has(subject)) seen.set(subject, now.get(subject) ?? null);
+      old = old === null ? still : new Set([...old].filter((subject) => still.has(subject)));
+    };
+    refresh(reads);
     return {
       of(subject) {
-        if (!readable) throw unreadable();
-        if (before) throw new AttemptStaleError();
-        return seen.get(subject) ?? null;
+        if (old === null) throw unreadable();
+        return old.has(subject) ? undefined : (seen.get(subject) ?? null);
       },
-      moved: (subject, revision) => void seen.set(subject, revision),
+      moved(subject, revision) {
+        seen.set(subject, revision);
+      },
       get old() {
-        return old;
+        return old === null || old.size > 0;
       },
-      outdate() {
-        old = true;
-      },
+      outdate: (subject) => void old?.add(subject),
+      refresh,
     };
   }
+
+  /** The sign-in of a review, told apart from the same number on another page. */
+  let page: string | undefined;
+  const signInOf = ({ signIn }: ReviewToken) => (signIn === undefined ? undefined : `${(page ??= host.newId())}:${signIn}`);
 
   /** Moves the thing's revision: before a request for it, and before a record of one goes. Never over a failed write. */
   function advance(subject: string, seen: Seen | undefined) {
@@ -295,42 +348,52 @@ export function createAttempts(host: AttemptHost) {
    * Runs `send` as the only request for what `call` acts on, by `route`. Throws, with nothing sent, when that can't be told
    * (`AttemptsUnreadableError`), another one is being made (`AttemptBusyError`), an earlier one may still run
    * (`AttemptOpenError`) or just turned out to be over (`AttemptEndedError`), and when the form that confirmed it is old
-   * (`AttemptStaleError`). `reviewed`: which order or offer was confirmed, for a call that names only its token: another one
-   * there isn't the same request. The lock is held until `send` is done, so it ends once the relay or the wallet has answered.
+   * (`AttemptStaleError`) or doesn't say what it knew. `reviewed`: which order or offer was confirmed, for a call that names
+   * only its token: another one there isn't the same request, and one it doesn't name never goes again. `told`: the
+   * permissions given earlier that its owner knows may still land after this takes it away; another one stops it
+   * (`AttemptGrantOpenError`). The lock is held until `send` is done, so it ends once the relay or the wallet has answered.
    */
-  function inTurn<T>(call: RefusedCall, route: Route, { review, reads, reviewed }: { review: ReviewToken; reads: AttemptReads; reviewed?: string }, send: (turn: Turn) => Promise<T>): Promise<T> {
+  function inTurn<T>(call: RefusedCall, route: Route, { review, reads, reviewed, told = [] }: { review: ReviewToken; reads: AttemptReads; reviewed?: string; told?: readonly string[] }, send: (turn: Turn) => Promise<T>): Promise<T> {
     const subject = subjectOf(call);
     const { seen } = review;
     return exclusive(subject, async () => {
-      if (seen && seen.of(subject) !== revisionOf(subject)) {
-        seen.outdate();
+      if (!seen || seen.of(subject) !== revisionOf(subject)) {
+        seen?.outdate(subject);
         host.outdated?.();
         throw new AttemptStaleError();
       }
       const earlier = openAttempts(subject);
+      // Read before anything goes out, and never waited for.
+      const began = once(async () => (reads.block ? reads.block() : null))();
       const current = once(reads.nonce);
       const over = await Promise.all(earlier.map((attempt) => isOver(attempt, reads, current)));
       if (over.includes(true)) {
         end(subject, earlier.filter((_, i) => over[i]).map(({ id }) => id));
-        seen?.outdate();
+        seen.outdate(subject);
         host.outdated?.();
         throw new AttemptEndedError();
       }
       const operation = operationOf(call.data, reviewed);
       const nonces = new Set(earlier.flatMap(({ route: by, nonce }) => (by === "relay" ? [nonce!] : [])));
       const off = turnsOff(call.data);
+      const grants = off ? earlier.filter((attempt) => attempt.call !== operation).map(({ id }) => id) : [];
+      if (route === "relay" && grants.some((id) => !told.includes(id))) {
+        host.outdated?.();
+        throw new AttemptGrantOpenError(grants);
+      }
       // Over an open one only the relay goes, at the nonce that one signed. Taking a permission away also goes over a wallet's.
-      const again = route === "relay" && nonces.size <= 1 && (off || earlier.every((attempt) => attempt.route === "relay" && attempt.call === operation));
+      const again = route === "relay" && nonces.size <= 1 && (off || (earlier.every((attempt) => attempt.route === "relay" && attempt.call === operation) && (!!reviewed || !namesOnlyToken(call.data))));
       const check = () => stillOpen(subject, reads, seen);
       if (earlier.length > 0 && !again) throw new AttemptOpenError([...new Set(earlier.map((attempt) => attempt.route))], check);
       const [nonce] = nonces;
       // It goes at that one's nonce only while the chain is there: unread, or read by a node behind, nothing tells that it is.
       if (nonce !== undefined && (await current()) !== BigInt(nonce)) throw new AttemptOpenError(["relay"], check);
       return send({
+        check,
         nonce: nonce === undefined ? undefined : BigInt(nonce),
         earlier: earlier.length > 0,
         open(signed) {
-          const attempt: Omit<Attempt, "id"> = { route, call: operation, nonce: signed?.toString(), at: Date.now() };
+          const attempt: Omit<Attempt, "id"> = { route, call: operation, nonce: signed?.toString(), at: Date.now(), by: signInOf(review) };
           const key = host.newId();
           advance(subject, seen);
           put(recordKey(subject, key), JSON.stringify(attempt));
@@ -344,6 +407,7 @@ export function createAttempts(host: AttemptHost) {
               // The record as it was stays, or is unreadable: either way it holds the next one back.
             }
           };
+          void began?.then((block) => block !== null && add({ block: block.toString() }));
           return {
             sent(hash) {
               followed.set(hash.toLowerCase(), { subject, id: key, seen, reads });
@@ -372,10 +436,20 @@ export function createAttempts(host: AttemptHost) {
       end(subject, open.filter((_, i) => over[i]).map(({ id }) => id));
       if (over.includes(false)) return true;
       // None is left, whoever ended them.
-      seen?.outdate();
+      if (!seen) return false;
+      seen.outdate(subject);
       host.outdated?.();
       return false;
     });
+
+  /** The permissions given for what `call` takes away that may still land, over or not by now. */
+  const openGrants = (call: RefusedCall): string[] =>
+    openAttempts(subjectOf(call))
+      .filter((attempt) => attempt.call !== operationOf(call.data))
+      .map(({ id }) => id);
+
+  /** `AttemptOpenError.check` for `call`, outside any request for it: its caller reads again what it shows. */
+  const checkOpen = (call: RefusedCall, reads: AttemptReads): Promise<boolean> => stillOpen(subjectOf(call), reads, undefined);
 
   /** The requests this page sent and still follows, by hash. */
   const followed = new Map<string, { subject: string; id: string; seen: Seen | undefined; reads: AttemptReads }>();
@@ -410,6 +484,6 @@ export function createAttempts(host: AttemptHost) {
     for (const key of [...keysOf(RECORD), ...keysOf(REVISION)]) stored((storage) => storage.removeItem(key));
   }
 
-  return { inTurn, settleAttempt, openAttempts, seenNow, resetForTests };
+  return { inTurn, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
 }
 export type Attempts = ReturnType<typeof createAttempts>;

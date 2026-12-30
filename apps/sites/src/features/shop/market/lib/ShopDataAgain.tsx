@@ -1,24 +1,50 @@
-import { keepData } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
-import { isRevisionKey } from "@shop/checkout/chain/attempts";
-import { QueryClientContext } from "@tanstack/react-query";
-import { useContext, useEffect } from "react";
+import { keepData, revisionsNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { isRevisionKey, type Revisions } from "@shop/checkout/chain/attempts";
+import { type Query, QueryClientContext } from "@tanstack/react-query";
+import { useContext, useLayoutEffect } from "react";
+
+/** Data whose read began before this page followed them: from its load at the latest. */
+const atLoad: Revisions = typeof window === "undefined" ? null : revisionsNow();
+
+const same = (one: Revisions | undefined, other: Revisions) => !!one && !!other && one.size === other.size && [...one].every(([subject, revision]) => other.get(subject) === revision);
 
 /**
  * Reads the Shop's data again when a request found it old, or when another tab made one for something this page may be
- * showing. Until each read on screen has answered, `current` is false and no form goes on with what it shows.
+ * showing. Each data keeps the requests known as its read began: a form that shows it goes on only as of those.
  */
 export function ShopDataAgain() {
   // A frame drawn alone has no data to read.
   const qc = useContext(QueryClientContext);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!qc) return;
+    const cache = qc.getQueryCache();
+    const began = new WeakMap<Query, Revisions>();
+    const read = new WeakMap<Query, Revisions>();
+    const unfollow = cache.subscribe((event) => {
+      if (event.type !== "updated") return;
+      const { query, action } = event;
+      if (action.type === "fetch") began.set(query, revisionsNow());
+      else if (action.type === "success" && !action.manual) read.set(query, began.has(query) ? began.get(query)! : atLoad);
+    });
+    let asked = false;
     const readAgain = () => {
-      // What no page shows is dropped, so that a form opened later can't start from it.
-      qc.removeQueries({ type: "inactive" });
-      void qc.invalidateQueries();
+      if (asked) return;
+      asked = true;
+      queueMicrotask(() => {
+        asked = false;
+        // What no page shows is dropped, so that a form opened later can't start from it.
+        qc.removeQueries({ type: "inactive" });
+        // One that began to be read after the last request goes on: a press repeated meanwhile doesn't begin it again.
+        const now = revisionsNow();
+        void qc.invalidateQueries({ predicate: (query) => query.state.fetchStatus !== "fetching" || !same(began.get(query), now) });
+      });
     };
-    const current = () => qc.getQueryCache().findAll({ type: "active" }).every(({ state }) => !state.isInvalidated || state.data === undefined);
-    const release = keepData({ readAgain, current });
+    const reads = () =>
+      cache
+        .findAll({ type: "active" })
+        .filter(({ state }) => state.data !== undefined)
+        .map((query) => (read.has(query) ? read.get(query)! : atLoad));
+    const release = keepData({ readAgain, reads });
     const onStorage = ({ key }: StorageEvent) => {
       if (key !== null && isRevisionKey(key)) readAgain();
     };
@@ -26,6 +52,7 @@ export function ShopDataAgain() {
     return () => {
       window.removeEventListener("storage", onStorage);
       release();
+      unfollow();
     };
   }, [qc]);
   return null;

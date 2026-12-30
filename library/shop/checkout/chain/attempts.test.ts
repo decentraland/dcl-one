@@ -3,7 +3,7 @@ import { encodeFunctionData, parseAbi } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { reviewAttempt } from "../../model/review";
-import { AttemptBusyError, AttemptEndedError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, createAttempts, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
+import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, createAttempts, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
 
 const ABI = parseAbi([
   "function approve(address spender, uint256 amount)",
@@ -56,7 +56,7 @@ const locks = {
 };
 let browserLocks: { request: (...args: never[]) => Promise<never> } | typeof locks | null = locks;
 let ids = 0;
-const { inTurn, settleAttempt, openAttempts, seenNow, resetForTests } = createAttempts({
+const { inTurn, settleAttempt, openAttempts, openGrants, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
   storage: () => storage,
   locks: () => browserLocks as never,
   newId: () => String(++ids),
@@ -80,8 +80,8 @@ async function settle(nonce: bigint) {
 const form = () => reviewAttempt(seenNow());
 /** One request: what the relay or the wallet makes of it is `answer`. */
 type Answer = "refused" | "lost" | "sent";
-async function press(data: Hex, { route = "relay" as Route, answer = "lost" as Answer, nonce = 4n as bigint | Error, over = false, review = form(), from = A, reviewed = undefined as string | undefined } = {}): Promise<Turn> {
-  return inTurn(call(data, from), route, { review, reads: chain(nonce, over), reviewed }, async (turn) => {
+async function press(data: Hex, { route = "relay" as Route, answer = "lost" as Answer, nonce = 4n as bigint | Error, over = false, review = form(), from = A, reviewed = undefined as string | undefined, told = [] as string[] } = {}): Promise<Turn> {
+  return inTurn(call(data, from), route, { review, reads: chain(nonce, over), reviewed, told }, async (turn) => {
     const record = turn.open(route === "relay" ? (turn.nonce ?? (nonce as bigint)) : undefined);
     if (answer === "sent") record.sent(HASH);
     if (answer === "refused") record.refused();
@@ -226,22 +226,70 @@ it("lets the removal of a token's order go again only for the order it was confi
 });
 
 describe("a permission taken away", () => {
+  const grants = () => openGrants(call(allow(false)));
+
+  it("goes over a grant that may still land only once its owner was told of that one", async () => {
+    await press(allow(true));
+    const first = grants();
+    await expect(press(allow(false))).rejects.toMatchObject({ name: "AttemptGrantOpenError", open: first });
+    await press(allow(true));
+    await expect(press(allow(false), { told: first })).rejects.toThrow(AttemptGrantOpenError);
+    expect(await press(allow(false), { told: grants() })).toMatchObject({ nonce: 4n });
+  });
+
   it("goes by the relay over a grant that may still land, which stays recorded", async () => {
     await press(allow(true));
-    expect(await press(allow(false))).toMatchObject({ nonce: 4n, earlier: true });
+    expect(await press(allow(false), { told: grants() })).toMatchObject({ nonce: 4n, earlier: true });
     expect(open(allow(true))).toHaveLength(2);
+    // Off again, nothing new has to be said of its own first try.
+    expect(grants()).toHaveLength(1);
     await expect(press(allow(false), { route: "wallet" })).rejects.toThrow(AttemptOpenError);
   });
 
   it("goes over the wallet's grant too, and giving it again doesn't", async () => {
     await press(allow(true), { route: "wallet" });
-    expect(await press(allow(false), { answer: "refused" })).toMatchObject({ earlier: true });
+    expect(await press(allow(false), { told: grants(), answer: "refused" })).toMatchObject({ earlier: true });
     await expect(press(allow(true))).rejects.toThrow(AttemptOpenError);
     expect(open(allow(true))).toHaveLength(1);
   });
+
+  it("keeps the grant until the chain shows it over, and then lets it go without sending anything", async () => {
+    await press(allow(true), { route: "wallet", answer: "sent" });
+    expect(await checkOpen(call(allow(false)), chain(9n))).toBe(true);
+    expect(grants()).toHaveLength(1);
+    expect(await checkOpen(call(allow(false)), chain(9n, true))).toBe(false);
+    expect(grants()).toHaveLength(0);
+  });
+});
+
+describe("an order bought by its token alone", () => {
+  const buy = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nft, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [NFT, 1n, 5n] });
+  it("goes again only for the order that was reviewed, whatever its bytes", async () => {
+    await press(buy, { reviewed: "0xA" });
+    await expect(press(buy, { reviewed: "0xb" })).rejects.toThrow(AttemptOpenError);
+    await expect(press(buy)).rejects.toThrow(AttemptOpenError);
+    expect(await press(buy, { reviewed: "0xa" })).toMatchObject({ nonce: 4n, earlier: true });
+  });
+});
+
+it("keeps with a request who asked for it and the newest block by then", async () => {
+  await inTurn(call(issue(A)), "wallet", { review: reviewAttempt(seenNow(), 3), reads: { ...chain(4n), block: async () => 77n } }, async (turn) => void turn.open());
+  await Promise.resolve();
+  expect(open(issue(A))[0]).toMatchObject({ block: "77", by: expect.stringMatching(/:3$/) });
 });
 
 describe("a form", () => {
+  it("is old when the data it shows began to be read before another request, even if it opens after it", async () => {
+    const read = revisionsNow();
+    await press(issue(A), { answer: "refused" });
+    const seen = seenNow([read]);
+    await expect(press(issue(A), { review: reviewAttempt(seen) })).rejects.toThrow(AttemptStaleError);
+    seen.refresh([read]);
+    await expect(press(issue(A), { review: reviewAttempt(seen) })).rejects.toThrow(AttemptStaleError);
+    seen.refresh([revisionsNow()]);
+    expect(await press(issue(A), { review: reviewAttempt(seen) })).toMatchObject({ earlier: false });
+  });
+
   it("is old once another one asked for the same thing, even if that sent nothing", async () => {
     const old = form();
     await press(issue(A), { answer: "refused" });

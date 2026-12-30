@@ -19,7 +19,7 @@ export type ReviewAttempts = {
 export function useReviewAttempts(ended = false): ReviewAttempts {
   const current = useRef<ReviewAttempt | null>(null);
   const endedNow = useRef(ended);
-  // What it knew of earlier requests as it opened: one made since, here or in another tab, makes what it shows old.
+  // What the data it shows knew of earlier requests: one made since, here or in another tab, makes it old.
   const seen = useRef<Seen | null>(null);
   useLayoutEffect(() => {
     seen.current ??= seenForForm(null);

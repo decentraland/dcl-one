@@ -2,8 +2,10 @@
 // runManaGroup, its relayed and direct paths, the MANA guard, and the attempt kept at each checkpoint
 // (shell/shop/manaPurchase). The Shop server, the chain, the relay and the wallet are the checkout's fakes.
 import '@dcl/one-ui/apps/shop/checkout/attempts-setup'
+import { inTurn } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
+import { freshReview } from '@dcl/one-ui/apps/shop/checkout/fresh-review'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { decodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
+import { decodeFunctionData, encodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
 import { claimSplitHold, readSplitHold, readSplitHoldRecord, settleSplitHold, splitHoldKey, splitHoldLine, writeSplitHold } from '@dcl/one-ui/apps/shop/checkout/purchase/splitHold'
@@ -1332,6 +1334,31 @@ describe('the in-world purchase with MANA', () => {
       await p.open()
       ;(await p.until('method')).handlers.onPay?.('split')
       expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining('Another purchase with Credits and MANA') })
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
+    /** Another tab gives the Credits manager the same permission and takes it away, and both are over. */
+    async function givenAndTaken() {
+      for (const amount of [5n, 0n]) {
+        const data = encodeFunctionData({ abi: parseAbi(['function approve(address spender, uint256 amount)']), functionName: 'approve', args: [MANAGER, amount] })
+        await inTurn({ chainId: 137, from: BUYER, to: MANA, data }, 'relay', { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => turn.open(0n).refused())
+      }
+    }
+
+    it('signs and sends nothing for terms read before another tab gave and took the same permission, and asks for a new review', async () => {
+      on()
+      const w = world()
+      splitShop(w)
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      const auth = await p.until('authorize')
+      await givenAndTaken()
+      auth.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'failed', retry: false, message: 'This changed since you opened it, so nothing was sent. Review it and try again.' }))
+      p.shown.at(-1)!.handlers.onAuthorize?.()
+      await new Promise((done) => setTimeout(done, 20))
+      expect(w.wallet.requests.filter(({ method }) => /sign|send/i.test(method))).toEqual([])
       expect(w.relay.posts).toHaveLength(0)
     })
 

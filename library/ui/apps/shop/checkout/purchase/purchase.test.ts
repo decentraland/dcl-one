@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { freshReview } from "../fresh-review";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
-import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
+import { ReviewEndedError } from "@shop/model/review";
 import { CREDITS_MANAGER_ABI, MARKETPLACE_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -517,7 +518,7 @@ async function harness(
   const wallet = createFakeWallet();
   let clock = 0;
   const ctx: RailContext = {
-    review: reviewAttempt(),
+    review: freshReview(),
     buyer: BOOK.buyer,
     provider: wallet,
     reader: chain,
@@ -1068,7 +1069,7 @@ async function pairHarness(opts: { confirm?: "success" | "none" } = {}) {
   });
   let clock = 0;
   const ctx: RailContext = {
-    review: reviewAttempt(),
+    review: freshReview(),
     buyer: BOOK.buyer,
     provider: createFakeWallet(),
     reader: chain,
@@ -1193,7 +1194,7 @@ describe("a credits group whose authorization names its purchase (operationId)",
   });
 
   it("doesn't retry once the buyer's confirmation ended while the first post was out, and leaves it unknown", async () => {
-    const review = reviewAttempt();
+    const review = freshReview();
     const { h, deps, posts } = await named([
       () => {
         // The confirmation ends while the node holds the first post, whose answer is then lost.
@@ -1311,7 +1312,7 @@ describe("a credits group whose authorization names its purchase (operationId)",
     for (const revoke of [true, false]) {
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
-      const review = reviewAttempt();
+      const review = freshReview();
       const { h, deps, posts } = await named([ok], { authorizeTimeoutMs: 5, onAuthorizeDispatch: ({ attempt }) => attempt === 1 });
       const signer = { address: BOOK.buyer, sign: async () => (await gate, { "x-identity-auth-chain-0": "fake" }) };
       const client = createShopClient({ base: "https://node.test", mode: "canonical", transport: h.shop.transport, signer });
@@ -1933,7 +1934,7 @@ describe("a relayed MANA group the relay answers", () => {
   it("a managed wallet's approval signed after the review ended is never relayed, and neither is the sale", async () => {
     const h = await harness({ method: "mana", session: web2() });
     // No allowance: the in-app wallet signs the approve itself, with no step of ours.
-    const review = reviewAttempt();
+    const review = freshReview();
     const deps = { ...h.deps, ctx: { ...h.deps.ctx, review } };
     h.wallet.next = "hold";
     const run = runGroup(deps, h.group, h.resolved);
@@ -2524,7 +2525,7 @@ describe("a relayed MANA group's approval", () => {
   });
 
   it("reads it no more once the purchase isn't its caller's", async () => {
-    const review = reviewAttempt();
+    const review = freshReview();
     let reads = 0;
     // Closed while the sale waits for the node, after the plan's read and its own first one.
     const h = await group((read) => {
@@ -2605,7 +2606,7 @@ describe("a group on a chain the relay doesn't run: a Polygon line on an Amoy de
   it("a purchase that ends while its approval is granted keeps the approval and sends no sale", async () => {
     const h = await harness({ method: "mana" });
     amoyDeployment();
-    const review = reviewAttempt();
+    const review = freshReview();
     const requestApproval = vi.fn(async ({ auth, requiredWei }: ApprovalRequest) => {
       h.chain.allowances.set(`${auth.chainId}:${BOOK.buyer}:${auth.spenderAddress}`, requiredWei);
       review.revoke();

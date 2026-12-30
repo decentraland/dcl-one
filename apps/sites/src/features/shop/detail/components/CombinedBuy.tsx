@@ -906,6 +906,8 @@ export function useCombinedBuy({
           // purchase, nor another item's split that may still spend the allowance (this approve would set it from under it).
           // Read before the wallet is asked, and once it has signed: the press's token, and the terms and account it agreed.
           review: {
+            seen: ctx.review.seen,
+            signIn: ctx.review.signIn,
             live: () => {
               heldBack = splitBlock(ctx.buyer, true)?.message ?? null;
               return heldBack === null && ctx.review.live() && stillAgreed(agreedTerms)();

@@ -138,12 +138,24 @@ export function declined(e: unknown): boolean {
 
 export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
 
+/** Codes that say the wallet, or the way to it, was lost or didn't answer (EIP-1193's, and ethers'): it may have sent it. */
+const LOST = new Set<unknown>([4900, 4901, -32002, "NETWORK_ERROR", "SERVER_ERROR", "TIMEOUT", "UNKNOWN_ERROR"]);
+
+/** Whether `e`, or an error it wraps, is of a wallet that was lost or didn't answer. */
+function lostWallet(e: unknown, depth = 0): boolean {
+  if (!e || typeof e !== "object" || depth > 4) return false;
+  const { code, message, error, cause, data } = e as { code?: unknown; message?: unknown; error?: unknown; cause?: unknown; data?: { originalError?: unknown } | null };
+  if (LOST.has(code) || (typeof message === "string" && /disconnected|connection (was )?(lost|closed|reset)|timed? ?out|network error|failed to fetch/i.test(message))) return true;
+  return [error, cause, data?.originalError].some((inner) => lostWallet(inner, depth + 1));
+}
+
 /**
  * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
  * 4100 and 4200), no funds for the fee; or this page's own refusal, before the wallet was asked. Not a wallet that
- * disconnected meanwhile (4900, 4901), which may have sent it.
+ * disconnected or stopped answering meanwhile, whatever else it says: it may have sent it.
  */
 export function walletRefused(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;
-  return wasRefusedBeforeWallet(e) || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
+  if (wasRefusedBeforeWallet(e) || isUserRejection(e) || code === "ACTION_REJECTED") return true;
+  return !lostWallet(e) && (declined(e) || code === 4100 || code === 4200 || noFundsForFee(e));
 }

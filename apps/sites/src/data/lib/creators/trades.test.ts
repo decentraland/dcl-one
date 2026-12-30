@@ -120,7 +120,7 @@ describe('createTrade', () => {
     vi.mocked(signedFetch).mockResolvedValue(
       new Response(JSON.stringify({ ok: true, data: { id: 'trade-1' } }), { status: 201 })
     )
-    const review = { live: () => true }
+    const review = { live: () => true, seen: undefined }
     await expect(createTrade(SIGNER, signed, review)).resolves.toBe('trade-1')
     // The review goes along, so each signed send (a clock retry's too) is made only while it lasts.
     expect(signedFetch).toHaveBeenCalledWith(

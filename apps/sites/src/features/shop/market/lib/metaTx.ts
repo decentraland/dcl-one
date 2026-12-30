@@ -14,7 +14,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { catalystBase } from "@web-core/catalyst/client";
 import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { pageOverride } from "@web-core/shop-chain-env";
-import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { inTurn, revisionNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { payInstead, type RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import type { ContractData } from "@shop/market/lib/contracts";
 import { asEarlier, attemptReads, readNonce } from "./attempts";
@@ -52,7 +52,7 @@ export class MetaTransactionError extends Error {
 export const MIN_RELAYED_SALE_WEI = 10n ** 18n;
 
 /** The relay's answer to a sale below that, known before anyone signs for it. The relay still has the last word on any other. */
-export const tooLowForRelay = (call: RefusedCall) => new MetaTransactionError("The price is too low for the relay", "sale_price_too_low", undefined, true, {}, true, undefined, call);
+const tooLowForRelay = (call: RefusedCall) => new MetaTransactionError("The price is too low for the relay", "sale_price_too_low", undefined, true, {}, true, undefined, call);
 
 /**
  * The relay's word that the call itself would fail on chain (its simulation reverted, as an offer already accepted or
@@ -151,6 +151,8 @@ export async function sendMetaTransaction(opts: {
   review: ReviewToken;
   /** Once the nonce is read, before the wallet is asked to sign: that read may have taken long. Throwing asks nothing. */
   beforeSign?: () => Promise<void>;
+  /** The relay takes no sale this low, so nobody signs for it: it is refused as any other, once every check before it passed. */
+  tooLow?: boolean;
   /** Once the wallet signed, before anything is posted: its answer may have taken long. Throwing posts nothing. */
   beforePost?: () => Promise<void>;
 }): Promise<string> {
@@ -172,6 +174,11 @@ export async function sendMetaTransaction(opts: {
     await opts.beforeSign?.();
     // The nonce's wait, and that check's: the wallet may have moved meanwhile.
     if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
+    if (opts.tooLow) {
+      assertReviewLive(opts.review);
+      const error = tooLowForRelay({ ...call, revision: revisionNow(call) });
+      throw turn.earlier ? new EarlierMayRunError(error, true, turn.check) : error;
+    }
     const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
     checkCooldown();
     const signature = await signTypedData(opts.provider, from, typed, opts.review);
@@ -197,10 +204,12 @@ export async function sendMetaTransaction(opts: {
       const refusal = readRelayRefusal(base, res, body);
       const code = refusal.error ?? String(res.status);
       const reason = typeof body?.reason === "string" ? body.reason : undefined;
-      const error = new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, call);
+      const asked: RefusedCall = { ...call };
+      const error = new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, asked);
       if (error.notSent) {
         record.refused();
-        if (turn.earlier && payInstead(error)) throw new EarlierMayRunError(error);
+        asked.revision = revisionNow(call);
+        if (turn.earlier && payInstead(error)) throw new EarlierMayRunError(error, true, turn.check);
       }
       throw error;
     }

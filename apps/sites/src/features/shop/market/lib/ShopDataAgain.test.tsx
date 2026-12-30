@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { seenForForm } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { seenForForm, seenNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -22,7 +22,13 @@ function show() {
   );
   return qc;
 }
-const otherTab = () => act(async () => void window.dispatchEvent(new StorageEvent("storage", { key: "dcl-shop-attempt-revision:v1:abc" })));
+/** Another tab's request, which this page hears of only once `told`. */
+const request = () => act(async () => localStorage.setItem("dcl-shop-attempt-revision:v1:abc", `r${Math.random()}`));
+const told = () => act(async () => void window.dispatchEvent(new StorageEvent("storage", { key: "dcl-shop-attempt-revision:v1:abc" })));
+const otherTab = async () => {
+  await request();
+  await told();
+};
 afterEach(() => vi.restoreAllMocks());
 
 it("reads the data again when another tab made a request, and no form goes on until it has", async () => {
@@ -39,6 +45,21 @@ it("reads the data again when another tab made a request, and no form goes on un
   await act(async () => answer("after"));
   await screen.findByText("after");
   expect(seenForForm(null).old).toBe(false);
+});
+
+it("holds back a form that opens on data from before the other tab's request, before the page hears of it", async () => {
+  let answer = (_: string) => {};
+  read = () => new Promise((done) => (answer = done));
+  show();
+  await request();
+  await act(async () => answer("before"));
+  await screen.findByText("before");
+  read = async () => "after";
+  let form = seenNow();
+  await act(async () => void (form = seenForForm(null)));
+  expect(form.of("abc")).toBeUndefined();
+  await screen.findByText("after");
+  expect(seenForForm(form).of("abc")).toMatch(/^r/);
 });
 
 it("stays old while the read fails, and asks for it again", async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionResult, parseAbi, type Hex } from "viem";
-import { reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
@@ -135,7 +135,7 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
         throw new Error(`unexpected ${method}`);
     }
   });
-  const ask = (amount = PRICE, w: WaitOptions = wait, queueTimeoutMs?: number, onStep?: (step: "clear" | "approve") => void) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address, queueTimeoutMs, onStep });
+  const ask = (amount = PRICE, w: WaitOptions = wait, queueTimeoutMs?: number, onStep?: (step: "clear" | "approve") => void) => ensureManaAllowance({ review: freshReview(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address, queueTimeoutMs, onStep });
   return { state, ask, mine, wallet };
 }
 
@@ -361,7 +361,7 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
       globalThis.fetch = originalFetch;
     };
     const ask = () =>
-      ensureManaAllowance({ review: reviewAttempt(), provider: wallet, chainId: CHAIN.POLYGON, spender: latestOffChainMarketplace(CHAIN.POLYGON).address, amount: PRICE, wait: { ...wait, timeoutMs: 0 }, owner: wallet.address });
+      ensureManaAllowance({ review: freshReview(), provider: wallet, chainId: CHAIN.POLYGON, spender: latestOffChainMarketplace(CHAIN.POLYGON).address, amount: PRICE, wait: { ...wait, timeoutMs: 0 }, owner: wallet.address });
     return { state, ask };
   }
 

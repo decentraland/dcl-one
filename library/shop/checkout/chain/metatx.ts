@@ -13,10 +13,11 @@ import { assertReviewLive, ReviewEndedError, type ReviewToken } from "../../mode
 import type { RefusedCall } from "../lib/relay-refusal";
 import { NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "./abi";
 import type { MetaTxStyle } from "./contracts";
+import { type AttemptReader, readerAttempts } from "./attempt-reads";
 import { AttemptOpenError, type Attempts, isShared, type Turn } from "./attempts";
 import { accountCodeKind, askingFor, wasRefusedBeforeWallet, type WalletRequests } from "./wallet-network";
 
-type MetaTxReader = {
+type MetaTxReader = AttemptReader<ChainId> & {
   call(chainId: ChainId, target: string, data: Hex): Promise<Hex>;
   code(chainId: ChainId, address: string): Promise<Hex>;
 };
@@ -224,6 +225,8 @@ export type RelayOptions = NonceChoice & {
   review: ReviewToken;
   /** Awaited before the wallet is asked to sign and again once it has: a throw stops it there, with nothing sent. */
   check?: () => Promise<void>;
+  /** The permissions given earlier that its owner knows may still land after this takes it away (`Attempts.inTurn`). */
+  told?: readonly string[];
   /** Fired once the buyer signed (the prompt is gone), before the relay is called. */
   onSigned?: () => void;
   /**
@@ -252,7 +255,7 @@ export class NonceMovedError extends Error {
 /** A call no other acts on the same thing as: its caller keeps its own record of it. */
 const ALONE: Turn = { nonce: undefined, earlier: false, open: () => ({ sent() {}, learnt() {}, refused() {} }) };
 
-export function createMetaTransactionRelay(configuredRelayer: () => string, transport: RelayTransport, inTurn: Attempts["inTurn"]) {
+export function createMetaTransactionRelay(configuredRelayer: () => string, transport: RelayTransport, { inTurn, revisionNow }: Pick<Attempts, "inTurn" | "revisionNow">) {
   async function relayMetaTransaction(opts: RelayOptions): Promise<Relayed> {
     const { provider, reader, target, from, functionData } = opts;
     const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
@@ -268,7 +271,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     if (accountCodeKind(code) === "contract") throw new GaslessUnavailableError("Contract accounts are not supported", "contract-account");
 
     const call: RefusedCall = { chainId: target.chainId, from, to: target.address, data: functionData, signIn: opts.review.signIn };
-    const reads = { nonce: () => readMetaTxNonce(reader, target, from), over: async () => false };
+    const reads = readerAttempts(reader, target.chainId, from, () => readMetaTxNonce(reader, target, from));
     const send = async (turn: Turn): Promise<Relayed> => {
       const read = await readMetaTxNonce(reader, target, from);
       if (exactNonce !== undefined && read !== exactNonce) throw new NonceMovedError(exactNonce, read);
@@ -303,7 +306,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
       const txHash = await relaySignedMetaTransaction({ from, to: target.address, data, relayerUrl: base, fetchImpl: opts.fetchImpl, review: opts.review }).catch((e: unknown) => {
         if (provedNotSent(e) || e instanceof ReviewEndedError) record.refused();
         if (e instanceof GaslessUnavailableError) {
-          e.call = call;
+          e.call = isShared(functionData) ? { ...call, revision: revisionNow(call) } : call;
           e.earlierOpen = turn.earlier;
         }
         throw e;
@@ -311,7 +314,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
       record.sent(txHash);
       return { txHash, nonce };
     };
-    return isShared(functionData) ? inTurn(call, "relay", { review: opts.review, reads }, send) : send(ALONE);
+    return isShared(functionData) ? inTurn(call, "relay", { review: opts.review, reads, told: opts.told }, send) : send(ALONE);
   }
 
   /**

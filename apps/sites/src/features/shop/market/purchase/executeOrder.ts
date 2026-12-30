@@ -17,7 +17,7 @@ import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade, orderBook } from "@shop/market/lib/contracts";
 import { orderIdOf } from "@shop/market/lib/sendIntent";
 import { ensureManaAllowance } from "../lib/mana";
-import { MIN_RELAYED_SALE_WEI, readNonce, sendMetaTransaction, tooLowForRelay } from "../lib/metaTx";
+import { MIN_RELAYED_SALE_WEI, readNonce, sendMetaTransaction } from "../lib/metaTx";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, postingWith, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, SellerPermissionOffError, SellerPermissionUnreadError, sendCall, waitForMined, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
@@ -216,13 +216,12 @@ export async function executeLegacyOrder(opts: {
       ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [opts.order.contractAddress, assetId, price, opts.fingerprint] }
       : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [opts.order.contractAddress, assetId, price] };
     const data = encodeFunctionData(call as never);
-    if (relays && opts.paid !== "sale" && price < MIN_RELAYED_SALE_WEI) {
-      // The relay takes no sale this low, so nobody signs for it. Its approval, which the sale needs, went first.
-      opts.onPhase?.("checking");
-      await mayBuy();
-      throw tooLowForRelay({ chainId, from: buyer, to: venue, data });
-    }
-    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound });
+    // The call names only the token: the order it is for is the one reviewed, by its id on chain.
+    const named = () => orderIdOf(opts.order.id) ?? found.id?.toLowerCase();
+    // The relay takes no sale this low. Its approval, which the sale needs, went first.
+    const tooLow = price < MIN_RELAYED_SALE_WEI;
+    if (relays && opts.paid !== "sale" && tooLow) opts.onPhase?.("checking");
+    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound, reviewed: named() });
     const relay = (to: { provider: Eip1193Provider; onPosted: () => void }) =>
       sendMetaTransaction({
         provider: to.provider,
@@ -232,9 +231,11 @@ export async function executeLegacyOrder(opts: {
         account: buyer,
         readTimeoutMs: bound.readTimeoutMs,
         review: opts.review,
+        reviewed: named(),
+        tooLow,
         beforeSign: async () => {
           await mayBuy();
-          bound.onAsk();
+          if (!tooLow) bound.onAsk();
         },
         beforePost: mayBuy,
         fetchImpl: postingWith(to.onPosted),
