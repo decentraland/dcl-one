@@ -34,7 +34,8 @@ export function ShopLandCard({
   location,
   kind = 'parcel',
   aerial,
-  owned = false
+  owned = false,
+  status
 }: {
   name: string
   href: string
@@ -52,6 +53,8 @@ export function ShopLandCard({
   aerial?: ShopLandAerialShot
   /** The account's own LAND: it keeps its price, with nothing to buy. */
   owned?: boolean
+  /** How it stands, said where the price goes, such as "Just bought". */
+  status?: string
 }) {
   const Anchor = linkComponent ?? 'a'
   const rentalPrice =
@@ -104,7 +107,9 @@ export function ShopLandCard({
         </>
       }
       price={
-        sale === undefined ? (
+        status !== undefined ? (
+          <ShopCardPrice kind="none" label={status} />
+        ) : sale === undefined ? (
           rentalPrice
         ) : (
           <ShopCardPrice kind="mana" amount={sale} network={network} />

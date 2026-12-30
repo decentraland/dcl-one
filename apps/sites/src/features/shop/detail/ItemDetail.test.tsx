@@ -36,7 +36,7 @@ import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from
 import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
-import { resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { confirmBought, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
 import { markListingCancelled } from "../market/lib/dead-listings";
 import { patchManageCaches } from "../seller/lib/manage-cache";
 import type { EvmAddress } from "@shop/model/address";
@@ -1551,6 +1551,25 @@ describe("the slots the item hides", () => {
 
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
+  describe("when the account bought it here and its reads still say its seller has it", () => {
+    const bought = (account: string) => confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, 137);
+    const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
+
+    it("should say so, with nothing to buy or offer, and no owner's action", async () => {
+      bought(fixtureHost("web3").identity!.signer);
+      visit();
+      expect(await screen.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can manage it here.");
+      for (const id of ["payment-panel", "cta-buy", "cta-make-offer", "activity-make-offer", "detail-not-for-sale", "owner-actions"]) expect(screen.queryByTestId(id)).toBeNull();
+      expect(screen.queryByRole("link", { name: /transfer|sell/i })).toBeNull();
+    });
+
+    it("should leave it for sale to anybody else", async () => {
+      bought(RESELLER);
+      visit();
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+    });
+  });
   describe("for an email account that holds MANA on Polygon, and can't send on Ethereum", () => {
     const visit = (chain: { chainId: number; network: string } | null, offers: Parameters<typeof ShopHarness>[0]["offers"], session: Partial<Parameters<typeof ShopHarness>[0]> = { session: "web2" }) => {
       onTestFinished(marketplaceOn());
@@ -1798,7 +1817,8 @@ describe("the token route (one existing copy)", () => {
     let signIn!: (host: typeof first) => void;
     const Page = () => {
       const [host, setHost] = useState(first);
-      signIn = setHost;
+      // As the site does when the account changes.
+      signIn = (next) => (purchasesChangeHands(next.identity!.signer, host.identity!.signer), setHost(next));
       return (
         <ShopWalletProvider host={host}>
           <ItemDetailRoute />

@@ -1,5 +1,5 @@
-// What this browser saw confirmed of a token (put on sale, taken off it, given away), for the token's page: its reads
-// can answer from before the change, and the page shows the change until they no longer do.
+// What this browser saw confirmed of a token (put on sale, taken off it, given away, bought), for the token's page and My
+// items: their reads can answer from before the change, and the pages show the change until they no longer do.
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
@@ -19,6 +19,24 @@ const changes = new Map<string, Change>();
 const cancelled = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
+
+/** What the account's items will have once their reads tell of a purchase: a token, new copies of an item, or a NAME. */
+type Goal =
+  /** `hash`: the transaction seen confirmed. Without one the purchase is only waited for: no page shows it as the buyer's. */
+  | { kind: "token"; contractAddress: string; tokenId: string; hash: string | null; tradeId: string | null }
+  | { kind: "copies"; contractAddress: string; itemId: string; copies: number }
+  | { kind: "name"; name: string };
+/** `undone`: the network dropped the block it was in, and may still take it again. `failed`: it says it didn't go through. */
+type Standing = "done" | "undone" | "failed";
+export type Purchase = Goal & { id: string; account: string; chainId: number; at: number; until: number; standing: Standing; late: boolean };
+
+/** How long a purchase that never shows in the reads is kept, in this tab. */
+const KEPT_FOR_MS = 24 * 60 * 60_000;
+/** The public facts it takes to ask again after a reload: no answer, and nothing anyone signed. */
+const BOUGHT_KEY = "dcl-shop-bought:v1";
+let purchases: readonly Purchase[] | null = null;
+/** Who is signed in; undefined while no page has said. */
+let holder: string | null | undefined;
 
 const keyOf = ({ contractAddress, tokenId }: Token) => `${contractAddress.toLowerCase()}-${tokenId}`;
 
@@ -44,14 +62,103 @@ export function confirmCancelled(id: string): void {
   notify();
 }
 
+const goalId = (goal: Goal, chainId: number) =>
+  goal.kind === "token"
+    ? `${chainId}|${keyOf(goal)}`
+    : goal.kind === "copies"
+      ? `${chainId}|copies|${goal.contractAddress.toLowerCase()}|${goal.itemId}`
+      : `${chainId}|name|${goal.name.toLowerCase()}`;
+
+const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+const isGoal = (v: Record<string, unknown>) =>
+  v.kind === "token"
+    ? text(v.contractAddress) && text(v.tokenId) && (v.hash === null || text(v.hash)) && (v.tradeId === null || text(v.tradeId))
+    : v.kind === "copies"
+      ? text(v.contractAddress) && text(v.itemId) && typeof v.copies === "number"
+      : v.kind === "name" && text(v.name);
+
+function readPurchases(): readonly Purchase[] {
+  if (purchases) return purchases;
+  if (typeof window === "undefined") return [];
+  let kept: unknown = null;
+  try {
+    kept = JSON.parse(sessionStorage.getItem(BOUGHT_KEY) ?? "null");
+  } catch {
+    // Storage that can't be read keeps nothing.
+  }
+  const now = Date.now();
+  purchases = (Array.isArray(kept) ? kept : []).flatMap((v: Record<string, unknown> | null): Purchase[] =>
+    v && isGoal(v) && text(v.account) && typeof v.chainId === "number" && typeof v.at === "number" && now - v.at < KEPT_FOR_MS
+      ? [{ ...(v as unknown as Goal), id: goalId(v as unknown as Goal, v.chainId), account: v.account, chainId: v.chainId, at: v.at, until: v.at + CONFIRMED_FOR_MS, standing: "done", late: false }]
+      : [],
+  );
+  return purchases;
+}
+
+function writePurchases(next: readonly Purchase[]): void {
+  purchases = next;
+  try {
+    const kept = next.filter((p) => p.standing !== "failed").map(({ id: _id, until: _until, standing: _standing, late: _late, ...facts }) => facts);
+    if (kept.length > 0) sessionStorage.setItem(BOUGHT_KEY, JSON.stringify(kept));
+    else sessionStorage.removeItem(BOUGHT_KEY);
+  } catch {
+    // Storage that can't be written: a reload forgets it.
+  }
+  notify();
+}
+
+/** `account` bought `goal`: My items asks for it until its reads have it. */
+export function confirmBought(goal: Goal, account: string, chainId: number): void {
+  const [id, owner, at] = [goalId(goal, chainId), account.toLowerCase(), Date.now()];
+  // One that ends after its buyer left is theirs to find: nothing of it is kept here.
+  if (holder !== undefined && holder !== owner) return;
+  const mine = readPurchases().filter((p) => p.account === owner);
+  const before = mine.find((p) => p.id === id);
+  // Two purchases of one item are waited for together.
+  const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies } : {};
+  if (goal.kind === "token") changes.delete(keyOf(goal));
+  writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at, until: at + CONFIRMED_FOR_MS, standing: "done", late: false }]);
+}
+
+export function forgetPurchases(ids: readonly string[]): void {
+  const now = readPurchases();
+  const left = now.filter((p) => !ids.includes(p.id));
+  if (left.length !== now.length) writePurchases(left);
+}
+
+export function updatePurchase(id: string, patch: Partial<Pick<Purchase, "standing" | "late" | "until">>): void {
+  const now = readPurchases();
+  if (!now.some((p) => p.id === id && Object.entries(patch).some(([key, value]) => p[key as keyof Purchase] !== value))) return;
+  writePurchases(now.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+}
+
+/** Who is signed in now, and who was: on a sign-out or another account, what the last one bought here is no longer kept. */
+export function purchasesChangeHands(account: string | null, before: string | null): void {
+  holder = account?.toLowerCase() ?? null;
+  if (before && before.toLowerCase() !== holder) forgetPurchases(readPurchases().filter((p) => p.account === before.toLowerCase()).map((p) => p.id));
+}
+
+const NONE: readonly Purchase[] = [];
+/** Everything bought here that the reads may not have yet, whoever bought it. */
+export const usePurchases = (): readonly Purchase[] => useSyncExternalStore(subscribe, readPurchases, () => NONE);
+
+/** The purchase a token's page shows over its reads: one seen confirmed that still stands. */
+export const boughtHere = (all: readonly Purchase[], token: Token, account?: string | null) =>
+  all.find((p) => p.kind === "token" && p.hash !== null && p.standing === "done" && keyOf(p) === keyOf(token) && (account === undefined || p.account === account?.toLowerCase()));
+
 /** What was confirmed of the token no longer tells how it is: another change of it was. */
 export function forgetConfirmed(token: Token): void {
   if (changes.delete(keyOf(token))) notify();
 }
 
+/** The token left the account, or its owner changed its sale: the purchase that brought it is over. */
+export function forgetBought(token: Token): void {
+  forgetPurchases(readPurchases().filter((p) => p.kind === "token" && keyOf(p) === keyOf(token)).map((p) => p.id));
+}
+
 const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, orderPriceWei: undefined, tradeId: undefined, legacyOrder: undefined });
 
-/** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away names no owner. */
+/** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away, or bought, names no owner. */
 export function withConfirmed(row: OwnedToken): OwnedToken {
   const listing = row.tradeId || row.legacyOrder?.id;
   const change = changes.get(keyOf(row));
@@ -60,6 +167,8 @@ export function withConfirmed(row: OwnedToken): OwnedToken {
     if (row.tradeId?.toLowerCase() === change.tradeId.toLowerCase()) return row;
     return { ...offSale(row), isOnSale: true, orderPriceWei: change.wei.toString(), tradeId: change.tradeId };
   }
+  const bought = boughtHere(readPurchases(), row);
+  if (bought && bought.account !== row.owner.toLowerCase()) return { ...offSale(row), owner: "" };
   return listing && cancelled.has(listing.toLowerCase()) ? offSale(row) : row;
 }
 
@@ -116,5 +225,7 @@ function subscribe(listener: () => void): () => void {
 export function resetConfirmedForTests(): void {
   changes.clear();
   cancelled.clear();
-  notify();
+  writePurchases([]);
+  purchases = null;
+  holder = undefined;
 }

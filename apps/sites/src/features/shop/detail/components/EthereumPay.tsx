@@ -21,7 +21,9 @@ import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { ethereumWalletNow, useEthereumByEmail, type EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
-import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
+import { isTrade, purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought } from "../../market/lib/confirmed-sales";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
@@ -202,12 +204,20 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   // Once per opening, with the dialog open or closed.
   const bought = useRef(false);
   const complete = view.send?.kind === "complete";
+  // A signed listing, which My items shows at once; an older one waits for the server's list.
+  const signed = purchase !== null && isTrade(purchase);
+  const { txHash } = view;
   useEffect(() => {
     if (!complete || bought.current) return;
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
+    if (account) {
+      const [contractAddress, tokenId] = [token.contractAddress, token.tokenId];
+      confirmBought({ kind: "token", contractAddress, tokenId, hash: signed ? txHash : null, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId);
+      if (signed) readBoughtToken(qc, account, token);
+    }
     onBought();
-  }, [complete, qc, token, onBought]);
+  }, [complete, qc, token, onBought, account, signed, txHash, purchase]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -299,6 +309,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
         onMyItems={onMyItems}
+        inMyItems={signed && txHash !== null}
         onClose={wait}
       />
     );

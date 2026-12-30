@@ -1,12 +1,14 @@
 // My items › LAND: the LAND the account owns, as the LAND page's cards, and the LAND it rents, with what it can do there.
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { useHref, useLinkClickHandler } from "react-router";
+import { useHref, useLinkClickHandler, useSearchParams } from "react-router";
 
 import { ChromeLink, ShopInventorySkeleton, ShopLandTabs, ShopNoOwnedLand, ShopOwnedLands, ShopRentedLands, type ShopLandTab, type ShopRentedLand, type ShopRentedLandStep } from "@dcl/one-ui";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { txHref } from "@dcl/one-ui/apps/shop/land/evm";
+import { itemsPageIndex } from "@shop/discovery/lib/itemsGrid";
 import { fetchOwnedLandPage } from "@shop/land/api";
+import { landCategoryOf } from "@shop/land/contracts";
 import { myLandKey } from "@shop/land/my-land";
 import { fetchRentedLand, type RentedLand } from "@shop/land/rented";
 import { shopPath } from "@shop/route-pages";
@@ -15,8 +17,11 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { manaText, shortDateText } from "../../../land/format";
 import LandCard from "../../../land/LandCard";
 import { CREATOR_HUB_HREF, SDK_DOCS_HREF } from "../../../land/links";
+import { JUST_BOUGHT } from "../../components/AssetTile";
+import { BoughtNotice } from "../../components/BoughtNotice";
 import { formatDate, LoadFailure } from "../../components/kit";
 import { usePagedList } from "../../components/usePagedList";
+import { withBought, type Bought } from "../../lib/arrivals";
 import gridPager from "../../../discovery/components/GridPager.module.css";
 
 /** What a tenant can do with its LAND: the rent page's own list. */
@@ -31,7 +36,7 @@ function useLandLink(search: string) {
   return { href: useHref(to), onClick: useLinkClickHandler<HTMLAnchorElement>(to) };
 }
 
-function OwnedLand({ address }: { address: string }) {
+function OwnedLand({ address, bought, onAgain }: { address: string; bought: readonly Bought[]; onAgain: () => void }) {
   const browse = useLandLink("");
   const { query, failed, short, current, skeletons, list, pager } = usePagedList(
     myLandKey(address, "owned"),
@@ -39,17 +44,25 @@ function OwnedLand({ address }: { address: string }) {
     (page) => fetchOwnedLandPage(address, page, { client: shopClient() }),
     (page) => page.results.length,
   );
+  const [params] = useSearchParams();
+  const mine = bought.filter(({ purchase }) => purchase.kind === "token" && landCategoryOf(purchase.contractAddress));
+  const first = itemsPageIndex(params) === 0;
+  const listed = new Set(current?.results.map(({ nft }) => nft.id));
+  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(row.nft.id)) : [];
   const land = () => {
-    if (failed) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
-    if (!current) return <ShopInventorySkeleton label="Loading your LAND…" count={skeletons} />;
-    if (current.results.length === 0) return <ShopNoOwnedLand browse={browse} />;
+    const failure = failed ? <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} /> : null;
+    if (failure && shown.length === 0) return failure;
+    if (!current && !failure) return <ShopInventorySkeleton label="Loading your LAND…" count={skeletons} />;
+    const cards = withBought(current?.results ?? [], shown.flatMap(({ row }) => (row ? [row] : [])), ({ nft }) => nft);
+    if (cards.length === 0) return <ShopNoOwnedLand browse={browse} />;
     return (
       <>
         <ShopOwnedLands>
-          {current.results.map((result, position) => (
-            <LandCard key={result.nft.id} result={result} position={position} owned />
+          {cards.map(({ row, bought: isNew }, position) => (
+            <LandCard key={row.nft.id} result={row} position={position} owned status={isNew ? JUST_BOUGHT : undefined} />
           ))}
         </ShopOwnedLands>
+        {failure}
         {short ? (
           <div className={gridPager.more}>
             <LoadFailure error={query.error} what="More of your LAND" onRetry={() => void query.refetch()} />
@@ -60,6 +73,7 @@ function OwnedLand({ address }: { address: string }) {
   };
   return (
     <>
+      <BoughtNotice bought={mine} shown={shown} onAgain={onAgain} />
       <div {...list}>{land()}</div>
       {pager}
     </>
@@ -94,10 +108,10 @@ function Rented({ address }: { address: string }) {
   return <ShopRentedLands active={cards.active} ended={cards.ended} steps={STEPS} browse={browse} linkComponent={ChromeLink} />;
 }
 
-export function LandSection({ address, tab, onTab, onOpenFilters }: { address: string; tab: ShopLandTab; onTab: (tab: ShopLandTab) => void; onOpenFilters: () => void }) {
+export function LandSection({ address, bought, onAgain, tab, onTab, onOpenFilters }: { address: string; bought: readonly Bought[]; onAgain: () => void; tab: ShopLandTab; onTab: (tab: ShopLandTab) => void; onOpenFilters: () => void }) {
   return (
     <ShopLandTabs tab={tab} onTab={onTab} onOpenFilters={onOpenFilters}>
-      {tab === "rented" ? <Rented address={address} /> : <OwnedLand address={address} />}
+      {tab === "rented" ? <Rented address={address} /> : <OwnedLand address={address} bought={bought} onAgain={onAgain} />}
     </ShopLandTabs>
   );
 }

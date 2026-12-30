@@ -47,7 +47,10 @@ import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
@@ -84,6 +87,8 @@ const TEXT = {
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
   success: "Your purchase was successful! You can find it in My Items.",
+  /** A copy bought from its owner whose transaction isn't known here: My items has it once the server does. */
+  successAlone: "Your purchase was successful!",
   continueShopping: "Continue shopping",
   tryInWorld: "Try in world",
   goToBackpack: "Go to backpack",
@@ -366,6 +371,16 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     return trade ? readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
   });
   const stopped = changed ? null : seller.stop;
+  // A copy bought from its owner: My items shows it at once, from what this dialog saw.
+  const qc = useQueryClient();
+  const tradeId = line.listing?.tradeId ?? null;
+  const boughtIn = phase === "complete" && tokenId !== null && buyer ? (result?.status === "confirmed" ? result.txHash : null) : undefined;
+  const success = boughtIn === null ? TEXT.successAlone : TEXT.success;
+  useEffect(() => {
+    if (boughtIn === undefined || !buyer || tokenId === null) return;
+    confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain);
+    if (boughtIn) readBoughtToken(qc, buyer, { contractAddress: tokenContract, tokenId });
+  }, [boughtIn, buyer, tokenChain, tokenContract, tokenId, tradeId, qc]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
@@ -482,7 +497,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
     steps || manaOnly
@@ -707,7 +722,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </DialogCtas>
             }
           >
-            {TEXT.success}
+            {success}
           </CompleteBody>
         ) : null}
     </DialogShell>

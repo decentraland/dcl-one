@@ -45,6 +45,7 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { confirmBought } from "../../market/lib/confirmed-sales";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -166,6 +167,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     setPhase({ kind: "success", txHash: hash });
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
+    if (buyer.current) confirmBought({ kind: "token", contractAddress, tokenId, hash: null, tradeId: null }, buyer.current, chainId);
     onDone?.(hash);
   }
 

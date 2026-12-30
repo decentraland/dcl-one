@@ -1,0 +1,259 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
+import { confirmBought, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { setRpcTransport } from "../lib/rpc";
+import MyItems from "./MyItems";
+
+type Query = Record<string, unknown>;
+const SELLER = `0x${"5".repeat(40)}`;
+const HASH = `0x${"d".repeat(64)}`;
+const HAT = `0x${"a".repeat(40)}`;
+const LAND = "0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d";
+const me = fixtureHost("web3").identity!.signer.toLowerCase();
+const nft = (over: Query) => ({
+  nft: { id: `${over.contractAddress}-${over.tokenId}`, category: "wearable", chainId: 137, network: "MATIC", contractAddress: HAT, tokenId: "7", itemId: "0", issuedId: "7", name: "Nacho Hat", image: "", owner: SELLER, createdAt: 0, data: { wearable: { rarity: "epic" } }, openRentalId: null, ...over },
+  order: null,
+  rental: null,
+});
+const hat = nft({ contractAddress: HAT, tokenId: "7" });
+const parcel = nft({ contractAddress: LAND, tokenId: "77", name: "Parcel 1,2", category: "parcel", chainId: 1, network: "ETHEREUM", itemId: null, data: { parcel: { x: "1", y: "2" } } });
+const old = nft({ contractAddress: HAT, tokenId: "1", name: "Old Hat", owner: me });
+
+/** What the server answers: the lists it has, whether the buyer owns what they bought, and what fails. */
+const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, asked: [] as Record<string, unknown>[] }));
+vi.mock("@/data/lib/auth/shop-client", () => ({
+  sitesShopClient: () => ({
+    market: {
+      nfts: async (query: Record<string, unknown>) => {
+        server.asked.push(query);
+        const answer = (data: unknown[]) => ({ data, total: data.length });
+        // One token, whoever holds it.
+        if (query.tokenId && !query.owner) return answer([hat, parcel].filter((row) => row.nft.tokenId === query.tokenId));
+        if (query.tokenId || query.itemId || (query.category === "ens" && query.search)) return answer(server.arrived);
+        if (server.down) throw new Error("down");
+        return answer(query.isLand ? server.list.filter((row) => (row as typeof hat).nft.category === "parcel") : query.category === "wearable" ? server.list.filter((row) => (row as typeof hat).nft.category === "wearable") : []);
+      },
+    },
+  }),
+}));
+
+let receipt: { status: string } | null = { status: "0x1" };
+let restore = () => {};
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  Object.assign(server, { list: [old], arrived: [], down: false, asked: [] });
+  receipt = { status: "0x1" };
+  restore = setRpcTransport(async (_chain, method) => (method === "eth_getTransactionReceipt" ? receipt : null));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json([])));
+});
+afterEach(() => {
+  restore();
+  resetConfirmedForTests();
+  sessionStorage.clear();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const bought = (token = { contractAddress: HAT, tokenId: "7" }, chainId = 137, account = me) => confirmBought({ kind: "token", ...token, hash: HASH, tradeId: "trade-1" }, account, chainId);
+const open = (search = "?section=wearables") =>
+  render(
+    <ShopHarness path="/shop/my-items" entry={`/shop/my-items${search}`} session="web3" host={fixtureHost("web3")} remoteFlags={{ "dapps-shop-marketplace-features": true }}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MyItems />
+      </QueryClientProvider>
+    </ShopHarness>,
+  );
+const after = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const names = async () => within(await screen.findByTestId("grid")).getAllByTestId("shop-asset-tile").map((tile) => tile.getAttribute("aria-label"));
+
+describe("when a token was just bought here and the server's list doesn't have it", () => {
+  it("should show it first, marked, with the total as the server says", async () => {
+    bought();
+    open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    expect(screen.getByTestId("bought-note")).toHaveTextContent("Nacho Hat is yours. It can take a few minutes before you can manage it.");
+    expect(screen.getByText(/^1 item$/i)).toBeInTheDocument();
+  });
+
+  it("should show it in an account's empty list, and over a list that can't be read", async () => {
+    server.list = [];
+    bought();
+    const { unmount } = open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    unmount();
+    server.down = true;
+    open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /try again/i })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["another rarity", "&rarities=common"],
+    ["what is on sale", "&status=on_sale"],
+    ["another network", "&network=ethereum"],
+    ["another name", "&search=boots"],
+    ["the next page", "&page=2"],
+  ])("should leave it out of a list of %s", async (_which, search) => {
+    server.list = Array.from({ length: 60 }, (_, i) => nft({ contractAddress: HAT, tokenId: `${100 + i}`, name: `Hat ${i}`, owner: me }));
+    bought();
+    open(`?section=wearables${search}`);
+    expect((await names()).length).toBeGreaterThan(0);
+    await after(100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+
+  it("should give way to the server's row once it is there, and ask for nothing more", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", owner: me }), old];
+    await after(3_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    const asked = server.asked.length;
+    await after(120_000);
+    expect(server.asked).toHaveLength(asked);
+  });
+
+  it("should stay while the lists can't be read again, though the token arrived", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    server.down = true;
+    await after(3_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should stay past ten minutes, say it is slow, and look again when asked", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    await after(11 * 60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    const slow = screen.getByTestId("bought-late");
+    expect(slow).toHaveTextContent("Nacho Hat is yours, but it's taking longer than usual to get it ready.");
+    const asked = server.asked.length;
+    await after(60_000);
+    expect(server.asked).toHaveLength(asked);
+    fireEvent.click(within(slow).getByRole("button", { name: "Check again" }));
+    await after(3_100);
+    expect(server.asked.length).toBeGreaterThan(asked);
+    expect(screen.getByTestId("bought-note")).toBeInTheDocument();
+  });
+
+  it("should leave the list and say so when its purchase turns out not to have gone through", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    receipt = { status: "0x0" };
+    await after(3_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    const failed = screen.getByTestId("bought-failed");
+    expect(failed).toHaveTextContent("Your purchase of Nacho Hat didn't go through after all, so it isn't in your items. You weren't charged its price.");
+    fireEvent.click(within(failed).getByRole("button", { name: "Got it" }));
+    expect(screen.queryByTestId("bought-failed")).toBeNull();
+  });
+
+  it("should leave the list while its block is replaced, and come back once it is confirmed again", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    await after(3_100);
+    receipt = null;
+    await after(6_100 + 12_100 + 24_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.getByTestId("bought-undone")).toHaveTextContent("Your purchase of Nacho Hat is being confirmed again. It will show here once it's done.");
+    receipt = { status: "0x1" };
+    await after(30_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should stay when its receipt was never found: a wallet that raised the fee sent it under another hash", async () => {
+    receipt = null;
+    bought();
+    open();
+    await after(120_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should show a LAND in My LANDs only", async () => {
+    bought({ contractAddress: LAND, tokenId: "77" }, 1);
+    const { unmount } = open("?section=land");
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^Parcel 1,2/ })).toHaveAttribute("href", `/shop/token/${LAND}/77`);
+    unmount();
+    open();
+    await names();
+    await after(100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+});
+
+describe("when the page is opened again after a purchase", () => {
+  it("should keep what it takes to ask again, and nothing else", () => {
+    bought();
+    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([{ kind: "token", contractAddress: HAT, tokenId: "7", hash: HASH, tradeId: "trade-1", account: me, chainId: 137, at: expect.any(Number) }]);
+  });
+
+  it("should show it after a reload", async () => {
+    bought();
+    const kept = sessionStorage.getItem("dcl-shop-bought:v1")!;
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-bought:v1", kept);
+    open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should show nothing to another account, nor once the buyer signed out", async () => {
+    bought(undefined, undefined, SELLER);
+    open();
+    await names();
+    await after(100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    act(() => purchasesChangeHands(null, SELLER));
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+    // A purchase that ends after its buyer left.
+    bought(undefined, undefined, SELLER);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+});
+
+describe("when what was bought is only told by the server", () => {
+  it.each([
+    ["new copies of an item", () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
+    ["a NAME", () => confirmBought({ kind: "name", name: "nacho" }, me, 1), { contractAddress: HAT, tokenId: "9", owner: me, name: "nacho" }],
+    ["an older listing", () => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "9", hash: null, tradeId: null }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
+  ])("should read the lists again until it has %s, with no row meanwhile", async (_what, buy, token) => {
+    buy();
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(screen.queryByTestId("bought-note")).toBeNull();
+    await after(3_100);
+    expect(await names()).toEqual(["Old Hat"]);
+    const arrived = nft({ ...token, createdAt: Date.now() });
+    server.arrived = [arrived];
+    server.list = [arrived, old];
+    await after(6_100);
+    expect(await names()).toEqual([token.name, "Old Hat"]);
+  });
+
+  it("should not take a copy the buyer already had for the new one", async () => {
+    confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137);
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "1", owner: me, createdAt: Date.now() - 86_400_000 })];
+    open();
+    await names();
+    const lists = () => server.asked.filter((query) => query.category === "wearable").length;
+    const before = lists();
+    await after(60_000);
+    expect(lists()).toBe(before);
+  });
+});

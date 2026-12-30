@@ -148,7 +148,7 @@ async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
     return (
       <ShopWalletProvider host={signedIn}>
         <div data-testid="bought">
-          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={signedIn.identity ? wallet.address : null} />
+          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={signedIn.identity?.signer ?? null} />
         </div>
         <div data-testid="neighbour">
           <LandBranch contractAddress={BOOK.land} tokenId={NEIGHBOUR} viewer={wallet.address} />
@@ -284,12 +284,20 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     // The success screen (its title and the status region both say so).
     expect(await screen.findByTestId("order-complete")).toBeTruthy();
     // Not read under the success: a read empties the page until it answers, and would take the dialog with it.
-    expect(reads).toEqual(before);
+    // My items has read what a signed listing's LAND looks like, to show it at once.
+    const during = { ...before, [BOUGHT]: before[BOUGHT]! + (listing === "trade" ? 1 : 0) };
+    expect(reads).toEqual(during);
 
     // Both dialogs, on the checkout dialogs' shell, close with Continue shopping.
     fireEvent.click(screen.getByRole("button", { name: "Continue shopping" }));
-    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    await waitFor(() => expect(reads[BOUGHT]).toBe(during[BOUGHT]! + 1));
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
+    // The page says whose it is before its reads do, and offers nobody else's actions on it.
+    if (listing !== "trade") return;
+    const page = within(screen.getByTestId("bought"));
+    expect(await page.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can manage it here.");
+    expect(page.queryByTestId("land-buy")).toBeNull();
+    expect(page.queryByTestId("make-offer")).toBeNull();
   });
 
   it.each(["web2", "web3"] as const)("shows the review to nobody else once a %s account signs in, nor again on its own", async (kind) => {
@@ -313,7 +321,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       return SALE;
     });
     const before = await openBuy();
-    act(() => signInAs(BOOK.reseller, "web3"));
+    act(() => signInAs(BOOK.buyer, "web3"));
     const buy = within(screen.getByTestId("bought")).getByTestId("land-buy");
     expect(buy).toHaveAttribute("aria-busy", "true");
     expect(screen.getByTestId("land-buy-waits")).toHaveTextContent("Another purchase from this page is still finishing. You can buy once it ends.");
@@ -322,7 +330,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(screen.queryByRole("dialog")).toBeNull();
     await act(async () => settle());
     expect(screen.queryByTestId("order-complete")).toBeNull();
-    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    await waitFor(() => expect(reads[BOUGHT]).toBeGreaterThan(before[BOUGHT]!));
     expect(screen.queryByRole("dialog")).toBeNull();
     await buyReady(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
     expect(executor).toHaveBeenCalledOnce();

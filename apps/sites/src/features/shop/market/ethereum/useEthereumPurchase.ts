@@ -80,6 +80,8 @@ export type EthereumPurchaseView = {
   recordMax: bigint | null;
   /** `send` is what the last confirmation made here sent, or is sending: false for an earlier one, or another tab's. */
   sentHere: boolean;
+  /** The step `txUrl` links to: the purchase itself once it is complete. */
+  txHash: string | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -212,6 +214,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     halfway: view.halfway,
     recordMax: view.recordMax,
     sentHere: view.sentHere,
+    txHash: view.txUrlHash,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

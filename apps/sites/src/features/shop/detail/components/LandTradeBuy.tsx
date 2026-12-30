@@ -38,6 +38,8 @@ import {
 import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought } from "../../market/lib/confirmed-sales";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -154,8 +156,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   // an email account would buy it.
   const fee = useWalletFee(provider && !blocked && !estate.changed && current ? { kind: "trade", trade: current, manaQuote: null } : null, provider ? wallet.account : null, chainId);
   const manaNetwork = manaNetworkOf(chainId);
-  // On Ethereum the index shows a purchase in My Items only minutes after it lands: say so, so an empty list doesn't read as a loss.
-  const arriving = manaNetwork === "ethereum" ? `${name} is on its way to your wallet and shows in My Items in a few minutes.` : `${name} is on its way to your wallet.`;
+  // My items shows it at once, from what this dialog saw (market/lib/arrivals.ts).
+  const arriving = `${name} is yours. You can find it in My Items.`;
   // Who bought it: the wallet may move to another account while the last screen waits.
   const buyer = useRef<string | null>(null);
   const close = () => {
@@ -174,6 +176,11 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     setPhase({ kind: "success", txHash: hash });
     // The trade spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, land);
+    const token = land ?? current?.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
+    if (buyer.current && token?.tokenId) {
+      confirmBought({ kind: "token", contractAddress: token.contractAddress, tokenId: token.tokenId, hash, tradeId }, buyer.current, chainId);
+      readBoughtToken(qc, buyer.current, { contractAddress: token.contractAddress, tokenId: token.tokenId });
+    }
     onDone?.(hash);
   }
 
