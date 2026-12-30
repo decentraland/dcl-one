@@ -7,6 +7,7 @@ import { Alert, ShopNameCardArt } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { nameLabel } from "./offer";
 import { getIdentity } from "@/data/lib/auth/session";
+import { renameProfileIdentity } from "@/data/lib/auth/use-profile-name";
 import { assignName, claimedName, type AssignNameResult } from "@/data/lib/catalyst/assign-name";
 import { activeProfileQuery } from "@/data/lib/profile/active-profile";
 import { profileKeys } from "@/data/lib/profile/queries";
@@ -43,7 +44,10 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
     setPhase({ kind: "saving" });
     const identity = getIdentity();
     const result = identity ? await assignName(identity, account, name, row.id).catch(() => "failed" as const) : "session";
-    if (result === "assigned") void queries.invalidateQueries({ queryKey: profileKeys.profile(account) });
+    if (result === "assigned") {
+      void renameProfileIdentity(queries, account, name);
+      void queries.invalidateQueries({ queryKey: profileKeys.profile(account) });
+    }
     sending.current = false;
     setPhase({ kind: "ended", result });
   };
@@ -146,14 +150,33 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
  * No button without a profile to put the NAME on, nor once the avatar has it. `bought` is null until the NAME is `account`'s.
  */
 export function useAssignName(bought: { name: string; account: string | null } | null, onClose: () => void) {
-  const [open, setOpen] = useState(false);
+  // What it was opened for: it goes on with that until it is left, whatever is read again under it.
+  const [open, setOpen] = useState<{ name: string; account: string } | null>(null);
   const label = bought ? nameLabel(bought.name.replace(/\.dcl\.eth$/i, "")) : null;
   const account = label ? (bought?.account ?? null) : null;
   const profile = useQuery({ ...activeProfileQuery(account ?? ""), enabled: !!account });
   // One that can't be read is still offered: the dialog says so and reads it again.
   const offered = !!label && !!account && (profile.isPending || profile.isError || (!!profile.data && claimedName(profile.data) !== label));
   return {
-    action: offered ? { label: TITLE, loading: profile.isPending, onClick: () => setOpen(true) } : null,
-    dialog: open && label && account ? <AssignNameDialog name={label} account={account} onBack={() => setOpen(false)} onClose={onClose} /> : null,
+    action: offered ? { label: TITLE, loading: profile.isPending, onClick: () => setOpen({ name: label, account }) } : null,
+    dialog: open ? <AssignNameDialog name={open.name} account={open.account} onBack={() => setOpen(null)} onClose={onClose} /> : null,
   };
+}
+
+/**
+ * The two buttons of a used NAME's last screen, bought with a wallet. "My items" is there from the start and stays in its
+ * place. The other one waits for the profile and, when there is none, is the same button with something else to do, so the
+ * focus stays on it.
+ */
+export function BoughtNameCtas({ assign, onMyItems, onClose }: { assign: ReturnType<typeof useAssignName>["action"]; onMyItems(): void; onClose(): void }) {
+  return (
+    <DialogCtas stack>
+      <DialogButton variant="secondary" onClick={onMyItems}>
+        My items
+      </DialogButton>
+      <DialogButton variant="primary" loading={assign?.loading} onClick={assign ? assign.onClick : onClose}>
+        {assign ? assign.label : "Continue shopping"}
+      </DialogButton>
+    </DialogCtas>
+  );
 }

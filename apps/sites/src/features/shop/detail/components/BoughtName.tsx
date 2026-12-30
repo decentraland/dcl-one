@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { ShopEthereumSend, shopEthereumChecks, type ShopEthereumItem, type ShopEthereumSendState, type ShopEthereumSentStep, type ShopEthereumUsd } from "@dcl/one-ui";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { TakeRecordByEmail, useTakeRecord } from "../../market/components/TakeRecordDialog";
+import { markFailureSeen } from "../../market/components/useEthereumAction";
 import type { EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
 import { useNameRecord } from "../lib/useNameRecord";
@@ -77,6 +78,11 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
     if (failed) check();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per failure
   }, [failed]);
+  // Told on this screen: the NAME's page, asked for it later, reads it again rather than tell it once more.
+  const told = send?.kind === "failed" && !next && !looksAgain ? send : null;
+  useEffect(() => {
+    if (told) markFailureSeen(told);
+  }, [told]);
   useEffect(() => {
     if (done) took();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it ends
@@ -113,7 +119,7 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
       busy={checking || busy}
       onTakeRecord={() => {
         setAsked(true);
-        if (failed) void view.refresh();
+        if (send?.kind === "failed") void view.refresh();
       }}
       onCheckRecord={check}
       onMyItems={onMyItems}

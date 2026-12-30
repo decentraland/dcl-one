@@ -32,7 +32,10 @@ use common::{
     },
     util::{dcl_assert, TryPushChildrenEx},
 };
-use comms::{global_crdt::GlobalCrdtState, SceneRoomConnection, SetCurrentScene};
+use comms::{
+    global_crdt::{GlobalCrdtState, SceneMissedGlobalUpdates},
+    SceneRoomConnection, SetCurrentScene,
+};
 use dcl_component::{
     proto_components::{
         common::BorderRect,
@@ -71,7 +74,7 @@ use self::{
     initialize_scene::{
         LiveScenes, NoParcelScene, SceneLifecyclePlugin, SceneLoading, ScenePointers, PARCEL_SIZE,
     },
-    movement_scene::measure::Field,
+    movement_scene::measure::{self, Field},
     renderer_context::{RendererSceneContext, SceneState, SCENE_FIRST_DISPATCH_TICK},
     update_scene::SceneInputPlugin,
     update_world::{CrdtExtractors, SceneOutputPlugin},
@@ -80,6 +83,7 @@ use dcl_component::ComponentNameRegistry;
 
 pub mod asset_preload;
 pub mod automatic_testing;
+pub mod capture_assets;
 mod loop_pacing;
 pub mod visible_content_bytes;
 mod voice_block;
@@ -128,8 +132,8 @@ pub struct SceneUpdates {
     /// Scene-frames lost because the scene had already been dispatched this frame.
     pub skipped_already_sent: u64,
     /// Named scene entities that must be scheduled every frame (e.g. the
-    /// movement controller). These scenes bypass the `scene_threads` limit
-    /// but still occupy slots, preventing non-priority scenes from running.
+    /// movement controller). These scenes bypass the `scene_threads` limit but, except
+    /// `movement_scene`, still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
     /// The movement controller, while its late replies are taken. It then occupies no slot.
     pub movement_scene: movement_scene::MovementScene,
@@ -584,9 +588,23 @@ fn run_scene_loop(world: &mut World) {
 
     let frame_target = (fps != 0.0).then(|| Duration::from_nanos((1e9 / fps) as u64));
     let start_loop_time = Instant::now();
+    // The movement scene's tick, sent ahead of the loop, is still the loop's work, so the loop is
+    // paced as though it had started that much sooner. That moves only the bounds of its deadline: a
+    // deadline within them is a moment of the frame, which the early send has already brought nearer.
+    let movement_scene = &mut world.resource_mut::<SceneUpdates>().movement_scene;
+    let sent_in = std::mem::take(&mut movement_scene.early_send);
+    let measure = &mut movement_scene.measure;
+    measure
+        .trace
+        .set(Field::EarlySend, sent_in.as_secs_f64() * 1000.0);
+    let early_send = if measure.mode == measure::Mode::BothUnlimited {
+        Duration::ZERO
+    } else {
+        sent_in
+    };
     let mut paced = world
         .resource_mut::<loop_pacing::LoopPacing>()
-        .begin(start_loop_time, frame_target);
+        .begin(start_loop_time - early_send, frame_target);
     let target_end_time = paced.deadline;
 
     let mut updates = world.resource_mut::<SceneUpdates>();
@@ -594,7 +612,8 @@ fn run_scene_loop(world: &mut World) {
     updates.frame_target = frame_target;
     let trace = &mut updates.movement_scene.measure.trace;
     trace.stamp(Field::LoopStart);
-    let budget = (target_end_time - start_loop_time).as_secs_f64() * 1000.0;
+    let budget = target_end_time.saturating_duration_since(start_loop_time);
+    let budget = budget.as_secs_f64() * 1000.0;
     trace.set(Field::Budget, budget);
 
     // run at least once to collect updates even if no scenes are eligible
@@ -1369,13 +1388,11 @@ mod player_scenes_tests {
 }
 
 #[cfg(test)]
-mod unsupported_scene_tests {
+mod scene_response_tests {
     use super::*;
 
-    /// A scene the engine cannot read all of runs on, and the player is told once, however
-    /// often that is said of it.
-    #[test]
-    fn a_scene_the_engine_cannot_read_all_of_runs_and_the_player_is_told_once() {
+    /// A world that takes scene responses, with one live scene.
+    fn app_with_a_live_scene() -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<CrdtExtractors>();
         let world = app.world_mut();
@@ -1387,12 +1404,13 @@ mod unsupported_scene_tests {
         world.init_resource::<Events<CrdtSnapshotEvent>>();
         world.init_resource::<Events<EntityAllocatedEvent>>();
         world.init_resource::<Events<SceneProfileEvent>>();
+        world.init_resource::<Events<SceneMissedGlobalUpdates>>();
         world.init_resource::<Events<PrintConsoleLine>>();
 
         let root = world.spawn(DeletedSceneEntities::default()).id();
         let mut context = RendererSceneContext::new(
             SceneId(root),
-            String::new(),
+            "hash".to_owned(),
             String::new(),
             false,
             0,
@@ -1418,7 +1436,15 @@ mod unsupported_scene_tests {
             in_flight: true,
         };
         world.entity_mut(root).insert(context);
+        (app, root)
+    }
 
+    /// A scene the engine cannot read all of runs on, and the player is told once, however
+    /// often that is said of it.
+    #[test]
+    fn a_scene_the_engine_cannot_read_all_of_runs_and_the_player_is_told_once() {
+        let (mut app, root) = app_with_a_live_scene();
+        let world = app.world_mut();
         let receive = world.register_system(receive_scene_updates);
         let sender = world.resource::<SceneUpdates>().sender.clone();
         for _ in 0..2 {
@@ -1440,6 +1466,25 @@ mod unsupported_scene_tests {
             lines[0].starts_with("\"Somewhere\" may not look or work as it should"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn a_scene_that_missed_global_updates_is_named_to_its_context() {
+        let (mut app, root) = app_with_a_live_scene();
+        let world = app.world_mut();
+        let receive = world.register_system(receive_scene_updates);
+        let sender = world.resource::<SceneUpdates>().sender.clone();
+        let gone = world.spawn_empty().id();
+        for scene in [root, gone] {
+            sender
+                .try_send((SceneId(scene), SceneResponse::MissedGlobalUpdates))
+                .unwrap();
+        }
+        world.run_system(receive).unwrap();
+
+        let mut missed = world.resource_mut::<Events<SceneMissedGlobalUpdates>>();
+        let missed: Vec<_> = missed.drain().map(|scene| scene.0).collect();
+        assert_eq!(missed, ["hash".into()]);
     }
 
     #[test]
@@ -2288,6 +2333,7 @@ fn receive_scene_updates(
     mut snapshot_events: EventWriter<CrdtSnapshotEvent>,
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
     mut profile_events: EventWriter<SceneProfileEvent>,
+    mut missed_global_updates: EventWriter<SceneMissedGlobalUpdates>,
     mut console_lines: EventWriter<PrintConsoleLine>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
     // the scenes the player has been told the engine cannot read all of, by hash
@@ -2316,6 +2362,12 @@ fn receive_scene_updates(
                         scene_entity: scene_id.0,
                         profile,
                     });
+                    None
+                }
+                SceneResponse::MissedGlobalUpdates => {
+                    if let Ok(context) = scenes.get(scene_id.0) {
+                        missed_global_updates.write(SceneMissedGlobalUpdates(context.hash.clone()));
+                    }
                     None
                 }
                 SceneResponse::Stats(counters) => {
@@ -2506,6 +2558,10 @@ fn receive_scene_updates(
                 trace.stamp(Field::Received);
             } else {
                 trace.count(Field::OthersReceived);
+            }
+            // one reply is all that a late look takes, whatever else the scene has sent
+            if updates.movement_scene.taking_late_reply {
+                return;
             }
         }
 

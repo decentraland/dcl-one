@@ -159,6 +159,20 @@ export type Component = {
 export type ISDKHelpers = {
   // SyncEntity helper to create network entities at runtime.
   syncEntity?: SyncEntitySDK;
+  /** The levels that load while the scene plays, for a scene that has any. */
+  levels?: ILevelsHelper;
+};
+
+export type ILevelsHelper = {
+  /** Loads a level where the entity is, in place of the one that is there. */
+  loadAt(entity: Entity, level: string, shared: boolean): void;
+  unloadAt(entity: Entity): void;
+  /** The entities of what is loaded at the entity or below it. */
+  getLoaded(entity: Entity): Set<Entity>;
+  /** Has `made` go away with the level that `by` is of, if it is of one. */
+  keepWith(by: Entity, made: Entity): void;
+  /** Runs code that is not of the level whose script calls it. */
+  outside<T>(code: () => T): T;
 };
 
 export type SyncEntitySDK = (

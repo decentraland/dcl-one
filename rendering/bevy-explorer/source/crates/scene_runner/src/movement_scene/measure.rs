@@ -1,5 +1,5 @@
-//! Measurement only, never merged: `/late_reply <off|poll-early|both>` switches what the engine does
-//! for the movement scene, and `/late_reply_trace` reads what each frame did. `off` is the main
+//! Measurement only, never merged: `/late_reply <off|poll-early|both|both-unlimited>` switches what the
+//! engine does for the movement scene, and `/late_reply_trace` reads what each frame did. `off` is the main
 //! branch's order, `poll-early` takes a late reply before the movement step, `both` also sends the
 //! scene's tick before the loop. A mode takes effect as the next frame starts, so that no system that moved
 //! runs twice in a frame, or not at all.
@@ -29,6 +29,8 @@ pub enum Mode {
     Off,
     PollEarly,
     Both,
+    /// `Both`, with the early tick's time left out of the scene loop's.
+    BothUnlimited,
 }
 
 pub struct Measure {
@@ -61,7 +63,8 @@ pub fn takes_replies(updates: Res<SceneUpdates>) -> bool {
 
 /// The movement scene is sent its tick before the loop.
 pub fn sends_early(updates: Res<SceneUpdates>) -> bool {
-    updates.movement_scene.measure.mode == Mode::Both
+    let mode = updates.movement_scene.measure.mode;
+    matches!(mode, Mode::Both | Mode::BothUnlimited)
 }
 
 /// The systems that send the scenes their input events, which keep what they remember of the last
@@ -122,9 +125,11 @@ pub enum Field {
     /// Milliseconds the movement scene's raycasts took in this frame, and how many.
     RaysMs,
     Rays,
+    /// Milliseconds the early tick took to send.
+    EarlySend,
 }
 
-const FIELDS: usize = Field::Rays as usize + 1;
+const FIELDS: usize = Field::EarlySend as usize + 1;
 /// Over two minutes at 120 frames a second.
 const TRACE_FRAMES: usize = 16_000;
 const TRACE_REPLY_FRAMES: usize = 1_000;
@@ -276,8 +281,8 @@ impl Plugin for MeasurePlugin {
     }
 }
 
-/// Switches what the engine does for the movement scene: `off`, `poll-early` or `both`, which
-/// `collect` names too, for scripts written for an earlier build.
+/// Switches what the engine does for the movement scene: `off`, `poll-early`, `both-unlimited` or
+/// `both`, which `collect` names too, for scripts written for an earlier build.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/late_reply")]
 struct LateReplyCommand {
@@ -290,8 +295,9 @@ fn late_reply(mut input: ConsoleCommand<LateReplyCommand>, mut updates: ResMut<S
             "off" => Mode::Off,
             "poll-early" => Mode::PollEarly,
             "both" | "collect" => Mode::Both,
+            "both-unlimited" => Mode::BothUnlimited,
             _ => {
-                input.reply_failed("choose one of off, poll-early, both");
+                input.reply_failed("choose one of off, poll-early, both, both-unlimited");
                 return;
             }
         };

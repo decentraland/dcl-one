@@ -332,7 +332,7 @@ mod tests {
         settings.eth_network = eth_network.to_string();
         settings.market.indexes.chain_id_matic = indexed_matic;
         settings.market.trade_rpc_urls = crate::market::listings::RpcEndpoints::from_env(Some(
-            "137=https://polygon.test,80002=https://amoy.test",
+            "137=https://polygon.test,80002=https://amoy.test,11155111=https://sepolia.test",
         ));
         state_without_db_settings(settings)
     }
@@ -353,13 +353,18 @@ mod tests {
             assert_eq!(book.chain(chain.chain_id), Some(chain));
         }
         assert!(book.chain(ChainId::AMOY).is_none());
+        assert!(book.chain(ChainId::SEPOLIA).is_none());
     }
 
     #[tokio::test]
     async fn amoy_selects_the_testnet_book_over_amoys_own_endpoint() {
         let market = market("sepolia", 80_002);
         let book = settlement_book_for(80_002, 80_002, &market).unwrap();
-        assert_eq!(ids(&book), [80_002]);
+        assert_eq!(ids(&book), [80_002, 11_155_111]);
+        assert_eq!(
+            book.chain(ChainId::SEPOLIA).unwrap().rpc_url.as_deref(),
+            Some("https://sepolia.test")
+        );
         assert_eq!(
             book.chain(ChainId::AMOY).unwrap().rpc_url.as_deref(),
             Some("https://amoy.test"),
@@ -379,6 +384,7 @@ mod tests {
         let market = state_without_db_settings(settings);
         let book = settlement_book_for(80_002, 80_002, &market).unwrap();
         assert_eq!(book.chain(ChainId::AMOY).unwrap().rpc_url, None);
+        assert_eq!(book.chain(ChainId::SEPOLIA).unwrap().rpc_url, None);
     }
 
     #[tokio::test]

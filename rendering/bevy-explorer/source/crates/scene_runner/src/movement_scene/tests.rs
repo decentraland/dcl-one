@@ -10,7 +10,10 @@ use common::{
     sets::SceneLoopSets,
     structs::{AppConfig, CurrentRealm, NoRenderApp, PreviewMode},
 };
-use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
+use comms::{
+    global_crdt::{SceneMissedGlobalUpdates, SceneRealms},
+    SceneRoomConnection, ServerSceneRooms,
+};
 use dcl_types::{RendererResponse, SceneCensus, SceneElapsedTime, SceneWake};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
@@ -25,7 +28,7 @@ use crate::{
     send_scene_updates, update_scene_priority,
     update_world::CrdtExtractors,
     CrdtSnapshotEvent, EntityAllocatedEvent, HudFullscreen, InteractableArea, MobileUiEmulation,
-    SceneProfileEvent, SceneThreadHandle, Toasts,
+    SceneLoopTiming, SceneProfileEvent, SceneThreadHandle, Toasts,
 };
 
 /// When in a frame the movement scene answers the ticks it was sent.
@@ -148,6 +151,7 @@ fn app(answers: Answers) -> App {
         .add_event::<EntityAllocatedEvent>()
         .add_event::<PrintConsoleLine>()
         .add_event::<RpcCallEvent>()
+        .add_event::<SceneMissedGlobalUpdates>()
         .add_event::<SceneProfileEvent>()
         .add_systems(
             Update,
@@ -239,6 +243,41 @@ fn a_scene_that_keeps_to_the_loop_is_sent_its_tick_there() {
 }
 
 #[test]
+fn a_tick_that_is_slow_to_send_leaves_the_loop_one_pass() {
+    let mut app = app(Answers::Never);
+    let world = app.world_mut();
+    let movement_scene = world.resource::<Runtime>().scene;
+    // two scenes are due a tick, and a third has replied to its last
+    let mut due = [(); 2].map(|_| running_scene(world).1);
+    let (owing, _ticks) = running_scene(world);
+    put_in_flight(world, owing);
+    answer(world.resource::<SceneUpdates>(), owing);
+    world.resource_mut::<SceneLoopSchedule>().add_systems(
+        (|updates: Res<SceneUpdates>| {
+            let deadline = updates.loop_end_time;
+            assert!(Instant::now() > deadline, "the send took the whole floor");
+        })
+        .before(SceneLoopSets::SendToScene),
+    );
+
+    world.run_schedule(PreUpdate);
+    assert!(in_flight(world, movement_scene));
+    let mut updates = world.resource_mut::<SceneUpdates>();
+    let early_send = &mut updates.movement_scene.early_send;
+    assert!(*early_send > Duration::ZERO);
+    *early_send = FRAME;
+    world.run_schedule(Update);
+
+    let timing = world.resource::<SceneLoopTiming>();
+    assert_eq!(timing.scene_schedule_run_count, 1);
+    let sent = due.iter_mut().filter_map(|ticks| ticks.try_recv().ok());
+    assert_eq!(sent.count(), 1);
+    assert!(!in_flight(world, owing));
+    let updates = world.resource::<SceneUpdates>();
+    assert_eq!(updates.movement_scene.early_send, Duration::ZERO);
+}
+
+#[test]
 fn a_reply_after_the_loop_is_taken_in_its_frame() {
     for answers in [Answers::InTheLoop, Answers::AfterTheLoop] {
         let mut app = app(answers);
@@ -271,6 +310,44 @@ fn another_scenes_reply_stays_for_the_next_loop() {
     assert!(in_flight(world, other));
     run_scene_loop(world);
     assert!(!in_flight(world, other));
+}
+
+#[test]
+fn a_late_look_takes_one_reply_and_leaves_the_rest_in_order() {
+    let mut app = app(Answers::Never);
+    let world = app.world_mut();
+    let scene = world.resource::<Runtime>().scene;
+    let (other, _ticks) = running_scene(world);
+    // the scene has sent its tick in parts, with another scene's reply among them
+    for scene in [scene, other, scene, scene] {
+        answer(world.resource::<SceneUpdates>(), scene);
+    }
+    let ticks = |world: &World, scene: Entity| {
+        let context = world.get::<RendererSceneContext>(scene).unwrap();
+        context.tick_number - 10
+    };
+    take_late_reply(world);
+    assert_eq!((ticks(world, scene), ticks(world, other)), (1, 0));
+    let held = &world.resource::<SceneUpdates>().movement_scene.held;
+    let held: Vec<_> = held.iter().map(|(id, _)| id.0).collect();
+    assert_eq!(held, [other, scene, scene]);
+    take_late_reply(world);
+    assert_eq!((ticks(world, scene), ticks(world, other)), (2, 0));
+}
+
+#[test]
+fn no_more_replies_are_held_than_the_channel_takes() {
+    let mut app = app(Answers::Never);
+    let world = app.world_mut();
+    let (other, _ticks) = running_scene(world);
+    for _ in 0..2 {
+        for _ in 0..SCENE_RESPONSE_CAPACITY {
+            answer(world.resource::<SceneUpdates>(), other);
+        }
+        take_late_reply(world);
+        let held = &world.resource::<SceneUpdates>().movement_scene.held;
+        assert_eq!(held.len(), SCENE_RESPONSE_CAPACITY);
+    }
 }
 
 #[test]

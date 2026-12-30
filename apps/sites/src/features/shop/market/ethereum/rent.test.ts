@@ -506,6 +506,43 @@ describe("a rent on Ethereum", () => {
     expect(s.snapshot()).toMatchObject({ done: { kind: "rented" } });
   });
 
+  it("should not take for the new rent an earlier one of this page that comes back before the new one is sent", async () => {
+    const TWO = [
+      { minDays: 7, maxDays: 7, pricePerDay: PER_DAY.toString() },
+      { minDays: 30, maxDays: 30, pricePerDay: (PER_DAY / 2n).toString() },
+    ];
+    allowance = 30n * PER_DAY;
+    fate = "lost";
+    const s = store(rent({}, { periods: TWO }));
+    await s.refresh();
+    await s.confirm();
+    expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, sentHere: true, replaceable: true });
+    s.adopt(rent({ index: 1, days: 30 }, { periods: TWO }));
+    await until(() => s.snapshot().review?.rent?.days === 30);
+    // The network has the 7 days after all.
+    const first = records.show(account)[0]!.hash;
+    chain.known.add(first);
+    await s.confirm();
+    expect(raws).toHaveLength(1);
+    expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, txUrlHash: first, sentHere: false });
+  });
+
+  it("should show the step it follows, not another tab's older one at the same nonce, until one of the two is mined", async () => {
+    const base = { purchase: rentKey(TEST_CHAIN, LAND, "7"), nonce: 5, maxFee: "1" };
+    const older = { ...base, step: "buy" as const, attempt: "a", hash: `0x${"0a".repeat(32)}` as Hex, sentAt: clock - 1_000, signer: LESSOR, nonces: ["0", "0", "0"], days: "7", pinnedAt: chain.time.toString() };
+    const newer = { ...base, step: "reset" as const, attempt: "b", hash: `0x${"0b".repeat(32)}` as Hex, sentAt: clock };
+    records.write(account, [older, newer]);
+    chain.known.add(newer.hash);
+    const s = store(rent());
+    s.start();
+    await until(() => s.snapshot().send !== null);
+    expect(s.snapshot()).toMatchObject({ txUrlHash: newer.hash, sentHere: false, send: { kind: "sending", steps: [{ step: "approve", state: "sent" }, { step: "rent", state: "waiting" }] } });
+    // The older one is mined in its place.
+    chain.receipts.set(older.hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+    await until(() => s.snapshot().done !== null);
+    expect(s.snapshot()).toMatchObject({ txUrlHash: older.hash, done: { kind: "rented" } });
+  });
+
   it("should keep the authorization that went, with its fee, when Try again over a rent the network lost ends in a refusal", async () => {
     allowance = 0n;
     const listing = rent({}, { expiration: Number(chain.time + 600n) * 1000 });

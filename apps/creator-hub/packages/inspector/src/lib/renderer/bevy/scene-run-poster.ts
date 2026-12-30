@@ -1,7 +1,9 @@
 export interface SceneRunPosterOptions {
   /** The engine iframe: Run moves the keyboard focus into it. */
   iframe: { focus(): void };
-  /** True once when a Script edit landed while the scene was frozen. */
+  /** True when an edit may be in no bundle yet: the scene reloads by itself on the one with it. */
+  awaitBuild: () => boolean;
+  /** True once when an edit that needs a reload landed while the scene was frozen. */
   takeDeferredReload: () => boolean;
   /** True once when parts of a level can be in the scene, which its code would see. */
   takeStage: () => boolean;
@@ -21,14 +23,16 @@ export function createSceneRunPoster(options: SceneRunPosterOptions): (running: 
     // Run is pressed in the toolbar, which keeps the keyboard focus on the host
     // page; the player walks only with keys the engine frame receives.
     if (running) options.iframe.focus();
-    // A Script edit landed in the bundle while the scene was frozen (see
+    // The loaded scene lacks the edit: it stays frozen, and runs once it is reloaded.
+    if (running && options.awaitBuild()) return;
+    // An edit landed in the bundle while the scene was frozen (see
     // build-reload-bridge): Play must run THAT bundle, not resume the instance
     // built before the edit. reset() reloads and lands frozen; the re-requested
     // Play is deferred by its #resetting guard and applied on reset-complete.
     // What was shown of a level leaves the scene the same way.
     const isEdited = running && options.takeDeferredReload();
     if (isEdited || (running && options.takeStage())) {
-      const reason = isEdited ? 'Script edited while paused' : 'a level was shown in it';
+      const reason = isEdited ? 'edited while frozen' : 'a level was shown in it';
       console.info(`[bevy] reloading the scene before Play (${reason})`);
       options.reset();
       options.requestRunning(true);

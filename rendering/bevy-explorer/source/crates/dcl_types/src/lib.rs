@@ -116,6 +116,9 @@ impl IntoIterator for RpcCalls {
     }
 }
 
+/// The messages the response channel holds.
+pub const SCENE_RESPONSE_CAPACITY: usize = 1000;
+
 #[cfg(target_arch = "wasm32")]
 mod response_channel {
     use crate::{SceneId, SceneResponse};
@@ -127,7 +130,7 @@ mod response_channel {
     pub type TrySendError = std::sync::mpsc::TrySendError<(SceneId, SceneResponse)>;
 
     pub fn scene_response_channel() -> (TaggedSceneResponseSender, SceneResponseReceiver) {
-        std::sync::mpsc::sync_channel(1000)
+        std::sync::mpsc::sync_channel(crate::SCENE_RESPONSE_CAPACITY)
     }
 }
 
@@ -142,7 +145,7 @@ mod response_channel {
     pub type TrySendError = tokio::sync::mpsc::error::TrySendError<(SceneId, SceneResponse)>;
 
     pub fn scene_response_channel() -> (TaggedSceneResponseSender, SceneResponseReceiver) {
-        tokio::sync::mpsc::channel(1000)
+        tokio::sync::mpsc::channel(crate::SCENE_RESPONSE_CAPACITY)
     }
 }
 
@@ -278,6 +281,9 @@ pub enum SceneResponse {
     Stats(SceneResourceCounters),
     /// Response to [`RendererResponse::Profile`], or why there is none to give.
     Profile(Result<SceneProfile, String>),
+    /// The scene fell so far behind the updates its crdt context sends (players, mostly) that
+    /// some were dropped: it needs what the context holds now.
+    MissedGlobalUpdates,
 }
 
 /// Where a scene's script time went, as the guest it runs in noted it

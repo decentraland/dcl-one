@@ -22,7 +22,7 @@ use common::{
     structs::{CurrentRealm, CursorLocks, PreviewMode},
 };
 use comms::{
-    global_crdt::{CrdtContexts, SceneRealms},
+    global_crdt::{CrdtContexts, SceneMissedGlobalUpdates, SceneRealms},
     SceneRoomConnection, ServerSceneRooms,
 };
 use dcl_component::proto_components::sdk::components::{
@@ -89,7 +89,8 @@ fn app() -> (App, Entity, Entity) {
         .init_resource::<ServerSceneRooms>()
         .insert_resource(FrameCount(FRAME))
         .add_event::<PrintConsoleLine>()
-        .add_event::<RpcCallEvent>();
+        .add_event::<RpcCallEvent>()
+        .add_event::<SceneMissedGlobalUpdates>();
     let world = app.world_mut();
     world
         .resource_mut::<Time>()
@@ -101,7 +102,7 @@ fn app() -> (App, Entity, Entity) {
         String::new(),
         String::new(),
         true,
-        0,
+        1,
         String::new(),
         IVec2::ZERO,
         default(),
@@ -134,6 +135,18 @@ fn app() -> (App, Entity, Entity) {
     context.associate_bevy_entity(SceneEntityId::PLAYER, entity);
     let deleted = DeletedSceneEntities::default();
     world.entity_mut(scene).insert((context, deleted));
+    let mut live = world.resource_mut::<LiveScenes>();
+    live.scenes.insert(String::new(), scene);
+    let source = PortableSource {
+        pid: String::new(),
+        parent_scene: None,
+        ens: None,
+        super_user: false,
+        kind: PortableKind::Startup,
+        realm_name: None,
+    };
+    let mut portables = world.resource_mut::<PortableScenes>();
+    portables.insert(String::new(), source);
 
     let player = world
         .spawn((
@@ -142,7 +155,7 @@ fn app() -> (App, Entity, Entity) {
                 scene,
                 entity,
                 scene_last_update: FRAME - 1,
-                scene_start_tick: 0,
+                scene_start_tick: 1,
                 scene_is_portable: true,
                 initiated_at: 0.5,
                 component: default(),
@@ -154,6 +167,7 @@ fn app() -> (App, Entity, Entity) {
         ))
         .id();
     world.insert_resource(PrimaryPlayerRes(player));
+    pick_movement(world);
     world.run_system_once(update_priority_scene).unwrap();
     let mut updates = world.resource_mut::<SceneUpdates>();
     assert_eq!(updates.movement_scene.entity, Some(scene));
@@ -165,7 +179,10 @@ fn app() -> (App, Entity, Entity) {
 fn reply(app: &mut App, scene: Entity) {
     let movement = PbAvatarMovement {
         velocity: Some(Vector3::world_vec_from_vec3(&Vec3::X)),
-        animation: Some(walk(Some(0.5), "step")),
+        animation: Some(MovementAnimation {
+            transition_seconds: Some(0.4),
+            ..walk(Some(0.5), "step")
+        }),
         ..default()
     };
     let mut data = Vec::new();
@@ -177,6 +194,10 @@ fn reply(app: &mut App, scene: Entity) {
         SceneEntityId::PLAYER,
         Some(&mut DclReader::new(&data)),
     );
+    send(app, scene, crdt);
+}
+
+fn send(app: &mut App, scene: Entity, crdt: CrdtStore) {
     let census = SceneCensus {
         born: default(),
         died: default(),
@@ -206,12 +227,37 @@ fn a_reply_after_the_scene_loop_moves_the_player_in_its_frame() {
 }
 
 #[test]
-fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_and_seek() {
-    // the frame of the reply that is played next, its clip, and the seek and sounds that play
-    for (newer, src, seek, sounds) in [
-        (true, "Walk.glb", Some(0.5), "step land"),
-        (true, "Jump.glb", None, "step land"),
-        (false, "Walk.glb", None, "land"),
+fn a_reply_without_a_movement_after_a_late_one_stops_the_player() {
+    for late in [true, false] {
+        let (mut app, scene, player) = app();
+        reply(&mut app, scene);
+        app.world_mut().run_schedule(PostUpdate);
+        let position = app.world().get::<Transform>(player).unwrap().translation;
+
+        app.world_mut().resource_mut::<FrameCount>().0 += 1;
+        if late {
+            pick_movement(app.world_mut());
+            send(&mut app, scene, default());
+        } else {
+            send(&mut app, scene, default());
+            // stands in for the scene loop
+            take_late_reply(app.world_mut());
+            pick_movement(app.world_mut());
+        }
+        app.world_mut().run_schedule(PostUpdate);
+        let stopped = app.world().get::<Transform>(player).unwrap().translation;
+        assert!(stopped.abs_diff_eq(position, 1e-4), "late: {late}");
+    }
+}
+
+#[test]
+fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_seek_and_fade() {
+    // whether a newer reply is played next, its clip and sound, and what plays of the two
+    for (newer, src, sound, seek, fade, sounds) in [
+        (true, "Walk.glb", "land", Some(0.5), 0.4, "step land"),
+        (true, "Jump.glb", "land", None, 0.1, "step land"),
+        (true, "Walk.glb", "step", Some(0.5), 0.4, "step"),
+        (false, "Walk.glb", "land", None, 0.1, "land"),
     ] {
         let (mut app, scene, player) = app();
         reply(&mut app, scene);
@@ -225,14 +271,28 @@ fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_and_seek()
         active.scene_last_update += u32::from(newer);
         active.component.animation = Some(MovementAnimation {
             src: src.to_owned(),
-            ..walk(None, "land")
+            transition_seconds: Some(0.1),
+            ..walk(None, sound)
         });
         world.run_system_once(add_unplayed_animation).unwrap();
         let active = world.get::<ActivePlayerComponent<AvatarMovement>>(player);
         let played = active.unwrap().component.animation.as_ref().unwrap();
         assert_eq!(played.playback_time, seek);
+        assert_eq!(played.transition_seconds, Some(fade));
         assert_eq!(played.sounds.join(" "), sounds);
     }
+}
+
+#[test]
+fn a_reply_plays_no_more_sounds_than_the_limit() {
+    let mut animation = walk(None, "step");
+    animation.sounds = (0..=MAX_SOUNDS).map(|sound| sound.to_string()).collect();
+    let first = animation.sounds[..MAX_SOUNDS].to_vec();
+    let movement = AvatarMovement::from(PbAvatarMovement {
+        animation: Some(animation),
+        ..default()
+    });
+    assert_eq!(movement.animation.unwrap().sounds, first);
 }
 
 #[test]
@@ -293,18 +353,6 @@ fn sent_before_the_loop(hud_focus: bool) -> (App, CrdtStore) {
         .resource_mut::<SceneUpdates>()
         .jobs_in_flight
         .remove(&scene);
-    let mut live = world.resource_mut::<LiveScenes>();
-    live.scenes.insert(String::new(), scene);
-    let source = PortableSource {
-        pid: String::new(),
-        parent_scene: None,
-        ens: None,
-        super_user: false,
-        kind: PortableKind::Startup,
-        realm_name: None,
-    };
-    let mut portables = world.resource_mut::<PortableScenes>();
-    portables.insert(String::new(), source);
     let down = pb_raycast::Direction::GlobalDirection(Vector3::world_vec_from_vec3(&Vec3::NEG_Y));
     world.spawn((
         SceneEntity {
@@ -383,8 +431,22 @@ fn the_tick_before_the_loop_has_the_frames_keys_and_what_the_scene_moves_by() {
 
 #[test]
 fn a_key_the_hud_takes_in_its_frame_is_not_in_the_tick() {
-    let (_, tick) = sent_before_the_loop(true);
+    let (app, tick) = sent_before_the_loop(true);
     assert!(pressed(&tick).is_empty());
+
+    // by the schedule, not by chance: what takes the keys and what sends them are ordered
+    let schedules = app.world().resource::<Schedules>();
+    let schedule = schedules.get(PreUpdate).unwrap();
+    let ids = ["handle_set_ui_focus", "send_action_events"].map(|name| {
+        let mut systems = schedule.systems().unwrap();
+        let found = systems.find(|(_, system)| system.name().contains(name));
+        let (id, _) = found.unwrap();
+        id
+    });
+    let unordered = schedule.graph().conflicting_systems();
+    assert!(!unordered
+        .iter()
+        .any(|(a, b, _)| ids.contains(a) && ids.contains(b)));
 }
 
 /// `/late_reply off`: the reply waits for the next loop.
