@@ -5,6 +5,7 @@
 // item's remaining supply, and the first listing from a collection first lets the marketplace mint it (a
 // one-time, gasless approval). The creator is paid in MANA.
 
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
@@ -18,6 +19,7 @@ import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { PayFeeBody, payOffer } from "../../market/components/payFee";
+import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
 import { WalletAccountChangedError } from "../../market/lib/tx";
@@ -71,7 +73,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   const asset = <CartItem art={<ItemThumb image={item.thumbnail || undefined} rarity={cardRarity(item.rarity)} size={137} />} title={item.name} creator={creatorName ? { name: `By ${creatorName}` } : undefined} price={null} />;
 
   /** `paying`: the wallet whose owner chose to send the collection's approval and pay the fee. The listing is only signed. */
-  function publish(paying?: Eip1193Provider) {
+  function publish(paying?: Eip1193Provider, exit?: Exit) {
     const wallet = paying ?? provider;
     if (!wallet) return;
     // What this press showed: "ready" promised no approval, so one found missing now is not asked for on it.
@@ -135,7 +137,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
         await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
         return created.id;
-      });
+      }, exit);
       // Not a failure to show: the dialog changed to the approval it needs.
       if (!done && approvalNotShown) write.reset();
     })();
@@ -194,11 +196,20 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           onLater={onClose}
           onFails={write.fail}
           onEnds={write.reset}
-          send={publish}
+          send={(from) => publish(from, offer.call.exit)}
           after={<p className={styles.note}>This only enables sales for “{item.collectionName}”. You sign the listing in the next step.</p>}
         >
           {asset}
         </PayFeeBody>
+      </Modal>
+    );
+  const exit = write.state.kind === "failed" ? retryOf(write.state.error) : null;
+  if (exit)
+    return (
+      <Modal layout="purchase" title={title} subtitle={subtitle} closeOnBackdrop={false} onClose={onClose}>
+        <TryAgainBody testId="shop-primary-warned" exit={exit} chainId={chainId} onClose={onClose} onRetry={() => publish(undefined, exit)} onEnds={write.reset}>
+          {asset}
+        </TryAgainBody>
       </Modal>
     );
   return (

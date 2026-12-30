@@ -8,7 +8,7 @@
 // Marketplace move the collection's items, to take the current listing down, and to sign the listing. While the first is
 // missing, its owner goes on in two steps, each with its press: Authorize, and then Sign.
 
-import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError, type Exit } from "@shop/checkout/chain/attempts";
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, OtherOrderRemovedError, removeOnce, removeOrderOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -55,6 +55,7 @@ import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/
 import { EmailPermissionNote } from "../../market/components/EmailPermissionNote";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
+import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { salePermission, StillMoves, TokenMovedError } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
@@ -110,6 +111,8 @@ type Phase =
   | { kind: "working"; step: Step; checking?: boolean; at?: At }
   /** The relay sent nothing of `step` (the permission, or taking the listing down): the wallet may send it and pay the fee. */
   | { kind: "pays"; step: Step; offer: PayOffer }
+  /** An earlier permission may still run: another goes only if its owner chooses to try again. */
+  | { kind: "warned"; exit: Exit }
   /** A step before the listing is still confirming: nothing was listed. */
   | { kind: "pending"; step: "cancel" | "approve"; txHash: string }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
@@ -195,6 +198,8 @@ function sellFailure(thrown: unknown, step: Step, removed: boolean, token: Token
   }
   if (step === "publish") return listingRefused(error) ? failed(dateRefused(error) ?? "The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
+  const exit = step === "approve" ? retryOf(error) : null;
+  if (exit) return { kind: "warned", exit };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
   // The earlier one may have done it; with one still being made, it isn't known yet that it failed.
   if (error instanceof AttemptEndedError) return { kind: "unknown", step };
@@ -277,7 +282,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const isAnother = (live: ListingRef | null, down: boolean) => !sameListing(live, current) && !(down && live === null);
   /** The account gave the Marketplace's permission in this dialog, and it stays however the sale ends. */
   const [authorized, setAuthorized] = useState(false);
-  const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "steps" || phase.kind === "pays";
+  const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "steps" || phase.kind === "pays" || phase.kind === "warned";
   const book = useSellerListings(token);
   const active = liveOrders(book.data ?? [], dead, removed ? current : null);
   const multiple = active.length > 1;
@@ -376,7 +381,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
    * `paying`: the wallet that sends the cancellation of the current listing, for its fee. `at`: the step it was pressed in, once the
    * Marketplace's permission was found missing: `authorize` asks for that alone, and lists nothing.
    */
-  async function list({ paying, at }: { paying?: Eip1193Provider; at?: At } = {}) {
+  async function list({ paying, at, exit }: { paying?: Eip1193Provider; at?: At; exit?: Exit } = {}) {
     const paid = !!paying;
     const wallet = paying ?? provider;
     if (busy) return;
@@ -390,7 +395,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     if (replaced && !replaced.signedIn()) return again();
     const reviewed: PreparedListing | null = replaced?.listing ?? null;
     // The confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
-    const confirmedAs = liveWhile(attempts.begin(), replaced?.signedIn ?? signedInAs(account));
+    const confirmedAs = liveWhile(attempts.begin(exit), replaced?.signedIn ?? signedInAs(account));
     let review = confirmedAs;
     /** An email account's operation as reviewed on this press (`reviewResale`), every step of which is bound to it. */
     let resale: object | null = null;
@@ -636,6 +641,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     steps: heading,
     working: heading,
     pays: heading,
+    warned: "Check your last try",
     pending: "Still confirming",
     // A relayed permission that may not have gone through: nothing was listed, or changed, yet.
     unknown: phase.kind === "unknown" && phase.step === "approve" && viaRelay ? (replaces ? "Price not changed yet" : "Not listed yet") : (phase.kind === "unknown" && phase.step === "publish") || viaRelay ? "Check your listing" : "Check your wallet",
@@ -868,12 +874,18 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           onLater={onClose}
           onFails={(error) => setPhase({ ...sellFailure(error, phase.step, current !== null && removed, token, undefined, false, current !== null && !removed), ...(phase.step === "approve" ? { at: "authorize" } : {}) } as Phase)}
           onEnds={() => setPhase(phase.step === "approve" ? { kind: "steps", at: "authorize" } : { kind: "form" })}
-          send={(from) => void list({ paying: from, at: phase.step === "approve" ? "authorize" : undefined })}
+          send={(from) => void list({ paying: from, at: phase.step === "approve" ? "authorize" : undefined, exit: phase.offer.call.exit })}
           readTimeoutMs={wait?.readTimeoutMs}
           after={<DialogHint>{phase.step === "approve" ? "This only authorizes the Marketplace. You sign the listing in the next step." : <>The current listing stays on until it&apos;s taken down. Then you sign the new one.</>}</DialogHint>}
         >
           {asset}
         </PayFeeBody>
+      ) : null}
+
+      {phase.kind === "warned" && !block && !changed ? (
+        <TryAgainBody testId="shop-sell-warned" exit={phase.exit} chainId={chainId as ChainId} onClose={onClose} onRetry={() => void list({ at: managed ? undefined : "authorize", exit: phase.exit })} onEnds={() => setPhase(managed ? { kind: "form" } : { kind: "steps", at: "authorize" })}>
+          {asset}
+        </TryAgainBody>
       ) : null}
 
       {phase.kind === "pending" ? (

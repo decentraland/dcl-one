@@ -6,7 +6,7 @@
 // that went out, or may have, is never sent again from here. An email account sends a token on Ethereum from its own
 // address (`useEthereumByEmail`): after the address, that is EthereumTransfer's.
 
-import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -52,6 +52,7 @@ import { SIGN_IN_CHANGED } from "../lib/paidCall";
 import { useShopProvider, useSignsInApp } from "./kit";
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
+import { retryOf, TryAgainBody } from "./tryAgain";
 import { AddressCard, AddressName, BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
 import styles from "./tokenDialog.module.css";
 
@@ -73,6 +74,8 @@ type Phase =
   | { kind: "working"; sent: boolean }
   /** The relay sent nothing: the owner's wallet may send it and pay the fee. */
   | { kind: "pays"; offer: PayOffer }
+  /** An earlier one may still run: this one goes only if its owner chooses to try again. */
+  | { kind: "warned"; exit: Exit }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
   | { kind: "unknown"; wait?: string }
@@ -97,6 +100,8 @@ function transferFailure(thrown: unknown, sent: string | null, token: TokenRecor
       ),
     };
   if (txHash) return { kind: "pending", txHash };
+  const exit = retryOf(error);
+  if (exit) return { kind: "warned", exit };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   // The earlier one may have moved it.
   if (error instanceof AttemptEndedError) return { kind: "unknown" };
@@ -182,7 +187,8 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
     const kept = keptTransfer(account, token, env?.records);
     if (kept) setPhase((now) => (now.kind === "address" ? { kind: "ethereum", to: kept.to } : now));
   }, [byEmail, account, token, env]);
-  const pays = phase.kind === "pays";
+  /** Its owner is asked before it is sent. */
+  const pays = phase.kind === "pays" || phase.kind === "warned";
   // A wallet's send stays on screen for the account that made it. An email account's transfer on Ethereum doesn't: another
   // account in the same dialog starts over, with its own records and none of this one's recipient or review, and what this
   // one sent stays in its records, to come back to it.
@@ -201,12 +207,12 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   const at = useQuery({ queryKey: ["transfer-recipient", terms], queryFn: () => readRecipient(terms), enabled: phase.kind === "review" && !!account && !problem, retry: false, staleTime: 0, refetchOnWindowFocus: false });
   const refuses = at.data?.refuses === true;
 
-  /** `paying`: the wallet that sends it, for its fee. */
-  async function send(paying?: Eip1193Provider) {
+  /** `paying`: the wallet that sends it, for its fee. `exit`: its owner was warned of an earlier one, and tries again. */
+  async function send(paying?: Eip1193Provider, exit?: Exit) {
     const wallet = paying ?? provider;
     if (!wallet || block || problem || !recipient || busy) return;
     setPhase({ kind: "working", sent: false });
-    const review = attempts.begin();
+    const review = attempts.begin(exit);
     let sent: string | null = null;
     try {
       // The wallet signs this transfer and no other: this token, to the address confirmed here.
@@ -270,6 +276,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
     review: "Check the address",
     working: `Transfer ${tokenKind(token)}`,
     pays: "Check the address",
+    warned: "Check your last try",
     pending: "Still confirming",
     unknown: web3 ? "Check your wallet" : "Check your items",
     error: "Oops! Something went wrong",
@@ -378,12 +385,19 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
           onFails={(error) => setPhase(transferFailure(error, null, token, web3, inApp))}
           readTimeoutMs={wait?.readTimeoutMs}
           onEnds={() => setPhase({ kind: "review" })}
-          send={(from) => void send(from)}
+          send={(from) => void send(from, phase.offer.call.exit)}
           after={<DialogHint>A transfer can&apos;t be undone.</DialogHint>}
         >
           <TokenAsset token={token} />
           <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
         </PayFeeBody>
+      ) : null}
+
+      {phase.kind === "warned" && !block ? (
+        <TryAgainBody testId="shop-transfer-warned" exit={phase.exit} chainId={token.chainId as ChainId} onClose={onClose} onRetry={() => void send(undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+          <TokenAsset token={token} />
+          <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
+        </TryAgainBody>
       ) : null}
 
       {phase.kind === "pending" ? (

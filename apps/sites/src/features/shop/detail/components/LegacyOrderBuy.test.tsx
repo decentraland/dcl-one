@@ -507,6 +507,32 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     for (const name of ["Pay the fee yourself", "Try again", "Buy"]) expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
+  it("approves again over an approval that may still run only once the buyer is warned and chooses to", async () => {
+    const exit = { call: "0x1", open: ["1"], revision: "r" };
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onPhase?.("approving");
+      throw new EarlierMayRunError(undefined, false, undefined, exit);
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so check before you try again.");
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.review.exit)).toEqual([undefined, exit]);
+  });
+
+  it("never offers to buy again while an earlier purchase may still run", async () => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onPhase?.("confirming");
+      throw new EarlierMayRunError(undefined, false, async () => true, { call: "0x1", open: ["1"], revision: "r" });
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("checks an earlier purchase again with nothing sent, and goes back to the review once it is over", async () => {
     const check = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("no answer")).mockResolvedValueOnce(false);
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, false, check));

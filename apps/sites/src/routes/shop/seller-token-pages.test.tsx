@@ -8,6 +8,7 @@ import { payTheFee } from "../../features/shop/market/components/payFee.testing"
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -261,7 +262,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     const prompt = new Promise<never>((_, reject) => (decline = () => reject(Object.assign(new Error("User rejected the request."), { code: 4001 }))));
     let held = false;
     wallet.request = async (args) => (args.method === "eth_signTypedData_v4" && !held ? ((held = true), prompt) : request(args));
-    const first = ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON }).catch((e: unknown) => e);
+    const first = ensureApproval({ review: freshReview(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON }).catch((e: unknown) => e);
     await waitFor(() => expect(held).toBe(true));
     fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
     const before = reads;
@@ -1094,6 +1095,8 @@ describe("List a token for sale: a resale, MANA only", () => {
     });
 
     it("isn't asked for it twice while the node that answers is behind the one that confirmed it", async () => {
+      // Its receipt names no block, so nothing tells how far behind a node is.
+      setChain({ minedIn: null });
       const wallet = fakeWallet();
       const posted: unknown[] = [];
       mountShop({ path: page("105313"), who: "web3", wallet, routes: [book(), boots(wallet), publish(posted)] });
@@ -1338,6 +1341,28 @@ describe("List a token for sale: a resale, MANA only", () => {
       await signIt();
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
       expect([wallet.sent.map((tx) => tx.data.slice(0, 10)), relayed.length, posted.length]).toEqual([[ERC721_APPROVAL], 1, 1]);
+    });
+
+    it("authorizes again over a try that may still go through only once the seller is warned and chooses to", async () => {
+      const wallet = fakeWallet();
+      relayOk = false;
+      const routes = [book(), boots(wallet), publish([])];
+      const start = async () => {
+        mountShop({ path: page("105313"), who: "web3", wallet, routes });
+        await sell("3");
+        await authorize();
+      };
+      await start();
+      wallet.failNext("eth_sendTransaction", new Error("The connection was lost."));
+      await payTheFee(await screen.findByTestId("shop-sell-pays"));
+      await screen.findByTestId("shop-sell-unknown");
+      cleanup();
+      await start();
+      const warned = await screen.findByTestId("shop-sell-warned");
+      expect([wallet.sent.length, relayed.length]).toEqual([0, 1]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-sell-pays-twice")).toBeInTheDocument();
+      expect([wallet.sent.length, relayed.length]).toEqual([0, 2]);
     });
 
     it("a relay that says the approval would fail leaves the current listing on sale, and a retry asks for the approval again", async () => {
@@ -3014,7 +3039,7 @@ describe("Remove from sale", () => {
   it.each([
     ["is lost", new Error("The message port closed before a response was received.")],
     ["is that it disconnected", Object.assign(new Error("Disconnected"), { code: 4900 })],
-  ])("a wallet whose answer %s may have sent it: no retry", async (_what, answer) => {
+  ])("a wallet whose answer %s may have sent it: it goes again only once its owner is warned", async (_what, answer) => {
     const wallet = fakeWallet();
     const routes: FakeRoute[] = [nfts(legacy(wallet)), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order(wallet)], total: 1 } }) }];
     mountShop({ path: page("105313"), who: "web3", wallet, routes });
@@ -3037,10 +3062,15 @@ describe("Remove from sale", () => {
     // The relay tries it again with no fee: only paying again could cost it twice.
     expect(held).not.toHaveTextContent("network fee");
     fireEvent.click(retry);
+    const asked = relayed.length;
     await remove();
-    expect(await screen.findByTestId("shop-remove-unknown")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
-    expect(wallet.sent).toHaveLength(0);
+    const warned = await screen.findByTestId("shop-remove-warned");
+    expect(within(warned).getByRole("alert").textContent).toBe("We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again. If the last try also goes through, it could remove a newer listing of this item too.");
+    expect([relayed.length, wallet.sent.length]).toEqual([asked, 0]);
+    fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+    await payTheFee(await screen.findByTestId("shop-gasless-failed"));
+    await waitFor(() => expect(wallet.sent).toHaveLength(1));
+    expect(relayed.length).toBe(asked + 1);
   });
 
   it("a token that isn't for sale says so, with nothing to press but Close", async () => {

@@ -21,7 +21,7 @@ import { payingOnly } from "../lib/paidCall";
 import { switchChain } from "../lib/switchChain";
 import { useShopProvider, web3ProviderOf } from "./kit";
 import styles from "./payFee.module.css";
-import { NewTabLink } from "./tokenDialog";
+import { DialogHint, NewTabLink } from "./tokenDialog";
 
 /** What the relay turned down, and why. */
 export type PayOffer = {
@@ -191,6 +191,7 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
         <ShopEthereumFundsCheck funds={fee.reading ? "checking" : { mana: { needed: 0n, balance: 0n }, eth: fee.funds }} feeOnly walletFee feeToken={gasTokenSymbol(chainId) as ShopFeeToken} ethUsd={usd} />
       </div>
       {fee.short ? null : after}
+      {offer.call.exit && !fee.short ? <DialogHint testId={`${testId}-twice`}>If your last try also goes through, you may pay the network fee twice.</DialogHint> : null}
       <DialogCtas stack>
         <DialogButton key="later" ref={closeRef} variant={fee.short ? "primary" : "secondary"} onClick={onLater}>
           {laterText(offer, fee.short)}

@@ -1,13 +1,14 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
-import { type Seen } from "@shop/checkout/chain/attempts";
+import { type Exit, type Seen } from "@shop/checkout/chain/attempts";
 import { seenForForm } from "./chain/attempts";
 import { signInNow } from "./sign-in-turn";
 import { reviewAttempt, type ReviewAttempt } from "@shop/model/review";
 
 export type ReviewAttempts = {
-  /** A new token for the confirmation just given, revoking the one before. Already revoked while the review has ended. */
-  begin(): ReviewAttempt;
+  /** A new token for the confirmation just given, revoking the one before. Already revoked while the review has ended.
+   * `exit`: what was confirmed is trying it once more, after its warning. */
+  begin(exit?: Exit): ReviewAttempt;
   /** Revokes the current token (a cancel): what it started goes no further. */
   end(): void;
 };
@@ -37,9 +38,9 @@ export function useReviewAttempts(ended = false): ReviewAttempts {
   );
   return useMemo(
     () => ({
-      begin() {
+      begin(exit) {
         current.current?.revoke();
-        const attempt = reviewAttempt((seen.current = seenForForm(seen.current)), signInNow());
+        const attempt = reviewAttempt((seen.current = seenForForm(seen.current)), signInNow(), exit);
         if (endedNow.current) attempt.revoke();
         current.current = attempt;
         return attempt;

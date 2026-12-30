@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -24,8 +24,7 @@ const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 
 /** A NAME on Ethereum, which the wallet sends itself, or `item`, a Polygon collection's, which the relay sends; up to the last confirmation. */
-async function ready({ chainId, network = {}, item = false, managed = false }: { chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean; managed?: boolean } = {}) {
-  const wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) });
+async function ready({ chainId, network = {}, item = false, managed = false, wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) }) }: { wallet?: ReturnType<typeof fakeWallet>; chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean; managed?: boolean } = {}) {
   onTestFinished(fakeChain(network));
   const token = item ? nftRow({ tokenId: "66", name: "Neon Jacket", owner: wallet.address }) : nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
@@ -49,8 +48,8 @@ async function ready({ chainId, network = {}, item = false, managed = false }: {
   const { rerender } = render(page(wallet.address));
   return { wallet, onClose, client, signInAs: (signer: string) => rerender(page(signer)) };
 }
-async function confirm(fee = "Your wallet pays the network fee on Ethereum.") {
-  fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: `  ${TO.toUpperCase().replace("0X", "0x")} ` } });
+async function confirm(fee = "Your wallet pays the network fee on Ethereum.", to = TO) {
+  fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: `  ${to.toUpperCase().replace("0X", "0x")} ` } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   const review = await screen.findByTestId("shop-transfer-confirm");
   expect(review).toHaveTextContent(fee);
@@ -197,6 +196,38 @@ describe("TransferDialog", () => {
       expect(pays).toHaveTextContent("You've used all the fee-free transactions this account gets in 24 hours. Try again later. Nothing was sent.");
       expect(within(pays).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
       expect(wallet.sent).toHaveLength(0);
+      await payTheFee(pays);
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should send it again only once its owner, warned that the last try may still go through, chooses to, and only to the same address", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network });
+      const again = async (to = TO) => {
+        cleanup();
+        await ready({ item: true, network, wallet });
+        await confirm(FREE, to);
+      };
+      await confirm(FREE);
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-transfer-pays"));
+      await screen.findByTestId("shop-transfer-unknown");
+      const signed = wallet.signed.length;
+      // Another address isn't what may still go through: nothing is asked, nor offered.
+      await again(`0x${"d4".repeat(20)}`);
+      expect(await screen.findByTestId("shop-transfer-unknown")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      await again();
+      const warned = await screen.findByTestId("shop-transfer-warned");
+      expect(within(warned).getByRole("alert")).toHaveTextContent(/^We couldn't confirm your last try\. It may still go through, so check before you try again\. If it's pending in your wallet, cancel it there first\.$/);
+      expect(within(warned).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
+      expect([wallet.signed.length, wallet.sent.length]).toEqual([signed, 0]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      // The relay is asked first again, and paying is still a choice, which says what it may cost.
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      expect(await within(pays).findByTestId("shop-transfer-pays-twice")).toHaveTextContent("If your last try also goes through, you may pay the network fee twice.");
+      expect([wallet.signed.length, wallet.sent.length]).toEqual([signed + 1, 0]);
       await payTheFee(pays);
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);

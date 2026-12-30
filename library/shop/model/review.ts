@@ -2,7 +2,7 @@
 // (an approval, a sale, a credit authorization, a pack checkout) takes one, and reads it right before the action starts:
 // after any account or chain read, and again after every wait on the wallet. A path without one doesn't compile.
 
-import type { Seen } from "../checkout/chain/attempts";
+import type { Exit, Seen } from "../checkout/chain/attempts";
 
 /** Whether the attempt it stands for may still start an action. */
 export interface ReviewToken {
@@ -14,6 +14,8 @@ export interface ReviewToken {
   readonly seen: Seen | undefined;
   /** Which sign-in confirmed it, for what is only offered to that one afterwards (`RefusedCall`). */
   readonly signIn?: number;
+  /** The one retry its owner chose after a warning that earlier requests may still run. */
+  readonly exit?: Exit;
 }
 
 /**
@@ -24,11 +26,12 @@ export interface ReviewAttempt extends ReviewToken {
   revoke(): void;
 }
 
-export function reviewAttempt(seen?: Seen, signIn?: number): ReviewAttempt {
+export function reviewAttempt(seen?: Seen, signIn?: number, exit?: Exit): ReviewAttempt {
   let live = true;
   return {
     seen,
     signIn,
+    exit,
     live: () => live,
     revoke: () => {
       live = false;
@@ -41,7 +44,7 @@ export const NO_REVIEW: ReviewToken = { live: () => false, seen: undefined };
 
 /** Live while `review` is and `also` holds (the same account, terms still agreed): read together, each time. */
 export function liveWhile(review: ReviewToken, also: () => boolean): ReviewToken {
-  return { live: () => review.live() && also(), seen: review.seen, signIn: review.signIn };
+  return { live: () => review.live() && also(), seen: review.seen, signIn: review.signIn, exit: review.exit };
 }
 
 /** The action was not started: the review it was confirmed for ended first. Nothing of it was signed for or sent. */

@@ -2440,6 +2440,22 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           expect([posts(), m.wallet.sent.length, m.posted.length]).toEqual([1, 1, 1]);
         });
 
+        it("approves again over a try that may still go through only once its owner is warned and chooses to", async () => {
+          const m = await start();
+          const posts = answers({ code: "high_congestion", not_sent: true });
+          press("Authorize");
+          const pays = await screen.findByTestId("shop-offer-pays");
+          m.wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+          await payTheFee(pays);
+          fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
+          const warned = await screen.findByTestId("shop-offer-warned");
+          expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through, so check before you try again.");
+          expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
+          fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+          expect(await screen.findByTestId("shop-offer-pays-twice")).toBeInTheDocument();
+          expect([posts(), m.wallet.sent.length]).toEqual([2, 0]);
+        });
+
         it("goes back to the form, with nothing sent, when the other open offers changed after it was turned down", async () => {
           let open = [100];
           const m = await start({ bids: { method: "GET", path: /^\/v1\/bids$/, reply: (request) => others(...open).reply(request) } });

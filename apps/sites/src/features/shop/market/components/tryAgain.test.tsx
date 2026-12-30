@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { describe, expect, it, vi } from "vitest";
+
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { signInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
+import type { Exit } from "@shop/checkout/chain/attempts";
+import { EarlierMayRunError, OutcomeUnknownError } from "../lib/tx";
+import { fakeWallet } from "../testing";
+import { retryOf, TryAgainBody } from "./tryAgain";
+
+const EXIT: Exit = { call: "0x1", open: ["1"], revision: "r" };
+
+describe("TryAgainBody", () => {
+  function show(exit: Exit = EXIT, { kind = "web3" as "web3" | "managed", removes = undefined as "listing" | "order" | undefined } = {}) {
+    const [onRetry, onEnds, onClose] = [vi.fn(), vi.fn(), vi.fn()];
+    const wallet = fakeWallet();
+    const host = (signer: string): ShopWalletHost => ({
+      identity: { signer, ephemeral: { address: `0x${"0".repeat(39)}1`, privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+      walletKind: kind,
+      web3Usable: true,
+      provider: () => wallet,
+    });
+    const page = (signer: string) => (
+      <MemoryRouter>
+        <ShopWalletProvider host={host(signer)}>
+          <TryAgainBody testId="warned" exit={exit} chainId={137} removes={removes} onClose={onClose} onRetry={onRetry} onEnds={onEnds}>
+            <p>The item</p>
+          </TryAgainBody>
+        </ShopWalletProvider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(page(wallet.address));
+    return { onRetry, onEnds, signInAs: (signer: string) => rerender(page(signer)) };
+  }
+
+  it("names no wallet to an email account, in any of its words", () => {
+    for (const exit of [EXIT, { ...EXIT, other: true }])
+      for (const removes of [undefined, "listing", "order"] as const) {
+        show(exit, { kind: "managed", removes });
+        expect(screen.getAllByTestId("warned").at(-1)).not.toHaveTextContent(/wallet/i);
+      }
+  });
+
+  it("says which earlier removal may still run when it was another listing's", () => {
+    show({ ...EXIT, other: true }, { removes: "order" });
+    expect(screen.getByRole("alert").textContent).toBe("We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again.");
+  });
+
+  it("links every earlier transaction it knows of", () => {
+    const hashes = [`0x${"a".repeat(64)}`, `0x${"b".repeat(64)}`];
+    show({ ...EXIT, hashes });
+    expect(within(screen.getByRole("alert")).getAllByRole("link").map((link) => link.getAttribute("href")!.slice(-66))).toEqual(hashes);
+  });
+
+  it("tries again once pressed, and never for another account or a new sign-in", () => {
+    const { onRetry, onEnds, signInAs } = show();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect([onRetry.mock.calls.length, onEnds.mock.calls.length]).toEqual([1, 0]);
+    signInAs(`0x${"e".repeat(40)}`);
+    expect(onEnds).toHaveBeenCalled();
+    expect(screen.queryByTestId("warned")).toBeNull();
+    const old = show({ ...EXIT, signIn: signInNow() - 1 });
+    expect([old.onEnds.mock.calls.length, old.onRetry.mock.calls.length]).toEqual([1, 0]);
+  });
+});
+
+it("offers a retry only for an earlier one that may still run, and only where it is let", () => {
+  expect([new EarlierMayRunError(undefined, true, undefined, EXIT), new EarlierMayRunError(), new OutcomeUnknownError(), new Error("x")].map(retryOf)).toEqual([EXIT, null, null, null]);
+});

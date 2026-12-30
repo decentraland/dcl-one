@@ -176,8 +176,9 @@ export async function sendMetaTransaction(opts: {
     if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
     if (opts.tooLow) {
       assertReviewLive(opts.review);
-      const error = tooLowForRelay({ ...call, revision: revisionNow(call) });
-      throw turn.earlier ? new EarlierMayRunError(error, true, turn.check) : error;
+      const exit = turn.exit?.();
+      const error = tooLowForRelay({ ...call, revision: revisionNow(call), exit });
+      throw turn.earlier && !exit ? new EarlierMayRunError(error, true, turn.check) : error;
     }
     const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
     checkCooldown();
@@ -209,7 +210,8 @@ export async function sendMetaTransaction(opts: {
       if (error.notSent) {
         record.refused();
         asked.revision = revisionNow(call);
-        if (turn.earlier && payInstead(error)) throw new EarlierMayRunError(error, true, turn.check);
+        asked.exit = turn.exit?.();
+        if (turn.earlier && !asked.exit && payInstead(error)) throw new EarlierMayRunError(error, true, turn.check);
       }
       throw error;
     }

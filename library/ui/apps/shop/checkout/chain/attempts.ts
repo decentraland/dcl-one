@@ -5,7 +5,7 @@ import { createAttempts, type Revisions, type Seen } from "@shop/checkout/chain/
 import { pageLocalStorage } from "../../../../../web-core/pageStorage";
 import { newAttemptId, pageLocks } from "../../../../../web-core/web-lock";
 
-export const { inTurn, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests: resetAttemptsForTests } = createAttempts({
+export const { inTurn, assertFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests: resetAttemptsForTests } = createAttempts({
   storage: pageLocalStorage,
   locks: pageLocks,
   newId: newAttemptId,

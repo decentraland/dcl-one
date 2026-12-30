@@ -550,7 +550,8 @@ describe("AcceptOfferDialog", () => {
 
     it("should not ask for it twice while the node that answers is behind the one that confirmed it", async () => {
       const reads: boolean[] = [];
-      setChain({}, { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => {
+      // Its receipt names no block, so nothing tells how far behind a node is.
+      setChain({ minedIn: null }, { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => {
         if (fn !== "isApprovedForAll") return 0n;
         // It shows only at the third read after it went out.
         reads.push(posts > 0);
@@ -963,6 +964,31 @@ describe("AcceptOfferDialog", () => {
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 1, true]);
+    });
+
+    it("should accept again over a try that may still go through only once its owner is warned, and signs nothing before", async () => {
+      relay = tooBusy;
+      // One offer, whose signature stays the same as it is read again.
+      let kept: Trade | undefined;
+      const same = (trade: Trade) => (kept ??= trade);
+      const { wallet, key } = await review(same);
+      await accept();
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-accept-pays"));
+      await screen.findByTestId("shop-accept-unknown");
+      // The page is opened again.
+      cleanup();
+      resetCancelledOffersForTests();
+      const signed = wallet.signed.length;
+      await review(same, wallet);
+      await accept();
+      const warned = await screen.findByTestId("shop-accept-warned");
+      expect(within(warned).getByRole("alert")).toHaveTextContent("It may still go through, so check before you try again.");
+      expect([wallet.signed.length, wallet.sent.length, posts, isOfferAcceptLocked(key)]).toEqual([signed, 0, 1, false]);
+      relay = took;
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect([posts, wallet.sent.length]).toEqual([2, 0]);
     });
 
     it("should read the offer, the token and the buyer again before the wallet pays", async () => {
@@ -1573,8 +1599,7 @@ describe("AcceptOfferDialog", () => {
 
 describe("CancelOfferDialog", () => {
   const asset = { name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" };
-  async function review({ over = {}, managed = false, walletKind = managed ? "managed" : "web3", web3Usable, row, wait = noWait }: { over?: Partial<Trade> | null; managed?: boolean; walletKind?: "web3" | "managed"; web3Usable?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
-    const wallet = fakeWallet();
+  async function review({ over = {}, managed = false, walletKind = managed ? "managed" : "web3", web3Usable, row, wait = noWait, wallet = fakeWallet() }: { wallet?: ReturnType<typeof fakeWallet>; over?: Partial<Trade> | null; managed?: boolean; walletKind?: "web3" | "managed"; web3Usable?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
     mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, walletKind, undefined, web3Usable);
@@ -1618,6 +1643,27 @@ describe("CancelOfferDialog", () => {
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(locked()).toBe(true);
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("cancelSignature");
+  });
+
+  it("should cancel it again over a try that may still go through only once its owner is warned", async () => {
+    relay = refused;
+    const wallet = fakeWallet();
+    const bid = await signedOffer(wallet);
+    const { wallet: same } = await review({ row: () => bid, wallet });
+    await cancel();
+    same.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await payTheFee(await screen.findByTestId("shop-cancel-offer-pays"));
+    await screen.findByTestId("shop-cancel-offer-unknown");
+    cleanup();
+    resetCancelledOffersForTests();
+    await review({ row: () => bid, wallet });
+    await cancel();
+    const warned = await screen.findByTestId("shop-cancel-offer-warned");
+    expect([posts, wallet.sent.length]).toEqual([1, 0]);
+    relay = took;
+    fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+    expect([posts, wallet.sent.length]).toEqual([2, 0]);
   });
 
   it("should let the fee be paid again, with the offer free, once the wallet never says which network it is on", async () => {

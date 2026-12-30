@@ -3,6 +3,7 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { payInstead } from "@shop/checkout/lib/relay-refusal";
 import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
@@ -283,7 +284,7 @@ export function useShopAccountKind(): ShopAccountKind {
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
  * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
- * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
+ * still holds then goes no further. `exit`: its owner was warned of an earlier one, and tries again. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
  * isn't live again if that is undone. `report` names the action, and its chain when it has one: a failed run is sent with
  * its category (`failureReport`), and ends the same way whether or not that report works.
  */
@@ -292,12 +293,12 @@ export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: num
   const [written, setWritten] = useState<{ state: WriteState; signIn: number }>({ state: { kind: "idle" }, signIn });
   const attempts = useReviewAttempts(ended);
   const accountKind = useShopAccountKind();
-  const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
+  const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>, exit?: Exit) => {
     const by = signInNow();
     const setState = (state: WriteState) => setWritten({ state, signIn: by });
     setState({ kind: "working", label });
     try {
-      const hash = await action((next) => setState({ kind: "working", label: next }), attempts.begin());
+      const hash = await action((next) => setState({ kind: "working", label: next }), attempts.begin(exit));
       setState({ kind: "done", hash: hash ?? null, label: doneLabel });
       return true;
     } catch (error) {

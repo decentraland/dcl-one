@@ -1207,39 +1207,50 @@ describe("capabilities and caches", () => {
 describe("an email account's in-app signer in the creator's store, which pays no fee", () => {
   const relayDown = async () => new Response(JSON.stringify(null), { status: 502 });
 
-  it("never pays from another account than the one that confirmed the copies", async () => {
+  it("signs nothing with another account than the one that confirmed the copies", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
     const account = wallet.address;
     const answer = wallet.request.bind(wallet);
     wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
-    await expect(issueTokens({ provider: wallet, review: freshReview(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", paid: true, wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    await expect(issueTokens({ provider: wallet, review: freshReview(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
     expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
   });
 
-  it("issues copies through the relay: the wallet sends them only once their creator chose to pay the fee", async () => {
+  it("issues copies through the relay alone, and never beside others that may still be issued", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
     let nonce = 0n;
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => nonce } } });
     globalThis.fetch = relayDown as typeof fetch;
-    const issue = (paid = false) =>
-      issueTokens({ provider: wallet, review: freshReview(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", paid, wait: noWait });
+    const issue = () =>
+      issueTokens({ provider: wallet, review: freshReview(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
     // A lost answer may have minted them.
     await expect(issue()).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(wallet.sent).toHaveLength(0);
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
-    // Until that one can't run any more, the wallet doesn't pay for them either.
     await expect(issue()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
-    await expect(issue(true)).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
     nonce = 1n;
     // The press that finds it over sends nothing, whatever it did.
     await expect(issue()).rejects.toMatchObject({ name: "AttemptEndedError" });
     await expect(issue()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
     expect(wallet.sent).toHaveLength(0);
-    await issue(true).catch(() => {});
-    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["fewer are left than asked for, over every row", ["common", 100n, 98n, 0n, BOOK.creator, "", ""], "Only 2 copies are left to issue, so nothing was sent."],
+    ["one is left", ["common", 100n, 99n, 0n, BOOK.creator, "", ""], "Only 1 copy is left to issue, so nothing was sent."],
+    ["none is left", ["common", 100n, 100n, 0n, BOOK.creator, "", ""], "No copies are left to issue, so nothing was sent."],
+    ["nobody says how many are left", null, "We couldn't check how many copies are left, so nothing was sent. Try again in a moment."],
+  ])("signs for no copies when %s", async (_, item, says) => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? item : 0n) } } });
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` })));
+    const entries = [{ address: BOOK.buyer, amount: 2 }, { address: BOOK.buyer, amount: 1 }];
+    await expect(issueTokens({ provider: wallet, review: freshReview(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries, itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "SupplyError", message: says });
+    expect([wallet.signed.length, wallet.sent.length, posts.length]).toEqual([0, 0, 0]);
   });
 
   it.each([false, true])("never pays for a throttled mint or prompts during cooldown (not_sent %s)", async (notSent) => {

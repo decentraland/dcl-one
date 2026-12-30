@@ -16,6 +16,8 @@ import { RpcError, setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
 
+/** What a collection answers of an item whose stub says nothing of it: 100 copies, none issued. */
+const PLENTY = ["common", 100n, 0n, 0n, `0x${"0".repeat(40)}`, "", ""];
 const GET_NONCE = toFunctionSelector("getNonce(address)");
 
 export const TEST_KEY: Hex = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
@@ -176,9 +178,9 @@ export function fakeChain(opts: {
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
   /** The token's chain, when `code` is only that chain's. */
   chainId?: ChainId;
-  /** The newest block of the node that answers each time (100 by default; anything but a number is answered as it is), and the block its receipts say they mined in; without it they name none. */
+  /** The newest block of the node that answers each time (100 by default; anything but a number is answered as it is), and the block its receipts say they mined in (0 by default; null: they name none). */
   head?: () => unknown;
-  minedIn?: number;
+  minedIn?: number | null;
   /** What each transaction logged, by its hash; without it, nothing. */
   logs?: (hash: string) => ReceiptLog[];
   /** The newest block's time, in seconds; without it nobody answers what time it is. */
@@ -200,7 +202,8 @@ export function fakeChain(opts: {
       if (data.startsWith(GET_NONCE) && !stub.abi.some((item) => item.type === "function" && item.name === "getNonce")) return `0x${"0".repeat(64)}`;
       const decoded = decodeFunctionData({ abi: stub.abi, data });
       const asOf = (params as [unknown, string?])[1];
-      const result = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
+      const answered = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
+      const result = decoded.functionName === "items" && typeof answered !== "object" && answered !== STALL ? PLENTY : answered;
       if (result === STALL) return new Promise(() => {});
       return encodeFunctionResult({ abi: stub.abi, functionName: decoded.functionName, result } as never);
     }
@@ -226,7 +229,7 @@ export function fakeChain(opts: {
       const [hash] = params as [string];
       if (opts.stalled?.has(hash)) return new Promise(() => {});
       if (opts.pending?.has(hash)) return null;
-      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, logs: opts.logs?.(hash) ?? [], blockNumber: `0x${(opts.minedIn ?? 0).toString(16)}` };
+      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, logs: opts.logs?.(hash) ?? [], ...(opts.minedIn === null ? {} : { blockNumber: `0x${(opts.minedIn ?? 0).toString(16)}` }) };
     }
     if (method === "eth_getTransactionByHash" && opts.nonces) {
       const [hash] = params as [string];

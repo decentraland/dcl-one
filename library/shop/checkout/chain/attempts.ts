@@ -4,6 +4,8 @@
 // locks are the page's, which its host hands over (`@dcl/one-ui/apps/shop/checkout/chain/attempts`).
 import { decodeFunctionData, keccak256, parseAbi, stringToHex } from "viem";
 
+import { LEGACY_BID, MARKETPLACE_ABI, marketplaceVersion } from "../../market/lib/contracts";
+import { CHAIN } from "../../model/chain";
 import { type ReviewToken } from "../../model/review";
 import type { RefusedCall } from "../lib/relay-refusal";
 
@@ -57,11 +59,57 @@ export function turnsOff(data: `0x${string}`): boolean {
   }
 }
 
-/** Whether `data` names only its token: which order it is for, only its review says (`reviewed`). */
-const namesOnlyToken = (data: `0x${string}`): boolean => /^(cancel|execute)order:/.test(callSubject(data));
+const sameExit = (chosen: Exit | undefined, now: Exit): boolean => !!chosen && chosen.call === now.call && chosen.revision === now.revision && chosen.signIn === now.signIn && chosen.open.join() === now.open.join();
 
 /** Whether other calls act on the same thing as `data` does: one of any other kind is only ever sent again as itself. */
 export const isShared = (data: `0x${string}`): boolean => callSubject(data) !== data.toLowerCase();
+
+/** Buying an order names the token and not the order, so a second one could buy another: it never goes again, by any route. */
+const buysOrder = (data: `0x${string}`): boolean => callSubject(data).startsWith("executeorder:");
+const takesOrderDown = (data: `0x${string}`): boolean => callSubject(data).startsWith("cancelorder:");
+
+const ERC721 = 3;
+
+type SignedTrade = { checks: { uses: bigint }; received: readonly { assetType: bigint | number }[] };
+
+/**
+ * Whether `call` accepts one offer that its contract takes once: the newest marketplace marks a trade signed for one use as
+ * used, and the older offers' contract forgets an offer it took. Only Polygon's, where both were seen to refuse a second one.
+ */
+function takesOfferOnce({ chainId, to, data }: RefusedCall): boolean {
+  if (chainId !== CHAIN.POLYGON) return false;
+  try {
+    if (marketplaceVersion({ contract: to, chainId }) === "V3") {
+      const { functionName, args } = decodeFunctionData({ abi: MARKETPLACE_ABI, data });
+      const trades = (functionName === "accept" ? args[0] : []) as readonly SignedTrade[];
+      return trades.length === 1 && trades[0]!.checks.uses === 1n && trades[0]!.received.length === 1 && Number(trades[0]!.received[0]!.assetType) === ERC721;
+    }
+    const { functionName, args } = decodeFunctionData({ abi: SUBJECTS, data });
+    return functionName === "safeTransferFrom" && args.length === 4 && args[1].toLowerCase() === LEGACY_BID[CHAIN.POLYGON]?.address && args[3].length === 66;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `call` may go once more after its owner read that an earlier one may still run. Only what does no more harm twice
+ * than a second fee, or than what its warning says: giving a permission, a transfer, taking a listing or an offer down,
+ * an offer its contract takes once. A call of any other kind never does.
+ */
+export function mayRepeat(call: RefusedCall, reviewed?: string): boolean {
+  const { data } = call;
+  if (turnsOff(data) || buysOrder(data)) return false;
+  if (takesOrderDown(data)) return !!reviewed;
+  if (/^(approve|setapprovalforall):/i.test(callSubject(data)) || callSubject(data) === "setMinters") return true;
+  // With data, it hands the token over to an offer.
+  if (callSubject(data).startsWith("transfer:")) return decodeFunctionData({ abi: SUBJECTS, data }).args.length === 3 || takesOfferOnce(call);
+  if (takesOfferOnce(call)) return true;
+  try {
+    return decodeFunctionData({ abi: MARKETPLACE_ABI, data }).functionName === "cancelSignature";
+  } catch {
+    return false;
+  }
+}
 
 /** What has to be the same for a call to go again. An allowance may be of another amount: at one nonce only one of them runs. */
 const operationOf = (data: `0x${string}`, reviewed = ""): string =>
@@ -74,13 +122,14 @@ export const subjectOf = (call: RefusedCall): string =>
 export type Route = "relay" | "wallet";
 /**
  * One request that may still run. `nonce`: the relay's, which its signature names, or the wallet transaction's own once learnt.
- * `by` and `block`: the sign-in that asked for it and the newest block by then, to look for a transaction it may have become.
+ * `exact`: its bytes, where `call` takes some that differ for the same one. `by` and `block`: the sign-in that asked for it and the newest block by then, to look for a transaction it may have become.
  */
-export type Attempt = { id: string; route: Route; call: string; nonce?: string; hash?: string; at: number; by?: string; block?: string };
+export type Attempt = { id: string; route: Route; call: string; exact?: string; nonce?: string; hash?: string; at: number; by?: string; block?: string };
 
 const RECORD = "dcl-shop-attempt:v1:";
 const REVISION = "dcl-shop-attempt-revision:v1:";
 const LOCK = "dcl-shop-attempt-lock:v1:";
+const PROBE = "dcl-shop-attempt-probe:v1:";
 
 /** Whether a stored key moved because a request was made, or ended, for something. */
 export const isRevisionKey = (key: string): boolean => key.startsWith(REVISION);
@@ -110,7 +159,7 @@ export class AttemptBusyError extends AttemptError {
 export class AttemptOpenError extends AttemptError {
   override name = "AttemptOpenError";
   /** `check`: reads again whether one may still run, and only that. It sends nothing, and throws when that can't be told. */
-  constructor(readonly routes: readonly Route[], readonly check?: () => Promise<boolean>) {
+  constructor(readonly routes: readonly Route[], readonly check?: () => Promise<boolean>, /** The one retry its owner may choose once warned, where there is any. */ readonly exit?: Exit) {
     super("An earlier request for this may still go through, so nothing new was sent. Wait a few minutes before you try again.");
   }
 }
@@ -149,9 +198,9 @@ function decoded(id: string, text: string | null): Attempt {
   } catch {
     // Unreadable: it may be of a request that went out.
   }
-  const { route, call, nonce, hash, at, by, block } = kept ?? {};
-  if ((route !== "relay" && route !== "wallet") || typeof call !== "string" || typeof at !== "number" || !isNonce(nonce) || !isHash(hash) || !isNonce(block) || (by !== undefined && typeof by !== "string") || (route === "relay" && nonce === undefined)) throw unreadable();
-  return { id, route, call, nonce, hash, at, by, block };
+  const { route, call, exact, nonce, hash, at, by, block } = kept ?? {};
+  if ((route !== "relay" && route !== "wallet") || typeof call !== "string" || typeof at !== "number" || !isNonce(nonce) || !isHash(hash) || !isNonce(block) || (by !== undefined && typeof by !== "string") || (exact !== undefined && typeof exact !== "string") || (route === "relay" && nonce === undefined)) throw unreadable();
+  return { id, route, call, exact, nonce, hash, at, by, block };
 }
 
 /** Each thing's revision at one moment; null when the storage couldn't be read. */
@@ -171,6 +220,13 @@ export type Seen = {
   /** Goes on with what was old, once each of `reads`, the revisions as each data on screen began to be read, is of now. */
   refresh(reads: readonly Revisions[]): void;
 };
+
+/**
+ * One retry its owner chose after reading that `open`, the earlier requests, may still run: of this call, byte for byte, by
+ * this sign-in, while its thing's revision is this one. Any other call, or a request more or less, takes a new warning.
+ * For the warning's words: `hashes`, the transactions known of those, and `other`, that one of them is for another order.
+ */
+export type Exit = { readonly call: string; readonly open: readonly string[]; readonly revision: string | null; readonly signIn?: number; readonly hashes?: readonly string[]; readonly other?: boolean };
 
 /** How the chain tells that a request is over. A read that fails throws, or answers false: the request stays open. */
 export type AttemptReads = {
@@ -206,6 +262,8 @@ export type Turn = {
   nonce: bigint | undefined;
   /** Whether an earlier request may still run beside this one, so that nothing may be paid for. */
   earlier: boolean;
+  /** The retry that paying for this one is, once refused: only for one its owner was warned of, with none the relay may still run. */
+  exit?(): Exit | undefined;
   /** Reads again whether an earlier one may still run, and only that (`AttemptOpenError.check`). */
   check?: () => Promise<boolean>;
   /** Keeps this request's record, right before it goes out. Throwing, nothing may be sent. `refused`: it proved that it sent nothing. */
@@ -256,6 +314,13 @@ export function createAttempts(host: AttemptHost) {
   /** Every request for `subject` that may still run. Throws `AttemptsUnreadableError` when that can't be told. */
   const openAttempts = (subject: string): Attempt[] =>
     keysOf(`${RECORD}${subject}:`).map((key) => decoded(key.slice(key.lastIndexOf(":") + 1), stored((storage) => storage.getItem(key))));
+
+  /** Whether it can be written, asked before anybody signs: what is written is as long as a record. */
+  const writable = (subject: string) => {
+    const key = `${PROBE}${subject}`;
+    put(key, "0".repeat(512));
+    put(key, null);
+  };
 
   const revisionOf = (subject: string) => stored((storage) => storage.getItem(REVISION + subject));
 
@@ -348,8 +413,8 @@ export function createAttempts(host: AttemptHost) {
    * Runs `send` as the only request for what `call` acts on, by `route`. Throws, with nothing sent, when that can't be told
    * (`AttemptsUnreadableError`), another one is being made (`AttemptBusyError`), an earlier one may still run
    * (`AttemptOpenError`) or just turned out to be over (`AttemptEndedError`), and when the form that confirmed it is old
-   * (`AttemptStaleError`) or doesn't say what it knew. `reviewed`: which order or offer was confirmed, for a call that names
-   * only its token: another one there isn't the same request, and one it doesn't name never goes again. `told`: the
+   * (`AttemptStaleError`) or doesn't say what it knew. `reviewed`: which order was confirmed, for taking one
+   * down, a call that names only its token: another one there isn't the same request, and one it doesn't name never goes again. `told`: the
    * permissions given earlier that its owner knows may still land after this takes it away; another one stops it
    * (`AttemptGrantOpenError`). The lock is held until `send` is done, so it ends once the relay or the wallet has answered.
    */
@@ -374,6 +439,7 @@ export function createAttempts(host: AttemptHost) {
         throw new AttemptEndedError();
       }
       const operation = operationOf(call.data, reviewed);
+      const exact = keccak256(call.data);
       const nonces = new Set(earlier.flatMap(({ route: by, nonce }) => (by === "relay" ? [nonce!] : [])));
       const off = turnsOff(call.data);
       const grants = off ? earlier.filter((attempt) => attempt.call !== operation).map(({ id }) => id) : [];
@@ -382,18 +448,31 @@ export function createAttempts(host: AttemptHost) {
         throw new AttemptGrantOpenError(grants);
       }
       // Over an open one only the relay goes, at the nonce that one signed. Taking a permission away also goes over a wallet's.
-      const again = route === "relay" && nonces.size <= 1 && (off || (earlier.every((attempt) => attempt.route === "relay" && attempt.call === operation) && (!!reviewed || !namesOnlyToken(call.data))));
+      const again = route === "relay" && nonces.size <= 1 && (off || (earlier.every((attempt) => attempt.route === "relay" && attempt.call === operation) && (takesOrderDown(call.data) ? !!reviewed : !buysOrder(call.data))));
       const check = () => stillOpen(subject, reads, seen);
-      if (earlier.length > 0 && !again) throw new AttemptOpenError([...new Set(earlier.map((attempt) => attempt.route))], check);
+      // What a warning is of: this call, by this sign-in, over these requests. Those are of the same one, or an order's removal.
+      const same = earlier.every((attempt) => attempt.exact === exact) || takesOrderDown(call.data);
+      const exitNow = (): Exit | undefined =>
+        nonces.size <= 1 && same && mayRepeat(call, reviewed)
+          ? { call: keccak256(stringToHex(`${call.chainId}:${call.to}:${call.from}:${call.data}:${reviewed ?? ""}`.toLowerCase())), open: earlier.map(({ id }) => id).sort(), revision: revisionOf(subject), signIn: review.signIn, hashes: earlier.flatMap(({ hash }) => hash ?? []), other: earlier.some((attempt) => attempt.call !== operation) }
+          : undefined;
+      const exit = again ? undefined : exitNow();
+      // The relay's pins the nonce, so that at most one of the two runs: none is paid for beside it.
+      const warned = !!exit && sameExit(review.exit, exit) && (route === "relay" || nonces.size === 0);
+      if (earlier.length > 0 && !again && !warned) throw new AttemptOpenError([...new Set(earlier.map((attempt) => attempt.route))], check, exit);
       const [nonce] = nonces;
       // It goes at that one's nonce only while the chain is there: unread, or read by a node behind, nothing tells that it is.
       if (nonce !== undefined && (await current()) !== BigInt(nonce)) throw new AttemptOpenError(["relay"], check);
+      writable(subject);
+      // The warning was read for one retry, however this one ends.
+      if (warned) advance(subject, seen);
       return send({
         check,
         nonce: nonce === undefined ? undefined : BigInt(nonce),
         earlier: earlier.length > 0,
+        exit: () => (warned && nonces.size === 0 ? exitNow() : undefined),
         open(signed) {
-          const attempt: Omit<Attempt, "id"> = { route, call: operation, nonce: signed?.toString(), at: Date.now(), by: signInOf(review) };
+          const attempt: Omit<Attempt, "id"> = { route, call: operation, exact, nonce: signed?.toString(), at: Date.now(), by: signInOf(review) };
           const key = host.newId();
           advance(subject, seen);
           put(recordKey(subject, key), JSON.stringify(attempt));
@@ -442,6 +521,15 @@ export function createAttempts(host: AttemptHost) {
       return false;
     });
 
+  /** Throws while an earlier request for what `call` acts on may still run, or once it just turned out to be over: asked before anything that only serves `call`. */
+  async function assertFree(call: RefusedCall, reads: AttemptReads, { seen }: ReviewToken): Promise<void> {
+    const subject = subjectOf(call);
+    const open = openAttempts(subject);
+    if (open.length === 0) return;
+    if (await stillOpen(subject, reads, seen)) throw new AttemptOpenError([...new Set(open.map(({ route }) => route))], () => stillOpen(subject, reads, seen));
+    throw new AttemptEndedError();
+  }
+
   /** The permissions given for what `call` takes away that may still land, over or not by now. */
   const openGrants = (call: RefusedCall): string[] =>
     openAttempts(subjectOf(call))
@@ -484,6 +572,6 @@ export function createAttempts(host: AttemptHost) {
     for (const key of [...keysOf(RECORD), ...keysOf(REVISION)]) stored((storage) => storage.removeItem(key));
   }
 
-  return { inTurn, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
+  return { inTurn, assertFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
 }
 export type Attempts = ReturnType<typeof createAttempts>;

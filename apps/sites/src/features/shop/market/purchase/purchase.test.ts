@@ -2177,27 +2177,26 @@ describe("a MANA approval still confirming", () => {
         return answer;
       }) as typeof fetch;
     };
-    const book = (id: Hex) => {
+    const book = (id: Hex, allowed: bigint = AMOUNT) => {
       restore?.();
-      restore = fakeChain({ contracts: { [VENUE]: orderedBy(SELLER, AMOUNT, id), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? AMOUNT : 0n) } } });
+      restore = fakeChain({ contracts: { [VENUE]: orderedBy(SELLER, AMOUNT, id), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? allowed : 0n) } } });
     };
     const [ONE, OTHER] = [`0x${"0a".repeat(32)}`, `0x${"0b".repeat(32)}`] as [Hex, Hex];
 
-    it.each<[string, (id: Hex) => Partial<Parameters<typeof executeLegacyOrder>[0]>]>([
-      ["named by its listing", (id) => ({ order: { ...order(), id } })],
-      ["found by its review", (id) => ({ found: { id } })],
-    ])("a lost purchase goes again only for the order that was reviewed, %s, and never for the one that took its place at the same price", async (_, by) => {
+    it("a lost purchase never goes again, even for the same order, nor is an approval asked for another one meanwhile", async () => {
       book(ONE);
       loses(1);
       const wallet = fakeWallet();
-      expect((await buy(wallet, by(ONE))).error).toBeInstanceOf(OutcomeUnknownError);
-      expect([wallet.signed.length, relayed.length]).toEqual([1, 1]);
-      book(OTHER);
-      expect((await buy(wallet, by(OTHER))).error).toBeInstanceOf(EarlierMayRunError);
-      expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([1, 1, 0]);
-      book(ONE);
-      expect((await buy(wallet, by(ONE))).error).toBeUndefined();
-      expect([wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([2, 2, 0]);
+      expect((await buy(wallet)).error).toBeInstanceOf(OutcomeUnknownError);
+      expect((await buy(wallet)).error).toMatchObject({ exit: undefined });
+      expect((await buy(wallet, { paid: "sale" })).error).toBeInstanceOf(EarlierMayRunError);
+      // Another order of the same token, at the same price, whose approval would serve the first one too.
+      book(OTHER, 0n);
+      const signed = wallet.signed.length;
+      const { error } = await buy(wallet);
+      expect(error).toBeInstanceOf(EarlierMayRunError);
+      expect(error).toMatchObject({ exit: undefined });
+      expect([signed, wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([1, 1, 1, 0]);
     });
 
     it.each([

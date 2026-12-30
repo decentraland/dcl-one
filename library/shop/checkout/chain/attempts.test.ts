@@ -2,8 +2,9 @@ import { friendlyError } from "../lib/errors";
 import { encodeFunctionData, parseAbi } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { deployedOffChainMarketplaces, LEGACY_BID, MARKETPLACE_ABI } from "../../market/lib/contracts";
 import { reviewAttempt } from "../../model/review";
-import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, createAttempts, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
+import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, createAttempts, type Exit, mayRepeat, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
 
 const ABI = parseAbi([
   "function approve(address spender, uint256 amount)",
@@ -56,7 +57,7 @@ const locks = {
 };
 let browserLocks: { request: (...args: never[]) => Promise<never> } | typeof locks | null = locks;
 let ids = 0;
-const { inTurn, settleAttempt, openAttempts, openGrants, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
+const { inTurn, assertFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
   storage: () => storage,
   locks: () => browserLocks as never,
   newId: () => String(++ids),
@@ -264,12 +265,146 @@ describe("a permission taken away", () => {
 
 describe("an order bought by its token alone", () => {
   const buy = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nft, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [NFT, 1n, 5n] });
-  it("goes again only for the order that was reviewed, whatever its bytes", async () => {
-    await press(buy, { reviewed: "0xA" });
-    await expect(press(buy, { reviewed: "0xb" })).rejects.toThrow(AttemptOpenError);
-    await expect(press(buy)).rejects.toThrow(AttemptOpenError);
-    expect(await press(buy, { reviewed: "0xa" })).toMatchObject({ nonce: 4n, earlier: true });
+
+  it.each<Route>(["relay", "wallet"])("never goes again, by any route, while one by the %s may still run", async (route) => {
+    await press(buy, { route });
+    for (const next of ["relay", "wallet"] as const) await expect(press(buy, { route: next })).rejects.toMatchObject({ name: "AttemptOpenError", exit: undefined });
+    expect(open(buy)).toHaveLength(1);
   });
+
+  it("holds back what only serves it too, until that one is over", async () => {
+    await press(buy);
+    const review = form();
+    await expect(assertFree(call(buy), chain(4n), review)).rejects.toThrow(AttemptOpenError);
+    await expect(assertFree(call(buy), chain(5n), review)).rejects.toThrow(AttemptEndedError);
+    await expect(press(buy, { review })).rejects.toThrow(AttemptStaleError);
+    await expect(assertFree(call(buy), chain(5n), form())).resolves.toBeUndefined();
+  });
+});
+
+describe("trying again after a warning", () => {
+  const send = (to: Hex) => encodeFunctionData({ abi: ABI, functionName: "safeTransferFrom", args: [A, to, 1n] });
+  const cancel = encodeFunctionData({ abi: ABI, functionName: "cancelOrder", args: [NFT, 1n] });
+  /** The one retry a press is offered, over what may still run. */
+  const warned = async (data: Hex, over: Parameters<typeof press>[1] = {}) => ((await press(data, over).catch((e: unknown) => e)) as AttemptOpenError).exit;
+  const chosen = (exit: Exit | undefined, signIn?: number) => reviewAttempt(seenNow(), signIn, exit);
+
+  it("goes once for what was warned, which stays recorded and warns again", async () => {
+    await press(send(B), { route: "wallet" });
+    const exit = await warned(send(B));
+    expect(exit).toBeDefined();
+    expect(await press(send(B), { review: chosen(exit), answer: "refused" })).toMatchObject({ earlier: true });
+    expect(open(send(B))).toHaveLength(1);
+    await expect(press(send(B), { review: chosen(exit) })).rejects.toThrow(AttemptOpenError);
+    expect(await warned(send(B))).toBeDefined();
+  });
+
+  it.each([
+    ["another recipient", send(B), send(NFT)],
+    ["another amount", approve(B, 5n), approve(B, 7n)],
+  ])("never sends %s, nor offers to", async (_, first, edited) => {
+    await press(first, { route: "wallet" });
+    const exit = await warned(first);
+    for (const route of ["relay", "wallet"] as const) await expect(press(edited, { route, review: chosen(exit) })).rejects.toMatchObject({ name: "AttemptOpenError", exit: undefined });
+    expect(open(first)).toHaveLength(1);
+  });
+
+  it("ends with another sign-in, another request or a newer revision", async () => {
+    await press(send(B), { route: "wallet" });
+    const exit = await warned(send(B));
+    await expect(press(send(B), { review: chosen(exit, 2) })).rejects.toThrow(AttemptOpenError);
+    // Another tab chose it first.
+    const mine = chosen(exit);
+    await press(send(B), { review: chosen(exit), route: "wallet" });
+    await expect(press(send(B), { review: mine })).rejects.toThrow(AttemptStaleError);
+    await expect(press(send(B), { review: chosen(exit) })).rejects.toThrow(AttemptOpenError);
+  });
+
+  it("is spent even when its owner then signs nothing", async () => {
+    await press(send(B), { route: "wallet" });
+    const exit = await warned(send(B));
+    await expect(inTurn(call(send(B)), "relay", { review: chosen(exit), reads: chain(4n) }, async () => Promise.reject(new Error("declined")))).rejects.toThrow("declined");
+    await expect(press(send(B), { review: chosen(exit) })).rejects.toThrow(AttemptOpenError);
+  });
+
+  it("sends nothing when one ended meanwhile", async () => {
+    await press(send(B), { route: "wallet", answer: "sent" });
+    const exit = await warned(send(B));
+    await expect(press(send(B), { review: chosen(exit), over: true })).rejects.toThrow(AttemptEndedError);
+    expect(open(send(B))).toHaveLength(0);
+  });
+
+  it("opens the wallet's way only for its own refusal, at the revision that one left", async () => {
+    await press(send(B), { route: "wallet" });
+    const first = await warned(send(B));
+    const turn = await press(send(B), { review: chosen(first), answer: "refused" });
+    const pay = turn.exit!();
+    expect(pay!.revision).not.toBe(first!.revision);
+    expect(await press(send(B), { route: "wallet", review: chosen(pay) })).toMatchObject({ earlier: true });
+  });
+
+  it("pays nothing when the earlier one ended between the refusal and the choice to pay", async () => {
+    await press(send(B), { route: "wallet", answer: "sent" });
+    const pay = (await press(send(B), { review: chosen(await warned(send(B))), answer: "refused" })).exit!();
+    await expect(press(send(B), { route: "wallet", review: chosen(pay), over: true })).rejects.toThrow(AttemptEndedError);
+    expect(open(send(B))).toHaveLength(0);
+  });
+
+  it("never pays beside one the relay may still run, and signs at its nonce", async () => {
+    await press(send(B));
+    const again = await press(send(B), { answer: "refused" });
+    expect([again.nonce, again.exit!()]).toEqual([4n, undefined]);
+    await expect(press(send(B), { route: "wallet", review: chosen(await warned(send(B), { route: "wallet" })) })).rejects.toThrow(AttemptOpenError);
+  });
+
+  it("takes another order of the token down only so, at the nonce the relay's signed", async () => {
+    await press(cancel, { reviewed: "0xaa" });
+    expect(await warned(cancel)).toBeUndefined();
+    const exit = await warned(cancel, { reviewed: "0xbb" });
+    await expect(press(cancel, { reviewed: "0xcc", review: chosen(exit) })).rejects.toThrow(AttemptOpenError);
+    expect(await press(cancel, { reviewed: "0xbb", review: chosen(exit), nonce: 4n })).toMatchObject({ nonce: 4n });
+  });
+
+  it("is for no other call: buying an order, copies, a permission taken away, or one it doesn't know", () => {
+    const order = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nft, uint256 assetId, uint256 price)"]), functionName: "executeOrder", args: [NFT, 1n, 5n] });
+    const toOffer = encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]), functionName: "safeTransferFrom", args: [A, B, 1n, "0x12"] });
+    expect([order, issue(A), approve(B, 0n), allow(false), toOffer, "0x12345678" as Hex].map((data) => mayRepeat(call(data), "0xaa"))).toEqual(Array(6).fill(false));
+    expect([send(B), approve(B, 1n), allow(true)].map((data) => mayRepeat(call(data)))).toEqual([true, true, true]);
+  });
+
+  describe("accepting an offer", () => {
+    const [V3, V2] = deployedOffChainMarketplaces(137).map(({ address }) => address as Hex) as [Hex, Hex];
+    const BID = LEGACY_BID[137]!.address as Hex;
+    const zero = `0x${"0".repeat(64)}` as Hex;
+    const trade = (uses: bigint, assetType: bigint) => ({
+      signer: B,
+      signature: "0x12" as Hex,
+      checks: { uses, expiration: 9n, effective: 1n, salt: zero, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: zero, allowedProof: [], externalChecks: [] },
+      sent: [{ assetType: 1n, contractAddress: B, value: 1n, beneficiary: A, extra: "0x" as Hex }],
+      received: [{ assetType, contractAddress: NFT, value: 1n, beneficiary: B, extra: "0x" as Hex }],
+    });
+    const accept = (...trades: ReturnType<typeof trade>[]) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [trades] } as never);
+    const hand = (to: Hex, data: Hex) => encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]), functionName: "safeTransferFrom", args: [A, to, 1n, data] });
+
+    it.each<[string, Hex, Hex, number, boolean]>([
+      ["one the newest marketplace takes once", V3, accept(trade(1n, 3n)), 137, true],
+      ["one it takes twice", V3, accept(trade(2n, 3n)), 137, false],
+      ["two at a time", V3, accept(trade(1n, 3n), trade(1n, 3n)), 137, false],
+      ["one for a new copy of an item", V3, accept(trade(1n, 4n)), 137, false],
+      ["one on an older marketplace", V2, accept(trade(1n, 3n)), 137, false],
+      ["one on another network", V3, accept(trade(1n, 3n)), 1, false],
+      ["an older offer, handed over to its contract", NFT, hand(BID, zero), 137, true],
+      ["a transfer with data to anyone else", NFT, hand(B, zero), 137, false],
+      ["one that names no offer", NFT, hand(BID, "0x12"), 137, false],
+    ])("%s: %#", (_, to, data, chainId, may) => expect(mayRepeat({ chainId, from: A, to, data })).toBe(may));
+  });
+});
+
+it("asks nobody to sign when the storage is full", async () => {
+  refuses = () => true;
+  let asked = false;
+  await expect(inTurn(call(issue(A)), "relay", { review: form(), reads: chain(4n) }, async () => void (asked = true))).rejects.toMatchObject({ name: "AttemptsUnreadableError", missing: "storage" });
+  expect(asked).toBe(false);
 });
 
 it("keeps with a request who asked for it and the newest block by then", async () => {

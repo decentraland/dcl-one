@@ -2014,22 +2014,10 @@ describe("Discounts, issuance and the listing import", () => {
       await press("Issue");
     };
 
-    it("asks before the wallet pays to issue copies, moves it to Polygon and issues them once", async () => {
-      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, busy);
-      await issue();
-      const pays = await screen.findByTestId("shop-issue-pays");
-      expect(pays).toHaveTextContent("1 copy of “Cyber Boots” to issue.");
-      expect(pays).toHaveTextContent(HIGH_FEES);
-      expect(pays).toHaveTextContent("POL for the network fee");
-      expect([relay.posts, wallet.sent.length, wallet.chainId]).toEqual([1, 0, 1]);
-      await payTheFee();
-      expect(await screen.findByTestId("shop-issue-done")).toHaveTextContent("Issued 1 copy of “Cyber Boots”.");
-      expect([relay.posts, wallet.sent.length, wallet.chainId]).toEqual([1, 1, 137]);
-    });
-
     it.each<[string, () => Promise<Response>, RegExp]>([
       ["its answer was lost", async () => Promise.reject(new TypeError("Failed to fetch")), /We couldn't confirm whether the transaction went through/],
       ["it doesn't say that it sent nothing", refuse({ code: "high_congestion" }), /We couldn't confirm whether the transaction went through/],
+      ["it can't cover the fee", busy, /This can't be done right now, and nothing was sent\. Try again later\./],
       ["it only asks to wait", refuse({ code: "rate_limited", not_sent: true }, 429), /Too many fee-free requests/],
       ["the call itself would fail", refuse({ code: "invalid_transaction", not_sent: true }, 400), /It can't be completed right now\. Nothing was sent\./],
     ])("never offers to pay for the copies when %s", async (_, answer, says) => {
@@ -2086,6 +2074,25 @@ describe("Discounts, issuance and the listing import", () => {
         expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through.");
         expect(wallet.sent).toHaveLength(0);
       });
+    });
+
+    it("enables a collection again over a try that may still go through only once its creator is warned", async () => {
+      const node = <PrimaryListModal item={publishable} onClose={() => {}} />;
+      const enable = async () => {
+        fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+        await press("Enable & put on sale");
+      };
+      const first = await open(node, busy, { minter: false });
+      await enable();
+      first.wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-primary-pays"));
+      await waitFor(() => expect(screen.queryByTestId("shop-primary-pays")).toBeNull());
+      await press("Enable & put on sale");
+      const warned = await screen.findByTestId("shop-primary-warned");
+      expect([first.relay.posts, first.wallet.sent.length]).toEqual([1, 0]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-primary-pays-twice")).toBeInTheDocument();
+      expect([first.relay.posts, first.wallet.sent.length]).toEqual([2, 0]);
     });
 
     it("asks before the wallet pays to let the Shop sell a collection, and signs the listing after it", async () => {

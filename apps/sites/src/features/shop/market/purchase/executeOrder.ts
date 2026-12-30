@@ -8,6 +8,7 @@
 // accepts the signed trade, or executes the legacy on-chain order.
 
 import { encodeFunctionData } from "viem";
+import { assertFree } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
@@ -16,6 +17,7 @@ import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade, orderBook } from "@shop/market/lib/contracts";
 import { orderIdOf } from "@shop/market/lib/sendIntent";
+import { asEarlier, attemptReads } from "../lib/attempts";
 import { ensureManaAllowance } from "../lib/mana";
 import { MIN_RELAYED_SALE_WEI, readNonce, sendMetaTransaction } from "../lib/metaTx";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
@@ -205,23 +207,26 @@ export async function executeLegacyOrder(opts: {
       beforeAsk: mayBuy,
       onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
     });
-  const approval = await (relays ? guardStep(opts.provider, allow) : allow({ provider: opts.provider }));
   const assetId = BigInt(opts.order.tokenId);
+  const call = opts.fingerprint
+    ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [contractAddress, assetId, price, opts.fingerprint] }
+    : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [contractAddress, assetId, price] };
+  const data = encodeFunctionData(call as never);
+  if (relays) {
+    // An earlier purchase that may still run would spend an approval given for this one, so none is asked for either.
+    const purchase = { chainId, from: buyer, to: venue, data };
+    await assertFree(purchase, attemptReads(purchase), opts.review).catch(asEarlier);
+  }
+  const approval = await (relays ? guardStep(opts.provider, allow) : allow({ provider: opts.provider }));
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
   const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, check: refuseEnded, onAsk: () => opts.onPhase?.("confirming") };
   let hash: string;
   try {
-    const call = opts.fingerprint
-      ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [opts.order.contractAddress, assetId, price, opts.fingerprint] }
-      : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [opts.order.contractAddress, assetId, price] };
-    const data = encodeFunctionData(call as never);
-    // The call names only the token: the order it is for is the one reviewed, by its id on chain.
-    const named = () => orderIdOf(opts.order.id) ?? found.id?.toLowerCase();
     // The relay takes no sale this low. Its approval, which the sale needs, went first.
     const tooLow = price < MIN_RELAYED_SALE_WEI;
     if (relays && opts.paid !== "sale" && tooLow) opts.onPhase?.("checking");
-    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound, reviewed: named() });
+    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound });
     const relay = (to: { provider: Eip1193Provider; onPosted: () => void }) =>
       sendMetaTransaction({
         provider: to.provider,
@@ -231,7 +236,6 @@ export async function executeLegacyOrder(opts: {
         account: buyer,
         readTimeoutMs: bound.readTimeoutMs,
         review: opts.review,
-        reviewed: named(),
         tooLow,
         beforeSign: async () => {
           await mayBuy();

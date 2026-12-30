@@ -35,5 +35,5 @@ export function attemptReads(call: RefusedCall): AttemptReads {
 
 /** An earlier request that may still run, as the site's writes say it. */
 export function asEarlier(e: unknown): never {
-  throw e instanceof AttemptOpenError ? new EarlierMayRunError(undefined, !e.routes.includes("wallet"), e.check) : e;
+  throw e instanceof AttemptOpenError ? new EarlierMayRunError(undefined, !e.routes.includes("wallet"), e.check, e.exit) : e;
 }

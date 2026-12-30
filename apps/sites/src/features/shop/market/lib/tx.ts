@@ -13,7 +13,7 @@ import { ERROR_COPY } from "@shop/checkout/lib/errors";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { askingFor, declined, requireChain, walletRefused, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import { type Opened } from "@shop/checkout/chain/attempts";
+import { type Exit, type Opened } from "@shop/checkout/chain/attempts";
 import { inTurn, settleAttempt } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, nonceOf, noteSent } from "@shop/market/lib/sent";
@@ -194,7 +194,7 @@ export class OutcomeUnknownError extends Error {
  * sent or asked.
  */
 export class EarlierMayRunError extends OutcomeUnknownError {
-  constructor(readonly refused?: Error, relayed = true, readonly check?: () => Promise<boolean>) {
+  constructor(readonly refused?: Error, relayed = true, readonly check?: () => Promise<boolean>, /** The one retry its owner may choose once warned. */ readonly exit?: Exit) {
     super(undefined, relayed);
   }
 }

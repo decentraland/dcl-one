@@ -1,5 +1,7 @@
 // Whether a wallet may pay for a call itself once the relay turned it down, and what the buyer reads of why.
 
+import type { Exit } from "../chain/attempts";
+
 export type RelayTurnedDown = {
   /** The relay's word that it sent nothing. Any other answer, or none, may have sent the call. */
   notSent: boolean;
@@ -9,8 +11,8 @@ export type RelayTurnedDown = {
 };
 
 /** The call the relay turned down: what the wallet sends instead, once its owner chooses to pay for it. `signIn`: the one that asked for it.
- * `revision`: its thing's as it was refused (`@shop/checkout/chain/attempts`): once it moves, paying for it isn't offered any more. */
-export type RefusedCall = { chainId: number; from: string; to: string; data: `0x${string}`; signIn?: number; revision?: string | null };
+ * `revision`: its thing's as it was refused (`@shop/checkout/chain/attempts`): once it moves, paying for it isn't offered any more. `exit`: the retry that paying for it is, over earlier ones. */
+export type RefusedCall = { chainId: number; from: string; to: string; data: `0x${string}`; signIn?: number; revision?: string | null; exit?: Exit };
 
 /** Why the relay didn't take a call that the wallet may send instead. */
 export type PayInstead = "high-fees" | "too-low" | "unavailable";

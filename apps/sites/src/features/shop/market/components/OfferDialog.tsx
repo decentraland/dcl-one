@@ -6,6 +6,7 @@
 // authorized for it yet authorizes and signs in two steps, each its own press; an email account, which is asked nothing
 // more, sends it all in one. The page that opens it owns the item; this owns the offer's reads and its write.
 
+import type { Exit } from "@shop/checkout/chain/attempts";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ import { CancelOfferDialog } from "./CancelOfferDialog";
 import { LoadFailure, manaNetworkOf, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
 import { OpenOffer } from "./OpenOffer";
 import { PayFeeBody, payOffer } from "./payFee";
+import { retryOf, TryAgainBody } from "./tryAgain";
 import { DialogHint, TokenAsset } from "./tokenDialog";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -271,8 +273,9 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   /**
    * Sends the approval alone (`authorize`), the offer whose MANA is authorized (`sign`), or both in one press (`all`), each
    * after the same checks. `paying`: the wallet whose owner chose to send the approval and pay the fee, for the offers it was refused with.
+   * `exit`: the buyer was warned of an earlier approval, and tries this one again.
    */
-  const send = (part: "authorize" | "sign" | "all", paying?: Eip1193Provider) => {
+  const send = (part: "authorize" | "sign" | "all", paying?: Eip1193Provider, exit?: Exit) => {
     const paid = !!paying;
     const wallet = paying ?? provider;
     const authorized = part === "sign" ? (completing?.authorized ?? null) : null;
@@ -281,8 +284,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     if (dayPassed()) return askAnotherDate();
     const target = subject.target;
     // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
-    const shown = authorized ? authorized.terms : paid ? refusedFor.current : offers;
-    if (part === "authorize") refusedFor.current = shown;
+    const shown = authorized ? authorized.terms : paid || exit ? refusedFor.current : offers;
+    if (part !== "sign") refusedFor.current = shown;
     const all = shown ? offerTotal(shown, amount) : null;
     const warned = completing ? completing.warned : beyond !== null;
     const mana = approves === null ? null : formatMana(approves, { group: true });
@@ -386,7 +389,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       invalidateShopQueries('["activity-offers"');
       invalidateShopQueries('["land-bids"');
       return trade.id;
-    });
+    }, exit);
     void sent
       .then((done) => {
         if (!done || part !== "authorize" || approves === null || mana === null) return;
@@ -436,6 +439,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const failure = permit.state.kind === "failed" && at !== "sign" ? permit.state : write.state.kind === "failed" ? write.state : null;
   // The relay didn't cover the authorization, and sent nothing: a wallet's owner can pay for it.
   const pays = at === "authorize" && !busy && !rereading && !completing?.pending && permit.state.kind === "failed" && !relaysOnly ? payOffer(permit.state.error) : null;
+  /** An earlier approval may still run: the same one goes again only if the buyer chooses to. */
+  const exit = busy || rereading || completing?.pending ? null : failure ? retryOf((failure as { error: unknown }).error) : null;
   const step: ShopSendOfferStep =
     write.state.kind === "done"
       ? { kind: "sent", myOffers: { href: myOffersHref, onClick: openMyOffers }, onContinue: onClose }
@@ -618,6 +623,26 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       />
     );
 
+  if (exit && !block)
+    return createPortal(
+      <DialogShell title="Check your last try" titled subject={subject.name} testId="shop-offer" busy={false} onClose={onClose} phase="warned">
+        <TryAgainBody
+          testId="shop-offer-warned"
+          exit={exit}
+          chainId={chainId}
+          onClose={onClose}
+          onRetry={() => send(failure === permit.state ? "authorize" : "all", undefined, exit)}
+          onEnds={() => {
+            permit.reset();
+            write.reset();
+          }}
+        >
+          <TokenAsset token={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }} price={amount === null ? null : <ShopManaAmount wei={amount} chainId={chainId} size={20} unit="hidden" />} />
+        </TryAgainBody>
+      </DialogShell>,
+      document.body,
+    );
+
   if (pays && step.kind === "complete")
     return createPortal(
       <DialogShell title="Make an offer" titled subject={subject.name} testId="shop-offer" busy={false} onClose={onClose} phase="pays">
@@ -629,7 +654,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           onLater={onClose}
           onFails={permit.fail}
           onEnds={permit.reset}
-          send={(from) => send("authorize", from)}
+          send={(from) => send("authorize", from, pays.call.exit)}
           after={<DialogHint>This only authorizes your MANA. You sign the offer in the next step.</DialogHint>}
         >
           <TokenAsset token={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }} price={amount === null ? null : <ShopManaAmount wei={amount} chainId={chainId} size={20} unit="hidden" />} />
