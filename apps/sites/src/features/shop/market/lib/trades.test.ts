@@ -514,12 +514,12 @@ describe("cancelling a listing", () => {
     }
   });
 
-  it.each<[string, { error: string; not_sent?: boolean }, number]>([
-    ["is throttled", { error: "rate_limited" }, 0],
-    ["is explicitly throttled before broadcast", { error: "rate_limited", not_sent: true }, 0],
-    ["sent nothing", { not_sent: true, error: "relay_disabled" }, 1],
-    ["can't tell", { error: "relay_unknown" }, 0],
-  ])("goes on to the wallet only when the relay says that it sent nothing: one that %s", async (_what, body, sends) => {
+  it.each<[string, { error: string; not_sent?: boolean }]>([
+    ["is throttled", { error: "rate_limited" }],
+    ["is explicitly throttled before broadcast", { error: "rate_limited", not_sent: true }],
+    ["sent nothing", { not_sent: true, error: "relay_disabled" }],
+    ["can't tell", { error: "relay_unknown" }],
+  ])("never goes on to the wallet by itself, whatever the relay answers: one that %s", async (_what, body) => {
     const trade = await storedTrade();
     const wallet = fakeWallet();
     restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
@@ -527,7 +527,7 @@ describe("cancelling a listing", () => {
     globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", ...body }), { status: body.error === "rate_limited" ? 429 : 503 })) as typeof fetch;
     try {
       const cancelled = await cancelTrade({ review: reviewAttempt(), provider: wallet, trade, wait: noWait }).then(() => true, () => false);
-      expect([cancelled, wallet.sent.length]).toEqual([sends === 1, sends]);
+      expect([cancelled, wallet.sent.length]).toEqual([false, 0]);
     } finally {
       globalThis.fetch = original;
     }
