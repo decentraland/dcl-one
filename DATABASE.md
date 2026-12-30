@@ -15103,7 +15103,8 @@ builds it from its own indexes.
     published block. `land_authz.index_cursor.rewrites` is raised in the
     statement of a reorg rewind, a replay rewind, the legacy block-time
     repair (which can run while the index is published) and an offline
-    reset of the folded rights ("LAND rights reset"); between two
+    reset of the folded rights ("LAND rights reset"), and in the
+    transaction of a replayed range that replaces events; between two
     raises both logs only grow past the published block and the rights are
     their fold, so a rewind that refolds to the same positions with other
     facts still moves the marks. An event past the published block leaves these rights marks unchanged.
