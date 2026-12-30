@@ -91,23 +91,17 @@ impl Plugin for AvatarMovementPlugin {
         app.add_systems(
             Update,
             (
-                ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                pick_movement,
                 ActivePlayerComponent::<AvatarLocomotionSettings>::pick_by_priority,
                 ActivePlayerComponent::<InputModifier>::pick_by_priority,
                 update_locomotion_speeds
                     .after(ActivePlayerComponent::<AvatarLocomotionSettings>::pick_by_priority),
-                update_priority_scene.after(
-                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                ),
+                update_priority_scene.after(pick_movement),
                 add_unplayed_animation
-                    .after(
-                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                    )
+                    .after(pick_movement)
                     .before(update_scene_driven_animation),
                 update_scene_driven_animation
-                    .after(
-                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                    )
+                    .after(pick_movement)
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
                 find_movement_scene_clips,
@@ -120,7 +114,9 @@ impl Plugin for AvatarMovementPlugin {
             PostUpdate,
             (
                 take_late_reply,
-                pick_late_reply,
+                (pick_movement, keep_unplayed_animation)
+                    .chain()
+                    .run_if(late_reply_taken),
                 apply_rotation,
                 apply_ground_collider_movement,
                 resolve_collisions,
@@ -232,33 +228,34 @@ fn find_movement_scene_clips(
 #[derive(Resource, Default)]
 struct UnplayedAnimation(Option<(Entity, MovementAnimation)>);
 
-/// Picks the player's movement from the reply [`take_late_reply`] received: one newer than what
-/// `SceneSets::PostLoop` picked.
-fn pick_late_reply(
-    mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
-    movements: Query<Ref<AvatarMovement>>,
+/// Picks the player's movement, in `SceneSets::PostLoop` and again by a late reply. Both run the one
+/// cached system: a second one would take a movement the first has already seen for a new one.
+fn pick_movement(world: &mut World) {
+    let pick = ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority;
+    world.run_system_cached(pick).unwrap();
+}
+
+/// Whether the player's scene has replied since the last pick.
+fn late_reply_taken(
+    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     scenes: Query<&RendererSceneContext>,
+) -> bool {
+    player.single().is_ok_and(|active| {
+        let scene = scenes.get(active.scene);
+        scene.is_ok_and(|context| context.last_update_frame != active.scene_last_update)
+    })
+}
+
+fn keep_unplayed_animation(
+    player: Single<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut unplayed: ResMut<UnplayedAnimation>,
 ) {
-    let Ok(mut active) = player.single_mut() else {
-        return;
-    };
-    let (Ok(movement), Ok(context)) = (movements.get(active.entity), scenes.get(active.scene))
-    else {
-        return;
-    };
-    if context.last_update_frame == active.scene_last_update || !movement.is_changed() {
-        return;
-    }
-    active.scene_last_update = context.last_update_frame;
-    active.initiated_at = context.last_sent;
-    active.component = AvatarMovement::clone(&movement);
-    let animation = active.component.animation.clone();
-    unplayed.0 = animation.map(|animation| (active.scene, animation));
+    let animation = player.component.animation.clone();
+    unplayed.0 = animation.map(|animation| (player.scene, animation));
 }
 
 /// Adds to the animation of a reply received in the loop what the late one before it left unplayed:
-/// its sounds and, for the same clip, its seek.
+/// the sounds it lacks and, for the same clip, the seek. A reply with no animation plays none of it.
 fn add_unplayed_animation(
     mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut unplayed: ResMut<UnplayedAnimation>,
@@ -275,8 +272,8 @@ fn add_unplayed_animation(
         if animation.src == late.src {
             animation.playback_time = animation.playback_time.or(late.playback_time);
         }
-        late.sounds.append(&mut animation.sounds);
-        animation.sounds = late.sounds;
+        late.sounds.retain(|late| !animation.sounds.contains(late));
+        animation.sounds.splice(..0, late.sounds);
     }
 }
 

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 
 use bevy::{input::InputSystem, math::FloatOrd, prelude::*};
 use common::sets::{MovementSceneSets, SceneSets};
-use dcl_types::{SceneId, SceneResponse, TryRecvError};
+use dcl_types::{SceneId, SceneResponse, TryRecvError, SCENE_RESPONSE_CAPACITY};
 use input_manager::InputManagerSet;
 use ui_core::ui_actions::UiFocusActionSet;
 
@@ -68,9 +68,10 @@ pub fn take_late_reply(world: &mut World) {
     if updates.movement_scene.entity.is_none() {
         return;
     }
-    while let Some(reply) = updates.receive_reply() {
-        updates.movement_scene.held.push_back(reply);
-    }
+    let room = SCENE_RESPONSE_CAPACITY - updates.movement_scene.held.len();
+    let replies = std::iter::from_fn(|| updates.receive_reply());
+    let found: Vec<_> = replies.take(room).collect();
+    updates.movement_scene.held.extend(found);
     if updates.held_reply_of_movement_scene().is_none() {
         return;
     }

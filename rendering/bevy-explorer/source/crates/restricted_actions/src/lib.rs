@@ -277,12 +277,23 @@ fn cancel_active_move(
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
 ) {
-    active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
         release_timed_move(dynamics, movement_control);
         // the move left the player wherever it had got to
         commands.entity(entity).try_insert(PlacedByScene);
     }
+    end_walk(commands, entity, active, movement_info, false);
+}
+
+/// Answers the scene that asked for the move, and tells the scenes of no walk target any more.
+fn end_walk(
+    commands: &mut Commands,
+    entity: Entity,
+    active: &ActivePlayerMove,
+    movement_info: &mut AvatarMovementInfo,
+    success: bool,
+) {
+    active.response.send(success);
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
     commands.entity(entity).remove::<ActivePlayerMove>();
@@ -805,10 +816,7 @@ pub fn update_player_move(
             if movement.is_changed() {
                 if let Some(success) = movement.component.walk_success {
                     debug!("walk player completed via walk_success={success}");
-                    active.response.send(success);
-                    movement_info.0.walk_target = None;
-                    movement_info.0.walk_threshold = None;
-                    commands.entity(entity).remove::<ActivePlayerMove>();
+                    end_walk(&mut commands, entity, &active, &mut movement_info, success);
                     return;
                 }
             }
@@ -817,10 +825,7 @@ pub fn update_player_move(
             if let Some(t) = timeout {
                 if active.elapsed >= *t {
                     debug!("walk player timed out after {}s", active.elapsed);
-                    active.response.send(false);
-                    movement_info.0.walk_target = None;
-                    movement_info.0.walk_threshold = None;
-                    commands.entity(entity).remove::<ActivePlayerMove>();
+                    end_walk(&mut commands, entity, &active, &mut movement_info, false);
                     return;
                 }
             }
@@ -829,10 +834,7 @@ pub fn update_player_move(
             let xz_dist = (transform.translation - active.target).xz().length();
             if xz_dist <= *stop_threshold {
                 debug!("walk player reached target (engine-side check), dist={xz_dist}");
-                active.response.send(true);
-                movement_info.0.walk_target = None;
-                movement_info.0.walk_threshold = None;
-                commands.entity(entity).remove::<ActivePlayerMove>();
+                end_walk(&mut commands, entity, &active, &mut movement_info, true);
             }
         }
     }
@@ -862,10 +864,7 @@ fn end_walk_by_late_reply(
         return;
     };
     if matches!(active.kind, PlayerMoveKind::Walk { .. }) {
-        active.response.send(success);
-        movement_info.0.walk_target = None;
-        movement_info.0.walk_threshold = None;
-        commands.entity(entity).remove::<ActivePlayerMove>();
+        end_walk(&mut commands, entity, active, &mut movement_info, success);
     }
 }
 
