@@ -5,7 +5,7 @@ import type { Level } from '../../lib/sdk/levels';
 import { countCopies, getPartNames } from '../../lib/sdk/levels';
 import { cx } from '../../lib/utils/cx';
 import { LevelPicture } from './LevelPicture';
-import { getMyCard, useLevels, useMyLevels } from './context';
+import { getMyCard, getShared, useLevels, useMyLevels } from './context';
 import { countOf } from './labels';
 import { SmallButton } from './SmallButton';
 import { usePlacing } from './usePlacing';
@@ -111,12 +111,13 @@ function ScenePane({ level }: { level: Level }) {
   const myLevels = useMyLevels();
   if (!levels) return null;
   const { id, name } = level;
-  const isSame = myLevels?.isSame.get(id);
+  const shared = myLevels ? getShared(myLevels, id) : null;
   const count = countCopies(overview, id);
   const facts = [
     countOf(getPartNames(level).length, 'part'),
     count ? `${count} in scene` : 'Not placed yet',
-    isSame !== undefined && (isSame ? 'also in My levels' : 'different in My levels'),
+    shared === 'same' && 'also in My levels',
+    shared === 'other' && 'different in My levels',
   ];
   return (
     <Pane
@@ -146,10 +147,13 @@ function ScenePane({ level }: { level: Level }) {
           <span className={styles.ellipsis}>{placing.label}</span>
         </SmallButton>
       </div>
-      {myLevels && !isSame && (
+      {myLevels && shared !== 'same' && (
         <div className={styles.previewActions}>
-          <SmallButton onClick={() => void myLevels.save(id)}>
-            {isSame === undefined ? 'Save to My levels' : 'Update in My levels'}
+          <SmallButton
+            disabled={shared === 'unknown'}
+            onClick={() => void myLevels.save(id)}
+          >
+            {shared === 'other' ? 'Update in My levels' : 'Save to My levels'}
           </SmallButton>
         </div>
       )}

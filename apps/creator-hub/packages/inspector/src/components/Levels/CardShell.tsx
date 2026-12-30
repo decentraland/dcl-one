@@ -116,8 +116,10 @@ export function CardShell(props: Props) {
         onDoubleClick={onOpen}
         onKeyDown={event => {
           if (event.key === 'F2' && onRename) setCard({ selected: card, renaming: card });
-          else if (event.key === 'Enter' && onOpen) onOpen();
-          else return;
+          else if (event.key === 'Enter' && onOpen) {
+            // Held down, it would place one copy after the other.
+            if (!event.repeat) onOpen();
+          } else return;
           event.preventDefault();
         }}
       >

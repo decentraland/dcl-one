@@ -9,6 +9,7 @@ import {
 
 import { mapAnimationsToStates } from '../../../../components/EntityInspector/AnimatorInspector/utils';
 import { DIRECTORY } from '../../../data-layer/host/fs-utils';
+import { isOutside } from '../../../utils/path-utils';
 import { createEngineContext } from '../../../data-layer/host/utils/engine';
 import type { FileSystemInterface } from '../../../data-layer/types';
 import type { AssetData } from '../../../logic/catalog';
@@ -239,7 +240,8 @@ export async function convertCustomItem(
   migrateComponents(engine, composite as unknown as CompositeJson);
 
   const readScene = createSceneReader(fs);
-  const read: ReadFile = path => readScene(pathOf(folder, path));
+  const read: ReadFile = async path =>
+    isOutside(path) ? null : await readScene(pathOf(folder, path));
   await addAnimator(engine, top, read);
   // A scene does the same with its levels when it opens. This one would differ from it otherwise.
   const getFilesList = async ({ paths }: { paths: string[] }) => ({

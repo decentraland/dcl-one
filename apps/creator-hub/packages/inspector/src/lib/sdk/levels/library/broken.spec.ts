@@ -2,6 +2,7 @@ import type { Entity } from '@dcl/ecs';
 
 import type { Storage } from '../../../logic/storage';
 import { createInMemoryStorage } from '../../../logic/storage';
+import { isOutside } from '../../../utils/path-utils';
 import { ROOT } from '../../tree';
 import {
   addDoor,
@@ -133,7 +134,7 @@ describe('when something of My levels can’t be used', () => {
         await mine.convertItems();
         expect(getNames(mine)).toEqual(['Box', 'lamp']);
         expect(await mine.save(box)).toMatchObject({ isUpdate: true });
-        await mine.place(box, AT);
+        await mine.place(box, async () => AT);
         await mine.get(box);
         await mine.rename(box, 'Crate');
         await mine.remove('lamp');
@@ -146,7 +147,7 @@ describe('when something of My levels can’t be used', () => {
       });
 
       it('should not be placed or renamed, and say why', async () => {
-        await expect(mine.place(gate, AT)).rejects.toThrow(message);
+        await expect(mine.place(gate, async () => AT)).rejects.toThrow(message);
         await expect(mine.get(gate)).rejects.toThrow(message);
         await expect(mine.rename(gate, 'Arch')).rejects.toThrow(message);
       });
@@ -191,7 +192,10 @@ describe('when something of My levels can’t be used', () => {
         expect(mine.getState().isSame.get(gate)).toBe(true);
         const other = await openScene({}, shared);
         const { mine: others } = await openMyLevels(other);
-        expect(await others.place(gate, AT)).toMatchObject({ isNew: true, missing: [] });
+        expect(await others.place(gate, async () => AT)).toMatchObject({
+          isNew: true,
+          missing: [],
+        });
         await mine.rename(gate, 'Arch');
         await mine.save(gate);
         expect(await shared.exists(`~my-levels/${nameFolder('arch', gate)}/files.json`)).toBe(true);
@@ -220,7 +224,7 @@ describe('when something of My levels can’t be used', () => {
     await shared.delete(texture);
     const other = await openScene({}, shared);
     const { mine: others } = await openMyLevels(other);
-    await expect(others.place(gate, AT)).rejects.toThrow(
+    await expect(others.place(gate, async () => AT)).rejects.toThrow(
       '“Gate” in My levels has lost its red wood.png. Save it again from a scene that has it',
     );
     await mine.save(gate);
@@ -230,7 +234,9 @@ describe('when something of My levels can’t be used', () => {
     await shared.delete(texture);
     await scene.fs.rm('assets/textures/red wood.png');
     expect(await mine.save(gate)).toMatchObject({ missing: ['assets/textures/red wood.png'] });
-    expect(await others.place(gate, AT)).toMatchObject({ missing: ['textures/red wood.png'] });
+    expect(await others.place(gate, async () => AT)).toMatchObject({
+      missing: ['textures/red wood.png'],
+    });
   });
 
   it('should not replace one that a newer editor made', async () => {
@@ -288,7 +294,7 @@ describe('when something of My levels can’t be used', () => {
         await reopen();
         expect(getNames(mine)).toEqual(['Box', 'Gate', 'lamp']);
         await mine.save(gate);
-        await mine.place('lamp', AT);
+        await mine.place('lamp', async () => AT);
         await mine.rename('lamp', 'Lantern');
         await mine.remove(box);
         expect(getNames(mine)).toEqual(['Gate', 'Lantern']);
@@ -383,12 +389,16 @@ describe('when something of My levels can’t be used', () => {
       const { existFile } = scene.fs;
       // As the Creator Hub answers.
       scene.fs.existFile = async path => {
-        if (path.startsWith('..')) throw new Error('Path is outside its allowed directory');
+        if (isOutside(path)) throw new Error('Path is outside its allowed directory');
         return existFile(path);
       };
+      await scene.write('assets/lamp.ts', `export const file = 'assets/../../wood.png'`);
       const path = 'assets/lamp.gltf';
       await scene.write(path, model('../../textures/wood.png'));
       await create(path, TABLE);
+      scene.Script.create(top, { value: [{ path: 'assets/lamp.ts', priority: 0 }] });
+      await scene.operations.dispatch();
+      await scene.session.applyToLevel(top);
       expect(await mine.save(id)).toMatchObject({ missing: ['../textures/wood.png'] });
       for (let count = 0; count < 3; count++) {
         await mine.compare();

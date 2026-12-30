@@ -102,6 +102,10 @@ export async function findFiles(
     }
   };
 
+  // Only a scene has a root that imports can start from. In a level's own folder, a file at the
+  // top of it can have the name of the package that it imports.
+  const hasRoot = toPath === toScenePath;
+
   const addScriptFiles = async (path: string, { content, needs }: FoundFile) => {
     let source;
     try {
@@ -111,7 +115,8 @@ export async function findFiles(
     }
     for (const name of source.named) if (await read(name)) found.named.add(name);
     for (const imported of source.imports) {
-      const file = await addFirst(getImportCandidates(path, imported));
+      const canBeFile = hasRoot || imported.startsWith('.');
+      const file = canBeFile ? await addFirst(getImportCandidates(path, imported)) : null;
       if (file !== null && imported.startsWith('.')) {
         needs.add(file);
       } else if (file !== null) {

@@ -81,7 +81,7 @@ describe('My levels', () => {
     it('should place what the item had, and be the same as in My levels', async () => {
       await addItem(shared, 'lamp', LAMP, { name: 'Lamp', files: LAMP_FILES });
       await mine.convertItems();
-      const { top } = await mine.place('lamp', AT);
+      const { top } = await mine.place('lamp', async () => AT);
 
       expect(scene.GltfContainer.get(top).src).toBe('assets/levels/lamp/files/lamp.glb');
       expect(await scene.read('assets/levels/lamp/files/lamp.glb')).toBe('lamp');
@@ -99,7 +99,7 @@ describe('My levels', () => {
       const placeBoth = async (folder: string, composite: AssetComposite) => {
         await mine.convertItems();
         expect(mine.getState().failed).toEqual([]);
-        const { top } = await mine.place(folder, AT);
+        const { top } = await mine.place(folder, async () => AT);
         const { engine, operations } = scene;
         const base = `custom/${folder}`;
         const ids = createEnumEntityId(engine);
@@ -209,7 +209,7 @@ describe('My levels', () => {
 
       const other = await openScene({}, shared);
       const { mine: others } = await openMyLevels(other);
-      await others.place('door', AT);
+      await others.place('door', async () => AT);
       const [[owner, actions]] = [...other.engine.getEntitiesWith(other.Actions)];
       expect(JSON.parse(actions.value[0].jsonPayload).src).toBe(
         'assets/levels/door/files/sounds/creak.mp3',
@@ -250,7 +250,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect(mine.getState().failed).toEqual([]);
       expect(mine.getState().notes.get('switch')).toBe(LOST_REFERENCES_NOTE);
 
-      const { top } = await mine.place('switch', AT);
+      const { top } = await mine.place('switch', async () => AT);
       const { params } = JSON.parse(scene.Script.get(top).value[0].layout!);
       expect(params.target.value).toBe(0);
       expect(params.count.value).toBe(530);
@@ -385,6 +385,55 @@ export class A { constructor(public src: string, public entity: Entity, public t
       );
     });
 
+    it('should not take a file of another item for one that it lacks', async () => {
+      await addItem(shared, 'lamp', LAMP, { files: { ...LAMP_FILES, 'wood.png': 'wood' } });
+      const gltf = JSON.stringify({
+        asset: { version: '2.0' },
+        images: [{ uri: '../lamp/wood.png' }],
+      });
+      await addItem(
+        shared,
+        'door',
+        compositeOf({ 'core::GltfContainer': { 0: { src: '{assetPath}/door.gltf' } } }),
+        { files: { 'door.gltf': gltf } },
+      );
+      await mine.convertItems();
+      expect(mine.getState().notes.get('door')).toContain('wood.png was missing');
+      const { folder } = mine.getState().levels.get('door')!;
+      const files = await listFiles(shared, `~my-levels/${folder}/files`);
+      expect(files.map(path => path.split('/').at(-1))).toEqual(['door.gltf']);
+    });
+
+    it('should have a script with the name of the package that it imports', async () => {
+      const composite = compositeOf({
+        'core::GltfContainer': { 0: { src: '{assetPath}/lamp.glb' } },
+        'asset-packs::Script': { 0: { value: [{ path: '{assetPath}/mitt.ts', priority: 0 }] } },
+      });
+      const code = `import mitt from 'mitt'\nexport class Bus { start() { mitt() } }`;
+      await addItem(shared, 'bus', composite, { files: { ...LAMP_FILES, 'mitt.ts': code } });
+      await mine.convertItems();
+      expect(mine.getState().failed).toEqual([]);
+      await expect(mine.place('bus', async () => AT)).rejects.toThrow('needs the package "mitt"');
+      await scene.write('package.json', JSON.stringify({ dependencies: { mitt: '3.0.0' } }));
+      expect(await mine.place('bus', async () => AT)).toMatchObject({ isNew: true });
+    });
+
+    it('should keep levels apart whose ids only differ in what a folder can’t have', async () => {
+      await addItem(shared, 'one', LAMP, { id: 'lamp:1', files: LAMP_FILES });
+      await addItem(shared, 'two', LAMP, { id: 'lamp/1', files: LAMP_FILES });
+      await mine.convertItems();
+      const tops = [];
+      for (const id of ['lamp:1', 'lamp/1']) {
+        tops.push((await mine.place(id, async () => AT)).top);
+      }
+      const gate = scene.Link.get(await scene.session.create(tops, 'Gate')).level;
+      await mine.save(gate);
+      const { mine: others } = await openMyLevels(await openScene({}, shared));
+      expect(others.getState().broken).toEqual([]);
+      const { inner } = others.getState().levels.get(gate)!;
+      expect(inner.map(({ id }) => id).sort()).toEqual(['lamp/1', 'lamp:1']);
+    });
+
     it('should add their tags to the ones of the scene, and take them off with the undo', async () => {
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const Tags = scene.engine.getComponent(TagsEngine.componentName) as typeof TagsEngine;
@@ -401,7 +450,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       await addItem(shared, 'lamp', composite, { files: LAMP_FILES });
       await mine.convertItems();
 
-      const { top } = await mine.place('lamp', AT);
+      const { top } = await mine.place('lamp', async () => AT);
       await settle();
       expect(Tags.get(top).tags).toEqual(['Enemy', 'Friend']);
       expect(Tags.get(ROOT).tags).toEqual(['Friend', 'Friend', 'Enemy']);
@@ -411,9 +460,9 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect(Tags.get(ROOT).tags).toEqual(['Friend', 'Friend']);
 
       // The scene has the level by now, and the creator took its tag off the list.
-      await mine.place('lamp', AT);
+      await mine.place('lamp', async () => AT);
       Tags.createOrReplace(ROOT, { tags: [] });
-      await mine.place('lamp', AT);
+      await mine.place('lamp', async () => AT);
       expect(Tags.get(ROOT).tags).toEqual(['Enemy', 'Friend']);
     });
 
@@ -524,7 +573,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect(mine.getState().isSame.get(id)).toBe(true);
 
       await openOther();
-      expect(await others.place(id, AT)).toMatchObject({ isOther: false });
+      expect(await others.place(id, async () => AT)).toMatchObject({ isOther: false });
       expect(tabs.pictures.get(id)).toEqual(Buffer.from(PICTURE));
     });
 
@@ -615,13 +664,13 @@ export class A { constructor(public src: string, public entity: Entity, public t
     it('should place the scene’s one when that is another version, and say so', async () => {
       await mine.save(id);
       await openOther();
-      await others.place(id, AT);
+      await others.place(id, async () => AT);
       await change();
       await mine.save(id);
       await others.load();
       await others.compare();
       expect(others.getState().isSame.get(id)).toBe(false);
-      expect(await others.place(id, AT)).toMatchObject({ isOther: true });
+      expect(await others.place(id, async () => AT)).toMatchObject({ isOther: true });
 
       await others.get(id);
       expect(others.getState().isSame.get(id)).toBe(true);
@@ -634,17 +683,38 @@ export class A { constructor(public src: string, public entity: Entity, public t
     it('should ask to save it first while it is open with changes', async () => {
       await mine.save(id);
       await openOther();
-      await others.place(id, AT);
+      await others.place(id, async () => AT);
       tabs.dirty.set(id, 'Red Door');
       const message = 'Red Door has changes that are not saved. Save or discard them first';
       await expect(others.save(id)).rejects.toThrow(message);
       await expect(others.get(id)).rejects.toThrow(message);
     });
 
+    it('should ask the same while a level is open that got a copy of it a moment ago', async () => {
+      await mine.save(id);
+      await openOther();
+      await others.place(id, async () => AT);
+      tabs.dirty.set('gate', 'Gate');
+      await expect(others.get(id)).resolves.toEqual([]);
+      tabs.uses.set('gate', [id]);
+      await expect(others.get(id)).rejects.toThrow('Gate has changes that are not saved');
+    });
+
+    it('should have compared once any comparison is done, also one that started before', async () => {
+      await mine.save(id);
+      scene.GltfContainer.getMutable(top).visibleMeshesCollisionMask = 2;
+      await scene.operations.dispatch();
+      await scene.session.applyToLevel(top);
+      const first = mine.compare();
+      void mine.compare();
+      await first;
+      expect(mine.getState().isSame.get(id)).toBe(false);
+    });
+
     it('should stay in the scenes that have it when it is deleted', async () => {
       await mine.save(id);
       await openOther();
-      await others.place(id, AT);
+      await others.place(id, async () => AT);
       await mine.remove(id);
       expect(
         (await listFiles(shared)).filter(path => path !== '~my-levels/converted.json'),

@@ -11,7 +11,8 @@ import {
 } from '@dcl/one-ui';
 
 import { ContextMenu } from '../ContexMenu/ContextMenu';
-import { useLevels, useMyLevels } from './context';
+import type { Shared } from './context';
+import { getShared, useLevels, useMyLevels } from './context';
 import { usePlacing } from './usePlacing';
 
 import styles from './Panel.module.css';
@@ -35,6 +36,8 @@ export function LevelMenu() {
   const withId = (action: (id: string) => void) => (args: ItemProps) => {
     if (args.props) action(args.props.id);
   };
+  const isShared = (props: ItemProps['props'], ...states: Shared[]) =>
+    !!props && !!myLevels && states.includes(getShared(myLevels, props.id));
   return (
     <ContextMenu id={MENU_ID}>
       {tabs && (
@@ -96,7 +99,8 @@ export function LevelMenu() {
       {myLevels && (
         <Item
           itemID="save-to-my-levels"
-          hidden={({ props }: ItemProps) => !props || myLevels.isSame.get(props.id) !== undefined}
+          hidden={({ props }: ItemProps) => !isShared(props, 'none', 'unknown')}
+          disabled={({ props }: ItemProps) => isShared(props, 'unknown')}
           onClick={withId(id => void myLevels.save(id))}
         >
           <GeneralAdd
@@ -110,7 +114,7 @@ export function LevelMenu() {
       {myLevels && (
         <Item
           itemID="update-in-my-levels"
-          hidden={({ props }: ItemProps) => !props || myLevels.isSame.get(props.id) !== false}
+          hidden={({ props }: ItemProps) => !isShared(props, 'other')}
           onClick={withId(id => void myLevels.save(id))}
         >
           <GeneralAdd
@@ -124,7 +128,7 @@ export function LevelMenu() {
       {myLevels && (
         <Item
           itemID="get-from-my-levels"
-          hidden={({ props }: ItemProps) => !props || myLevels.isSame.get(props.id) !== false}
+          hidden={({ props }: ItemProps) => !isShared(props, 'other')}
           onClick={withId(myLevels.get)}
         >
           <GeneralReset

@@ -1,5 +1,6 @@
 import type { FileSystemInterface } from '../../../data-layer/types';
 import { hashBytes } from '../../../utils/hash';
+import { isOutside } from '../../../utils/path-utils';
 import { FILE_NAME, getNewLevelPath } from '../format';
 import type { Level } from '../level';
 import { copyLevel, toFile } from '../level';
@@ -41,7 +42,7 @@ export type Source = {
 
 /** Whether the scene has it. The host refuses to look for one outside of its folder. */
 export const isInScene = async (fs: FileSystemInterface, path: string): Promise<boolean> =>
-  !path.startsWith('..') && (await fs.existFile(path));
+  !isOutside(path) && (await fs.existFile(path));
 
 type Target = { path: string; isThere: boolean };
 
@@ -139,22 +140,66 @@ const readScripts = (levels: readonly Level[]) =>
     kind === 'file' && isScript(text) ? [text] : [],
   );
 
-/** How many names two paths have in common, from the end. */
-function countShared(a: string, b: string): number {
-  const [one, other] = [a.split('/').reverse(), b.split('/').reverse()];
-  const count = one.findIndex((name, index) => name !== other[index]);
-  return count === -1 ? one.length : count;
+/** The path of a script in its level, where the folder that a scene keeps it in doesn't count. */
+const toOwnPath = (path: string) => path.replace(/^assets\/levels\/[^/]+\/files(-\d+)?\//, '');
+
+/** More than any path can have, for a script with the same contents. */
+const SAME_CONTENTS = 1000;
+
+/**
+ * How alike the places of two scripts in their levels are, or 0 when they are other scripts. The
+ * folder that all files of a level have in common is no part of its paths, and it can be another
+ * one for the next version. So one of them can have more folders in front.
+ */
+function getLikeness(a: string, b: string): number {
+  const [one, other] = [toOwnPath(a), toOwnPath(b)];
+  if (one === other) return SAME_CONTENTS / 2;
+  const [short, long] = one.length < other.length ? [one, other] : [other, one];
+  return long.endsWith(`/${short}`) ? short.split('/').length : 0;
 }
 
-/** The script of `to` that each one of `from` is another version of, where that is clear. */
-function matchScripts(from: readonly Level[], to: readonly Level[]): Map<string, string> {
-  const scripts = readScripts(to);
+/** The only one of `others` that is the most like `script`, or undefined. */
+function findClosest(
+  script: string,
+  others: Iterable<string>,
+  hashes: ReadonlyMap<string, string>,
+): string | undefined {
+  const hash = hashes.get(script);
+  const ranked = [...others]
+    .map(other => {
+      const isSame = hash !== undefined && hashes.get(other) === hash;
+      return { other, likeness: getLikeness(script, other) + (isSame ? SAME_CONTENTS : 0) };
+    })
+    .filter(({ likeness }) => likeness > 0)
+    .sort((a, b) => (a.likeness === b.likeness ? 0 : b.likeness - a.likeness));
+  return ranked[0]?.likeness === ranked[1]?.likeness ? undefined : ranked[0].other;
+}
+
+/**
+ * The script of `to` that each one of `from` is another version of, where that is clear. What was
+ * changed of one that has none is dropped, which is better than to give it to another script.
+ * `hashes`: of the contents, by path.
+ */
+function matchScripts(
+  from: readonly Level[],
+  to: readonly Level[],
+  hashes: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const left = new Set(readScripts(from));
+  const right = new Set(readScripts(to));
+  for (const script of [...left]) if (right.delete(script)) left.delete(script);
+
   const moved = new Map<string, string>();
-  for (const text of readScripts(from)) {
-    const shared = scripts.map(other => countShared(text, other));
-    const most = Math.max(0, ...shared);
-    const alike = scripts.filter((_, index) => shared[index] === most);
-    if (most > 0 && alike.length === 1 && alike[0] !== text) moved.set(text, alike[0]);
+  // Each pair that is found can make another one clear.
+  for (let count = -1; count !== moved.size; ) {
+    count = moved.size;
+    for (const script of [...left]) {
+      const match = findClosest(script, right, hashes);
+      if (match === undefined || findClosest(match, left, hashes) !== script) continue;
+      moved.set(script, match);
+      left.delete(script);
+      right.delete(match);
+    }
   }
   return moved;
 }
@@ -206,6 +251,11 @@ export async function prepareIncoming(
   const shared = relocated.filter(({ id }) => levels.has(id));
   const own = shared.map(({ id }) => levels.get(id)!);
   const ids = new Set(own.map(({ id }) => id));
+  const hashes = new Map([...targets].map(([file, { path }]) => [path, source.hashes.get(file)!]));
+  for (const script of readScripts(own)) {
+    const content = hashes.has(script) ? null : await read(script);
+    if (content) hashes.set(script, await hashBytes(content));
+  }
   // What a copy changed of a script is told by the path of the script. Where the scene keeps its
   // own version of a level, the copies that come in have to say the path that this one has.
   const versions = isReplacing
@@ -214,7 +264,7 @@ export async function prepareIncoming(
         ...moveScripts(
           new Map(relocated.map(level => [level.id, level])),
           ids,
-          matchScripts(shared, own),
+          matchScripts(shared, own, hashes),
         ).levels.values(),
       ];
   return {
@@ -224,7 +274,7 @@ export async function prepareIncoming(
     move: moveScripts(
       levels,
       isReplacing ? ids : new Set(),
-      isReplacing ? matchScripts(own, shared) : new Map(),
+      isReplacing ? matchScripts(own, shared, hashes) : new Map(),
     ),
     pickFiles(written) {
       const files = new Map([...targets].map(([file, { path }]) => [path, file]));

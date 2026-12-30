@@ -424,6 +424,12 @@ export function createDocuments(options: Options) {
     return user ? getName(user) : null;
   };
 
+  /** The levels that an open one has copies of, saved or not. */
+  const findUses = (id: string): ReadonlySet<string> => {
+    const document = entries.get(id)?.document;
+    return new Set(document && findCopies(document.sdk.engine).map(({ link }) => link.level));
+  };
+
   const rename = async (id: string, name: string) => {
     const document = active === id ? getEntry(id).document : null;
     if (session.getState().levels.get(id)?.name === name) return;
@@ -575,6 +581,7 @@ export function createDocuments(options: Options) {
     /** Returns the id of the new one. */
     duplicate: (id: string) => enqueue(() => duplicate(id)),
     findUser,
+    findUses,
     /** Closes its tab and deletes it. Returns its copies, which are ordinary entities now. */
     remove: (id: string) => enqueue(() => remove(id)),
     replace: (prepare: Parameters<LevelSession['replace']>[0]) => enqueue(() => replace(prepare)),

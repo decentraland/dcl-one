@@ -30,7 +30,7 @@ import { readInputs, refreshInputs } from './scripts';
 import type { Levels } from './sync';
 import { guardParts } from './switch';
 import { applySync, contains, findLoops, planSync, syncLevels } from './sync';
-import { addSceneTags } from './tags';
+import { addSceneTags, hasNewTags } from './tags';
 import { createNamer, writeCopies, writeValues } from './write-copies';
 
 type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
@@ -250,10 +250,7 @@ export function createLevelSession(
   };
 
   /** Brings levels from outside into the scene with their files, and does `edit`. */
-  const bring = async (
-    prepare: (scene: SceneLevels) => Promise<Incoming>,
-    edit: () => void = () => {},
-  ) => {
+  const bring = async (prepare: (scene: SceneLevels) => Promise<Incoming>, edit?: () => void) => {
     // Which paths are taken is only known once the files were read.
     if (!state.isLoaded) await load();
     const { levels: before } = state;
@@ -270,14 +267,19 @@ export function createLevelSession(
       ...incoming.pickFiles(changed),
       ...changed.map(level => [level.path, saveLevel(level).content] as const),
     ]);
-    await update(levels, files, {
-      skipped,
-      edit: () => {
-        move.applyTo(engine);
-        edit();
-        addSceneTags(engine, incoming.levels);
-      },
-    });
+    const moved = new Set([...move.versions.values()].map(({ id }) => id));
+    // Without a change of the scene, the files are an undo step of their own, which must not wait
+    // for one. The copies that get up to date are counted by `update`.
+    const changesScene =
+      !!edit ||
+      hasNewTags(engine, incoming.levels) ||
+      findCopies(engine).some(({ link }) => moved.has(link.level));
+    const editScene = () => {
+      move.applyTo(engine);
+      edit?.();
+      addSceneTags(engine, incoming.levels);
+    };
+    await update(levels, files, { skipped, edit: changesScene ? editScene : undefined });
   };
 
   const canPlace = (id: string) =>

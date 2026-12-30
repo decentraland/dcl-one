@@ -44,6 +44,12 @@ const shared = (id: string, name: string) =>
     MyLevelsState['levels'] extends ReadonlyMap<string, infer T> ? T : never,
   ];
 
+/** My levels with or without the level of the scene, and how the two compare. */
+const having = (isSame: boolean | undefined): Partial<MyLevelsState> =>
+  isSame === undefined
+    ? {}
+    : { levels: new Map([shared('door', 'Door')]), isSame: new Map([['door', isSame]]) };
+
 const BROKEN = { key: '~box', folder: 'box', name: 'Box', reason: 'Its files are damaged' };
 
 const createPanel = (state: Partial<MyLevelsState> = {}): MyLevelsPanel => ({
@@ -171,6 +177,7 @@ describe('the section of My levels', () => {
     const card = getSection().getByRole('button', { name: /^Door/ });
     fireEvent.doubleClick(card);
     fireEvent.keyDown(card, { key: 'Enter' });
+    fireEvent.keyDown(card, { key: 'Enter', repeat: true });
     fireEvent.doubleClick(getSection().getByRole('button', { name: /^Bad/ }));
     expect(vi.mocked(panel.place).mock.calls).toEqual([['door'], ['door']]);
   });
@@ -244,8 +251,7 @@ describe('the menus', () => {
     ['the same', true, []],
     ['different', false, ['Update in My levels', 'Get the version from My levels']],
   ])('should offer what a level of the scene needs: %s', async (_, isSame, expected) => {
-    const panel = createPanel({ isSame: new Map(isSame === undefined ? [] : [['door', isSame]]) });
-    show(<LevelsTab />, panel);
+    show(<LevelsTab />, createPanel(having(isSame)));
     openLevelMenu(event(), 'door');
     await screen.findByText('Duplicate');
     expect(screen.queryAllByText(/My levels$/, { selector: '[role=menuitem] *' }).length).toBe(
@@ -312,12 +318,34 @@ describe('the preview', () => {
     [true, '1 part · Not placed yet · also in My levels', null],
     [false, '1 part · Not placed yet · different in My levels', 'Update in My levels'],
   ])('should tell how a level of the scene compares: %s', (isSame, facts, button) => {
-    const panel = createPanel({ isSame: new Map(isSame === undefined ? [] : [['door', isSame]]) });
+    const panel = createPanel(having(isSame));
     show(<LevelPreview />, panel, select('door'));
     expect(screen.getByText(facts)).toBeTruthy();
     if (!button) return expect(screen.queryByRole('button', { name: /My levels/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: button }));
     expect(panel.save).toHaveBeenCalledWith('door');
+  });
+
+  it.each([
+    ['is there and not compared yet', { levels: new Map([shared('door', 'Door')]) }],
+    ['is not known to be there yet', { isLoaded: false }],
+  ])('should not save a level that %s', async (_, state) => {
+    const panel = createPanel(state);
+    show(
+      <>
+        <LevelPreview />
+        <LevelsTab />
+      </>,
+      panel,
+      select('door'),
+    );
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Save to My levels' });
+    expect(button.disabled).toBe(true);
+    openLevelMenu(new MouseEvent('contextmenu') as unknown as React.MouseEvent, 'door');
+    const item = await screen.findByRole('menuitem', { name: 'Save to My levels' });
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(item);
+    expect(panel.save).not.toHaveBeenCalled();
   });
 });
 

@@ -432,6 +432,98 @@ describe('levels that all scenes share', () => {
       expect(other.session.getStatus({ top: outer, link: other.Link.get(outer) })).toBe('ok');
     });
 
+    describe('and it has scripts with the same name', () => {
+      const code = (note = '') =>
+        `export class It { constructor(public src: string, public speed: number = 1) {} start() {} } // ${note}`;
+      const LAYOUT = JSON.stringify({
+        params: { src: { type: 'string', value: '' }, speed: { type: 'number', value: 1 } },
+        actions: [],
+      });
+
+      /** Saves a level with these scripts, and places it in the other scene. */
+      const share = async (scripts: readonly string[], model?: string) => {
+        for (const path of scripts) await scene.write(path, code(path));
+        const entity = scene.operations.addChild(ROOT, 'Machine');
+        if (model) scene.GltfContainer.create(entity, { src: model } as never);
+        scene.Script.create(entity, {
+          value: scripts.map(path => ({ path, priority: 0, layout: LAYOUT })),
+        });
+        await scene.operations.dispatch();
+        const top = await scene.session.create([entity], 'Machine');
+        const machine = scene.Link.get(top).level;
+        await save(scene, machine);
+        return { top, machine, copy: await place(other, machine) };
+      };
+      const setSpeed = async (copy: Entity, index: number, speed: number) => {
+        const script = other.Script.getMutable(copy).value[index];
+        const layout = JSON.parse(script.layout!);
+        layout.params.speed.value = speed;
+        script.layout = JSON.stringify(layout);
+        await other.operations.dispatch();
+      };
+      const getSpeeds = (copy: Entity) =>
+        other.Script.get(copy).value.map(({ layout }) => JSON.parse(layout!).params.speed.value);
+      const removeScript = async (top: Entity, index: number) => {
+        scene.Script.getMutable(top).value.splice(index, 1);
+        await scene.operations.dispatch();
+        await scene.session.applyToLevel(top);
+      };
+
+      it('should keep what was changed of the one that has new contents', async () => {
+        const scripts = ['assets/scripts/door.ts', 'assets/scripts/old/door.ts'];
+        const { machine, copy } = await share(scripts);
+        await setSpeed(copy, 0, 7);
+        await scene.write(scripts[0], code('new'));
+        await save(scene, machine);
+        await replace(other, machine);
+        expect(await other.read(other.Script.get(copy).value[0].path)).toContain('new');
+        expect(getSpeeds(copy)).toEqual([7, 1]);
+      });
+
+      it.each([
+        ['', 'assets/models/door.gltf'],
+        [' and its files have another folder in common', undefined],
+      ])('should not give what was changed of one that is gone to another%s', async (_, model) => {
+        const { top, machine, copy } = await share(
+          ['assets/scripts/door/index.ts', 'assets/scripts/lamp/index.ts'],
+          model,
+        );
+        await setSpeed(copy, 1, 7);
+        await removeScript(top, 1);
+        await save(scene, machine);
+        await replace(other, machine);
+        expect(getSpeeds(copy)).toEqual([1]);
+        expect(other.Link.get(copy).overrides).toEqual([]);
+      });
+
+      it('should keep what was changed of one while another is gone', async () => {
+        const { top, machine, copy } = await share([
+          'assets/scripts/door/index.ts',
+          'assets/scripts/lamp/index.ts',
+        ]);
+        await setSpeed(copy, 0, 7);
+        await removeScript(top, 1);
+        await save(scene, machine);
+        await replace(other, machine);
+        expect(getSpeeds(copy)).toEqual([7]);
+      });
+    });
+
+    it('should only have the undo wait for the scene when that changes too', async () => {
+      const top = await place(other, id);
+      const importAsset = vi.spyOn(other.dataLayer, 'importAsset');
+      await changeDoor();
+      await replace(other, id);
+      expect(importAsset.mock.lastCall![0].editFollows).toBe(true);
+
+      other.operations.removeEntity(top);
+      await other.operations.dispatch();
+      await scene.write('assets/scripts/Door.ts', `${DOOR_FILES['assets/scripts/Door.ts']}\n// 3`);
+      await save(scene, id);
+      await replace(other, id);
+      expect(importAsset.mock.lastCall![0].editFollows).toBe(false);
+    });
+
     it('should not take a part that both scenes added for the same one', async () => {
       const addPart = async (to: TestScene, name: string) => {
         const level = to.session.getState().levels.get(id)!;

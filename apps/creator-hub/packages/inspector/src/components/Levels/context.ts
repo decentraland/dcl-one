@@ -47,6 +47,16 @@ export type CardState = {
 /** A level can have a card in both sections. */
 export const getMyCard = (id: string) => `my:${id}`;
 
+/** How a level of the scene stands to My levels. `unknown`: that is not found out yet. */
+export type Shared = 'none' | 'unknown' | 'same' | 'other';
+
+export function getShared({ isLoaded, levels, isSame }: MyLevelsState, id: string): Shared {
+  if (!isLoaded) return 'unknown';
+  if (!levels.has(id)) return 'none';
+  const same = isSame.get(id);
+  return same === undefined ? 'unknown' : same ? 'same' : 'other';
+}
+
 export type LevelActions = {
   /** Puts a copy at `position`, or in the middle of what is on screen. */
   place: (id: string, position?: Vector3Type) => Promise<void>;

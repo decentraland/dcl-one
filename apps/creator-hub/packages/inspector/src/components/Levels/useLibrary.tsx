@@ -179,8 +179,9 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
             void pushNotification('info', `Go back to ${sceneName} to place it`);
             return;
           }
-          const at = await getPlacePosition(scene, position);
-          const { isNew, isOther, missing } = await mine.place(id, at);
+          const { isNew, isOther, missing } = await mine.place(id, () =>
+            getPlacePosition(scene, position),
+          );
           refreshUndo();
           if (isNew) {
             void pushNotification(

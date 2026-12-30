@@ -88,6 +88,12 @@ export function hash(text: string): string {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(16).padStart(14, '0');
 }
 
+/** A name for a file of the level. Ids can have characters that not every system takes in one. */
+export function toFileName(id: string): string {
+  const name = id.replace(/[^\w-]/g, '_');
+  return name === id ? id : `${name}-${hash(id)}`;
+}
+
 /**
  * Tells one version of a level's contents from another. Its name, which its top has too, is not
  * part of them: copies have names of their own.

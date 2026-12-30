@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   scene: null as unknown,
   toast: vi.fn(),
   dispatch: vi.fn(),
+  getPlacePosition: vi.fn(async () => ({ x: 1, y: 0, z: 1 })),
 }));
 
 vi.mock('../../hooks/sdk/useSceneSdk', () => ({ useSceneSdk: () => mocks.scene }));
@@ -41,7 +42,7 @@ vi.mock('../../redux/data-layer', async original => ({
   getDataLayerInterface: () => mocks.dataLayer,
 }));
 vi.mock('./useSceneName', () => ({ useSceneName: () => 'Harbor' }));
-vi.mock('./position', () => ({ getPlacePosition: async () => ({ x: 1, y: 0, z: 1 }) }));
+vi.mock('./position', () => ({ getPlacePosition: mocks.getPlacePosition }));
 vi.mock('./drawThumbnail', () => ({ drawThumbnail: async () => null }));
 
 const setCard = vi.fn();
@@ -141,6 +142,23 @@ describe('My levels in the panel', () => {
     );
     expect(other.scene.session.getState().levels.get(id)?.name).toBe('Door');
     await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(refreshUndoRedoState()));
+  });
+
+  it('should look for a free place once the one before is placed', async () => {
+    const { scene, panel } = await open(shared);
+    const id = await makeDoor(scene);
+    await act(() => panel().save(id));
+    const count = () => [...scene.engine.getEntitiesWith(scene.Link)].length;
+    const seen: number[] = [];
+    mocks.getPlacePosition.mockImplementation(async () => {
+      seen.push(count());
+      return { x: 1, y: 0, z: 1 };
+    });
+    const before = count();
+    await act(async () => {
+      await Promise.all([panel().place(id), panel().place(id)]);
+    });
+    expect(seen).toEqual([before, before + 1]);
   });
 
   it('should place nothing while a level is on screen', async () => {

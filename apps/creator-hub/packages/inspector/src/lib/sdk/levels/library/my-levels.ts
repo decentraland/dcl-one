@@ -72,7 +72,7 @@ export type PlaceResult = {
 type Options = {
   fs: LibraryFs;
   session: LevelSession;
-  documents: Pick<Documents, 'getState' | 'isDirty' | 'replace' | 'setPicture'>;
+  documents: Pick<Documents, 'getState' | 'isDirty' | 'findUses' | 'replace' | 'setPicture'>;
   /** A picture for the card of the item, as a JPEG file. */
   drawThumbnail: (thumbnail: Uint8Array) => Promise<Uint8Array | null>;
 };
@@ -168,15 +168,17 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
   };
 
   let comparing = 0;
-  /** Compares the ones that the scene has too. Another call takes over from this one. */
-  const compare = async () => {
-    const turn = ++comparing;
+  let comparison: Promise<void> = Promise.resolve();
+  /** Compares the ones that the scene has too. A later call takes over, and this one waits for it. */
+  const compare = () => (comparison = runCompare(++comparing));
+  const runCompare = async (turn: number): Promise<void> => {
     const levels = getSceneLevels();
     const isSame = new Map<string, boolean>();
     for (const level of state.levels.values()) {
       if (!levels.has(level.id)) continue;
       isSame.set(level.id, await comparer.isSame(levels, level));
-      if (turn !== comparing || isDisposed) return;
+      if (isDisposed) return;
+      if (turn !== comparing) return comparison;
     }
     const isUnchanged =
       isSame.size === state.isSame.size &&
@@ -302,7 +304,11 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
   const checkSaved = async (ids: ReadonlySet<string>) => {
     const levels = getSceneLevels();
     for (const { id, name } of documents.getState().tabs) {
-      if (![...ids].some(other => id === other || contains(levels, id, other))) continue;
+      const uses = [id, ...documents.findUses(id)];
+      const isAffected = [...ids].some(other =>
+        uses.some(used => used === other || contains(levels, used, other)),
+      );
+      if (!isAffected) continue;
       if (await documents.isDirty(id)) {
         throw new Error(`${name} has changes that are not saved. Save or discard them first`);
       }
@@ -429,8 +435,15 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
         };
       }),
 
-    /** Places a copy in the scene, which gets the level first when it lacks it. */
-    place: (id: string, position: Vector3Type, parent?: Entity): Promise<PlaceResult> =>
+    /**
+     * Places a copy in the scene, which gets the level first when it lacks it. `findPosition` runs
+     * once the edits before are done, so that it sees what they placed.
+     */
+    place: (
+      id: string,
+      findPosition: () => Promise<Vector3Type>,
+      parent?: Entity,
+    ): Promise<PlaceResult> =>
       enqueue(async () => {
         const level = checkFound(await store.find(id));
         const before = new Set(getSceneLevels().keys());
@@ -442,7 +455,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
             ({ missing } = incoming);
             return incoming;
           },
-          position,
+          await findPosition(),
           parent,
         );
         await bringPictures(

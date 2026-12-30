@@ -6,6 +6,7 @@ import { createEngineContext } from '../../../data-layer/host/utils/engine';
 import { createFileSystemInterface } from '../../../logic/file-system-interface';
 import type { Storage } from '../../../logic/storage';
 import { createInMemoryStorage } from '../../../logic/storage';
+import { normalizePath } from '../../../utils/path-utils';
 import type { EditorComponents, SdkComponents } from '../../components';
 import { EditorComponentNames } from '../../components';
 import { createOperations } from '../../operations';
@@ -21,9 +22,10 @@ const encode = (text: string) => Buffer.from(new TextEncoder().encode(text));
 function withShared(own: Storage, shared: Storage): Storage {
   const of = (path: string) => (/^(~my-levels|custom)(\/|$)/.test(path) ? shared : own);
   return {
-    readFile: path => of(path).readFile(path),
+    // The host finds what a path with `..` in it stands for.
+    readFile: path => of(path).readFile(normalizePath(path)),
     writeFile: (path, content) => of(path).writeFile(path, content),
-    exists: path => of(path).exists(path),
+    exists: path => of(path).exists(normalizePath(path)),
     delete: path => of(path).delete(path),
     rmdir: path => of(path).rmdir(path),
     list: path => of(path).list(path),
@@ -131,6 +133,11 @@ export function createTabs(scene: TestScene) {
       active: null,
       pictures: new Map(),
     }),
+    /** What an open level has copies of, saved or not. */
+    uses: new Map<string, string[]>(),
+    findUses(id: string) {
+      return new Set(this.uses.get(id));
+    },
     isDirty: async (id: string) => dirty.has(id),
     replace: scene.session.replace,
     setPicture: async (id: string, picture: Uint8Array) => void pictures.set(id, picture),

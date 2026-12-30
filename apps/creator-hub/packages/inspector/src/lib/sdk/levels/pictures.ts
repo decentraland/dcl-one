@@ -1,11 +1,12 @@
 import type { FileSystemInterface } from '../../data-layer/types';
 import { EDITOR_DIR } from './drafts';
+import { toFileName } from './format';
 import type { Level } from './level';
 
 /** `--level-picture`, the color of a card: a picture on it has no edge. */
 export const PICTURE_BACKDROP = '#35424f';
 
-const getFileName = (id: string) => `${id.replace(/[^\w-]/g, '_')}.jpg`;
+const getFileName = (id: string) => `${toFileName(id)}.jpg`;
 
 /** The picture of a level of the scene, or null when it has none. */
 export async function readPicture(fs: FileSystemInterface, id: string): Promise<Uint8Array | null> {

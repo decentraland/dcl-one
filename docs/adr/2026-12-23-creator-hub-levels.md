@@ -51,9 +51,12 @@ entity inside it, and an **override** is a value changed on one copy.
    written in the same step as the edit, so undo takes both back. Storing them, instead of
    comparing when needed, lets a copy be updated after its level changed outside the
    editor, such as with a git pull. An override whose part or property is gone is dropped and
-   reported. A copy's own position, rotation and name are never overrides. A smart platform at the
-   top of a level has its position in its Tween as well, so the level holds only how far it moves,
-   and each copy starts from where it stands.
+   reported. One of a script's input follows its script to another path when an update from My
+   levels changes that: to the script with the same contents, or else in the same place in the
+   level. Without a clear match it is dropped, never given to another script. A copy's own
+   position, rotation and name are never overrides. A smart platform at the top of a level has
+   its position in its Tween as well, so the level holds only how far it moves, and each copy
+   starts from where it stands.
 7. **A level inside another is stored as in a scene:** a link and its entities. Every file is
    flat. Updates run from the innermost level out. In a scene only the outermost copy records
    overrides; the links inside it are written from its level. Levels that contain each
@@ -153,7 +156,7 @@ entity inside it, and an **override** is a value changed on one copy.
     with the copy. The tags of its parts are added to the ones that the scene offers, in the same
     step. When the scene has the level, its own version is placed. The creator updates My
     levels from a scene, or a scene from My levels, by asking for it; both refuse while the
-    level has edits that are not saved. Whether both are the same is told by their contents and the
+    level, or an open one with a copy of it, has edits that are not saved. Whether both are the same is told by their contents and the
     contents of their files, not by the revision, which also depends on where the files are. Of
     the inputs of a script only the values count, since the editor reads the rest from its file.
 22. **With levels on, Custom Items are My levels.** Each becomes a level once, with its

@@ -11,6 +11,7 @@ import {
   LevelFormatError,
   NewerFormatError,
   parseLevelFile,
+  toFileName,
   toSlug,
 } from '../format';
 import type { Level } from '../level';
@@ -138,8 +139,6 @@ function countParts({ composite }: LevelFile): number {
  */
 const getMark = (id: string) => hash(id);
 const readMark = (folder: string) => /-([\da-f]{14})$/.exec(folder)?.[1] ?? null;
-
-const toSafeName = (id: string) => id.replace(/[^\w-]/g, '_');
 
 const getTemporaryName = (prefix: string, folder = 'level') =>
   `${prefix}${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${getOwnName(folder)}`;
@@ -393,7 +392,7 @@ export function createStore(fs: LibraryFs) {
       await write(content, FILES_DIR, path);
     }
     for (const level of levels) {
-      const names = level === main ? [] : [LEVELS_DIR, toSafeName(level.id)];
+      const names = level === main ? [] : [LEVELS_DIR, toFileName(level.id)];
       const picture = pictures.get(level.id);
       if (picture) await write(picture, ...names, PICTURE_NAME);
       if (level !== main) await write(saveLevel(level).content, ...names, FILE_NAME);
@@ -545,7 +544,7 @@ export function createStore(fs: LibraryFs) {
 
     /** The picture of the level, or of one that came along with it. */
     async readPicture(folder: string, inner?: string): Promise<Uint8Array | null> {
-      const names = inner === undefined ? [] : [LEVELS_DIR, toSafeName(inner)];
+      const names = inner === undefined ? [] : [LEVELS_DIR, toFileName(inner)];
       const path = pathOf(folder, ...names, PICTURE_NAME);
       return (await fs.existFile(path)) ? await fs.readFile(path) : null;
     },
