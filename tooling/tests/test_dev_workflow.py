@@ -183,6 +183,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                       "github.event.pull_request.head.repo.full_name == github.repository",
                       "github.event_name == 'push'", "github.ref == 'refs/heads/main'", "github.run_attempt == '1'"):
             self.assertIn(guard, key)
+        self.assertIn("&& (github.event.action != 'ready_for_review'\n"
+                      "          || (matrix.shard == 2 && github.run_attempt == '1'\n"
+                      "          && needs.changes.result == 'success' && needs.changes.outputs.draft-rust != ''))", key)
+        stress = step('Run provisioned auth stress')
+        self.assertIn("if: matrix.shard == 2\n", stress)
+        self.assertIn("python3 tooling/dev-regressions.py --auth-stress", stress)
+        self.assertLess(rust.index('Install the exact Rust test snapshot'), rust.index('Run provisioned auth stress'))
         self.assertIn("if: steps.test-key.outputs.key != ''", fetch)
         self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
         self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'", use)

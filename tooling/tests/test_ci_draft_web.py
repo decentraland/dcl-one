@@ -192,18 +192,21 @@ esac
         rows[2]['steps'].append(rows[2]['steps'][2])
         check(rows)
 
-    def test_only_the_repeated_backend_step_can_use_a_receipt(self):
+    def test_only_the_repeated_backend_step_can_be_skipped_with_a_receipt(self):
         workflow = (ROOT / '.github/workflows/development.yml').read_text()
         self.assertIn('RUST_PLAN: ${{ steps.plan.outputs.rust }}', workflow)
         self.assertIn('draft-rust: ${{ steps.draft-web.outputs.rust }}', workflow)
         rust = workflow.split('\n  rust:\n')[1].split('\n  clippy:\n')[0]
         step = rust.split('      - name: Run backend tests with PostgreSQL and isolated NATS\n')[1].split('\n      - ')[0]
         self.assertIn("        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-rust == ''\n", step)
-        self.assertEqual(rust.count('needs.changes.outputs.draft-rust'), 1)
+        snapshot = rust.split('      - name: Select a Linux Rust test snapshot\n')[1].split('\n      - ')[0]
+        self.assertIn("matrix.shard == 2 && github.run_attempt == '1'", snapshot)
+        self.assertIn("needs.changes.result == 'success' && needs.changes.outputs.draft-rust != ''", snapshot)
+        self.assertEqual(rust.count('needs.changes.outputs.draft-rust'), 2)
         self.assertIn('      - name: Run provisioned auth stress\n        if: matrix.shard == 2\n', rust)
         self.assertIn('      - name: Verify the exact public ENet source pin\n        run:', rust)
         self.assertIn('DRAFT_RUST: ${{ needs.changes.outputs.draft-rust }}', workflow)
-        self.assertEqual(workflow.count('needs.changes.outputs.draft-rust'), 2)
+        self.assertEqual(workflow.count('needs.changes.outputs.draft-rust'), 3)
 
     def test_exact_draft_then_changed_merge(self):
         self.assertEqual(self.invoke(), 'run=90\n')
