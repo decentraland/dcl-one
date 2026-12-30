@@ -158,8 +158,6 @@ export type ShopPurchaseStep =
       step: 'authorize'
       venue: string
       network: string
-      /** The mark before `required`: `ethereum` for an allowance on Ethereum, else Polygon's (the relay's and the Credits manager's). */
-      manaNetwork?: 'ethereum'
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
@@ -519,7 +517,7 @@ export function ShopPurchaseDialog({
             <p className={styles.text}>
               To buy with MANA, allow <strong>{view.venue}</strong> on {view.network} to spend MANA from your wallet. This purchase needs{' '}
               <strong>
-                <ShopManaText network={view.manaNetwork ?? 'polygon'} amount={formatMana(view.required as ManaWei, { group: true })} />
+                <ShopManaText network="polygon" amount={formatMana(view.required as ManaWei, { group: true })} />
               </strong>
               .
             </p>

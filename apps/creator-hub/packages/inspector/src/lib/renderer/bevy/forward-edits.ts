@@ -82,6 +82,10 @@ const ENGINE_COMPONENT_NAMES: Record<string, string> = {
   'core::AudioStream': 'AudioStream',
 };
 
+/** Whether the loaded scene gets each edit of this component at once. */
+export const isForwarded = (componentName: string): boolean =>
+  componentName in ENGINE_COMPONENT_NAMES;
+
 // PBParticleSystem.PlaybackState: PS_PLAYING=0, PS_PAUSED=1 ("simulation frozen; no
 // new particles emitted"), PS_STOPPED=2. Used to freeze emission on scene pause.
 const PARTICLE_PLAYBACK_PAUSED = 1;

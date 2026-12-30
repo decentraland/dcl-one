@@ -942,7 +942,7 @@ pub async fn resolve(
     }
     let asset = line.asset.ok_or(ResolveError::NoAsset)?;
     let chain = book
-        .chain(asset.chain_id)
+        .market_chain(asset.chain_id)
         .ok_or(ResolveError::UnknownChain(asset.chain_id))?
         .clone();
     if line.listing.acquisition.as_deref() == Some("store") {

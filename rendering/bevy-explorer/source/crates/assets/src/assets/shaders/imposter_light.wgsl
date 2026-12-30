@@ -1,15 +1,16 @@
-// The landscape impostors' fragment stage: boimp's surface, dithered over the impostor's
-// visibility range as its model dithers out over its own, lit at the baked surface as the trees'
-// surfaces are (soft_shadows.wgsl: the softened sun shadows and the sky's ambient light), and
-// focused by depth of field at the baked surface's depth. The overrides are repeated here because
-// an override only takes effect from the shader being built.
+// An imposter's fragment stage (`scene_material::ImposterLight`), for the scene imposters and
+// the landscape impostors: boimp's surface, dithered over the imposter's visibility range as its
+// model dithers out over its own, lit at the baked surface as a live scene's surfaces are
+// (bound_material.wgsl: the softened sun shadows and the sky's ambient light), and focused by
+// depth of field at the baked surface's depth or, for a scene's, as far away as it allows. The
+// overrides are repeated here because an override only takes effect from the shader being built.
 #import bevy_pbr::{
     forward_io::FragmentOutput,
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
     pbr_functions,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT,
+    pbr_types::{STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
     shadows,
     view_transformations::position_world_to_view,
 }
@@ -27,7 +28,7 @@ override fn shadows::fetch_directional_shadow(light_id: u32, frag_position: vec4
 
 #ifdef ENVIRONMENT_MAP
 #import bevy_pbr::{ambient, clustered_forward::ClusterableObjectIndexRanges, environment_map, lighting}
-#import "embedded://shaders/sky_envmap_lookup.wgsl"::{sky_envmap_input, sky_envmap_level, sky_envmap_light}
+#import "embedded://shaders/sky_envmap_lookup.wgsl"::{sky_envmap_input, sky_envmap_level, sky_envmap_light, sky_envmap_reflectivity, sky_envmap_metallic_reflectivity}
 
 // the sky envmaps are the only ambient light (see soft_shadows.wgsl)
 override fn environment_map::compute_radiances(input: lighting::LayerLightingInput, clusterable_object_index_ranges: ptr<function, ClusterableObjectIndexRanges>, world_position: vec3<f32>, found_diffuse_indirect: bool) -> environment_map::EnvironmentMapRadiances {
@@ -45,6 +46,15 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 }
 #endif
 
+struct ImposterLight {
+    // the colour /debug_imposters draws the imposter in, keeping its alpha; none while its alpha
+    // is 0
+    tint: vec4<f32>,
+    // 1 for the most blur depth of field allows
+    far_focus: u32,
+}
+@group(2) @binding(100) var<uniform> extension: ImposterLight;
+
 @fragment
 fn fragment(in: ImposterVertexOut) -> FragmentOutput {
 #ifdef VISIBILITY_RANGE_DITHER
@@ -57,12 +67,24 @@ fn fragment(in: ImposterVertexOut) -> FragmentOutput {
     // models do, looked up (and their cascade chosen) at the baked surface, not the box
     pbr_input.flags |= MESH_FLAGS_SHADOW_RECEIVER_BIT;
     pbr_input.world_position = vec4<f32>(surface.world_position, 1.0);
+#ifdef ENVIRONMENT_MAP
+    sky_envmap_reflectivity = sky_envmap_metallic_reflectivity(pbr_input.material.metallic);
+#endif
     var out: FragmentOutput;
-    out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color = apply_pbr_lighting(pbr_input);
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    if extension.tint.a > 0.0 {
+        out.color = vec4<f32>(extension.tint.rgb, out.color.a);
+    }
 #ifdef TRANSPARENT_FOCUS_OUTPUT
     // depth of field: the view depth of the baked surface, not of the box it is drawn on, by
     // coverage, as bevy's own fragment stage writes it
-    out.focus = vec4<f32>(-position_world_to_view(surface.world_position).z, 1.0, 0.0, out.color.a);
+    let depth = -position_world_to_view(surface.world_position).z;
+    out.focus = vec4<f32>(select(depth, 1.0e5, extension.far_focus == 1u), 1.0, 0.0, out.color.a);
 #endif
     return out;
 }

@@ -1,0 +1,474 @@
+From 0000000000000000000000000000000000000000
+Subject: Backport Bevy 26421 to shrink table and archetype storage
+Date: 1980-01-01T00:00:00+00:00
+
+---
+diff --git a/crates/bevy_ecs/src/archetype.rs b/crates/bevy_ecs/src/archetype.rs
+index 2468c5e9a8fbf9a770c480f5a91e5dd6f6747674..55f1cf05a270f8c6e43f03a051ed72b0221a9a0e 100644
+--- a/crates/bevy_ecs/src/archetype.rs
++++ b/crates/bevy_ecs/src/archetype.rs
+@@ -585,6 +585,12 @@ impl Archetype {
+         self.entities.reserve(additional);
+     }
+ 
++    /// Shrinks the capacity of the archetype's entity list with a lower bound.
++    #[inline]
++    pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
++        self.entities.shrink_to(min_capacity);
++    }
++
+     /// Removes the entity at `row` by swapping it out. Returns the table row the entity is stored
+     /// in.
+     ///
+@@ -610,6 +616,12 @@ impl Archetype {
+         self.entities.len()
+     }
+ 
++    /// Gets the total number of entities the archetype can hold without reallocating.
++    #[inline]
++    pub fn capacity(&self) -> usize {
++        self.entities.capacity()
++    }
++
+     /// Checks if the archetype has any entities.
+     #[inline]
+     pub fn is_empty(&self) -> bool {
+diff --git a/crates/bevy_ecs/src/storage/blob_array.rs b/crates/bevy_ecs/src/storage/blob_array.rs
+index 9b738a763c8cece53c0215ea3620c19bde775174..e94b2b7b78a9a54378403b2d56551495aa8d7f84 100644
+--- a/crates/bevy_ecs/src/storage/blob_array.rs
++++ b/crates/bevy_ecs/src/storage/blob_array.rs
+@@ -284,6 +284,33 @@ impl BlobArray {
+         }
+     }
+ 
++    /// Frees the memory of this array, leaving it unallocated, as if it had been created with a
++    /// capacity of 0. [`Self::alloc`] may then allocate it again.
++    ///
++    /// # Safety
++    /// - `current_capacity` is indeed the current capacity of this array.
++    /// - The array holds no initialized elements: any it held were dropped or moved out.
++    /// - After calling this method, the caller must update their saved capacity to 0.
++    pub(super) unsafe fn dealloc(&mut self, current_capacity: NonZeroUsize) {
++        #[cfg(debug_assertions)]
++        debug_assert_eq!(self.capacity, current_capacity.get());
++
++        if !self.is_zst() {
++            let layout = array_layout(&self.item_layout, current_capacity.get())
++                .expect("array layout should be valid");
++            // SAFETY: The caller guarantees this allocation has the given capacity and no live values.
++            unsafe { alloc::alloc::dealloc(self.data.as_ptr().cast(), layout) };
++        }
++
++        let align = NonZeroUsize::new(self.item_layout.align()).expect("alignment must be > 0");
++        self.data = bevy_ptr::dangling_with_align(align);
++
++        #[cfg(debug_assertions)]
++        {
++            self.capacity = 0;
++        }
++    }
++
+     /// Initializes the value at `index` to `value`. This function does not do any bounds checking.
+     ///
+     /// # Safety
+diff --git a/crates/bevy_ecs/src/storage/table/column.rs b/crates/bevy_ecs/src/storage/table/column.rs
+index 522df222c6379a52cc8859c42f6527295c9458c2..d04598b49ef2e9ef861e9fa15dedffe6b6e361ae 100644
+--- a/crates/bevy_ecs/src/storage/table/column.rs
++++ b/crates/bevy_ecs/src/storage/table/column.rs
+@@ -122,6 +122,28 @@ impl ThinColumn {
+             .map(|changed_by| changed_by.realloc(current_capacity, new_capacity));
+     }
+ 
++    /// Frees the memory of this [`ThinColumn`], leaving it unallocated. [`Self::alloc`] may then
++    /// allocate it again.
++    ///
++    /// # Safety
++    /// - `current_capacity` must be the current capacity of this column (the capacity of
++    ///   `self.data`, `self.added_ticks`, `self.changed_ticks` and any `self.changed_by` array).
++    /// - The column holds no initialized values.
++    /// - The caller should make sure their saved `capacity` value is updated to 0 after this
++    ///   operation.
++    pub(crate) unsafe fn dealloc(&mut self, current_capacity: NonZeroUsize) {
++        // SAFETY: the caller guarantees `current_capacity` is the capacity of every array of the
++        // column, and that none of them holds values.
++        unsafe {
++            self.data.dealloc(current_capacity);
++            self.added_ticks.dealloc(current_capacity);
++            self.changed_ticks.dealloc(current_capacity);
++            self.changed_by
++                .as_mut()
++                .map(|changed_by| changed_by.dealloc(current_capacity));
++        }
++    }
++
+     /// Call [`alloc`](std::alloc::alloc) to allocate memory for this [`ThinColumn`]
+     /// The caller should make sure their saved `capacity` value is updated to `new_capacity` after this operation.
+     pub(crate) fn alloc(&mut self, new_capacity: NonZeroUsize) {
+diff --git a/crates/bevy_ecs/src/storage/table/mod.rs b/crates/bevy_ecs/src/storage/table/mod.rs
+index 0f80b77f513c41484130c07ceafd6697622a28bb..566e428911c13836e9697541eb0199a2105066f3 100644
+--- a/crates/bevy_ecs/src/storage/table/mod.rs
++++ b/crates/bevy_ecs/src/storage/table/mod.rs
+@@ -522,6 +522,43 @@ impl Table {
+         }
+     }
+ 
++    /// Shrinks the capacity of the table with a lower bound.
++    ///
++    /// The capacity will remain at least as large as both the length
++    /// and the supplied value.
++    ///
++    /// If the current capacity is less than the lower limit, this is a no-op.
++    pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
++        let cur_capacity = self.capacity();
++
++        // Never below the number of entities. If this fails, `entities` keeps its capacity, so the
++        // columns still match it.
++        self.entities.shrink_to(min_capacity);
++
++        let new_capacity = self.capacity();
++
++        if new_capacity == cur_capacity {
++            return;
++        }
++
++        // SAFETY: `shrink_to` never grows the capacity and it changed, so the current capacity is
++        // greater than the new one and therefore not 0.
++        let cur_capacity = unsafe { NonZeroUsize::new_unchecked(cur_capacity) };
++
++        match NonZeroUsize::new(new_capacity) {
++            Some(new_capacity) => {
++                // SAFETY: `cur_capacity` is indeed the columns' capacity
++                unsafe { self.realloc_columns(cur_capacity, new_capacity) };
++            }
++            None => {
++                // SAFETY:
++                // - `cur_capacity` is indeed the columns' capacity
++                // - The new capacity is 0, so the table holds no entities, and the columns no values
++                unsafe { self.dealloc_columns(cur_capacity) };
++            }
++        }
++    }
++
+     /// Allocate memory for the columns in the [`Table`]
+     ///
+     /// The current capacity of the columns should be 0, if it's not 0, then the previous data will be overwritten and leaked.
+@@ -560,6 +597,29 @@ impl Table {
+         core::mem::forget(_guard); // The allocation was successful, so we don't drop the guard.
+     }
+ 
++    /// Frees the memory of the columns in the [`Table`].
++    ///
++    /// # Safety
++    /// - `current_column_capacity` is indeed the capacity of the columns
++    /// - The table holds no entities
++    ///
++    /// The capacity of all columns is determined by that of the `entities` Vec, which must
++    /// therefore be 0 once this returns.
++    unsafe fn dealloc_columns(&mut self, current_column_capacity: NonZeroUsize) {
++        // A panic part way would leave some columns allocated while the table's capacity is 0.
++        // To avoid this, we use `AbortOnPanic`, as for `alloc_columns` and `realloc_columns`.
++        let _guard = AbortOnPanic;
++
++        for col in self.columns.values_mut() {
++            // SAFETY:
++            // - `current_column_capacity` is indeed the capacity, as the caller guarantees
++            // - The table holds no entities, so the column holds no values
++            unsafe { col.dealloc(current_column_capacity) };
++        }
++
++        core::mem::forget(_guard);
++    }
++
+     /// Allocates space for a new entity
+     ///
+     /// # Safety
+@@ -876,4 +936,208 @@ mod tests {
+         assert_eq!(table.entity_capacity(), 256);
+         assert_eq!(table.entity_count(), 200);
+     }
++
++    mod shrink {
++        use crate::{
++            change_detection::MaybeLocation,
++            component::{
++                Component, ComponentId, ComponentIds, Components, ComponentsRegistrator, Tick,
++            },
++            entity::Entity,
++            ptr::OwningPtr,
++            storage::{Table, TableBuilder, TableRow},
++        };
++        use alloc::string::{String, ToString};
++        use core::ops::Range;
++
++        /// Needs dropping, so that freeing a column without dropping its values would leak.
++        #[derive(Component, Debug, PartialEq, Eq)]
++        struct Name(String);
++
++        /// Zero-sized: its column allocates no memory.
++        #[derive(Component)]
++        struct Marker;
++
++        /// The ids of the [`Name`] and [`Marker`] columns of a table built by [`TableFixture::new`].
++        struct TableFixture {
++            name: ComponentId,
++            marker: ComponentId,
++        }
++
++        fn entity(i: u32) -> Entity {
++            Entity::from_raw(i)
++        }
++
++        fn row(i: u32) -> TableRow {
++            TableRow::from_usize(i as usize)
++        }
++
++        impl TableFixture {
++            /// Builds an empty table with a [`Name`] and a [`Marker`] column.
++            fn new() -> (Table, Self) {
++                let mut components = Components::default();
++                let mut component_ids = ComponentIds::default();
++                // SAFETY: They are both new.
++                let mut registrator =
++                    unsafe { ComponentsRegistrator::new(&mut components, &mut component_ids) };
++                let name = registrator.register_component::<Name>();
++                let marker = registrator.register_component::<Marker>();
++                let table = TableBuilder::with_capacity(0, 2)
++                    .add_column(components.get_info(name).unwrap())
++                    .add_column(components.get_info(marker).unwrap())
++                    .build();
++
++                (table, Self { name, marker })
++            }
++
++            /// Appends entities for the given range, initializing their components
++            /// and change ticks using each entity's index.
++            fn initialize_rows(&self, table: &mut Table, rows: Range<u32>) {
++                for i in rows {
++                    // SAFETY: the new row is initialized right away, in every column.
++                    unsafe {
++                        let row = table.allocate(entity(i));
++                        let tick = Tick::new(i);
++                        OwningPtr::make(Name(i.to_string()), |value| {
++                            table.get_column_mut(self.name).unwrap().initialize(
++                                row,
++                                value,
++                                tick,
++                                MaybeLocation::caller(),
++                            );
++                        });
++                        OwningPtr::make(Marker, |value| {
++                            table.get_column_mut(self.marker).unwrap().initialize(
++                                row,
++                                value,
++                                tick,
++                                MaybeLocation::caller(),
++                            );
++                        });
++                    }
++                }
++            }
++
++            /// Asserts that `table` holds rows `0..len`, as [`Self::initialize_rows`] wrote them.
++            fn assert_rows(&self, table: &Table, len: u32) {
++                assert_eq!(table.entity_count(), len as usize);
++
++                for i in 0..len {
++                    assert_eq!(table.entities()[i as usize], entity(i));
++                    // SAFETY: the row is in bounds, and the column stores `Name`.
++                    let name = unsafe {
++                        table
++                            .get_component(self.name, row(i))
++                            .unwrap()
++                            .deref::<Name>()
++                    };
++                    assert_eq!(name, &Name(i.to_string()));
++
++                    for column in [self.name, self.marker] {
++                        // SAFETY: nothing else accesses the ticks.
++                        let (added, changed) = unsafe {
++                            (
++                                *table.get_added_tick(column, row(i)).unwrap().get(),
++                                *table.get_changed_tick(column, row(i)).unwrap().get(),
++                            )
++                        };
++                        assert_eq!((added, changed), (Tick::new(i), Tick::new(i)));
++                    }
++                }
++            }
++        }
++
++        /// Truncates the table to `len` rows, preserving the order of remaining rows.
++        fn truncate(table: &mut Table, len: u32) {
++            while table.entity_count() > len as usize {
++                let last = table.entity_count() - 1;
++                // SAFETY: `last` is in bounds.
++                unsafe { table.swap_remove_unchecked(TableRow::from_usize(last)) };
++            }
++        }
++
++        #[test]
++        fn shrinking_keeps_values_ticks_and_order() {
++            let (mut table, fixture) = TableFixture::new();
++
++            fixture.initialize_rows(&mut table, 0..1000);
++            truncate(&mut table, 100);
++
++            assert!(table.capacity() >= 1000);
++
++            table.shrink_to(0);
++
++            assert_eq!(table.capacity(), 100);
++
++            fixture.assert_rows(&table, 100);
++        }
++
++        #[test]
++        fn shrinking_keeps_at_least_min_capacity() {
++            let (mut table, fixture) = TableFixture::new();
++
++            fixture.initialize_rows(&mut table, 0..1000);
++            truncate(&mut table, 10);
++            table.shrink_to(256);
++
++            assert_eq!(table.capacity(), 256);
++
++            // A minimum above the current capacity leaves the table as it is
++            table.shrink_to(512);
++
++            assert_eq!(table.capacity(), 256);
++
++            fixture.assert_rows(&table, 10);
++        }
++
++        #[test]
++        fn a_full_table_keeps_its_capacity() {
++            let (mut table, fixture) = TableFixture::new();
++
++            fixture.initialize_rows(&mut table, 0..1024);
++            table.shrink_to(0);
++
++            assert_eq!(table.capacity(), 1024);
++
++            fixture.assert_rows(&table, 1024);
++        }
++
++        #[test]
++        fn a_shrunk_table_grows_again() {
++            let (mut table, fixture) = TableFixture::new();
++
++            fixture.initialize_rows(&mut table, 0..1000);
++            truncate(&mut table, 100);
++            table.shrink_to(0);
++
++            fixture.initialize_rows(&mut table, 100..300);
++
++            assert!(table.capacity() >= 400);
++
++            fixture.assert_rows(&table, 300);
++        }
++
++        #[test]
++        fn an_emptied_table_frees_its_storage_and_grows_again() {
++            let (mut table, fixture) = TableFixture::new();
++
++            fixture.initialize_rows(&mut table, 0..300);
++            truncate(&mut table, 0);
++            table.shrink_to(0);
++
++            assert_eq!(table.capacity(), 0);
++
++            fixture.initialize_rows(&mut table, 0..50);
++
++            assert!(table.capacity() >= 50);
++
++            fixture.assert_rows(&table, 50);
++
++            // And empties and frees again
++            truncate(&mut table, 0);
++            table.shrink_to(0);
++
++            assert_eq!(table.capacity(), 0);
++        }
++    }
+ }
+diff --git a/crates/bevy_ecs/src/storage/thin_array_ptr.rs b/crates/bevy_ecs/src/storage/thin_array_ptr.rs
+index 90163440297c8991ffc9f8aee1dc6ce83daadd1c..1bd70e6d4cb0f9ac4f488f8d03519fe9458987a0 100644
+--- a/crates/bevy_ecs/src/storage/thin_array_ptr.rs
++++ b/crates/bevy_ecs/src/storage/thin_array_ptr.rs
+@@ -112,6 +112,30 @@ impl<T> ThinArrayPtr<T> {
+         }
+     }
+ 
++    /// Frees the memory of the array, leaving it unallocated, as if it had been created with a
++    /// capacity of 0. [`Self::alloc`] may then allocate it again.
++    ///
++    /// # Safety
++    /// - `current_capacity` is indeed the capacity of the array
++    /// - The array holds no initialized elements: any it held were dropped or moved out
++    /// - The caller should update their saved `capacity` value to 0
++    pub unsafe fn dealloc(&mut self, current_capacity: NonZeroUsize) {
++        #[cfg(debug_assertions)]
++        assert_eq!(self.capacity, current_capacity.get());
++
++        if size_of::<T>() != 0 {
++            // SAFETY: We can use `unwrap_unchecked` because this is the Layout of the current allocation, it must be valid
++            let layout = unsafe { Layout::array::<T>(current_capacity.get()).unwrap_unchecked() };
++            // SAFETY:
++            // - `data` was allocated by this allocator, with `layout`: `current_capacity` is the
++            //   capacity of the array, as the caller guarantees
++            // - The array holds no initialized elements that would need dropping
++            unsafe { alloc::alloc::dealloc(self.data.as_ptr().cast(), layout) };
++        }
++
++        *self = Self::empty();
++    }
++
+     /// Initializes the value at `index` to `value`. This function does not do any bounds checking.
+     ///
+     /// # Safety
+diff --git a/crates/bevy_ecs/src/world/mod.rs b/crates/bevy_ecs/src/world/mod.rs
+index 9bd8d699c6f2163f50ecbf9d42a407cdbbb015a9..16e31a42e235019310b2fad81545789b848584b4 100644
+--- a/crates/bevy_ecs/src/world/mod.rs
++++ b/crates/bevy_ecs/src/world/mod.rs
+@@ -57,7 +57,7 @@ use crate::{
+     removal_detection::RemovedComponentEvents,
+     resource::Resource,
+     schedule::{Schedule, ScheduleLabel, Schedules},
+-    storage::{ResourceData, Storages},
++    storage::{ResourceData, Storages, TableId},
+     system::Commands,
+     world::{
+         command_queue::RawCommandQueue,
+@@ -3153,6 +3153,32 @@ impl World {
+         self.last_check_tick = change_tick;
+     }
+ 
++    /// Shrinks the archetype's entity list capacity, but not below `min_capacity` or its length.
++    ///
++    /// # Panics
++    ///
++    /// Panics if `archetype_id` is not an archetype of this [`World`].
++    pub fn shrink_archetype_to(&mut self, archetype_id: ArchetypeId, min_capacity: usize) {
++        self.archetypes[archetype_id].shrink_to(min_capacity);
++    }
++
++    /// Shrinks the capacity of a table as much as possible, but not below `min_capacity` or the
++    /// number of entities it holds.
++    ///
++    /// A table keeps the capacity it needed for the most entities it ever held. Once entities
++    /// have moved on, for example after a load passed every entity through an intermediate
++    /// archetype, that capacity is unused memory. Shrinking releases it while keeping every
++    /// entity's components, their change ticks, and the entities' order. An empty table shrunk
++    /// to a capacity of 0 frees its storage entirely, and allocates it again when an entity is
++    /// added.
++    ///
++    /// # Panics
++    ///
++    /// Panics if `table` is not a table of this [`World`].
++    pub fn shrink_table_to(&mut self, table: TableId, min_capacity: usize) {
++        self.storages.tables[table].shrink_to(min_capacity);
++    }
++
+     /// Runs both [`clear_entities`](Self::clear_entities) and [`clear_resources`](Self::clear_resources),
+     /// invalidating all [`Entity`] and resource fetches such as [`Res`](crate::system::Res), [`ResMut`](crate::system::ResMut)
+     pub fn clear_all(&mut self) {

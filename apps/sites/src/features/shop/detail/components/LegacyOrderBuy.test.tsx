@@ -34,6 +34,8 @@ vi.mock("../../market/purchase/executeOrder", () => ({
 vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(await original<typeof import("../../market/purchase/sellerPermission")>()), orderSellerPermission: vi.fn() }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+const readProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
@@ -707,6 +709,62 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     const dialog = open({ chainId, walletChainId: chainId, mana: PRICE });
     await vi.waitFor(() => expect(dialog).toHaveTextContent(`Paid with MANA from your wallet on ${network}.`));
     expect(within(dialog).getByText(/^Paid with/).querySelector("[data-network]")).toHaveAttribute("data-network", mark);
+  });
+
+  it("keeps My items where it is while the buyer's profile loads, and once there is none", async () => {
+    const NAMES = "0x2a187453064356c898cae034eaed119e1663acb8";
+    const onClose = vi.fn();
+    let read = (_profile: null) => {};
+    readProfile.mockReturnValue(new Promise((resolve) => (read = resolve)));
+    render(
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LegacyOrderBuy name="Nacho" contractAddress={NAMES} tokenId="42" order={{ id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 }} quoted={null} onClose={onClose} />
+      </DemoShell>,
+    );
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const items = await screen.findByRole("button", { name: "My items" });
+    const row = () => within(items.parentElement!).getAllByRole("button");
+    const main = screen.getByRole("button", { name: "Assign to avatar" });
+    expect(row()).toEqual([items, main]);
+    main.focus();
+    fireEvent.click(main);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("order-complete")).toBeInTheDocument();
+    await act(async () => read(null));
+    expect(await screen.findByRole("button", { name: "Continue shopping" })).toBe(main);
+    expect(main).toHaveFocus();
+    expect(row()).toEqual([items, main]);
+    expect(items).toHaveTextContent("My items");
+    fireEvent.click(main);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers a bought NAME to the avatar, and nothing else", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    const page = (token: string) => (
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LegacyOrderBuy name="Nacho" contractAddress={token} tokenId="42" order={{ id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: "1000000000000000000", chainId: 137 }} quoted={null} onClose={() => {}} />
+      </DemoShell>
+    );
+    const buys = async (token: string) => {
+      render(page(token));
+      await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      await screen.findByTestId("order-complete");
+    };
+    await buys("0x2a187453064356c898cae034eaed119e1663acb8");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(readProfile.mock.lastCall?.[0]).toBe(BOOK.buyer.toLowerCase());
+    expect(screen.getByRole("button", { name: "My items" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    expect(await screen.findByText(/will change/)).toHaveTextContent("from Ada#1234 to Nacho.");
+    cleanup();
+    readProfile.mockClear();
+    await buys(BOOK.collection);
+    expect(screen.getByRole("button", { name: "Go to my items" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assign to avatar" })).toBeNull();
+    expect(readProfile).not.toHaveBeenCalled();
   });
 
   it("My items after a LAND bought on an order opens the LAND shelf; a wearable's, the wearables", async () => {

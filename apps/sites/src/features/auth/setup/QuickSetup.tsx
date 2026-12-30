@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Alert, Button, CheckboxLabel, InputWebCreatorTools, SegmentedSwitchText, dclLogoUrl } from "@dcl/one-ui";
+import { 
+  Alert, BackpackBodyFemale, BackpackBodyMale, Button, CheckboxLabel, GeneralDice, GeneralDownArrow,
+  InputWebCreatorTools, KebabMenu, Skeleton, dclLogoUrl,
+} from "@dcl/one-ui";
 import { subscribeSiteNewsletter } from "@web-core/newsletter";
 import { completeReferralSignup } from "@/data/lib/catalyst/social/referrals";
 import { getIdentity } from "@/data/lib/auth/session";
@@ -114,60 +117,115 @@ export default function QuickSetup({ target }: { target: string }) {
 
   const valid = profileName.test(name);
   const bodies = [
-    { value: "BaseFemale", label: "Feminine" },
-    { value: "BaseMale", label: "Masculine" },
+    { value: "BaseMale", label: "Body type A", Icon: BackpackBodyMale },
+    { value: "BaseFemale", label: "Body type B", Icon: BackpackBodyFemale },
   ] as const;
+  const logo = <img className={styles.logo} src={dclLogoUrl} width="48" height="48" alt="Decentraland" />;
+  if (newsletterFailed || error) {
+    return (
+      <main className={styles.page} data-centred>
+        <section className={styles.message}>
+          {logo}
+          {newsletterFailed ? (
+            <>
+              <h1 className={styles.title}>Profile created</h1>
+              <Alert tone="warning">We couldn't subscribe you to the newsletter. You can sign up later.</Alert>
+              <Button className={styles.submit} onClick={() => window.location.replace(target)}>Continue</Button>
+            </>
+          ) : (
+            <>
+              <Alert tone="error">{error}</Alert>
+              <div className={styles.actions}>
+                <Button className={styles.submit} onClick={() => setRetry(n => n + 1)}>Check again</Button>
+                <Button variant="text" size="md" viewport="responsive" href={target}>Continue without editing your profile</Button>
+              </div>
+            </>
+          )}
+        </section>
+      </main>
+    );
+  }
+  if (!setup) {
+    return (
+      <main className={styles.page}>
+        <section className={styles.setup} aria-busy="true">
+          <div className={styles.columns}>
+            <div className={styles.head}>
+              {logo}
+              <div className={styles.titles}>
+                <Skeleton className={styles.titleBlock} />
+                <p className={styles.lead} role="status">Checking your profile…</p>
+              </div>
+            </div>
+            <div className={styles.look}>
+              <div className={styles.stage} />
+              <Skeleton className={styles.optionsBlock} />
+            </div>
+            <div className={styles.fields}>
+              <Skeleton className={styles.fieldBlock} />
+              <Skeleton className={styles.consentsBlock} />
+              <Skeleton className={styles.submitBlock} />
+            </div>
+          </div>
+        </section>
+      </main>
+    );
+  }
+  const current = bodies.find(body => body.value === setup.selected.body) ?? bodies[0];
   return (
     <main className={styles.page}>
-      <section className={styles.card}>
-        <img src={dclLogoUrl} width="48" height="48" alt="Decentraland" />
-        {newsletterFailed ? (
-          <>
-            <h1>Profile created</h1>
-            <Alert tone="warning">We couldn't subscribe you to the newsletter. You can sign up later.</Alert>
-            <Button onClick={() => window.location.replace(target)}>Continue</Button>
-          </>
-        ) : error ? (
-          <>
-            <Alert tone="error">{error}</Alert>
-            <Button onClick={() => setRetry(n => n + 1)}>Check again</Button>
-            <Button variant="text" href={target}>Continue without editing your profile</Button>
-          </>
-        ) : !setup ? <p role="status">Checking your profile…</p> : (
-          <form onSubmit={submit}>
-            <h1>Create your profile</h1>
-            <p>You can change your look anytime.</p>
-            <fieldset disabled={busy}>
-              <div className={styles.preview}>
-                <img src={setup.selected.image} alt="Your avatar" />
-                {setup.choices.length > 1 && (
-                  <div className={styles.options}>
-                    {bodies.every(body => setup.choices.some(item => item.body === body.value)) && (
-                      <SegmentedSwitchText aria-label="Body type" size="md" className={styles.bodies}
-                        options={bodies} value={setup.selected.body} disabled={busy}
-                        onChange={body => setSetup({ ...setup, selected: pick(setup.choices.filter(item => item.body === body)) })} />
-                    )}
-                    <Button type="button" variant="secondary" onClick={() => {
-                      const others = setup.choices.filter(item => item.body === setup.selected.body && item !== setup.selected);
-                      if (others.length) setSetup({ ...setup, selected: pick(others) });
-                    }}>Shuffle</Button>
-                  </div>
+      <form className={styles.setup} onSubmit={submit}>
+        <fieldset className={styles.columns} disabled={busy}>
+          <div className={styles.head}>
+            {logo}
+            <div className={styles.titles}>
+              <h1 className={styles.title}>Create your profile</h1>
+              <p className={styles.lead}>You can change your look anytime.</p>
+            </div>
+          </div>
+          <div className={styles.look}>
+            <div className={styles.stage}>
+              <img src={setup.selected.image} alt="Your avatar" />
+            </div>
+            {setup.choices.length > 1 && (
+              <div className={styles.options}>
+                {bodies.every(body => setup.choices.some(item => item.body === body.value)) && (
+                  <KebabMenu label={current.label} side="top" disabled={busy} className={styles.body}
+                    items={close => bodies.map(({ value, label, Icon }) => ({
+                      kind: "option", label, icon: <Icon size={20} />, checked: value === current.value,
+                      onClick: () => {
+                        close();
+                        if (value !== current.value) setSetup({ ...setup, selected: pick(setup.choices.filter(item => item.body === value)) });
+                      },
+                    }))}
+                    trigger={(props, open) => (
+                      <Button {...props} type="button" variant="secondary" size="md" viewport="responsive"
+                        leadingIcon={<current.Icon />} trailingIcon={<GeneralDownArrow className={open ? styles.up : undefined} />}>{current.label}</Button>
+                    )} />
                 )}
+                <Button type="button" variant="secondary" size="md" viewport="responsive" leadingIcon={<GeneralDice />} onClick={() => {
+                  const others = setup.choices.filter(item => item.body === setup.selected.body && item !== setup.selected);
+                  if (others.length) setSetup({ ...setup, selected: pick(others) });
+                }}>Randomize</Button>
               </div>
-              <InputWebCreatorTools label="Display name" value={name} maxLength={15} required
-                description="Use 1–15 letters or numbers, without spaces."
-                error={name && !valid ? "Only letters A–Z and numbers are allowed." : undefined}
-                onChange={event => setName(event.target.value)} />
+            )}
+          </div>
+          <div className={styles.fields}>
+            <InputWebCreatorTools label="Display name" value={name} maxLength={15} required
+              description="Use 1–15 letters or numbers, without spaces."
+              error={name && !valid ? "Only letters A–Z and numbers are allowed." : undefined}
+              onChange={event => setName(event.target.value)} />
+            <div className={styles.consents}>
               <CheckboxLabel checked={accepted} onCheckedChange={setAccepted}
                 label={<span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Use</a> and <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span>} />
               <CheckboxLabel checked={subscribe} onCheckedChange={setSubscribe} label="Send me the Decentraland newsletter." />
-              {subscribe && <InputWebCreatorTools type="email" label="Email address" required
-                value={email} onChange={event => setEmail(event.target.value)} />}
-              <Button type="submit" loading={busy} disabled={!valid || !accepted || busy}>Create profile</Button>
-            </fieldset>
-          </form>
-        )}
-      </section>
+            </div>
+            {subscribe && <InputWebCreatorTools type="email" label="Email address" required
+              value={email} onChange={event => setEmail(event.target.value)} />}
+            <Button className={styles.submit} type="submit" loading={busy} disabled={!valid || !accepted || busy}>Create profile</Button>
+          </div>
+        </fieldset>
+      </form>
     </main>
   );
 }

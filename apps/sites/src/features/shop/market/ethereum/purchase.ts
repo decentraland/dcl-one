@@ -209,6 +209,8 @@ export type PurchaseView = {
    * confirmed for it: another purchase, a NAME whose record is the account's already, or one found again after a reload.
    */
   recordMax: bigint | null;
+  /** `send` is what the last confirmation made here sent, or is sending: false for any other found in the records, such as another tab's. */
+  sentHere: boolean;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -231,7 +233,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, recordMax: null, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, recordMax: null, sentHere: false, mustStayOpen: false, busy: false };
 
 /** What a read says of the other send it waits for, where the token went and what a try left, before it answers. */
 const UNREAD_LEFT = { waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false } satisfies Partial<PurchaseView>;
@@ -251,6 +253,8 @@ export class EthereumPurchaseStore {
   private plan: Plan | null = null;
   private steps: Step[] = [];
   private pendingFee: Plan | null = null;
+  /** What the last confirmation made here sent: an earlier one's terms may be others. */
+  private readonly hashes = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private started = false;
   /** The read that is being made for the review, for whoever asks meanwhile. */
@@ -522,6 +526,7 @@ export class EthereumPurchaseStore {
     if (reviewed !== undefined && plan.review !== reviewed) return false;
     // One review, one confirmation.
     this.plan = null;
+    this.hashes.clear();
     this.steps = stepsOf(plan).map((step) => ({ step, state: "waiting" as const }));
     const intent = this.intentFor(plan, plan.approve);
     if (intent) {
@@ -979,7 +984,7 @@ export class EthereumPurchaseStore {
     if (!provider) return this.fail("rejected", null);
     const mine = this.take();
     const wallet = intentProvider(provider, intent, () => !this.ended && this.deps.signedIn() && holds());
-    this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, send: { kind: "sending", steps: this.screenSteps() } });
+    this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, sentHere: true, send: { kind: "sending", steps: this.screenSteps() } });
     let another = false;
     for (const step of stepsOf(intent)) {
       const current = this.steps.find((s) => s.step === step)!;
@@ -1009,6 +1014,7 @@ export class EthereumPurchaseStore {
       if (step === "buy") void this.locked((records) => notePrice(records, this.deps.account, hash, plan.review.price));
       current.state = "sent";
       current.hash = hash;
+      this.hashes.add(hash);
       this.set({ busy: false, txUrlHash: hash, send: { kind: "sending", steps: this.screenSteps() } });
       const outcome = await this.watch(hash, mine, true);
       if (outcome.kind === "stale") return;
@@ -1282,7 +1288,9 @@ export class EthereumPurchaseStore {
     const replaceable = lost && (await nonceFor(chainId, account, all, this.key, now).then((found) => found.kind === "free", () => false));
     if (!mine()) return true;
 
-    const last = (step: SendStep) => [...shown].reverse().find((r) => r.step === step);
+    // While two tries are out at one nonce, the one followed is the one shown.
+    const current = newest ? shown.filter((r) => r.nonce !== newest.nonce || r === newest) : shown;
+    const last = (step: SendStep) => [...current].reverse().find((r) => r.step === step);
     const reset = last("reset");
     const approve = last("approve");
     const buy = last("buy");
@@ -1294,10 +1302,10 @@ export class EthereumPurchaseStore {
     });
     this.plan = null;
     this.steps = [...(reset ? [stepOf("reset", reset)] : []), ...(reset || approve ? [stepOf("approve", approve)] : []), ...(this.purchase.kind === "offer" ? [] : [stepOf("buy", buy)])];
-    const hash = (buy ?? approve ?? reset)!.hash;
+    const { hash } = newest ?? (buy ?? approve ?? reset)!;
     if (newest) {
       const old = open.every((r) => now - r.sentAt >= UNCONFIRMED_AFTER_MS);
-      this.set({ review: null, txUrlHash: hash, replaceable, send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
+      this.set({ review: null, txUrlHash: hash, replaceable, sentHere: this.hashes.has(hash), send: lost || old ? { kind: "unconfirmed" } : { kind: "sending", steps: this.screenSteps() } });
       if (!old) void this.follow(newest.hash, mine, !replaceable);
       return true;
     }

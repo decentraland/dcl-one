@@ -117,6 +117,8 @@ export enum ActionType {
   LOG_TO_CONSOLE = 'log_to_console',
   DELETE = 'delete',
   SPAWN_ENTITY = 'spawn_entity',
+  LOAD_LEVEL = 'load_level',
+  UNLOAD_LEVEL = 'unload_level',
 }
 
 // Re-export trigger enums from versioning (source of truth)

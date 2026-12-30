@@ -40,6 +40,8 @@ import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stil
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { isNameRegistrar } from "@shop/land/contracts";
+import { BoughtNameCtas, useAssignName } from "../../names/AssignName";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useKeptFromReviewer } from "../lib/reviewer";
@@ -154,9 +156,13 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const manaNetwork = manaNetworkOf(chainId);
   // On Ethereum the index shows a purchase in My Items only minutes after it lands: say so, so an empty list doesn't read as a loss.
   const arriving = manaNetwork === "ethereum" ? `${name} is on its way to your wallet and shows in My Items in a few minutes.` : `${name} is on its way to your wallet.`;
+  // Who bought it: the wallet may move to another account while the last screen waits.
+  const buyer = useRef<string | null>(null);
   const close = () => {
     if (!busy) onClose();
   };
+  const isName = !!land && isNameRegistrar(land.contractAddress);
+  const assign = useAssignName(phase.kind === "success" && isName ? { name, account: buyer.current } : null, close);
   // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
   const retry = () => {
     seller.again();
@@ -175,6 +181,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !current || !wallet.account || price === null) return;
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
+    buyer.current = wallet.account;
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721) ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
     try {
       const hash = await buyTradeWithMana({
@@ -247,7 +254,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
                     : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
+  const myItems = () => navigate(myItemsRouteFor([item.category]));
   if (typeof document === "undefined" || kept) return null;
+  if (assign.dialog) return assign.dialog;
   // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
@@ -342,14 +351,18 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           testId="order-complete"
           lines={[{ key: "order", display: item, quantity: 1 }]}
           ctas={
-            <DialogCtas stack>
-              <DialogButton variant="secondary" onClick={close}>
-                Continue shopping
-              </DialogButton>
-              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([item.category]))}>
-                Go to my items
-              </DialogButton>
-            </DialogCtas>
+            isName ? (
+              <BoughtNameCtas assign={assign.action} onMyItems={myItems} onClose={close} />
+            ) : (
+              <DialogCtas stack>
+                <DialogButton variant="secondary" onClick={close}>
+                  Continue shopping
+                </DialogButton>
+                <DialogButton variant="primary" onClick={myItems}>
+                  Go to my items
+                </DialogButton>
+              </DialogCtas>
+            )
           }
         >
           Your purchase was successful! {arriving}
