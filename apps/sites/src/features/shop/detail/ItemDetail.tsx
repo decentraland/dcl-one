@@ -57,6 +57,7 @@ import { useBuysOnEthereum, useEthereumPay, useSendsOnEthereum } from "./lib/use
 import { useEthereumByEmail } from "../market/ethereum/capability";
 import { useEthereumAfterSignIn, useSignerAway, useWalletAccount } from "../market/signerAway";
 import { landChainId } from "@/data/lib/shop/land-chain";
+import { reportItemViewed } from "../market/lib/funnelEvents";
 import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
@@ -851,6 +852,14 @@ export default function ItemDetail() {
     viewed.current = current.id;
     recordViewed(current);
   }, [current]);
+  // Sent once per page, after the reads that decide whether it is on sale.
+  const viewReported = useRef(false);
+  const saleReading = isTokenRoute ? identityReading : listingQ.isLoading;
+  useEffect(() => {
+    if (viewReported.current || !current.name || saleReading) return;
+    viewReported.current = true;
+    void reportItemViewed({ contract: contractAddress, ...(current.itemId ? { itemId: current.itemId } : {}), ...(current.category ? { category: current.category } : {}), ...(current.rarity ? { rarity: current.rarity } : {}), forSale, isPrimary: !isTokenRoute && !isResale(current) });
+  }, [current, saleReading, forSale, contractAddress, isTokenRoute]);
 
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
   // item is gone while the listing couldn't be read. Nor can an empty listing while the metadata, which alone would name

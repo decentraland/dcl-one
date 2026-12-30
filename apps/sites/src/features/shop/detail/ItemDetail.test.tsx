@@ -58,6 +58,7 @@ import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/
 import type { OfferSource } from "@shop/checkout/offer-source";
 import { offerQuote, offerSettlementKey } from "@shop/model/purchase";
 import { unifiedListingToItem } from "@shop/discovery/api";
+import { reportItemViewed } from "../market/lib/funnelEvents";
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200, headers: { "content-type": "application/json" } })));
@@ -130,7 +131,25 @@ vi.mock("./components/EthereumPay", () => ({
 }));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 
+vi.mock("../market/lib/funnelEvents", async (original) => {
+  const actual = await original<typeof import("../market/lib/funnelEvents")>();
+  return { ...actual, reportItemViewed: vi.fn(async () => {}) };
+});
 describe("the item route (a collection item, sold by its creator)", () => {
+  it("should report the item's view once, after its sale is read", async () => {
+    vi.mocked(reportItemViewed).mockClear();
+    itemPage({ offers: { kind: "storeMint" } });
+    await screen.findByTestId("cta-buy-now");
+    expect(vi.mocked(reportItemViewed).mock.calls).toEqual([[{ contract: PRIMARY_WEARABLE.contractAddress.toLowerCase(), itemId: PRIMARY_WEARABLE.itemId, category: PRIMARY_WEARABLE.category, rarity: "epic", forSale: true, isPrimary: true }]]);
+  });
+
+  it("should not report a view while the item is still loading", async () => {
+    vi.mocked(reportItemViewed).mockClear();
+    itemPage({ scenario: "loading" });
+    await act(async () => {});
+    expect(reportItemViewed).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["fewer copies left than its rarity allows", 10, "Stock 10/1,000", "Epic rarity — only 1,000 will ever exist"],
     ["more, as its collection set its own number", 100_000, "Stock 100,000", null],

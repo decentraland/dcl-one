@@ -340,6 +340,35 @@
         }
       }
     },
+    "Shop Viewed Item": {
+      "loose": false,
+      "props": {
+        "category": {
+          "kind": "string",
+          "optional": false
+        },
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "for_sale": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "is_primary": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "rarity": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "Shop Viewed Page": {
       "loose": false,
       "props": {

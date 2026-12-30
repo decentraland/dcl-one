@@ -1,5 +1,5 @@
 // The web Shop's buying-funnel events, sent to the Shop's Segment source under the names the in-world Shop sends
-// (library/explorer-core/features/shop/commerceWire.json). Reporting never throws and never changes what the buyer sees.
+// (library/explorer-core/features/shop/commerceWire.json); `Shop Viewed Item` keeps the web Shop's own name. Reporting never throws and never changes what the buyer sees.
 import { useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
@@ -69,6 +69,19 @@ export function useShopPageViewed(): void {
     sent.current = pathname;
     void reportShopPageViewed(pathname);
   }, [pathname]);
+}
+
+/** What an item's page shows once its reads settled. No price and no token id are sent. */
+export type ItemView = FunnelLine & { rarity?: string; forSale: boolean; isPrimary: boolean };
+
+export async function reportItemViewed(item: ItemView, session: Session = lookupSession): Promise<void> {
+  try {
+    const ctx = await shopContext(session);
+    if (!ctx) return;
+    track("Shop Viewed Item", { contract_address: item.contract.toLowerCase(), item_id: item.itemId ?? "", category: item.category ?? "", rarity: item.rarity ?? "", for_sale: item.forSale, is_primary: item.isPrimary }, ctx);
+  } catch {
+    // Dropped.
+  }
 }
 
 export async function reportAddedToCart(line: FunnelLine, cartSize: number, source: "add_to_cart" | "buy_now", session: Session = lookupSession): Promise<void> {

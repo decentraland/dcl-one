@@ -63,6 +63,14 @@ export type MiscEvents = {
     checkout_source: "buy_now" | "cart";
     payment_type: "credits" | "credits_and_mana" | "mana";
   };
+  "Shop Viewed Item": {
+    category: string;
+    contract_address: string;
+    for_sale: boolean;
+    is_primary: boolean;
+    item_id: string;
+    rarity: string;
+  };
   "Shop Viewed Page": {
     page: string;
   };

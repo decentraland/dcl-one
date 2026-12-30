@@ -11,6 +11,7 @@ import {
   paymentTypeOf,
   reportAddedToCart,
   reportCheckoutStarted,
+  reportItemViewed,
   reportPurchaseCompleted,
   reportPurchaseOutcome,
   reportRemovedFromCart,
@@ -75,6 +76,7 @@ describe("when the web Shop reports a step of a purchase", () => {
 
   it.each([
     ["Shop Viewed Page", () => reportShopPageViewed("/shop/overview", session), { page: "/shop/overview" }],
+    ["Shop Viewed Item", () => reportItemViewed({ contract: CONTRACT, itemId: "7", category: "wearable", rarity: "epic", forSale: true, isPrimary: true }, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", category: "wearable", rarity: "epic", for_sale: true, is_primary: true }],
     ["Shop Added To Cart", () => reportAddedToCart({ contract: CONTRACT, itemId: "7", category: "wearable" }, 2, "add_to_cart", session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", category: "wearable", cart_size: 2, source: "add_to_cart" }],
     ["Shop Removed From Cart", () => reportRemovedFromCart({ contract: CONTRACT, itemId: "7" }, 1, session), { contract_address: CONTRACT.toLowerCase(), item_id: "7", cart_size: 1 }],
     ["Shop Completed Purchase", () => reportPurchaseCompleted({ itemsCount: 2, paymentType: "credits_and_mana", checkoutSource: "buy_now" }, session), { items_count: 2, payment_type: "credits_and_mana", checkout_source: "buy_now" }],
