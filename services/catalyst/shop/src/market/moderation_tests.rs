@@ -128,10 +128,15 @@ const WITHOUT_CHECK: &[(&str, &str, usize, &str)] = &[
     (
         "market/legacy_orders.rs",
         "shop.legacy_order",
-        2,
-        "the fold",
+        3,
+        "the fold and its rewinds",
     ),
-    ("market/nft_index.rs", "shop.nft_order", 1, "the fold"),
+    (
+        "market/nft_index.rs",
+        "shop.nft_order",
+        2,
+        "the rewind and the clear",
+    ),
     (
         "market/rentals.rs",
         "signatures.rentals",
