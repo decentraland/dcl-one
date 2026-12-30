@@ -18,6 +18,7 @@ use bevy::{
     prelude::*,
     render::{
         camera::RenderTarget,
+        gpu_readback::{Readback, ReadbackComplete},
         pipelined_rendering::PipelinedRenderingPlugin,
         render_resource::{
             BindingType, BufferBindingType, CachedPipelineState, Extent3d, PipelineCache,
@@ -105,6 +106,31 @@ pub fn render_target(app: &mut App) -> Handle<Image> {
     );
     target.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
     app.world_mut().resource_mut::<Assets<Image>>().add(target)
+}
+
+/// Read the next frame from a target created with `TextureUsages::COPY_SRC`.
+/// Bytes retain the texture format and row padding supplied by the GPU.
+pub fn read_target(app: &mut App, target: &Handle<Image>) -> Vec<u8> {
+    let (sink, data) = std::sync::mpsc::sync_channel(1);
+    let readback = app
+        .world_mut()
+        .spawn(Readback::texture(target.clone()))
+        .observe(move |event: Trigger<ReadbackComplete>| {
+            let _ = sink.try_send(event.event().0.clone());
+        })
+        .id();
+
+    let mut result = None;
+    update_until(app, |_| {
+        result = data.try_recv().ok();
+        if result.is_some() {
+            vec![]
+        } else {
+            vec!["GPU readback"]
+        }
+    });
+    app.world_mut().despawn(readback);
+    result.unwrap()
 }
 
 /// Spawns two cameras at `from` looking at `looking_at`, rendering to a new `render_target`, and a

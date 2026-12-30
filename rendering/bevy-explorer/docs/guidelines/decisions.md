@@ -2027,10 +2027,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     shadows at the baked surface, as the models do. An impostor's size lives in its material, so
     each prototype has 16 materials over its scale range and an instance draws the nearest, at most
     a thirtieth of the range off its own scale.
-  - Over the last tenth of its model's range a model dithers out while its impostor dithers in,
-    pixel for pixel, with bevy's visibility ranges, both measured from the instance's origin rather
-    than the group's reference point, so the two fades agree wherever the camera is. A model's
-    range is taken at its impostor's scale step, so the renderer's table of ranges, which keeps
+  - Over the last tenth of its range a model dithers out. Its impostor starts and ends its fade
+    two percent of the model's range earlier so rounding can draw both at a pixel without a gap.
+    Bevy gives both draws a signed fade level in sixteenths, measured from the instance's origin
+    in each view. Both draws use Bevy's ordered pattern. We keep the depth-only pass
+    solid, even through holes in a fading model. Matching the colour pass added a
+    fragment stage to every model with a fade margin, including fully visible trees
+    and stones. In [#5640's dense 1080p depth-only test](https://github.com/decentraland/dcl-one/pull/5640),
+    paired median frame time rose 37.86% with the ranked mask and 37.80% with matched
+    Bayer dithering. These measurements include host updates and device waits. They
+    predate the shared imposter material in #5056 and apply only to the experiment,
+    preserved at [`25f4016d91`](https://github.com/decentraland/dcl-one/tree/25f4016d916c0f25561dd1d66d5f497313286f82).
+    Reconsider matching depth when both steady and dense fading views meet the frame
+    budget, including tail latency.
+    A model's range uses its impostor's scale step, so the renderer's table of ranges, which keeps
     every range it has seen (bevy patch 0136), holds about two hundred. Each child is spawned a
     little past its range, by the reference point's offset and how late its class may be worked
     out. The model casts its full shadow until its range ends, and the impostor none.

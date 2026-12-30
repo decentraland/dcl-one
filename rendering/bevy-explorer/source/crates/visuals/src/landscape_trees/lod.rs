@@ -5,8 +5,8 @@
 //! An instance that draws something is one entity carrying its place and its colliders, with its
 //! model or its impostor as a child, or both around the model's switch. Each child carries the
 //! range of distances it shows over, both measured from the instance's origin: over the last
-//! [`FADE`] of the model's range the model dithers out while the impostor dithers in, pixel for
-//! pixel. The children are spawned a little beyond their ranges and change only when the
+//! [`FADE`] of the model's range the model dithers out. The impostor fades in slightly earlier
+//! to allow for rounding. The children spawn beyond their ranges and change only when the
 //! instance's class changes, and a culled instance has no entity at all, so the far landscape
 //! costs nothing but its entry in the list. The classes are worked out again only when the camera
 //! has moved a step, the instances in range have changed, or impostors are switched. As in the

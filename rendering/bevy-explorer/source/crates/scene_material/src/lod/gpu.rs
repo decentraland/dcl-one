@@ -9,11 +9,7 @@ use bevy::{
         prepass::{DepthPrepass, NormalPrepass},
         tonemapping::{DebandDither, Tonemapping},
     },
-    render::{
-        camera::RenderTarget,
-        gpu_readback::{Readback, ReadbackComplete},
-        render_resource::TextureUsages,
-    },
+    render::{camera::RenderTarget, render_resource::TextureUsages},
     time::TimeUpdateStrategy,
 };
 
@@ -66,29 +62,6 @@ fn setup(app: &mut App, width: u32, height: u32) -> (Handle<Image>, Entity, Vec<
     #[cfg(feature = "webgl2")]
     let noise = Vec::new();
     (target, camera, noise.into_iter().take(4096).collect())
-}
-
-fn capture(app: &mut App, target: &Handle<Image>) -> Vec<u8> {
-    let (sink, data) = std::sync::mpsc::channel();
-    let readback = app
-        .world_mut()
-        .spawn(Readback::texture(target.clone()))
-        .observe(move |event: Trigger<ReadbackComplete>| {
-            let _ = sink.send(event.event().0.clone());
-        })
-        .id();
-
-    let mut result = None;
-    pipeline_test::update_until(app, |_| {
-        result = data.try_recv().ok();
-        if result.is_some() {
-            vec![]
-        } else {
-            vec!["GPU readback"]
-        }
-    });
-    app.world_mut().despawn(readback);
-    result.unwrap()
 }
 
 #[cfg(feature = "webgl2")]
@@ -236,7 +209,7 @@ fn check_coverage(mut app: App) {
             app.update();
         }
 
-        let bytes = capture(&mut app, &target);
+        let bytes = pipeline_test::read_target(&mut app, &target);
         let (pixels, remainder) = bytes.as_chunks::<4>();
         assert!(remainder.is_empty());
         assert_eq!(pixels.len(), 4096);
@@ -447,7 +420,7 @@ fn textured_lod_crossfade() {
         )));
         app.update();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        frames.push(capture(&mut app, &target));
+        frames.push(pipeline_test::read_target(&mut app, &target));
     }
     assert_eq!(
         app.world().get::<LodState>(group),
@@ -458,7 +431,7 @@ fn textured_lod_crossfade() {
         .unwrap()
         .forced_level = Some(0);
     app.update();
-    let full = capture(&mut app, &target);
+    let full = pipeline_test::read_target(&mut app, &target);
     let low = &frames[10];
     let mut changed = [0; 2];
     let pixels = full.as_chunks::<4>().0.iter().zip(low.as_chunks::<4>().0);

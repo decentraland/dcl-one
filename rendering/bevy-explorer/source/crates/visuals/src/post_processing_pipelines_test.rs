@@ -3,8 +3,6 @@
 //! `untonemapped_mix`, the depth of field's `linear_ramp`, `rgb_to_hsv`), whose own workspace has
 //! no renderer to test them with; the test is here because CI runs this crate's GPU tests.
 
-use std::sync::{Arc, Mutex};
-
 use bevy::{
     core_pipeline::{
         dof::{DepthOfField, DepthOfFieldMode},
@@ -14,7 +12,6 @@ use bevy::{
     prelude::*,
     render::{
         camera::RenderTarget,
-        gpu_readback::{Readback, ReadbackComplete},
         render_resource::{
             CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal, TextureUsages,
         },
@@ -200,24 +197,7 @@ fn post_processing_variants_compile_and_draw() {
 
 /// The mean of the colour channels of an 8-bit target, read back from the GPU.
 fn brightness(app: &mut App, target: &Handle<Image>) -> f32 {
-    let read = Arc::new(Mutex::new(None));
-    let sink = read.clone();
-    let entity = app
-        .world_mut()
-        .spawn(Readback::texture(target.clone()))
-        .observe(move |event: Trigger<ReadbackComplete>| {
-            *sink.lock().unwrap() = Some(event.event().0.clone());
-        })
-        .id();
-    let start = std::time::Instant::now();
-    let bytes = loop {
-        app.update();
-        if let Some(bytes) = read.lock().unwrap().take() {
-            break bytes;
-        }
-        assert!(start.elapsed().as_secs() < 30, "GPU readback timed out");
-    };
-    app.world_mut().despawn(entity);
+    let bytes = pipeline_test::read_target(app, target);
     // 64 texels of 4 bytes fill each 256-byte row; the alpha byte is left out
     let colour: Vec<f32> = bytes
         .as_chunks::<4>()
