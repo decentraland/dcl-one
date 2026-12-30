@@ -163,6 +163,7 @@ function CartScreen() {
           urn: p.urn,
           contractAddress: p.contractAddress,
           itemId: p.itemId,
+          chainId: paidOn.get(p.keyId),
           ...(p.method === "credits" && p.credits !== undefined ? { credits: p.credits } : {}),
           ...(p.method === "mana" && paidOn.has(p.keyId) ? { manaNetwork: manaNetworkOf(paidOn.get(p.keyId)!) } : {}),
         })),

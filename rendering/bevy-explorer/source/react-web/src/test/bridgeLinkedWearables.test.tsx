@@ -17,13 +17,15 @@ const HAT = 'urn:decentraland:matic:collections-v2:0x000000000000000000000000000
 const SHIRT = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000cc:0'
 const OLD_SHIRT = 'urn:decentraland:ethereum:collections-v1:example_launch:example_shirt'
 const SHOES = 'urn:decentraland:off-chain:base-avatars:sneakers'
+const CASED_SHOES = 'urn:decentraland:off-chain:base-avatars:Espadrilles'
 
 const data = (category: string) => ({ category, representations: [{ bodyShapes: [BODY] }] })
 const LISTED = [
   { id: HAT, name: 'Listed Hat', rarity: 'rare', data: data('hat') },
   { id: SHIRT, name: 'Listed Shirt', rarity: 'epic', data: data('upper_body') },
   { id: OLD_SHIRT, name: 'Old Shirt', rarity: 'epic', data: data('upper_body') },
-  { id: SHOES, name: 'Sneakers', data: data('feet') }
+  { id: SHOES, name: 'Sneakers', data: data('feet') },
+  { id: CASED_SHOES, name: 'Espadrilles', data: data('feet') }
 ]
 const linkedEntity = { pointers: [LINKED_HAT.toLowerCase()], metadata: { id: LINKED_HAT, name: 'Linked Cap', data: data('hat') } }
 
@@ -144,8 +146,9 @@ describe('a linked wearable in the Backpack', () => {
     getJson.mockImplementation(async (url) => {
       if (url.includes('/explorer/')) return { elements: page, totalAmount: page.length }
       if (url.includes('/outfits/')) return { metadata: { outfits: [OUTFIT], namesForExtraSlots: [] } }
-      const asked = new URL(url).searchParams.getAll('wearableId')
-      return { wearables: LISTED.filter((d) => asked.includes(d.id)) }
+      // as the lambdas do: found in any case, answered with the item's own spelling
+      const asked = new URL(url).searchParams.getAll('wearableId').map((u) => u.toLowerCase())
+      return { wearables: LISTED.filter((d) => asked.includes(d.id.toLowerCase())) }
     })
     signedBody.mockImplementation(async (_url, _method, { pointers }) => [linkedEntity].filter((e) => pointers.includes(e.pointers[0])))
   })
@@ -345,6 +348,70 @@ describe('a linked wearable in the Backpack', () => {
     it('should replace the worn item of its category and keep the tokens of the others', async () => {
       await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
       expect(await bridge.close()).toEqual([`${OLD_SHIRT}:5`, SHOES, WORN_HAT])
+    })
+  })
+
+  describe('when a base item is worn under a lower-case spelling of its urn', () => {
+    beforeEach(async () => {
+      player.wearables = [CASED_SHOES.toLowerCase()]
+      bridge = await startBridge()
+    })
+
+    it('should be equipped under the urn its card has, in its own category', async () => {
+      await bridge.open()
+      expect(bridge.equipped()).toContainEqual(expect.objectContaining({ urn: CASED_SHOES, name: 'Espadrilles', category: 'feet' }))
+    })
+
+    it('should leave the deployed profile once it is taken off its card', async () => {
+      page = [{ ...owned(CASED_SHOES, 'Espadrilles', 'feet'), individualData: undefined }]
+      await bridge.open()
+      await userEvent.click(screen.getByRole('button', { name: 'UNEQUIP' }))
+      expect(await bridge.close()).toEqual([])
+    })
+
+    it('should be replaced by another item of its category', async () => {
+      page = [owned(SHOES, 'Sneakers', 'feet')]
+      await bridge.open()
+      await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
+      expect(await bridge.close()).toEqual([SHOES])
+    })
+  })
+
+  describe('when a base item is worn twice, under two spellings of its urn', () => {
+    beforeEach(async () => {
+      player.wearables = [CASED_SHOES.toLowerCase(), CASED_SHOES]
+      page = [HAT_CARD]
+      bridge = await startBridge()
+      await bridge.open()
+    })
+
+    it('should be equipped once', () => {
+      expect(bridge.equipped().filter((w) => w.category === 'feet').map((w) => w.urn)).toEqual([CASED_SHOES])
+    })
+
+    it('should be deployed once after an item of another category is put on', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
+      expect(await bridge.close()).toEqual([CASED_SHOES, `${HAT}:7`])
+    })
+  })
+
+  describe('when a linked item from a saved outfit has its card on the open page', () => {
+    it('should be equipped under the urn its card has', async () => {
+      page = [LINKED_CARD]
+      bridge = await startBridge()
+      await bridge.ask({ kind: 'equipOutfit', slot: 0 })
+      await bridge.open()
+      expect(bridge.equipped().map((w) => w.urn)).toContain(LINKED_HAT)
+    })
+
+    it('should leave the deployed profile once it is taken off its card', async () => {
+      player.wearables = [SHOES]
+      page = [LINKED_CARD]
+      bridge = await startBridge()
+      await bridge.ask({ kind: 'equipOutfit', slot: 0 })
+      await bridge.open()
+      await userEvent.click(screen.getByRole('button', { name: 'UNEQUIP' }))
+      expect(await bridge.close()).toEqual([])
     })
   })
 })

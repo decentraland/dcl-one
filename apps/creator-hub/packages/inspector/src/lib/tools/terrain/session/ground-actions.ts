@@ -413,6 +413,8 @@ export function groundActions(shared: Shared) {
       const files: Record<string, Uint8Array> = {
         [SETTINGS_PATH]: encodeSettings(shared.settings),
       };
+      // Water that lay under this one shows again.
+      if (shared.root !== null) await shared.saveWater([], shared.root, files, ecs);
       await shared.saveAroundWater([body], files, ecs);
       await shared.commit({ files, ecs });
       shared.showLists();

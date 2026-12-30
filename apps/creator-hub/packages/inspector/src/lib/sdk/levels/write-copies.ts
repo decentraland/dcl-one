@@ -6,6 +6,7 @@ import { CoreComponents, EditorComponentNames } from '../components';
 import { createEnumEntityId } from '../enum-entity';
 import { getNodes, toNode } from '../nodes';
 import { getSuffixDigits } from '../operations/add-child';
+import { syncPlatformTween } from '../operations/platform-tween';
 import type { EntityValues, Tokens } from '../smart-item-updates/composite';
 import { createTokens } from '../smart-item-updates/composite';
 import { isEqual } from '../smart-item-updates/merge';
@@ -122,7 +123,7 @@ export function defineComponents(engine: IEngine, other: IEngine) {
 export function writeCopies(
   engine: IEngine,
   copies: readonly CopyToWrite[],
-  addEntity: () => Entity = () => engine.addEntity(),
+  addEntity: (top: Entity, part: number) => Entity = () => engine.addEntity(),
 ): number {
   const Transform = getTransforms(engine);
   const Names = getNames(engine);
@@ -152,7 +153,7 @@ export function writeCopies(
     );
     const entities = new Map<number, Entity>();
     for (const [part, { parent }] of level.parts) {
-      const entity = own.get(part) ?? addEntity();
+      const entity = own.get(part) ?? addEntity(top, part);
       entities.set(part, entity);
       if (parent === null) continue;
       const parentEntity = entities.get(parent)!;
@@ -180,6 +181,7 @@ export function writeCopies(
       const merged = mergePart(part, definition, mine, mine ? others : []);
       overrides.push(...merged.kept);
       writeValues(engine, entity, merged.values, mine ?? new Map(), tokens, getNetworkId);
+      if (part === TOP_PART) syncPlatformTween(engine, entity);
       nodes.set(entity, {
         ...nodes.get(entity),
         entity,

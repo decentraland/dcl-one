@@ -87,7 +87,7 @@ function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
-      if (url.pathname.endsWith('/dapps.json') && sale != null) return Response.json({ flags: { 'dapps-shop-creator-sales': true } })
+      if (url.pathname === '/internal/feature-flags' && sale != null) return Response.json({ flags: { 'dapps-shop-creator-sales': true } })
       if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: items, total: items.length })
       if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [{ ...listing(), ...sale }], total: 1 })
       if (url.pathname.endsWith('/v1/outfits')) return Response.json({ outfits })

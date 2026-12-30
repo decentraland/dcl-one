@@ -14,6 +14,9 @@ export function normalizePath(path: string): string {
   return parts.join('/');
 }
 
+/** Whether a path leaves the folder that it starts from, wherever in it the `..` are. */
+export const isOutside = (path: string): boolean => normalizePath(path).split('/')[0] === '..';
+
 /** Resolves `.` and `..` segments of a project path, dropping the ones that climb above its root. */
 export function normalizeScenePath(path: string): string {
   const parts: string[] = [];

@@ -131,6 +131,57 @@ fn spawn_current_scene(world: &mut World, state: SceneLoading) -> Entity {
 }
 
 #[test]
+fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
+    #[derive(Component)]
+    struct Item;
+
+    // Reuse the world so each new scene can regrow the same table and archetype.
+    let mut world = lifecycle_world();
+    let current = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
+    for (count, keep_one) in [(256, false), (257, false), (512, false), (512, true)] {
+        let root = world
+            .spawn((SceneHash("departed".to_owned()), SceneLoading::SceneSpawned))
+            .id();
+        world
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("departed".to_owned(), root);
+        let first = world.spawn((Item, ChildOf(root))).id();
+        for _ in 1..count {
+            world.spawn((Item, ChildOf(root)));
+        }
+        let survivor = keep_one.then(|| world.spawn((Item, ChildOf(current))).id());
+        let archetype = world.entity(first).archetype().id();
+        let table = world.archetypes()[archetype].table_id();
+        let capacities = |world: &World| {
+            (
+                world.storages().tables[table].capacity(),
+                world.archetypes()[archetype].capacity(),
+            )
+        };
+        let before = capacities(&world);
+        if count == 256 {
+            assert!(before.0 < 512 && before.1 < 512);
+        }
+
+        world.run_system_once(process_scene_lifecycle).unwrap();
+
+        assert!(world.get_entity(first).is_err());
+        if let Some(entity) = survivor {
+            assert_eq!(world.get::<ChildOf>(entity).unwrap().parent(), current);
+        }
+        let after = capacities(&world);
+        for (old, new) in [(before.0, after.0), (before.1, after.1)] {
+            if old >= 512 && !keep_one {
+                assert_eq!(new, 0);
+            } else {
+                assert_eq!(new, old);
+            }
+        }
+    }
+}
+
+#[test]
 fn failed_current_scene_does_not_defer_other_scenes() {
     let mut world = lifecycle_world();
     let current = spawn_current_scene(&mut world, SceneLoading::Failed);

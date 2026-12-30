@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { useState } from "react";
@@ -21,6 +21,8 @@ import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
+import { purchasesChangeHands, resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { setRpcTransport } from "../../market/lib/rpc";
 import { fakeWallet } from "../../market/testing";
 import { marketplaceOn } from "../../market/testing-flags";
 import { rentalListing } from "../../land/fixtures";
@@ -130,7 +132,7 @@ const buyReady = (button: HTMLElement) =>
 
 /** The bought parcel's page and its neighbour's, side by side; the buyer opens Buy on the first. */
 let signInAs: (account: EvmAddress, kind: "web2" | "web3" | "signedOut") => void = () => {};
-async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
+async function openBuy(opts: { press?: boolean; /** Only the pages, with nothing pressed. */ visit?: boolean; onSignIn?: () => void } = {}) {
   const wallet = fakeWallet({ chainId: 1 });
   const nfts = (url: URL) => {
     const tokenId = url.searchParams.get("tokenId");
@@ -148,7 +150,7 @@ async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
     return (
       <ShopWalletProvider host={signedIn}>
         <div data-testid="bought">
-          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={signedIn.identity ? wallet.address : null} />
+          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={signedIn.identity?.signer ?? null} />
         </div>
         <div data-testid="neighbour">
           <LandBranch contractAddress={BOOK.land} tokenId={NEIGHBOUR} viewer={wallet.address} />
@@ -165,6 +167,7 @@ async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
       </QueryClientProvider>
     </ShopHarness>,
   );
+  if (opts.visit) return { ...reads };
   fireEvent.click(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
   const confirm = await screen.findByTestId("order-buy");
   await buyReady(confirm);
@@ -284,12 +287,50 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     // The success screen (its title and the status region both say so).
     expect(await screen.findByTestId("order-complete")).toBeTruthy();
     // Not read under the success: a read empties the page until it answers, and would take the dialog with it.
-    expect(reads).toEqual(before);
+    // My items has read what the LAND looks like, to show it at once.
+    const during = { ...before, [BOUGHT]: before[BOUGHT]! + 1 };
+    expect(reads).toEqual(during);
 
     // Both dialogs, on the checkout dialogs' shell, close with Continue shopping.
     fireEvent.click(screen.getByRole("button", { name: "Continue shopping" }));
-    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    await waitFor(() => expect(reads[BOUGHT]).toBe(during[BOUGHT]! + 1));
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
+    // The page says whose it is before its reads do, and offers nobody else's actions on it.
+    const page = within(screen.getByTestId("bought"));
+    expect(await page.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can sell or transfer it.");
+    expect(page.queryByTestId("land-buy")).toBeNull();
+    expect(page.queryByTestId("make-offer")).toBeNull();
+    expect(page.queryByText("Owner")).toBeNull();
+    expect(page.queryByText(/not listed for sale|can only be purchased/)).toBeNull();
+  });
+
+  it("says whose it is after a reload too, while the server still names the seller", async () => {
+    await openBuy();
+    await screen.findByTestId("order-complete");
+    cleanup();
+    const kept = sessionStorage.getItem("dcl-shop-bought:v1")!;
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-bought:v1", kept);
+    invalidateShopQueries();
+    onTestFinished(
+      setRpcTransport(async (_chain, method) => {
+        if (method === "eth_call") return `0x${fakeWallet().address.slice(2).toLowerCase().padStart(64, "0")}`;
+        throw new Error("down");
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    await openBuy({ visit: true });
+    const page = within(screen.getByTestId("bought"));
+    for (const wait of [1_000, 60_000]) {
+      await act(async () => void (await vi.advanceTimersByTimeAsync(wait)));
+      expect(await page.findByTestId("token-bought")).toBeInTheDocument();
+      expect(page.queryByTestId("land-buy")).toBeNull();
+      expect(page.queryByTestId("make-offer")).toBeNull();
+      expect(page.queryByText("Owner")).toBeNull();
+    }
+    // The one beside it, not bought, still sells.
+    expect(within(screen.getByTestId("neighbour")).getByTestId("land-buy")).toBeInTheDocument();
   });
 
   it.each(["web2", "web3"] as const)("shows the review to nobody else once a %s account signs in, nor again on its own", async (kind) => {
@@ -313,7 +354,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       return SALE;
     });
     const before = await openBuy();
-    act(() => signInAs(BOOK.reseller, "web3"));
+    act(() => signInAs(BOOK.buyer, "web3"));
     const buy = within(screen.getByTestId("bought")).getByTestId("land-buy");
     expect(buy).toHaveAttribute("aria-busy", "true");
     expect(screen.getByTestId("land-buy-waits")).toHaveTextContent("Another purchase from this page is still finishing. You can buy once it ends.");
@@ -322,10 +363,56 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(screen.queryByRole("dialog")).toBeNull();
     await act(async () => settle());
     expect(screen.queryByTestId("order-complete")).toBeNull();
-    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    await waitFor(() => expect(reads[BOUGHT]).toBeGreaterThan(before[BOUGHT]!));
     expect(screen.queryByRole("dialog")).toBeNull();
     await buyReady(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
     expect(executor).toHaveBeenCalledOnce();
+  });
+
+  it("promises nothing of My items to a buyer who signed out and back in while it confirmed", async () => {
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    await openBuy();
+    const buyer = fakeWallet().address as EvmAddress;
+    act(() => (purchasesChangeHands(null, buyer), signInAs(buyer, "signedOut")));
+    act(() => (purchasesChangeHands(buyer, null), signInAs(buyer, "web3")));
+    await act(async () => settle());
+    const complete = await screen.findByTestId("order-complete");
+    expect(complete).toHaveTextContent("Your purchase was successful!");
+    expect(screen.queryByText(/is yours|My Items\./)).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it("says whose it is once it confirms, though its dialog was closed", async () => {
+    let owner: string = RESELLER;
+    onTestFinished(
+      setRpcTransport(async (_chain, method) => {
+        if (method === "eth_call") return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
+        if (method === "eth_getTransactionReceipt") return owner === RESELLER ? null : { status: "0x1" };
+        throw new Error("down");
+      }),
+    );
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      throw new TxPendingError(SALE, "The purchase");
+    });
+    await openBuy();
+    await screen.findByTestId("order-pending");
+    close();
+    const page = within(screen.getByTestId("bought"));
+    expect(await page.findByTestId("land-buy")).toBeInTheDocument();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    owner = fakeWallet().address;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
+    expect(await page.findByTestId("token-bought")).toBeInTheDocument();
+    expect(page.queryByTestId("land-buy")).toBeNull();
+    expect(page.queryByTestId("make-offer")).toBeNull();
   });
 
   it("still leads who signed out meanwhile to sign in, with no wait for that purchase", async () => {
@@ -412,6 +499,40 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(within(screen.getByTestId("bought")).getByTestId("land-buy")).toBeTruthy();
     await act(async () => {});
     expect(reads).toEqual(before);
+  });
+});
+
+describe("a LAND's page its person comes back to", () => {
+  const back = () => act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  });
+  const wait = () => act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+
+  it("reads it once, and shows what changed", async () => {
+    await openBuy({ visit: true });
+    const page = within(screen.getByTestId("bought"));
+    await page.findByTestId("land-buy");
+    const asked = reads[BOUGHT]!;
+    replaced = true;
+    await wait();
+    const before = screen.getByTestId("bought").textContent;
+    await back();
+    await waitFor(() => expect(screen.getByTestId("bought").textContent).not.toBe(before));
+    expect(reads[BOUGHT]).toBe(asked + 1);
+  });
+
+  it("waits while a purchase is open on it", async () => {
+    const before = await openBuy({ press: false });
+    await wait();
+    await back();
+    expect(reads[BOUGHT]).toBe(before[BOUGHT]);
+    close();
+    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
   });
 });
 

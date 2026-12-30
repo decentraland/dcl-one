@@ -45,6 +45,8 @@ export type ShopPurchaseReceiptProps = {
   creditsImage?: string
   receiptLinks: readonly string[]
   iap: boolean
+  /** Everything bought is in My Items already. */
+  arrived?: boolean
   onDone: () => void
   launchHref: string
   Link: ComponentType<{ to: string; children: ReactNode; className?: string }>
@@ -59,6 +61,7 @@ export function ShopPurchaseReceipt({
   creditsImage,
   receiptLinks,
   iap,
+  arrived = false,
   onDone,
   launchHref,
   Link
@@ -139,7 +142,9 @@ export function ShopPurchaseReceipt({
           <strong id="shop-success-title">Your purchase was successful!</strong>{' '}
           {iap
             ? 'You can find your items in your backpack.'
-            : 'You can find your item in the My Items tab.'}
+            : arrived
+              ? 'You can find your item in the My Items tab.'
+              : null}
         </Alert>
 
         <ul className={styles.list}>

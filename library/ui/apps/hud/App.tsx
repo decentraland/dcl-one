@@ -16,7 +16,7 @@ import { FriendOnlineToastHost } from './features/friends/FriendOnlineToasts'
 import { NotificationToastHost } from './features/notifications/NotificationToast'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
-import { setBackpackOpener } from './features/backpack/backpackOpener'
+import { setBackpackOpener, type BackpackTab } from './features/backpack/backpackOpener'
 import { CommunitiesPage } from './features/communities/CommunitiesPage'
 import { MapPage } from './features/map/MapPage'
 import { PlacesPage } from './features/places/PlacesPage'
@@ -40,7 +40,7 @@ import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDia
 import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
+import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
 import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
@@ -147,7 +147,8 @@ const UNRECOGNISED_PARAMS = unrecognisedEntryParams(params, [
 /** The Shop page a host renders in the HUD's Shop surface. */
 export interface HudShopProps {
   session: EngineSession
-  onNavigate: (page: string) => void
+  /** Opens another page of the menu; the Backpack on the tab a purchase's Go to backpack names. */
+  onNavigate: (page: string, backpackTab?: BackpackTab) => void
   /** the mock bridge drives the HUD: no engine behind it */
   mock: boolean
   /** Over the lobby: a modal with its own close and no menu bar, as the Backpack and the lobby's sections open. */
@@ -284,7 +285,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase })
+  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase, pageAlwaysVisible: isNativeHud() })
   // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
   useGiftTransfers(session.profile.data?.address, session.playSound)
@@ -424,14 +425,18 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
 
   // Top-nav navigation between the full-screen menu pages (Settings/Backpack/Map)
   // and the Communities panel. Each toggle is mutually exclusive.
-  const goToMenuPage = (page: string): void => {
+  const goToMenuPage = (page: string, tab?: BackpackTab): void => {
     const route = menuPageRoute(session.phase, page, shopInWorld())
     if (route === 'closeAll') return session.closeAllPanels()
     if (route === 'drop') return
     if (route === 'webShop') return openWebShop()
     if (page === 'lobby') session.lobbyPage.toggle()
     else if (page === 'settings') session.settings.toggle()
-    else if (page === 'backpack') session.backpack.toggle()
+    else if (page === 'backpack') {
+      // A purchase's Go to backpack opens it on the tab of what was bought.
+      if (tab != null) setBackpackTab(tab)
+      session.backpack.toggle()
+    }
     else if (page === 'communities') session.communities.toggle()
     else if (page === 'map') session.map.toggle()
     else if (page === 'places') session.places.toggle('start_menu')

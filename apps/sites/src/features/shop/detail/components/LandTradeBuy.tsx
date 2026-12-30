@@ -38,6 +38,8 @@ import {
 import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -154,10 +156,14 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   // an email account would buy it.
   const fee = useWalletFee(provider && !blocked && !estate.changed && current ? { kind: "trade", trade: current, manaQuote: null } : null, provider ? wallet.account : null, chainId);
   const manaNetwork = manaNetworkOf(chainId);
-  // On Ethereum the index shows a purchase in My Items only minutes after it lands: say so, so an empty list doesn't read as a loss.
-  const arriving = manaNetwork === "ethereum" ? `${name} is on its way to your wallet and shows in My Items in a few minutes.` : `${name} is on its way to your wallet.`;
   // Who bought it: the wallet may move to another account while the last screen waits.
   const buyer = useRef<string | null>(null);
+  const buys = land ?? current?.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
+  const token = buys?.tokenId ? { chainId, contractAddress: buys.contractAddress, tokenId: buys.tokenId } : null;
+  // My items shows it at once, from what this dialog saw (market/lib/arrivals.ts), unless its buyer left meanwhile.
+  const [recorded, setRecorded] = useState(false);
+  const purchases = usePurchases();
+  const arriving = recorded && token && buyer.current && inMyItems(purchases, token, buyer.current) ? ` ${name} is yours. You can find it in My Items.` : "";
   const close = () => {
     if (!busy) onClose();
   };
@@ -174,6 +180,10 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     setPhase({ kind: "success", txHash: hash });
     // The trade spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, land);
+    if (buyer.current && token && confirmBought({ kind: "token", contractAddress: token.contractAddress, tokenId: token.tokenId, hash, tradeId }, buyer.current, chainId)) {
+      setRecorded(true);
+      readBoughtToken(qc, buyer.current, token);
+    }
     onDone?.(hash);
   }
 
@@ -182,7 +192,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
     buyer.current = wallet.account;
-    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721) ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
+    if (token) startBuying(token, wallet.account);
+    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: buys ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
     try {
       const hash = await buyTradeWithMana({
         provider,
@@ -201,11 +212,15 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
       // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
       // and for the dialog opened again alike. One still confirming is read again once it ends.
-      if (failure.kind === "error") fee.reread();
+      if (failure.kind === "error") {
+        fee.reread();
+        if (token) stopBuying(token, asked.buyer);
+      }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, land);
+        if (token) followSent(token, failure.txHash, asked.buyer);
         onPending?.(failure.txHash);
       }
     }
@@ -223,6 +238,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       if (end !== "confirmed") {
         // A transaction that failed on chain still paid its fee.
         fee.reread();
+        if (token && buyer.current) stopBuying(token, buyer.current);
         setPhase({ kind: "error", message: endedText(confirming.kind, end) });
       } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its
@@ -242,7 +258,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       : confirming
         ? stillPending(confirming)
           : phase.kind === "success"
-            ? `Purchase complete. ${arriving}`
+            ? `Purchase complete.${arriving}`
             : phase.kind === "review" && phase.note
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
@@ -365,7 +381,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
             )
           }
         >
-          Your purchase was successful! {arriving}
+          Your purchase was successful!{arriving}
         </CompleteBody>
       ) : null}
     </DialogShell>,

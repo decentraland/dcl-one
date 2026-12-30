@@ -9,6 +9,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
+import { copiesInMyItems, usePurchases } from "../market/lib/confirmed-sales";
 import { EnsureQueryClient } from "../checkout/services";
 import { grantedPackArt } from "../credits/packArt";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
@@ -27,6 +28,10 @@ function SuccessScreen({ state }: { state: SuccessNavState }) {
   const settlement = useSettlement(state.txs, { skip: state.settled, ownership });
   const selfCustody = showsWalletConfirmations(wallet.host?.walletKind ?? null);
   const iap = isIapMode();
+  const purchases = usePurchases();
+  const arrived =
+    !!wallet.account &&
+    items.every(({ contractAddress, itemId, chainId }) => !!contractAddress && itemId !== undefined && chainId !== undefined && copiesInMyItems(purchases, { contractAddress, itemId, chainId }, wallet.account!));
   const receiptLinks = selfCustody ? state.txs.flatMap((tx) => {
     const href = explorerTxUrl(tx.chainId, tx.hash);
     return href ? [href] : [];
@@ -39,6 +44,7 @@ function SuccessScreen({ state }: { state: SuccessNavState }) {
       settlement={settlement}
       receiptLinks={receiptLinks}
       iap={iap}
+      arrived={arrived}
       Link={Link}
       onDone={() => navigate(iap ? "/shop/overview" : myItemsRouteFor(items.map((item) => item.category)))}
       launchHref={iap ? backpackDeepLink(items) : jumpUrl()}
