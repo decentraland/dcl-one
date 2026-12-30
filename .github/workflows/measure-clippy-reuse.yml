@@ -1,0 +1,189 @@
+name: Measure Clippy build reuse
+on:
+  pull_request:
+    types: [opened]
+    paths: ['.github/workflows/measure-clippy-reuse.yml']
+permissions:
+  contents: read
+env:
+  TRIAL_KEY: measure-clippy-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+jobs:
+  baseline:
+    if: >-
+      github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
+      && github.head_ref == 'ci/measure-clippy-cross-runner'
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Check out the trial merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Nix
+        uses: ./.github/actions/install-nix
+      - name: Restore the CI shell
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
+          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-
+          save: false
+          gc-max-store-size: 0
+      - name: Root the shell and the flake inputs
+        run: |
+          mkdir -p .cache/nix-roots
+          nix develop .#ci --profile .cache/nix-roots/env --command true
+          nix flake archive --json | jq -r '.inputs | .. | .path? // empty' > "$RUNNER_TEMP/inputs"
+          mapfile -t inputs < "$RUNNER_TEMP/inputs"
+          nix-store --add-root .cache/nix-roots/input -r "${inputs[@]}" > /dev/null
+      - name: Put the Nix Rust toolchain on PATH
+        run: |
+          toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
+          test -x "$toolchain/rustc"
+          echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Rustfmt over the workspace
+        run: bash tooling/dev-fmt.sh --check
+      - name: Restore the Rust dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_HOME: /dev/null
+        with:
+          workspaces: services/catalyst -> target-clippy
+          shared-key: dev-clippy-${{ hashFiles('flake.lock') }}
+          save-if: false
+          cache-on-failure: true
+      - name: Clippy over every workspace target
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        run: |
+          nix develop .#ci --command bash -c \
+            "[ -z \"\${CATALYST_RUSTY_V8_ARCHIVE:-}\" ] || export RUSTY_V8_ARCHIVE=\"\$CATALYST_RUSTY_V8_ARCHIVE\"; exec \"\$@\"" \
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+      - name: Clippy with the TypeScript export types
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
+        run: |
+          nix develop .#ci --command bash -c \
+            "[ -z \"\${CATALYST_RUSTY_V8_ARCHIVE:-}\" ] || export RUSTY_V8_ARCHIVE=\"\$CATALYST_RUSTY_V8_ARCHIVE\"; exec \"\$@\"" \
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
+      - name: Record tracked source times
+        run: python3 tooling/cargo-mtimes.py record services/catalyst/target-clippy
+      - name: Save trial Clippy output
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: services/catalyst/target-clippy
+          key: ${{ env.TRIAL_KEY }}
+  changed:
+    needs: baseline
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Check out the trial merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Nix
+        uses: ./.github/actions/install-nix
+      - name: Restore the CI shell
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
+          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-
+          save: false
+          gc-max-store-size: 0
+      - name: Root the shell and the flake inputs
+        run: |
+          mkdir -p .cache/nix-roots
+          nix develop .#ci --profile .cache/nix-roots/env --command true
+          nix flake archive --json | jq -r '.inputs | .. | .path? // empty' > "$RUNNER_TEMP/inputs"
+          mapfile -t inputs < "$RUNNER_TEMP/inputs"
+          nix-store --add-root .cache/nix-roots/input -r "${inputs[@]}" > /dev/null
+      - name: Put the Nix Rust toolchain on PATH
+        run: |
+          toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
+          test -x "$toolchain/rustc"
+          echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Rustfmt over the workspace
+        run: bash tooling/dev-fmt.sh --check
+      - name: Restore the Rust dependency cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_HOME: /dev/null
+        with:
+          workspaces: services/catalyst -> target-clippy
+          shared-key: dev-clippy-${{ hashFiles('flake.lock') }}
+          save-if: false
+          cache-on-failure: true
+      - name: Separate the dependency output before restoration
+        run: |
+          if [ -d services/catalyst/target-clippy ]; then
+            mv services/catalyst/target-clippy "$RUNNER_TEMP/clippy-dependencies"
+          fi
+      - name: Restore trial Clippy output
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: services/catalyst/target-clippy
+          key: ${{ env.TRIAL_KEY }}
+          fail-on-cache-miss: true
+      - name: Change one Builder test and restore unchanged source times
+        run: |
+          test "${{ steps.restore.outputs.cache-hit }}" = true
+          test -s services/catalyst/target-clippy/cargo-mtimes.json
+          file=services/catalyst/builder/src/tests/cells.rs
+          test -f "$file"
+          cat >> "$file" <<'RS'
+
+          #[test]
+          fn trial_cells_have_a_nonempty_world() {
+              assert_ne!(std::hint::black_box(CELLS_PER_WORLD), 0);
+          }
+          RS
+          python3 tooling/cargo-mtimes.py restore services/catalyst/target-clippy
+          test "$(git diff --name-only)" = "$file"
+      - name: Clippy over every workspace target
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        run: |
+          nix develop .#ci --command bash -c \
+            "[ -z \"\${CATALYST_RUSTY_V8_ARCHIVE:-}\" ] || export RUSTY_V8_ARCHIVE=\"\$CATALYST_RUSTY_V8_ARCHIVE\"; exec \"\$@\"" \
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+      - name: Clippy with the TypeScript export types
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
+        run: |
+          nix develop .#ci --command bash -c \
+            "[ -z \"\${CATALYST_RUSTY_V8_ARCHIVE:-}\" ] || export RUSTY_V8_ARCHIVE=\"\$CATALYST_RUSTY_V8_ARCHIVE\"; exec \"\$@\"" \
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
+      - name: Require both passes to catch a new lint error
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        run: |
+          file=services/catalyst/builder/src/tests/cells.rs
+          cat >> "$file" <<'RS'
+
+          #[test]
+          #[deny(clippy::needless_return)]
+          fn trial_must_be_linted() {
+              let observed = std::hint::black_box(CELLS_PER_WORLD);
+              assert_ne!(observed, 0);
+              return;
+          }
+          RS
+          for mode in ordinary ts; do
+            args=()
+            if [ "$mode" = ts ]; then args+=(--features catalyst/ts); fi
+            log="$RUNNER_TEMP/check-$mode"
+            if nix develop .#ci --command bash -c \
+              "[ -z \"\${CATALYST_RUSTY_V8_ARCHIVE:-}\" ] || export RUSTY_V8_ARCHIVE=\"\$CATALYST_RUSTY_V8_ARCHIVE\"; exec \"\$@\"" \
+              bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets "${args[@]}" -- -D warnings > "$log" 2>&1; then
+              echo "A new lint error was missed in $mode"
+              exit 1
+            fi
+            grep -F 'builder/src/tests/cells.rs' "$log"
+            grep -E 'clippy::needless_return|clippy::needless-return|index.html#needless_return' "$log"
+            echo "New lint rejected in $mode"
+          done
