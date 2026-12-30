@@ -374,6 +374,49 @@ async fn a_line_that_is_not_offered_reads_no_chain() {
     assert_eq!(*node.asked.lock(), Vec::<String>::new());
 }
 
+/// A listing its seller took down, or one already sold, is answered like one
+/// this node never held, with no read of the chain. While no verdict is
+/// published it keeps its quotes.
+#[tokio::test]
+async fn a_trade_that_ended_is_offered_no_more_than_a_missing_one() {
+    let Some((state, node)) = node(137).await else {
+        return;
+    };
+    let mut lines = Vec::new();
+    for (token, status) in [(1, "open"), (2, "cancelled"), (3, "sold")] {
+        let line = dollar_resale(&state, token, 1_000_000_000_000_000_000).await;
+        let id = line["listing"]["tradeId"].as_str().unwrap();
+        crate::test_db::trade_verdict(&state.pool, id, status).await;
+        lines.push(line);
+    }
+    let mut missing = lines[0].clone();
+    missing["listing"]["tradeId"] = json!(uuid::Uuid::new_v4().to_string());
+    lines.push(missing);
+
+    let unpublished = offers(&state, lines[..3].to_vec()).await;
+    for offer in &unpublished {
+        assert_eq!(offer["quotes"].as_array().map(Vec::len), Some(1), "{offer}");
+    }
+
+    crate::market::trade_events::tests::publish_cursors(&state.pool).await;
+    let answers = offers(&state, lines.clone()).await;
+    assert_eq!(
+        answers[0]["quotes"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        answers[0]
+    );
+    for ended in &answers[1..] {
+        assert_eq!(ended["error"], "Bad Request", "{ended}");
+        assert_eq!(ended.get("source"), answers[3].get("source"), "{ended}");
+        assert_eq!(ended.get("refusal"), answers[3].get("refusal"), "{ended}");
+        assert!(ended.get("quotes").is_none(), "{ended}");
+    }
+    node.asked.lock().clear();
+    offers(&state, lines[1..3].to_vec()).await;
+    assert_eq!(*node.asked.lock(), Vec::<String>::new());
+}
+
 /// Past the request's deadline the MANA facts are unknown; Credits, which read
 /// no chain, are quoted for every line.
 #[tokio::test]

@@ -2,15 +2,19 @@
 import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
-import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits } from "./case.mts";
-import { mintsIn, succeeded } from "./chain.mts";
-import { CHAIN_MS, CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, variants, waits } from "./case.mts";
+import { mintsIn, succeeded, type Minted } from "./chain.mts";
+import { CHAIN_MS, CREATOR_NOTICE, creditsDown, eachOf, hasCredits, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { appears, catalogue, figure, fillCart, followPurchase, itemsAt, payCart, priceIn, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import type { Stops, StepTools } from "./evidence.mts";
+import { cardsPaused, cartByCard, PACK_BY_CARD, PACK_LATER } from "./cases-card.mts";
+import { asksForCredits, holdsCredits, STAGED_CREDIT, STAGED_CREDITS } from "./cases-credits.mts";
+import { creditsOff, mockCardProblem } from "./credits.mts";
 import { fundsOf } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
+import { signedPost } from "./signed.mts";
 import { restage } from "./stage.mts";
-import { accepts, buysNew, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
+import { accepts, buysNew, buysWithCredits, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
 
 const TWO = "Two items and not three: a run that sends nothing can't top the wallets up, and theirs covers no more.";
 const lines = (x: Person) => x.page.locator("article.shop-cartline");
@@ -34,7 +38,7 @@ const filled = (c: Context, x: Person, got: (items: Item[]) => void, count = 2):
 
 /** Pays the open cart for `items`, all from the Collection Store. */
 const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): Step[] => {
-  let minted: Token[] = [];
+  let minted: Minted[] = [];
   const bar = topBar(c, x);
   const total = () => formatEther(parseEther(c.price) * BigInt(items().length));
   const permission: Stops = (asked) => letsSpendMana(STORE, total())(asked);
@@ -46,8 +50,9 @@ const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): St
       stops: (asked) => (first ? permission : pays(false))(asked),
       asks: first ? [permission, ...payment(pays)] : [pays(false)],
       async run(s) {
-        const bought = await purchase(c, s, items().length, () => bar.during(() => payCartWithMana(x.page, s)), x);
+        const bought = await purchase(c, s, items().length, () => bar.during(async () => void (await payCart(x.page, "mana", s))), x);
         minted = bought.minted;
+        eachOf(minted, items());
         if (new Set(bought.minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
         if (bought.spent !== parseEther(total())) throw new Error(`${x.name} paid ${formatEther(bought.spent)} MANA, not ${total()}`);
         if (s.permissions() !== (first ? 1 : 0)) throw new Error(`the Shop asked for ${s.permissions()} permissions`);
@@ -56,6 +61,34 @@ const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): St
     },
     bar.step,
     { name: `${x.name} sees them in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, minted) },
+  ];
+};
+
+/** A pays for two items at once with Credits, which `has` says it has. */
+const paysWithCredits = (c: Context, has: (got: (credits: number) => void) => Step): Step[] => {
+  let [had, total] = [NaN, NaN];
+  let items!: Item[];
+  let minted: Minted[] = [];
+  const pays: Stops = (asked) => buysWithCredits(c.a.address, items.map((item) => ({ item, price: c.price })), () => total)(asked);
+  return [
+    has((credits) => (had = credits)),
+    filled(c, c.a, (i) => (items = i)),
+    {
+      name: "A pays for all of them at once with Credits", part: "when",
+      actor: "A",
+      stops: pays,
+      async run(s) {
+        await asksForCredits(c, c.a);
+        const bought = await purchase(c, s, items.length, async () => void (await payCart(c.a.page, "credits", s, (amount) => (total = priceIn(amount)))));
+        minted = bought.minted;
+        eachOf(minted, items);
+        if (new Set(bought.minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
+        if (bought.spent) throw new Error(`A paid ${formatEther(bought.spent)} MANA too`);
+        return `Paid ${total} Credits in one transaction`;
+      },
+    },
+    creditsDown(c, c.a, () => had, () => total),
+    { name: "A sees them in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, minted) },
   ];
 };
 
@@ -165,8 +198,11 @@ const CART = variants("UC-07", "Pay for several items at once", [
       ];
     },
   },
-  waits("e", "with Credits", MOCK_CARD, "A has test Credits, and three items in the cart", "A pays for all of them with Credits", "A owns them, and its Credits went down by the total", { a: fillsAndPays }),
-  waits("f", "short of Credits", STRIPE, "A has too few Credits, and three items in the cart", "A buys a pack at the card page and comes back", "The cart is paid by itself", { a: fillsAndPays }),
+  {
+    v: "e", title: "with Credits", roles: { a: fillsAndPays }, missing: CREATOR_NOTICE, note: TWO, sends: "alone", staged: STAGED_CREDIT, pending: creditsOff,
+    steps: (c) => paysWithCredits(c, (got) => hasCredits(c, c.a, got)),
+  },
+  cartByCard("f", "short of Credits", (c, got) => filled(c, c.a, got)),
   {
     v: "g", title: "signed out, so it asks to sign in and goes on", roles: { a: fillsAndPays }, signedOut: ["a"], missing: CREATOR_NOTICE, note: TWO, sends: "alone",
     steps(c) {
@@ -210,8 +246,11 @@ const CART = variants("UC-07", "Pay for several items at once", [
       return [seesFunds(c, c.a, "5"), seesPermission(c, c.a, STORE, "the Collection Store"), filled(c, c.a, (i) => (items = i)), ...paysAll(c, c.a, () => items, false)];
     },
   },
-  byEmail("j", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the cart with Credits", "A owns every item"], fillsAndPays),
-  byEmail("k", "an email account short of Credits", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack at the card page and comes back", "The cart is paid by itself"], fillsAndPays),
+  {
+    v: "j", title: "an email account, with Credits", roles: { a: `${fillsAndPays} with an email account` }, email: true, missing: CREATOR_NOTICE, note: TWO, staged: `${STAGED_CREDITS} ${STAGED_CREDIT}`,
+    steps: (c) => paysWithCredits(c, () => holdsCredits(c, c.a, 100)),
+  },
+  cartByCard("k", "an email account short of Credits", (c, got) => filled(c, c.a, got), true),
   {
     v: "i", title: "a whole look", roles: { a: "adds a look to the cart" }, missing: CREATOR_NOTICE, blocked: `${DOLLARS}, and every look there has an item with one`,
     steps(c) {
@@ -479,6 +518,7 @@ const CREDITS = [
     {
       v: "a", title: "cards are paused", roles: { a: buysPack }, signedOut: ["a"],
       steps: (c) => [
+        cardsPaused(c),
         {
           name: "A opens Buy Credits without signing in", part: "given",
           actor: "A",
@@ -520,14 +560,50 @@ const CREDITS = [
         },
       ],
     },
-    waits("b", "the mock card", MOCK_CARD, "A has an account", "The test asks the mock card for a pack", "A's Credits go up by the pack", { a: buysPack }),
-    waits("c", "a Stripe test card", STRIPE, "A is on Buy Credits", "A picks a pack and pays with a test card", "The new balance shows, and the purchase is listed", { a: buysPack }),
-    waits("d", "cancelled at the card page", STRIPE, "A is on Buy Credits", "A picks a pack and cancels at the card page", "“Payment canceled”, and nothing was charged", { a: buysPack }),
-    waits("e", "a card that is declined", STRIPE, "A is on Buy Credits", "A pays with a card that is declined", "A is told, and nothing was charged", { a: buysPack }),
-    byEmail("f", "an email account", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A picks a pack and pays with a test card", "The new balance shows"], buysPack),
+    {
+      v: "b", title: "the mock card", roles: { a: "a new account, which is given a pack" }, newcomer: true, pending: mockCardProblem,
+      note: "The tests ask the site for the pack themselves: its page only sells them by a real card.",
+      steps(c) {
+        let had = NaN;
+        let pack!: { id: string; credits: number };
+        const shown = async () => figure(await text(c.a.page, "navbar-credits"));
+        return [
+          {
+            name: "A sees how many Credits it has", part: "given",
+            actor: "A",
+            async run() {
+              await c.a.page.goto(`${c.sites}/shop/credits`);
+              had = await shown();
+              return `${had} Credits`;
+            },
+          },
+          {
+            name: "The mock card gives A the smallest pack", part: "when",
+            actor: "A",
+            async run() {
+              const sold = await shopApi<{ packs: (typeof pack)[] }>(c.sites, "packs");
+              if (!sold?.packs.length) throw new Error("the site has no packs");
+              pack = sold.packs.reduce((least, p) => (p.credits < least.credits ? p : least));
+              await signedPost(c.a.key, `${c.sites}/credits/packs/${pack.id}/mock-purchase`, {});
+              return `${pack.credits} Credits`;
+            },
+          },
+          {
+            name: "A's Credits went up by the pack", part: "then",
+            actor: "A",
+            async run(s) {
+              await c.a.page.reload();
+              await s.wait("the page to show them", async () => ((await shown()) === had + pack.credits ? true : undefined), PAGE_MS);
+              return `From ${had} to ${had + pack.credits}`;
+            },
+          },
+        ];
+      },
+    },
+    ...PACK_BY_CARD,
   ]),
   ...variants("UC-09", "Buy a pack of Credits", [
-    waits("g", "an order left halfway goes on from Activity", STRIPE, "A left the card page with an order open", "A opens Activity and goes on with it", "The Credits arrive once", { a: buysPack }),
+    PACK_LATER,
   ]),
   ...variants("UC-10", "Receive Credits from the team", [
     waits("a", "a wallet account", "a grant from the team's internal tool", "A has an account", "Someone on the team grants Credits to A", "A's balance goes up, and the bell says so once", { a: "receives them" }),

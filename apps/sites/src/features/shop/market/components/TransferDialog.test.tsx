@@ -13,6 +13,7 @@ import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { nftRow } from "../fixtures";
 import { RpcError } from "../lib/rpc";
+import { WalletAccountChangedError } from "../lib/tx";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
 import { TransferDialog } from "./TransferDialog";
 
@@ -93,7 +94,7 @@ describe("TransferDialog", () => {
     const { wallet } = await ready();
     wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await confirm();
-    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Nothing was sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The request was cancelled. Nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(within(await screen.findByTestId("shop-transfer-confirm")).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
@@ -222,6 +223,17 @@ describe("TransferDialog", () => {
       fireEvent.click(transfer);
       expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
       expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it.each<[string, Error, string]>([
+      ["its sign-in ends", Object.assign(new Error("ended"), { code: 4100 }), "Nothing was sent. Try again in a moment."],
+      ["it signs for another account", new WalletAccountChangedError(), "Your sign-in changed before this was sent, so it wasn't. Try again."],
+    ])("should tell an email account nothing of a wallet when %s", async (_when, error, text) => {
+      const { wallet } = await ready({ item: true, network, managed: true });
+      wallet.failNext("eth_signTypedData_v4", error);
+      await confirm("There is no network fee.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
       expect(wallet.sent).toHaveLength(0);
     });
 

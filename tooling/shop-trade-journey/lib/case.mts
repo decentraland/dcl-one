@@ -10,8 +10,6 @@ import { appears, catalogue, text, type Item, type ItemRow, type Token } from ".
 import { seesAllowance, seesMana } from "./stage.mts";
 
 export const INBOX = "its steps for an account that signs in by email";
-export const MOCK_CARD = "the site's mock card, so test accounts can have Credits";
-export const STRIPE = "Stripe in test mode, with the card flag on";
 export const TRANSAK = "Transak, which the site has no settings for";
 export const SALES = "the site's list of sales, which is turned off there";
 export const CREATOR = "the creator's collections on Amoy, approved by a curator";
@@ -47,7 +45,7 @@ export const asItem = (r: ItemRow): Item => ({ contract: r.contractAddress.toLow
 export const fromStore = (r: ItemRow) => r.priceCurrency === "MANA" && !r.tradeId && r.available > 0;
 
 /** What follows a purchase of one item, whichever way it was paid. */
-export const owned = (c: Context, x: Person, token: () => Token): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()]) });
+export const owned = (c: Context, x: Person, token: () => Token, shelf?: string): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()], shelf) });
 
 export const errorSaid = async (x: Person, s: StepTools): Promise<string> => {
   await appears(x.page, s, x.page.getByTestId("buy-error"));

@@ -207,6 +207,26 @@ describe("a MANA payment whose answer was lost", () => {
     expect(b.signatures()).toBe(1);
   });
 
+  it("isn't sent again while its seller doesn't sell the token or that can't be read, and goes out as it was once it can", async () => {
+    const b = await browser();
+    b.relay.fate = "lostRequest";
+    await b.pay();
+    b.relay.fate = "answer";
+    const permission = `137:${BOOK.collection}:${BOOK.reseller}:${b.venue}`.toLowerCase();
+    b.chain.approvals.set(permission, false);
+    expect(await b.checkAgain()).toMatchObject({ status: "pending", txHash: null });
+    b.chain.approvals.set(permission, true);
+    const read = b.chain.blockNumber;
+    b.chain.blockNumber = async () => {
+      throw new Error("the RPC is down");
+    };
+    expect(await b.checkAgain()).toMatchObject({ status: "pending", txHash: null });
+    expect(b.relay.posts).toHaveLength(1);
+    b.chain.blockNumber = read;
+    expect(await b.checkAgain()).toMatchObject({ status: "confirmed" });
+    expect([b.relay.posts.length, sentOnePayment(b), b.signatures(), b.nonce()]).toEqual([2, true, 1, 1n]);
+  });
+
   it("a mint's is sent again the same way", async () => {
     const b = await browser({ mint: true });
     b.relay.fate = "lostRequest";

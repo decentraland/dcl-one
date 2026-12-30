@@ -1,8 +1,10 @@
 import type { Entity } from '@dcl/ecs';
+import hotkeys from 'hotkeys-js';
 
 import type { EditorCameraMode, ToolPointerEvent } from '../types';
 import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
 
+import { createInputFocusBridge } from './input-focus-bridge';
 import { createBevyToolSurface, editorMeshOf, instancesCommand } from './tool-surface-bridge';
 
 /**
@@ -106,6 +108,142 @@ describe('createBevyToolSurface', () => {
 
   afterEach(() => {
     surface.disconnect();
+  });
+
+  it('should pass on keys the host window gets while the pointer is over the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(event.key));
+    const key = (k: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event('keydown'), { key: k }));
+
+    key('1');
+    sendRay();
+    key('2');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    key('3');
+
+    expect(keys).toEqual(['2']);
+  });
+
+  it('should pass on a release after the pointer left the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(`${event.key} ${event.phase}`));
+    sendRay();
+    const send = (type: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event(type), { key: 'b' }));
+    send('keydown');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    send('keyup');
+    expect(keys).toEqual(['b down', 'b up']);
+  });
+
+  describe('when the engine’s shortcut keys are copied to the host', () => {
+    let stop: () => void;
+    let both: ReturnType<typeof createBevyToolSurface>;
+    let shortcuts: string[];
+    let toolOpen: boolean;
+    const onShortcut = (event: KeyboardEvent) => void shortcuts.push(event.key);
+    const press = (key: string, repeat = false) =>
+      engineWindow.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, cancelable: true }));
+
+    beforeEach(() => {
+      surface.disconnect();
+      shortcuts = [];
+      toolOpen = true;
+      both = createBevyToolSurface({
+        editorCamera: editorCamera(),
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        hostWindow: window,
+        iframe: iframe as unknown as HTMLElement,
+        channel,
+      });
+      stop = createInputFocusBridge({
+        engineWindow: engineWindow as unknown as Window,
+        isToolActive: () => toolOpen,
+      });
+      document.body.addEventListener('keydown', onShortcut);
+      sendRay();
+    });
+    afterEach(() => {
+      stop();
+      both.disconnect();
+      document.body.removeEventListener('keydown', onShortcut);
+    });
+
+    it('should give a tool each press once, and the editor only those no tool used', () => {
+      const keys: string[] = [];
+      both.onKey?.(event => {
+        keys.push(event.key);
+        return event.key === 'x';
+      });
+      press('x');
+      press('x', true);
+      press('g');
+      expect(keys).toEqual(['x', 'g']);
+      expect(shortcuts).toEqual(['g']);
+    });
+
+    describe('and Escape is pressed in the viewport', () => {
+      let drawing: boolean;
+      let done: string[];
+      const send = (type: string, key: string, keyCode: number, repeat = false) =>
+        engineWindow.dispatchEvent(
+          new KeyboardEvent(type, { key, code: key, keyCode, repeat, cancelable: true } as object),
+        );
+      const tap = (key: string, keyCode: number) => {
+        send('keydown', key, keyCode);
+        send('keydown', key, keyCode, true);
+        send('keyup', key, keyCode);
+      };
+
+      beforeEach(() => {
+        done = [];
+        drawing = true;
+        const offKey = both.onKey!(event => {
+          if (event.key !== 'Escape' || event.phase === 'up' || !drawing) return false;
+          drawing = false;
+          done.push('cancel');
+          return true;
+        });
+        hotkeys('esc', () => {
+          if (!toolOpen) return;
+          toolOpen = false;
+          offKey();
+          done.push('close');
+        });
+        hotkeys('f', () => void done.push('focus'));
+      });
+      afterEach(() => {
+        hotkeys.unbind('esc');
+        hotkeys.unbind('f');
+      });
+
+      it('should cancel what the tool draws, then close it, one step a press', () => {
+        tap('Escape', 27);
+        expect(done).toEqual(['cancel']);
+        tap('Escape', 27);
+        expect(done).toEqual(['cancel', 'close']);
+      });
+
+      it('should only end the camera’s turn while the right button is held, then close the tool', () => {
+        drawing = false;
+        engineWindow.dispatchEvent(Object.assign(new Event('pointerdown'), { button: 2 }));
+        tap('Escape', 27);
+        expect(done).toEqual([]);
+        tap('Escape', 27);
+        expect(done).toEqual(['close']);
+      });
+
+      it('should leave the editor’s other shortcuts working once the tool is closed', () => {
+        drawing = false;
+        tap('Escape', 27);
+        tap('f', 70);
+        expect(done.filter(step => step !== 'focus')).toEqual(['close']);
+        expect(done).toContain('focus');
+      });
+    });
   });
 
   describe('whenModelShown', () => {
@@ -337,6 +475,50 @@ describe('createBevyToolSurface', () => {
       press(engineWindow, 'pointerdown');
       press(next, 'pointerdown');
       expect(events.map(e => e.phase)).toEqual(['move', 'down']);
+    });
+  });
+
+  describe('when a tool shows a cursor', () => {
+    let parent: { style: { cursor: string } };
+    let tool: ReturnType<typeof createBevyToolSurface>;
+
+    beforeEach(() => {
+      parent = { style: { cursor: '' } };
+      tool = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        canvasParent: () => parent as unknown as HTMLElement,
+        editorCamera: editorCamera(),
+        channel,
+      });
+      tool.setCursor!('grab');
+    });
+
+    afterEach(() => tool.disconnect());
+
+    it('should put it around the canvas, and take it off again', () => {
+      expect(parent.style.cursor).toBe('grab');
+      tool.setCursor!(null);
+      expect(parent.style.cursor).toBe('');
+    });
+
+    it('should hide it while the scene runs', () => {
+      tool.setSuspended(true);
+      expect(parent.style.cursor).toBe('');
+      tool.setSuspended(false);
+      expect(parent.style.cursor).toBe('grab');
+    });
+
+    it('should bring it back on a rebooted engine', () => {
+      parent = { style: { cursor: '' } };
+      tool.resend();
+      expect(parent.style.cursor).toBe('grab');
+    });
+
+    it('should leave nothing behind', () => {
+      tool.disconnect();
+      expect(parent.style.cursor).toBe('');
     });
   });
 
@@ -717,6 +899,25 @@ describe('createBevyToolSurface', () => {
         replies.shift()!();
         await flush();
         expect(calls.at(-1)).toEqual(['editor_mesh', 'remove', 'chunk']);
+      });
+
+      it('should take only lines and handles away for a picture, and bring them back', async () => {
+        const settleReply = async () => {
+          replies.splice(0).forEach(reply => reply());
+          await flush();
+        };
+        surface.setPreviewMesh('wall', { ...mesh, shading: 'lit' });
+        surface.setPreviewMesh('edges', { ...mesh, shading: 'unlit' });
+        await settleReply();
+        calls.length = 0;
+        surface.setMarksVisible(false);
+        await settleReply();
+        surface.setPreviewMesh('edges', { ...mesh, shading: 'unlit' });
+        await settleReply();
+        expect(calls.every(call => call[1] === 'remove' && call[2] === 'edges')).toBe(true);
+        expect(calls.length).toBeGreaterThan(0);
+        surface.setMarksVisible(true);
+        expect(calls.at(-1)).toEqual(['editor_mesh', 'put', 'edges']);
       });
 
       it('should remove its meshes on disconnect', () => {

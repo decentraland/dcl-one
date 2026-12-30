@@ -214,6 +214,8 @@ export type RelayOptions = NonceChoice & {
    * and again once it has signed, before anything goes to the relay. Ended at either point, nothing is signed for or sent.
    */
   review: ReviewToken;
+  /** Awaited before the wallet is asked to sign and again once it has: a throw stops it there, with nothing sent. */
+  check?: () => Promise<void>;
   /** Fired once the buyer signed (the prompt is gone), before the relay is called. */
   onSigned?: () => void;
   /**
@@ -259,6 +261,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     const nonce = exactNonce ?? (minNonce !== undefined && minNonce > read ? minNonce : read);
     const typed = metaTxTypedData(target, from, nonce, functionData);
 
+    await opts.check?.();
     assertReviewLive(opts.review);
     checkCooldown(base);
     let signature: Hex;
@@ -273,6 +276,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
       throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
     }
     signature = normalizeSignature(signature);
+    await opts.check?.();
     // The wallet's wait: the review may have ended while it asked.
     assertReviewLive(opts.review);
     opts.onSigned?.();

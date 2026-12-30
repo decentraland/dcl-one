@@ -1742,7 +1742,8 @@ async fn post_trade_inner(
         Err(e) => return Ok(creation_error_to_api(e)),
     };
     state.catalog_cache.invalidate();
-    // The stored trade as `GET /v1/trades/{id}` answers it; its id alone if that read fails.
+    // The stored trade as `GET /v1/trades/{id}` answers it, less its status: no verdict covers it yet. Its id alone if
+    // that read fails.
     let data = match super::trades::get_trade_by_id(
         &state.pool,
         &id,

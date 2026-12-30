@@ -39,6 +39,20 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     [settings, updateSettings],
   );
 
+  const handleLevelsChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalLevels: checked });
+    },
+    [settings, updateSettings],
+  );
+
+  const handleBlocksChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalBlocks: checked });
+    },
+    [settings, updateSettings],
+  );
+
   const handleDclDevPlayChange = useCallback(
     (checked: boolean) => {
       updateSettings({ ...settings, useDclDevPlay: checked });
@@ -112,6 +126,32 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
           className="SettingsHint"
         >
           {t('modal.app_settings.fields.experimental_terrain.help')}
+        </Text>
+      </div>
+      <div className="SettingsToggleField">
+        <ToggleRow
+          checked={!!settings.experimentalLevels}
+          label={t('modal.app_settings.fields.experimental_levels.toggle')}
+          onChange={handleLevelsChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.experimental_levels.help')}
+        </Text>
+      </div>
+      <div className="SettingsToggleField">
+        <ToggleRow
+          checked={!!settings.experimentalBlocks}
+          label={t('modal.app_settings.fields.experimental_blocks.toggle')}
+          onChange={handleBlocksChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.experimental_blocks.help')}
         </Text>
       </div>
       {/* Dev/QA only: shown solely in non-production builds, so unreleased smart items can be tested

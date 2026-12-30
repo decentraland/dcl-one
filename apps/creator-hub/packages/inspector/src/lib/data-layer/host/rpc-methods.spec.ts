@@ -242,7 +242,7 @@ describe('Init RPC Methods', () => {
 
     // the callers take the list as complete: they copy, remove or scan what it names
     describe('when one of the listed files can not be read', () => {
-      it('should fail, not return a shorter list', async () => {
+      async function initWithUnreadable() {
         const mocked = await mockedRpcInit();
         const { readFile, stat } = mocked.fs;
         const unreadable = (path: string) => path.endsWith('Batch/a.glb');
@@ -252,13 +252,25 @@ describe('Init RPC Methods', () => {
         mocked.fs.stat = async (path: string) => (unreadable(path) ? refused() : stat(path));
         const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
         await importBatch(methods);
+        return methods;
+      }
+
+      it('should fail to return the contents, not return a shorter list', async () => {
+        const methods = await initWithUnreadable();
 
         await expect(methods.getFiles({ path: 'assets/Batch', ignore: [] })).rejects.toThrow(
           'outside the project folder',
         );
-        await expect(methods.getFilesSizes({ path: 'assets/Batch', ignore: [] })).rejects.toThrow(
-          'outside the project folder',
-        );
+      });
+
+      it('should keep it in the list of sizes, with size 0', async () => {
+        const methods = await initWithUnreadable();
+
+        const { files } = await methods.getFilesSizes({ path: 'assets/Batch', ignore: [] });
+        expect(files.map(file => [file.path, file.size]).sort()).toEqual([
+          ['assets/Batch/a.glb', 0],
+          ['assets/Batch/sub/b.glb', 2],
+        ]);
       });
     });
   });

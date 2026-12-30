@@ -12,7 +12,7 @@ import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint, WithInfo } from './Hint';
+import { Hint, WithInfo } from '../shared/Hint';
 
 type Busy = Props & { busy: boolean };
 
