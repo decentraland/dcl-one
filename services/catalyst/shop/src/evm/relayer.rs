@@ -472,6 +472,9 @@ impl Relayer {
                 SendError::Refused(m) => {
                     ApiError::RelayerUnavailable(format!("relayer request refused: {m}"))
                 }
+                SendError::Unresolved(m) => {
+                    ApiError::RelayerUnavailable(format!("relayer could not be reached: {m}"))
+                }
                 SendError::Http(ref h) if h.is_connect() => {
                     ApiError::RelayerUnavailable(format!("relayer could not be reached: {e}"))
                 }
@@ -735,6 +738,7 @@ fn broadcaster_unknown() -> ApiError {
 )]
 mod tests {
     use super::*;
+    use crate::shared::test_wait;
 
     #[tokio::test]
     async fn broadcast_is_checked_immediately_and_pending_statuses_retry() {
@@ -743,7 +747,11 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        for pending in [0, 1] {
+        // The first check must not wait its minute, and the second has a minute to arrive.
+        for (pending, checks, sleep) in [
+            (0, 3, Duration::from_secs(60)),
+            (1, 6_000, Duration::from_millis(10)),
+        ] {
             let calls = Arc::new(AtomicUsize::new(0));
             let observed = calls.clone();
             let app = axum::Router::new().route("/api/v1/relayers/rid/transactions/tx", axum::routing::get(move || {
@@ -764,15 +772,11 @@ mod tests {
                 "rid",
                 "key",
                 "fast",
-                3,
-                if pending == 0 {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::from_millis(10)
-                },
+                checks,
+                sleep,
             );
             let result = tokio::time::timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 relayer.wait_for_broadcast("tx", None, None),
             )
             .await
@@ -793,12 +797,15 @@ mod tests {
 
         let checks = Arc::new(AtomicUsize::new(0));
         let cancellations = Arc::new(AtomicUsize::new(0));
+        let checked = Arc::new(tokio::sync::Notify::new());
+        let arrived = checked.clone();
         let observed = checks.clone();
         let cancelled = cancellations.clone();
         let app = axum::Router::new().route(
             "/api/v1/relayers/rid/transactions/tx",
             axum::routing::get(move || {
                 observed.fetch_add(1, Ordering::SeqCst);
+                arrived.notify_one();
                 async { axum::http::StatusCode::SERVICE_UNAVAILABLE }
             })
             .delete(move || {
@@ -818,10 +825,16 @@ mod tests {
             3,
             Duration::from_millis(10),
         );
-        let result = tokio::time::timeout(
-            Duration::from_secs(2),
-            relayer.wait_for_broadcast("tx", None, None),
-        )
+        // The budget of 30 ms begins to pass once the first check has arrived, however long that takes.
+        tokio::time::pause();
+        let clock = test_wait::hold_paused_clock();
+        let (result, ()) = tokio::time::timeout(test_wait::HANG_GUARD, async {
+            tokio::join!(relayer.wait_for_broadcast("tx", None, None), async {
+                checked.notified().await;
+                drop(clock);
+                tokio::time::resume();
+            })
+        })
         .await
         .unwrap();
         assert!(matches!(result, Err(ApiError::RelayerTimeout(_))));

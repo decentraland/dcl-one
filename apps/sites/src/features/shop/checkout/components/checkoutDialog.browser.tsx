@@ -4,8 +4,8 @@
 //   - `busy=1`: a purchase on its way, with no control at all;
 //   - `wallet=above` or `wallet=before`: a wallet's dialog (the shared Modal, not the kit's) opened above the checkout,
 //     drawn after it or before it in the page;
-//   - `replace=1`: an approval step (the shared Modal) drawn in the checkout's place, as Buy now's AuthorizeStep is,
-//     which gives the page back to the checkout once approved;
+//   - `steps=1`: a purchase that shows its steps in the same dialog, in the shape with a title bar, which neither Escape
+//     nor a press outside closes, and goes back to its own shape once they end;
 //   - `long=1`: a body taller than a short window, ending in the screen's buttons;
 //   - `nested=1`: a wallet's dialog (the shared Modal) rendered as a React child of the checkout, in a portal, with two
 //     controls of its own;
@@ -35,7 +35,7 @@ const state = sessionStorage.getItem("fixture") ?? "";
 const options = new URLSearchParams(state);
 const busy = options.get("busy") === "1";
 const wallet = options.get("wallet");
-const replace = options.get("replace") === "1";
+const steps = options.get("steps") === "1";
 const long = options.get("long") === "1";
 const nested = options.get("nested") === "1";
 const labels = options.get("labels");
@@ -221,20 +221,9 @@ function NestedWallet() {
   );
 }
 
-/** An approval step drawn in the checkout's place: Escape does not close it, Approve gives the page back. */
-function Authorize({ onApproved }: { onApproved(): void }) {
-  return (
-    <Modal title="Approve MANA spending" closeOnEscape={false} closeButton={false} onClose={() => {}} data-testid="authorize">
-      <button type="button" data-testid="authorized" onClick={onApproved}>
-        Approve
-      </button>
-    </Modal>
-  );
-}
-
 function Page() {
   const [open, setOpen] = useState(false);
-  const [approving, setApproving] = useState(false);
+  const [stepping, setStepping] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
   const [approved, setApproved] = useState(false);
   const close = () => {
@@ -254,14 +243,24 @@ function Page() {
         Buy now
       </button>
       {wallet === "before" ? walletNode : null}
-      {open && approving ? <Authorize onApproved={() => setApproving(false)} /> : null}
-      {open && !approving ? (
-        <DialogShell title="Buy Item" subject="Nacho Hat" balance={{ credits: 1250 }} testId="checkout" busy={busy} onClose={close} wide={labels === "packs" || labels === "body-packs"}>
-          <Purchase onClose={close} switched={approved} />
+      {open ? (
+        <DialogShell
+          title={stepping ? "Complete your purchase" : "Buy Item"}
+          titled={stepping}
+          subject="Nacho Hat"
+          balance={{ credits: 1250 }}
+          testId="checkout"
+          busy={busy}
+          onClose={close}
+          closeOnBackdrop={!stepping}
+          closeOnEscape={!stepping}
+          wide={labels === "packs" || labels === "body-packs"}
+        >
+          {stepping ? null : <Purchase onClose={close} switched={approved} />}
           {nested ? <NestedWallet /> : null}
-          {replace ? (
-            <button type="button" data-testid="approve-step" onClick={() => setApproving(true)}>
-              Approve in your wallet
+          {steps ? (
+            <button key={String(stepping)} type="button" data-testid={stepping ? "end-steps" : "start-steps"} onClick={() => setStepping(!stepping)}>
+              {stepping ? "Authorize" : "Buy with MANA"}
             </button>
           ) : null}
           {wallet && !walletOpen ? (

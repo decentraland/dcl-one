@@ -1,7 +1,7 @@
 // from: shop-server@dc1a8be96:src/controllers/routes.ts (the notify block), src/controllers/schemas/{notify-request,notify-on-sale}.ts, src/controllers/handlers/{create-notify-request,get-notify-request,delete-notify-request,notify-on-sale-handler}.ts, src/ports/notify/component.ts, src/logic/notify/{consumer,on-sale}.ts
 //! Availability subscriptions: shop-server's "notify me when available"
-//! waitlist (SHOP.md, "Backend work" 6). A signed-in buyer asks to be
-//! emailed when a sold-out or unlisted item is on sale again; the wallet is
+//! waitlist (SHOP.md, "Backend work" 6). A signed-in buyer asks to be told,
+//! by email and in their inbox, when a sold-out or unlisted item is on sale again; the wallet is
 //! the verified signed-fetch signer (a scene-signed chain is refused: a
 //! scene the buyer walks into must not read their email or cancel their
 //! alerts as that account), so a caller only ever reads, writes or cancels
@@ -9,7 +9,8 @@
 //!
 //! The notification dispatcher runs two handlers under separate leases.
 //! `shop-notify-availability` checks the catalogue and records an on-sale
-//! transition with one `shop.item_notify_outbox` row per pending subscriber.
+//! transition with one `shop.item_notify_outbox` row and one inbox notice per
+//! pending subscriber.
 //! An in-process caller can also enqueue through [`item_on_sale`] directly.
 //! `shop-notify-deliveries` claims due rows, sends through
 //! `social::notifications::email` outside the transaction and records each
@@ -36,17 +37,19 @@ use axum::body::Bytes;
 use axum::extract::{OriginalUri, Query, State as Extract};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::market::MarketplaceState;
 use crate::shared::notifications::KEY_REFUSED;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedFetchError, SignedPath};
 use crate::shared::writes::DataWrites;
 
-pub use delivery::{AvailabilityMailer, OnSaleItem, item_on_sale};
+pub use delivery::{AvailabilityMailer, Links, OnSaleItem, item_on_sale};
 pub use store::{NotifyRequest, NotifyStatus, Subscriptions};
 
 pub const DEFAULT_SHOP_BASE_URL: &str = "https://decentraland.org/shop";
@@ -55,8 +58,7 @@ pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// `SHOP_BASE_URL`: the deep link base of the item page and the opt-out page in the email.
-    pub shop_base_url: String,
+    pub links: Links,
     /// `SHOP_NOTIFY_DELIVERY_INTERVAL_SECS`, `SHOP_NOTIFY_WATCH_INTERVAL_SECS`.
     pub delivery_interval: Duration,
     pub watch_interval: Duration,
@@ -67,7 +69,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            shop_base_url: DEFAULT_SHOP_BASE_URL.to_string(),
+            links: Links {
+                shop_url: DEFAULT_SHOP_BASE_URL.to_string(),
+                ..Links::default()
+            },
             delivery_interval: DEFAULT_DELIVERY_INTERVAL,
             watch_interval: DEFAULT_WATCH_INTERVAL,
             skip_delivery: false,
@@ -79,6 +84,8 @@ impl Default for Settings {
 pub struct State {
     pub store: Subscriptions,
     pub mailer: Arc<dyn AvailabilityMailer>,
+    /// Whose catalogue tells what is on sale.
+    pub market: Arc<MarketplaceState>,
     pub settings: Settings,
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
 }
@@ -89,12 +96,14 @@ impl State {
     pub fn new(
         pool: PgPool,
         mailer: Arc<dyn AvailabilityMailer>,
+        market: Arc<MarketplaceState>,
         settings: Settings,
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
             store: Subscriptions::new(pool),
             mailer,
+            market,
             settings,
             eip1654,
         }
@@ -114,7 +123,13 @@ impl State {
             move |ctx| {
                 let state = state.clone();
                 async move {
-                    let summary = delivery::watch_pass(state.store.pool()).await?;
+                    let market = state.market.clone();
+                    let sales = move |keys| -> BoxFuture<'static, _> {
+                        Box::pin(delivery::catalogue_sales(market.clone(), keys))
+                    };
+                    let shop_url = &state.settings.links.shop_url;
+                    let summary =
+                        delivery::watch_pass(state.store.pool(), &sales, shop_url).await?;
                     if summary.transitions > 0 || summary.enqueued > 0 {
                         tracing::info!(?summary, "availability watch pass");
                     }
@@ -148,7 +163,7 @@ impl State {
                     let summary = delivery::run_eligible_pass(
                         state.store.pool(),
                         state.mailer.as_ref(),
-                        &state.settings.shop_base_url,
+                        &state.settings.links,
                         policy,
                     )
                     .await?;

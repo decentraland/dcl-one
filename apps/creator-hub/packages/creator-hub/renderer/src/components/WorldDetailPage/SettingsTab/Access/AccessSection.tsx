@@ -53,8 +53,11 @@ export function AccessSection({ worldName }: { worldName: string }) {
   const permissions = useSelector(state => state.management.worldPermissions);
   const [pending, setPending] = useState<AccessType | null>(null);
   const [password, setPassword] = useState<'create' | 'change' | null>(null);
-  const [writing, setWriting] = useState(false);
+  const [writingHere, setWritingHere] = useState(false);
   const writingRef = useRef(false);
+  // An import goes on when this tab is left, and holds the form of its World until it ends.
+  const importing = useSelector(state => state.management.invitesWriting.includes(worldName));
+  const writing = writingHere || importing;
 
   useEffect(() => {
     void dispatch(fetchWorldPermissions({ worldName }));
@@ -66,14 +69,14 @@ export function AccessSection({ worldName }: { worldName: string }) {
   if (!access) return null;
 
   const write = (action: () => Promise<unknown> | undefined): Promise<boolean> => {
-    if (writingRef.current) return Promise.resolve(false);
+    if (writingRef.current || importing) return Promise.resolve(false);
     writingRef.current = true;
     const result = action();
     if (!result) {
       writingRef.current = false;
       return Promise.resolve(true);
     }
-    setWriting(true);
+    setWritingHere(true);
     return result
       .then(
         () => true,
@@ -81,7 +84,7 @@ export function AccessSection({ worldName }: { worldName: string }) {
       )
       .finally(() => {
         writingRef.current = false;
-        setWriting(false);
+        setWritingHere(false);
       });
   };
 
@@ -114,7 +117,7 @@ export function AccessSection({ worldName }: { worldName: string }) {
   };
 
   const pick = (type: AccessType) => {
-    if (type === current || writingRef.current) return;
+    if (type === current || writingRef.current || importing) return;
     if (erasesSomething) setPending(type);
     else apply(type);
   };
@@ -150,7 +153,7 @@ export function AccessSection({ worldName }: { worldName: string }) {
           <InviteForm
             disabled={writing}
             onAddWallet={address => write(() => actions.addWallet(address))}
-            onAddCommunity={id => write(() => actions.addCommunity(id))}
+            onAddCommunity={(id, name) => write(() => actions.addCommunity(id, name))}
             onAddCsv={data => write(() => actions.addCsv(data))}
           />
           <InvitedList

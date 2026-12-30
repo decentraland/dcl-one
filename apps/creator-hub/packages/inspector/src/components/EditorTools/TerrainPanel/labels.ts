@@ -36,9 +36,8 @@ export const cursorText = (state: TerrainState): string | null => {
   if (state.adjusting === 'strength') return `Strength ${Math.round(brush.strength * 100)}%`;
   if (state.mode === 'water') {
     if (state.waterHover === null) return null;
-    return state.waterHover === 'runs-off'
-      ? 'No hollow: water runs off'
-      : `Fills to ${state.waterHover.toFixed(2)} m · click`;
+    const level = `${state.waterHover.level.toFixed(2)} m · click`;
+    return state.waterHover.open ? `Fills to the scene’s edge at ${level}` : `Fills to ${level}`;
   }
   if (state.mode === 'sculpt') {
     if (brush.kind === 'ramp')
@@ -60,10 +59,6 @@ const masked = (mask: BrushMask | undefined) =>
     mask.layers !== null);
 
 const sameColor = (a: readonly number[], b: readonly number[]) => a.every((v, i) => v === b[i]);
-
-/** The accessible name of a tool's "More settings" row: it says when a closed one hides a change. */
-export const moreSettingsName = (changedOutOfSight: boolean) =>
-  changedOutOfSight ? 'More settings, some changed' : 'More settings';
 
 /**
  * Whether one of the tool's further settings differs from what a new terrain starts with, so

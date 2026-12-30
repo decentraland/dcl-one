@@ -36,6 +36,8 @@ export type StoreCollection = {
   contractAddress: string
   /** The builder's own id for it — what its management page is keyed by. */
   collectionId: string
+  /** Where it is, as the catalogue names it; left out for the Builder's, which are on Polygon. */
+  network?: string
   name: string
   items: StoreItem[]
   listed: number
@@ -253,6 +255,7 @@ export function buildStoreStats({
     const entry = byAddress.get(ca) ?? {
       contractAddress: ca,
       collectionId: item.collectionId,
+      network: item.network,
       name: item.collectionName,
       items: [],
       listed: 0,

@@ -138,6 +138,10 @@ export async function sendMetaTransaction(opts: {
    * asked to sign, and again once it has signed, before anything is posted. Ended, nothing is signed for or posted.
    */
   review: ReviewToken;
+  /** Once the nonce is read, before the wallet is asked to sign: that read may have taken long. Throwing asks nothing. */
+  beforeSign?: () => Promise<void>;
+  /** Once the wallet signed, before anything is posted: its answer may have taken long. Throwing posts nothing. */
+  beforePost?: () => Promise<void>;
 }): Promise<string> {
   const base = relayBase().replace(/\/$/, "");
   const checkCooldown = () => {
@@ -150,6 +154,9 @@ export async function sendMetaTransaction(opts: {
   const expected = opts.account?.toLowerCase();
   if (expected && from !== expected) throw new WalletAccountChangedError();
   const nonce = opts.nonce ?? (await read(readNonce(opts.contract, from)));
+  await opts.beforeSign?.();
+  // The nonce's wait, and that check's: the wallet may have moved meanwhile.
+  if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
   const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
   checkCooldown();
   const signature = await signTypedData(opts.provider, from, typed, opts.review);
@@ -158,6 +165,7 @@ export async function sendMetaTransaction(opts: {
     if (signer.toLowerCase() !== expected) throw new WalletAccountChangedError();
   }
   const txData = executeMetaTransactionData(opts.kind, from, signature, opts.functionData);
+  await opts.beforePost?.();
   // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(opts.review);
   checkCooldown();

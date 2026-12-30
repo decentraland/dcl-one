@@ -1007,3 +1007,46 @@ describe('ChatView reply links', () => {
     });
   });
 });
+
+describe('ChatView header tooltips', () => {
+  const TIP = { width: 160, height: 26 };
+  const BUTTON = 18;
+
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  // The test DOM has no layout: put every trigger at the window's right edge, as in the docked panel.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this.getAttribute('role') === 'tooltip'
+        ? new DOMRect(0, 0, TIP.width, TIP.height)
+        : new DOMRect(window.innerWidth - 10 - BUTTON, 9, BUTTON, BUTTON);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { button: en.editor.ai.pop_out, detached: false },
+    { button: en.editor.ai.close, detached: false },
+    { button: en.editor.ai.close, detached: true },
+  ])(
+    'should keep the "$button" tooltip inside the window (detached: $detached)',
+    ({ button, detached }) => {
+      renderChat({ detached, onPopOut: () => {} });
+
+      fireEvent.mouseEnter(screen.getByRole('button', { name: button }).parentElement!);
+
+      const tip = screen.getByRole('tooltip');
+      expect(tip.textContent).toBe(button);
+      expect(tip.style.transform).toBe('none');
+      expect(parseFloat(tip.style.left) + TIP.width).toBeLessThanOrEqual(window.innerWidth);
+    },
+  );
+});

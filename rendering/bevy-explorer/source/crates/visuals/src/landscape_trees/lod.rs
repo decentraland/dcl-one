@@ -5,8 +5,8 @@
 //! An instance that draws something is one entity carrying its place and its colliders, with its
 //! model or its impostor as a child, or both around the model's switch. Each child carries the
 //! range of distances it shows over, both measured from the instance's origin: over the last
-//! [`FADE`] of the model's range the model dithers out while the impostor dithers in, pixel for
-//! pixel. The children are spawned a little beyond their ranges and change only when the
+//! [`FADE`] of the model's range the model dithers out. The impostor fades in slightly earlier
+//! to allow for rounding. The children spawn beyond their ranges and change only when the
 //! instance's class changes, and a culled instance has no entity at all, so the far landscape
 //! costs nothing but its entry in the list. The classes are worked out again only when the camera
 //! has moved a step, the instances in range have changed, or impostors are switched. As in the
@@ -20,10 +20,10 @@ use common::{
     lod::{self, DEFAULT_LOD_BIAS},
     structs::{PrimaryCamera, PLAYER_CAMERA_FOV},
 };
+use scene_material::imposter_light::LitImposter;
 
 use super::{
-    layout::TreeInstance, material::TreeImpostor, prototypes::PROTOTYPES, LandscapeTreeAssets,
-    Tree, SPAWN_BUDGET,
+    layout::TreeInstance, prototypes::PROTOTYPES, LandscapeTreeAssets, Tree, SPAWN_BUDGET,
 };
 use crate::{solids::prototype_solid, terrain::TerrainSurface};
 
@@ -263,7 +263,7 @@ impl Default for ImpostorsEnabled {
 #[derive(Resource, Default)]
 pub(crate) struct ImpostorDraw {
     pub boxes: [Handle<Mesh>; 8],
-    pub materials: [Vec<Handle<TreeImpostor>>; 8],
+    pub materials: [Vec<Handle<LitImposter>>; 8],
 }
 
 /// The range a model's meshes show over, on the model's root: `dress_trees` hands it to each
@@ -645,7 +645,7 @@ fn switch_lod(
                 .cloned()
                 .unwrap_or_default();
             // boimp's impostor shader has no shadow pass; the impostor receives the sun's
-            // shadows (`landscape_tree_impostor.wgsl`)
+            // shadows (`imposter_light.wgsl`)
             let impostor = commands.spawn((
                 ChildOf(entity),
                 Mesh3d(draw.boxes[instance.prototype].clone()),

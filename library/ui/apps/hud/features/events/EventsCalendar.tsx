@@ -7,7 +7,7 @@ import type { EventData } from '@explorer-core/engine/protocol'
 import arrowDownIcon from '../../assets/events/arrow-down.png'
 import arrowUpIcon from '../../assets/events/arrow-up.png'
 import { SCROLL_ARROWS_OCCUPANCY, addDays, columnOccupancy, dayLabel, emptySlotCount, eventCardSize, sameDay, startOfDay } from './eventFormat'
-import { CalendarEventCard, HighlightedBanner, communityOf, type EventCardContext } from './SharedEventCard'
+import { CalendarEventCard, HighlightedBanner, communityOf, eventKey, type EventCardContext } from './SharedEventCard'
 import styles from './EventsCalendar.module.css'
 import { Button, CalendarDate, EditorPause, EditorPlay, EmptyState, EventCardEmptySlot, EventCardSkeleton, MaskIcon, NavArrow, ScrollThumb } from '@dcl/one-ui'
 
@@ -39,7 +39,7 @@ function Column({ day, events, loading, context }: { day: Date; events: EventDat
   const [edge, setEdge] = useState({ top: true, bottom: true })
   const sizes = events.map((e) => eventCardSize(e, context.remindedWhenRead.includes(e.id), communityOf(e, context.memberOf) != null))
   const occupancy = columnOccupancy(sizes)
-  const ids = events.map((e) => e.id).join(',')
+  const keys = events.map(eventKey).join(',')
 
   const measure = (): void => {
     const el = scroller.current
@@ -51,7 +51,7 @@ function Column({ day, events, loading, context }: { day: Date; events: EventDat
   useEffect(() => {
     if (scroller.current != null) scroller.current.scrollTop = 0
     measure()
-  }, [ids, loading])
+  }, [keys, loading])
 
   const scroll = (by: number): void => scroller.current?.scrollBy({ top: by, behavior: 'smooth' })
   const arrows = !loading && occupancy > SCROLL_ARROWS_OCCUPANCY
@@ -69,7 +69,7 @@ function Column({ day, events, loading, context }: { day: Date; events: EventDat
         <>
           <div ref={scroller} className={styles.columnScroll} onScroll={measure}>
             {events.map((event, i) => (
-              <CalendarEventCard key={event.id} event={event} size={sizes[i]!} context={context} />
+              <CalendarEventCard key={eventKey(event)} event={event} size={sizes[i]!} context={context} />
             ))}
             {/* every column ends in a slot that creates an event; an empty or near-empty one shows more */}
             {Array.from({ length: emptySlotCount(occupancy) }, (_, i) => (

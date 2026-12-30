@@ -26,7 +26,7 @@ WITH keys AS MATERIALIZED (
             AND f.chain_id = (SELECT chain_id FROM shop.chain_cursor WHERE indexer = 'nft' AND network = $1)
             AND f.start_block <= h.current_from AND f.last_block >= creation.block
             AND f.folded_block >= creation.block AND f.last_block_hash IS NOT NULL
-            AND f.folded_at BETWEEN timezone('UTC', now()) - interval '30 minutes' AND timezone('UTC', now())
+            AND f.folded_at BETWEEN timezone('UTC', now()) - interval '30 minutes' AND timezone('UTC', now()) + interval '10 minutes'
             AND f.quarantined_at IS NULL AND f.diverged_at IS NULL AND f.rebuild_requested_at IS NULL
       )
 )

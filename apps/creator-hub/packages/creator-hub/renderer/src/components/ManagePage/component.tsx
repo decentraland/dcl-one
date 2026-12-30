@@ -4,6 +4,7 @@ import { cx } from '/@/lib/cx';
 import { analytics, misc } from '#preload';
 import { useDispatch, useSelector } from '#store';
 import { t } from '/@/modules/store/translation/utils';
+import { CLAIM_NAME_URL } from '/@/modules/utils';
 import {
   actions as managementActions,
   selectors as managementSelectors,
@@ -22,7 +23,7 @@ import { LandProjectsList } from './LandProjectsList';
 import { EmptyState } from './EmptyState';
 import { SpaceUsed } from './SpaceUsed';
 import { getManageTabId, MANAGE_PANEL_ID, ManageViewBar } from './ViewBar';
-import { CLAIM_NAME_URL, getEmptyKind, getManageEmptyState } from './manageEmptyState';
+import { getEmptyKind, getManageEmptyState } from './manageEmptyState';
 
 import styles from './component.module.css';
 

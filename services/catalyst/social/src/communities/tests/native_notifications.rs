@@ -392,6 +392,12 @@ async fn self_leave_evicts_private_voice_after_commit_without_an_inbox_event() {
                 }
             })
         }
+        fn seats(
+            &self,
+            _: CommunityId,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(vec!["0x00000000000000000000000000000000000000aa".into()]) })
+        }
     }
 
     let Some(rig) = Rig::new(Settings::for_tests()).await else {

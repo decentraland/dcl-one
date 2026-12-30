@@ -19,7 +19,7 @@ SOURCE = 'rendering/bevy-explorer/source/'
 VENDOR = 'rendering/bevy-explorer/vendor/'
 # The path crates outside the engine's tree it compiles, the web build included: the Basis Universal
 # transcoder and the satellite map tiles it shares with the catalyst node.
-LIBRARY_CRATES = ('library/vendor/basisu/', 'library/dcl-satellite-tiles/')
+LIBRARY_CRATES = ('library/vendor/basisu/', 'library/dcl-satellite-tiles/', 'library/dcl-imposter-tiles/')
 PROTO = 'library/protocol/proto/'
 # Both the shell and the compiled engine read the commerce receipt contract.
 COMMERCE_WIRE = 'library/explorer-core/features/shop/commerceWire.json'

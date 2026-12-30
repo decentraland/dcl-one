@@ -74,16 +74,6 @@ function readFriendsPage(raw: unknown) {
 
 const mutualFriendsPath = (address: string) => `/v2/users/${userPath(address)}/mutual-friends`;
 
-/** How many friends the member and another one share. */
-export async function fetchMutualFriendsCount(identity: AuthIdentity, address: string, opts: ReadOptions = {}): Promise<number> {
-  const raw = await signedGetJSON<unknown>(mutualFriendsPath(address), {
-    identity,
-    signal: opts.signal,
-    query: { limit: 1, offset: 0 },
-  });
-  return TotalSchema.parse(raw).data.total;
-}
-
 export type Blocking = { blocked: string[]; blockedBy: string[] };
 
 /** The wallets the member blocked and the ones that blocked the member, lowercased. */
