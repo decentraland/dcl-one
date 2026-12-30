@@ -4,7 +4,6 @@ import { CONSOLE_SCENE_LOGS } from '/shared/types/ipc';
 
 const mocks = vi.hoisted(() => ({ window: undefined as unknown }));
 
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/window', () => ({
   createWindow: vi.fn(),
   focusWindow: vi.fn(),

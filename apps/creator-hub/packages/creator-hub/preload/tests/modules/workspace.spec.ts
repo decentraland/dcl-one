@@ -332,6 +332,17 @@ describe('initializeWorkspace', () => {
         expect(projects.map($ => $.path)).toEqual([sourcePath, `${sourcePath} 2`]);
       });
 
+      it('should answer with a setting changed while the projects were scanned', async () => {
+        const before = structuredClone(storedConfig);
+        services.config.getConfig.mockResolvedValueOnce(before as any);
+        storedConfig.settings = { scenesPath: mockAppHome, language: 'de' };
+        const workspace = initializeWorkspace(services);
+
+        const { settings } = await workspace.getWorkspace();
+
+        expect(settings.language).toBe('de');
+      });
+
       it('should list the copy once when its path was still stored from a deleted folder', async () => {
         storedConfig.workspace.paths.push(`${sourcePath} 2`);
         const workspace = initializeWorkspace(services);

@@ -21,12 +21,12 @@ const TRADITIONAL =
   /[個們來這時會對學國開關閉發現點選擇設為與資訊檔載儲權審構頁屬標籤語應無錯誤請輸從還經將產頭貼圖場動態長實際擁幫創專數據連網鏈結視覽編輯變啟項構單後邊幣錢號獲過運錄區塊級類稱組織處總體費賣買賺贊確認證讀寫聽說話給]/;
 
 describe('translation locales', () => {
-  it('should have translations of the current English texts', () => {
-    expect(changedKeys(EN, translatedEnglish), FIX).toEqual([]);
-  });
-
   describe.each(LOCALES.filter(locale => locale !== 'en'))('%s', locale => {
     const texts = toTexts(languages[locale]);
+
+    it('should have translations of the current English texts', () => {
+      expect(changedKeys(EN, translatedEnglish, locale), FIX).toEqual([]);
+    });
 
     /*
      * A renamed placeholder is silently dropped at format time, so its value never reaches the

@@ -61,7 +61,6 @@ vi.mock('../src/modules/analytics', () => ({
   getProjectId: vi.fn(async () => 'id'),
   track: vi.fn(),
 }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/window', () => ({
   getWindow: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }),
 }));

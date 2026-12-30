@@ -12,7 +12,6 @@ import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/typ
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const windowMock = vi.hoisted(() => ({ getWindow: vi.fn((): unknown => undefined) }));
 vi.mock('../src/modules/window', () => ({ getWindow: windowMock.getWindow }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 // The Explorer gateway pulls in cli → bin/path (electron `app` at import); the read/mutation
 // tools under test don't touch it, so stub it out. gatewayProject() must return null so
 // setSceneMcpProject doesn't try to tear a gateway down. `explorerTools`/`onExplorerToolsChanged`

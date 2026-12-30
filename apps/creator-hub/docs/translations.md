@@ -25,8 +25,10 @@ pnpm run translate --export pending.json
 pnpm run translate --import translated.json
 ```
 
-The export lists, for each language, the English text of each key and its previous translation. The
-import takes `{ "es": { "navbar.menu.home": "Inicio" } }`.
+The export lists, for each language, the English text of each key and its previous translation. Add a
+`translation` to each item and import the file:
+`{ "es": { "navbar.menu.home": { "english": "Home", "translation": "Inicio" } } }`. A file may hold
+only some languages or keys. An item whose `english` is no longer the current text is refused.
 
 If the translations already say what the new English says, for example after fixing a typo or when
 you edited them yourself:
@@ -51,7 +53,9 @@ JSON file; if the mistake would come back, add a rule or a term to the guide too
 1. Add it to `LANGUAGES` in `packages/creator-hub/shared/types/translation.ts`; the Language setting
    lists it from there.
 2. Add its column to the terms and its line to the languages in `guide.md`.
-3. Run `pnpm run translate`, which creates its JSON file, and export that file from
+3. Add it to `electronLanguages` in `packages/creator-hub/electron-builder.cjs`, or the packaged app
+   leaves out the files Electron has for it.
+4. Run `pnpm run translate`, which creates its JSON file, and export that file from
    `locales/index.ts`.
-4. Run the app in the language at its minimum window size, and look for clipped text in the top bar
+5. Run the app in the language at its minimum window size, and look for clipped text in the top bar
    and the Settings tabs.

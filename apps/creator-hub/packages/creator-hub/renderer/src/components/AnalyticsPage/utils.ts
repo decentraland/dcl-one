@@ -1,32 +1,28 @@
 import { DAY_7_RETENTION_BENCHMARK, SortBy } from '/shared/types/place-analytics';
 
-import { t } from '/@/modules/store/translation/utils';
+import { getFormatLocale, t } from '/@/modules/store/translation/utils';
 
 /** Shown wherever a Place has not collected a metric yet. */
 export const NO_VALUE = '-';
 
-const compactNumber = new Intl.NumberFormat('en-US', {
-  notation: 'compact',
+const formatNumber = (value: number, options?: Intl.NumberFormatOptions) =>
   // Two decimals so 1,470 reads 1.47K; whole thousands still read 2K.
-  maximumFractionDigits: 2,
-});
-
-const decimalNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+  new Intl.NumberFormat(getFormatLocale(), { maximumFractionDigits: 2, ...options }).format(value);
 
 /** Large counts read as "2K", small ones stay exact. */
 export function formatCount(value: number | null) {
-  return value === null ? NO_VALUE : compactNumber.format(value);
+  return value === null ? NO_VALUE : formatNumber(value, { notation: 'compact' });
 }
 
 /** Concurrent users are fractional averages, so they keep their decimals. */
 export function formatDecimal(value: number | null) {
-  return value === null ? NO_VALUE : decimalNumber.format(value);
+  return value === null ? NO_VALUE : formatNumber(value);
 }
 
 // formatRevenue: awaiting a revenue metric. `formatDecimal` covers the same shape.
 
 export function formatPercentage(value: number | null) {
-  return value === null ? NO_VALUE : `${decimalNumber.format(value)}%`;
+  return value === null ? NO_VALUE : `${formatNumber(value)}%`;
 }
 
 /**
@@ -37,28 +33,27 @@ export function formatMinutes(value: number | null) {
   return value === null ? NO_VALUE : t('analytics.list.minutes', { value: formatDecimal(value) });
 }
 
-const dateFormat = new Intl.DateTimeFormat('en-US', {
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-});
+const formatDate = (date: Date) =>
+  new Intl.DateTimeFormat(getFormatLocale(), {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date);
 
-const timeFormat = new Intl.DateTimeFormat('en-US', {
-  hour: 'numeric',
-  minute: '2-digit',
-});
+const formatTime = (date: Date) =>
+  new Intl.DateTimeFormat(getFormatLocale(), { hour: 'numeric', minute: '2-digit' }).format(date);
 
-/** Renders as "12/07/2026 • 5:26 PM". */
+/** Renders as "12/07/2026 • 5:26 PM" in English. */
 export function formatDateTime(value: number | null) {
   if (value === null) return NO_VALUE;
   const date = new Date(value);
-  return `${dateFormat.format(date)} • ${timeFormat.format(date)}`;
+  return `${formatDate(date)} • ${formatTime(date)}`;
 }
 
 /** The export stamp, as a plain date — the time of day it ran is not meaningful. */
 export function formatExportDate(exportedAt: string) {
   const date = new Date(exportedAt);
-  return Number.isNaN(date.getTime()) ? NO_VALUE : dateFormat.format(date);
+  return Number.isNaN(date.getTime()) ? NO_VALUE : formatDate(date);
 }
 
 /**

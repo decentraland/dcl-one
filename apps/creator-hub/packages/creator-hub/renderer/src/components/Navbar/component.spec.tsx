@@ -32,7 +32,6 @@ vi.mock('../Header', () => ({
   Header: ({ children }: { children: React.ReactNode[] }) => <nav>{children}</nav>,
 }));
 vi.mock('../CreateButton', () => ({ CreateButton: () => null }));
-vi.mock('../Modals/AppSettings', () => ({ AppSettings: () => null, SettingsTab: {} }));
 vi.mock('../Modals/About', () => ({ About: () => null }));
 vi.mock('./LogoMenu', () => ({ LogoMenu: () => null }));
 

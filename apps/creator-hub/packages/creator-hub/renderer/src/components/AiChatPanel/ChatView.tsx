@@ -49,7 +49,7 @@ import {
 import { formatRecordingDuration } from '/shared/types/recording';
 
 import { ai as aiPreload, misc } from '#preload';
-import { t } from '/@/modules/store/translation/utils';
+import { getFormatLocale, t } from '/@/modules/store/translation/utils';
 import { useCliSignIn } from '/@/hooks/useCliSignIn';
 
 import type {
@@ -166,7 +166,7 @@ function formatWhen(ts: number): string {
   if (hr < 24) return t('editor.ai.history.hours', { n: hr });
   const day = Math.floor(hr / 24);
   if (day < 7) return t('editor.ai.history.days', { n: day });
-  return new Date(ts).toLocaleDateString();
+  return new Date(ts).toLocaleDateString(getFormatLocale());
 }
 
 // The plain-text content of a message (its text parts joined) — for the user bubble and for

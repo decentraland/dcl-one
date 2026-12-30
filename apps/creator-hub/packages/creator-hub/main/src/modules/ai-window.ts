@@ -13,7 +13,7 @@ import {
 } from '/shared/types/ipc';
 import type { AiMirrorState, AiRemoteCommand } from '/shared/types/ai';
 
-import { MAIN_WINDOW_ID } from '../mainWindow';
+import { MAIN_WINDOW_ID } from '../main-window-id';
 import { createWindow, focusWindow, getWindow } from './window';
 
 const AI_WINDOW_ID = 'ai-chat';

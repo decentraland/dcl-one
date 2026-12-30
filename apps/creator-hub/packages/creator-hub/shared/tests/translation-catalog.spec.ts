@@ -27,7 +27,18 @@ describe('translation catalog', () => {
       'menu.more.help': fingerprint('Support'),
     };
 
-    expect(changedKeys(toTexts(english), recorded)).toEqual(['menu.more.help', 'title']);
+    expect(changedKeys(toTexts(english), recorded, 'es')).toEqual(['menu.more.help', 'title']);
+  });
+
+  it('should wait only for the languages without a translation of the new English text', () => {
+    const recorded = {
+      'menu.home': { es: fingerprint('Home'), de: fingerprint('Start') },
+      'menu.more.help': fingerprint('Help'),
+      title: { es: fingerprint('Scenes') },
+    };
+
+    expect(changedKeys(toTexts(english), recorded, 'es')).toEqual([]);
+    expect(changedKeys(toTexts(english), recorded, 'de')).toEqual(['menu.home', 'title']);
   });
 
   it('should list the placeholders and tags of a message, also inside plural branches', () => {

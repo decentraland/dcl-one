@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router';
+import { Navigate, useLocation, useNavigate, type Location } from 'react-router';
 import { cx } from '/@/lib/cx';
 
 import type { Events } from '/shared/types/analytics';
@@ -26,13 +26,17 @@ type EarnLocationState = { joinAfterSignIn?: boolean } | null;
 
 type VisitState = Events['Creator Fund Viewed']['state'];
 
-function useTrackVisit(state: VisitState | null) {
+// Outside the component: the page mounts again when the language changes, which is not a new visit.
+let trackedVisit: Location | null = null;
+
+function useTrackVisit(state: VisitState | null, location: Location) {
   const sent = useRef(false);
   useEffect(() => {
-    if (!state || sent.current) return;
+    if (!state || sent.current || trackedVisit === location) return;
     sent.current = true;
+    trackedVisit = location;
     void analytics.track('Creator Fund Viewed', { state });
-  }, [state]);
+  }, [state, location]);
 }
 
 function EarnContent() {
@@ -61,7 +65,7 @@ function EarnContent() {
     if (!enrollment) visit = 'not_joined';
     else visit = enrollment.status === 'active' ? 'joined' : 'suspended';
   }
-  useTrackVisit(visit);
+  useTrackVisit(visit, location);
 
   useEffect(() => {
     if (!isSignedIn) return;

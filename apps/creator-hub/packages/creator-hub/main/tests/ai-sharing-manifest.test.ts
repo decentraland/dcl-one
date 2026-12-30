@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 // The same stubs as scene-mcp.test.ts: listing the tools needs no window, preview or log.
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/modules/window', () => ({ getWindow: () => undefined }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/explorer-gateway', () => ({
   callExplorerTool: vi.fn(),
   explorerTools: () => [{ name: 'move_player', description: 'From the preview' }],

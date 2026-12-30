@@ -10,6 +10,8 @@ import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import * as api from '/@/lib/creatorFundApi';
 import { actions } from '/@/modules/store/creatorFund';
+import { actions as workspaceActions } from '/@/modules/store/workspace';
+import { RemountOnLocaleChange } from '../TranslationProvider';
 
 import { tracked, trackedAnyOf } from '../../../tests/utils/analytics';
 import { TestProviders } from '../../../tests/utils/TestProviders';
@@ -593,6 +595,34 @@ describe('EarnPage', () => {
         rerenderPage();
 
         expect(tracked('Creator Fund Viewed')).toEqual([{ state }]);
+      });
+    });
+
+    it('should not report another visit when the language changes', async () => {
+      const store = createTestStore();
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/earn']}>
+            <RemountOnLocaleChange>
+              <EarnPage />
+            </RemountOnLocaleChange>
+          </MemoryRouter>
+        </Provider>,
+      );
+      const before = await screen.findByRole('button', { name: 'Sign in to join Creator Fund' });
+
+      act(() => {
+        store.dispatch(
+          workspaceActions.updateSettings.fulfilled(undefined, '', { language: 'es' }),
+        );
+      });
+
+      expect(before.isConnected).toBe(false);
+      expect(tracked('Creator Fund Viewed')).toEqual([{ state: 'signed_out' }]);
+      act(() => {
+        store.dispatch(
+          workspaceActions.updateSettings.fulfilled(undefined, '', { language: 'en' }),
+        );
       });
     });
 

@@ -1,22 +1,22 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { Provider } from 'react-redux';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AppSettings } from '/shared/types/settings';
 import { LANGUAGES } from '/shared/types/translation';
 
-import '/@/modules/store/translation';
-import { TestProviders } from '../../../../../../tests/utils/TestProviders';
+import { createTestStore } from '../../../../../../tests/utils/testStore';
 import GeneralTab from './component';
 
 function renderTab(settings: Partial<AppSettings>) {
   const updateSettings = vi.fn<(settings: AppSettings) => void>();
   render(
-    <TestProviders>
+    <Provider store={createTestStore()}>
       <GeneralTab
         settings={settings as AppSettings}
         updateSettings={updateSettings}
       />
-    </TestProviders>,
+    </Provider>,
   );
   return { updateSettings, select: screen.getByRole('combobox', { name: 'Language' }) };
 }

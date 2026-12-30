@@ -29,8 +29,6 @@ vi.mock('../src/modules/electron', () => ({
   getUserDataPath: () => mocks.userData,
   getAppDataPath: () => mocks.userData,
 }));
-// mainWindow reads the config, whose migrations load @sentry/electron/main.
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/explorer-gateway', () => ({
   callExplorerTool: vi.fn(),
   explorerTools: () => [],

@@ -22,7 +22,6 @@ vi.mock('chokidar', async importOriginal => {
   return { ...chokidar, watch: vi.fn(chokidar.watch) };
 });
 vi.mock('./window', () => ({ getWindow: vi.fn() }));
-vi.mock('../mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn() } }));
 
 const ROOT = '/scenes/demo';

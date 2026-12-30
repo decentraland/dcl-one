@@ -37,7 +37,9 @@ export const slice = createSlice({
       .addCase(getWorkspace.fulfilled, (state, { payload }) =>
         setLocale(state, payload.settings.language),
       )
-      .addCase(updateSettings.fulfilled, (state, { meta }) => setLocale(state, meta.arg.language));
+      .addCase(updateSettings.fulfilled, (state, { meta }) => {
+        if ('language' in meta.arg) setLocale(state, meta.arg.language);
+      });
   },
   selectors: {
     getLocale: state => state.locale,

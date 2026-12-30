@@ -14,7 +14,7 @@ import {
   type RealmUrls,
 } from '/shared/types/ipc';
 
-import { MAIN_WINDOW_ID } from '../mainWindow';
+import { MAIN_WINDOW_ID } from '../main-window-id';
 import { run, type Child, type StreamType } from './bin';
 import { getAvailablePort } from './port';
 import { getProjectId, track } from './analytics';

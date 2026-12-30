@@ -17,6 +17,11 @@ export function getCurrentLocale() {
   return currentLocale;
 }
 
+/** The language tag for `Intl`. Read it when formatting: it changes with the language setting. */
+export function getFormatLocale() {
+  return currentLocale.locale;
+}
+
 export function t(id: TranslationPath, values?: any): string {
   return currentLocale.formatMessage({ id }, values as any);
 }

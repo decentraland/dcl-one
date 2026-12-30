@@ -32,6 +32,8 @@ export type UpdateStatus = {
   lastDownloadedVersion: string | null;
   openNewUpdateModal: boolean;
   openAppSettingsModal: boolean;
+  /** The settings opened to check for updates: on the About tab, with the check started. */
+  checkForUpdatesOnOpen: boolean;
   /** True from the install click until the app quits, an updater error, or `INSTALL_FALLBACK_MS`. */
   installingUpdate: boolean;
   downloadingUpdate: {
@@ -56,6 +58,7 @@ const initialState: UpdateStatus = {
   lastDownloadedVersion: null,
   openNewUpdateModal: false,
   openAppSettingsModal: false,
+  checkForUpdatesOnOpen: false,
   installingUpdate: false,
   downloadingUpdate: {
     isDownloading: false,
@@ -98,6 +101,11 @@ const slice = createSlice({
     },
     setOpenAppSettingsModal: (state, action: PayloadAction<boolean>) => {
       state.openAppSettingsModal = action.payload;
+      state.checkForUpdatesOnOpen = false;
+    },
+    openAppSettingsToCheckForUpdates: state => {
+      state.openAppSettingsModal = true;
+      state.checkForUpdatesOnOpen = true;
     },
     setReleaseNotes: (state, action: PayloadAction<ReleaseNotes | null>) => {
       state.releaseNotes = action.payload;

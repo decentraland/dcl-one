@@ -10,7 +10,6 @@ import { useAuth } from '/@/hooks/useAuth';
 import { useEditor } from '/@/hooks/useEditor';
 import { t } from '/@/modules/store/translation/utils';
 import { actions } from '/@/modules/store/settings';
-import { AppSettings, SettingsTab } from '../Modals/AppSettings';
 import { About } from '../Modals/About';
 import { CreateButton } from '../CreateButton';
 import { Header } from '../Header';
@@ -59,7 +58,6 @@ function MenuItem(props: {
 }
 
 export function Navbar(props: { active: NavbarItem }) {
-  const openAppSettings = useSelector((state: AppState) => state.settings.openAppSettingsModal);
   const { isEnabled } = useFeatureFlags();
   const { isSignedIn } = useAuth();
   const enrollment = useSelector((state: AppState) => state.creatorFund.enrollment);
@@ -76,29 +74,18 @@ export function Navbar(props: { active: NavbarItem }) {
   const dispatch = useDispatch();
   const { version } = useEditor();
   const [openAbout, setOpenAbout] = useState(false);
-  const [settingsTab, setSettingsTab] = useState(SettingsTab.GENERAL);
-  const [autoCheckForUpdates, setAutoCheckForUpdates] = useState(false);
 
   const handleOpenAbout = useCallback(() => setOpenAbout(true), []);
   const handleCloseAbout = useCallback(() => setOpenAbout(false), []);
 
   const handleOpenSettings = useCallback(() => {
-    setSettingsTab(SettingsTab.GENERAL);
-    setAutoCheckForUpdates(false);
     dispatch(actions.setOpenAppSettingsModal(true));
   }, [dispatch]);
 
   // "Check for Updates" has no surface of its own — it opens App Settings on the
   // About tab and kicks off the check there.
   const handleCheckForUpdates = useCallback(() => {
-    setSettingsTab(SettingsTab.ABOUT);
-    setAutoCheckForUpdates(true);
-    dispatch(actions.setOpenAppSettingsModal(true));
-  }, [dispatch]);
-
-  const handleCloseSettings = useCallback(() => {
-    setAutoCheckForUpdates(false);
-    dispatch(actions.setOpenAppSettingsModal(false));
+    dispatch(actions.openAppSettingsToCheckForUpdates());
   }, [dispatch]);
 
   return (
@@ -167,12 +154,6 @@ export function Navbar(props: { active: NavbarItem }) {
         <div className="actions">
           <CreateButton />
         </div>
-        <AppSettings
-          open={openAppSettings}
-          initialTab={settingsTab}
-          autoCheckForUpdates={autoCheckForUpdates}
-          onClose={handleCloseSettings}
-        />
         <About
           open={openAbout}
           version={version}

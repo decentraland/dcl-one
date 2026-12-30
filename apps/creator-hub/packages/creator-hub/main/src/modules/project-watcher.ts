@@ -10,7 +10,7 @@ import {
   type ProjectSceneSavedEvent,
 } from '/shared/types/ipc';
 
-import { MAIN_WINDOW_ID } from '../mainWindow';
+import { MAIN_WINDOW_ID } from '../main-window-id';
 import { deleteUnusedBlocksFiles, restoreBlocksFiles } from './blocks-files';
 import { getWindow } from './window';
 

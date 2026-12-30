@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const language = vi.hoisted(() => ({ tag: 'en-US' }));
 
 // These formatters read their unit suffix from the catalogue; the interpolated
 // value is what is under test here.
 vi.mock('/@/modules/store/translation/utils', () => ({
+  getFormatLocale: () => language.tag,
   t: (key: string, values?: Record<string, unknown>) =>
     key === 'analytics.list.minutes' ? `${values?.value} min` : key,
 }));
@@ -21,6 +24,19 @@ import {
   getRetentionColor,
   getSortedColumn,
 } from './utils';
+
+describe('when the app is in German', () => {
+  afterEach(() => {
+    language.tag = 'en-US';
+  });
+
+  it('should write dates and numbers the German way', () => {
+    language.tag = 'de-DE';
+
+    expect(formatExportDate('2026-12-07T12:00:00')).toBe('07.12.2026');
+    expect(formatDecimal(1470.25)).toBe('1.470,25');
+  });
+});
 
 describe('formatCount', () => {
   it('should keep small counts exact', () => {

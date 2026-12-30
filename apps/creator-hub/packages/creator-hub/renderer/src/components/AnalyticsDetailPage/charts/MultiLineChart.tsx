@@ -16,7 +16,7 @@ import {
   SERIES_COLOR,
   fortnightlyTicks,
   seriesPaint,
-  tickDateFormat,
+  formatTickDate,
 } from './theme';
 
 import './styles.css';
@@ -86,7 +86,7 @@ export function MultiLineChart({ series, formatValue, maxValue, height }: Props)
       yMax={maxValue}
       yTickCount={5}
       xTicks={fortnightlyTicks(dates)}
-      formatX={date => tickDateFormat.format(date)}
+      formatX={formatTickDate}
       formatY={formatValue}
       series={series.map((entry, index) => ({
         id: entry.key,
