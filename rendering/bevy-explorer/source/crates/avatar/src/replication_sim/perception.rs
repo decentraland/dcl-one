@@ -26,9 +26,8 @@ use bevy::math::Vec3;
 use super::{
     metrics::{along, climb, quantile, source_ground, source_pos, take_offs, MOVING},
     rig::Sample,
-    DrawnPair,
+    Drawn, DrawnPair,
 };
-use crate::remote_timeline::curve::Fitted;
 
 /// The source's path is sampled this often for its events and the measures on a grid, seconds.
 const GRID: f64 = 1.0 / 120.0;
@@ -211,8 +210,8 @@ pub const ROWS: &[Row] = &[
         2,
     ),
     most(
-        "m5_shared_break_pct",
-        "M5 pairs on smooth motion the shared edges clamp, %",
+        "m5_clamped_pct",
+        "M5 pairs on smooth motion drawn as one cubic with a slope clamped, %",
         1,
     ),
     most(
@@ -1206,7 +1205,8 @@ fn on_the_grid(p: &mut Perception, track: &Track, observer: &[Sample], frames: &
 }
 
 /// M5: the pairs of received states the steady frames are drawn between, each once, and how
-/// the receive path classes those on smooth motion of the source.
+/// the receive path draws those on smooth motion of the source. Pairs it does not class
+/// ([`DrawnPair::drawn`]) are left out.
 fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame]) {
     let mut drawn: BTreeMap<(u64, u64), DrawnPair> = BTreeMap::new();
     for (f, o) in frames.iter().zip(observer) {
@@ -1219,7 +1219,7 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
     let smooth: Vec<DrawnPair> = drawn
         .values()
         .copied()
-        .filter(|pair| track.smooth_over(pair.from, pair.to))
+        .filter(|pair| pair.drawn.is_some() && track.smooth_over(pair.from, pair.to))
         .collect();
     let share = |count: usize| {
         if smooth.is_empty() {
@@ -1228,10 +1228,11 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
             100.0 * count as f64 / smooth.len() as f64
         }
     };
-    let rejected = |pair: &DrawnPair| !matches!(pair.fitted, Fitted::Smooth);
+    let drawn = |pair: &DrawnPair, how: Drawn| pair.drawn == Some(how);
+    let rejected = |pair: &DrawnPair| !drawn(pair, Drawn::Cubic);
     let stepped: Vec<&DrawnPair> = smooth
         .iter()
-        .filter(|pair| matches!(pair.fitted, Fitted::Stepped { .. }))
+        .filter(|pair| drawn(pair, Drawn::Stepped))
         .collect();
     p.set("m5_pairs", drawn.len() as f64);
     p.set("m5_smooth_pairs", smooth.len() as f64);
@@ -1244,7 +1245,7 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
         share(
             smooth
                 .iter()
-                .filter(|pair| matches!(pair.fitted, Fitted::Line))
+                .filter(|pair| drawn(pair, Drawn::Line))
                 .count(),
         ),
     );
@@ -1253,8 +1254,13 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
     p.set("m5_step_p95", q(&steps, 95));
     p.set("m5_left_p95", q(&left, 95));
     p.set(
-        "m5_shared_break_pct",
-        share(smooth.iter().filter(|pair| pair.shared_break).count()),
+        "m5_clamped_pct",
+        share(
+            smooth
+                .iter()
+                .filter(|pair| drawn(pair, Drawn::Clamped))
+                .count(),
+        ),
     );
     let jitter: Vec<(f64, f64)> = smooth
         .iter()
@@ -2075,14 +2081,13 @@ mod tests {
             DrawnPair {
                 from: bounds[i],
                 to: bounds[i + 1],
-                fitted: if stepped {
-                    Fitted::Stepped { share: 0.5 }
+                drawn: Some(if stepped {
+                    Drawn::Stepped
                 } else {
-                    Fitted::Smooth
-                },
+                    Drawn::Cubic
+                }),
                 step: if stepped { 0.3 } else { 0.0 },
                 left: if stepped { 0.05 } else { 0.0 },
-                shared_break: false,
             }
         };
         let p = perceived_with(run, 4.0, |t| {
@@ -2098,7 +2103,7 @@ mod tests {
         assert_eq!(p.get("m5_line_pct"), 0.0, "{p:?}");
         assert!((p.get("m5_step_p95") - 0.3).abs() < 1e-3, "{p:?}");
         assert!((p.get("m5_left_p95") - 0.05).abs() < 1e-3, "{p:?}");
-        assert_eq!(p.get("m5_shared_break_pct"), 0.0, "{p:?}");
+        assert_eq!(p.get("m5_clamped_pct"), 0.0, "{p:?}");
         assert!(p.get("m5_jitter_corr") > 0.99, "{p:?}");
     }
 
