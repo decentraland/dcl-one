@@ -17309,6 +17309,14 @@ mod supervisor {
                     && published(&db.pool, indexer, ChainNet::Matic).await
             })
             .await;
+            // The trace is written after the commit, and a stop can cut it.
+            let line = format!("published {indexer}");
+            eventually("its publication traced", || async {
+                let calls = p.chain.calls.lock();
+                let walk = calls.iter().position(|t| t == "chain id");
+                walk.is_some_and(|walk| calls[walk..].contains(&line))
+            })
+            .await;
         }
         assert!(p.jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         let mut calls = std::mem::take(&mut *p.chain.calls.lock());
@@ -17397,7 +17405,8 @@ mod supervisor {
         let Some((calls, counts)) = recovery("logs", 0, 2).await else {
             return;
         };
-        assert_eq!(walks(&calls), 4, "{calls:?}");
+        // The first one ready can walk again before the other publishes.
+        assert!(walks(&calls) >= 4, "{calls:?}");
         for indexer in PAIR {
             assert_eq!(counts.passes(indexer, "regrouped"), 1);
             assert_eq!(counts.passes(indexer, "fell_back"), 1);
