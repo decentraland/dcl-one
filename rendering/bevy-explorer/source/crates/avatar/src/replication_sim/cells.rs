@@ -1573,6 +1573,39 @@ fn the_rig_runs_the_edges_its_variable_names() {
     assert!(std::panic::catch_unwind(|| edges_from(Some("cubic"))).is_err());
 }
 
+/// M5 reads the pairs as the edges the receive path plays draw them, whichever they are: on the
+/// N1 jog the straight edges draw every pair on smooth motion as a line, the shared edges step
+/// none and break only the pairs they clamp or draw straight, and the two-piece edges clamp none.
+/// Edges the rig does not class leave M5 unmeasured.
+#[test]
+fn the_pairs_are_classed_as_the_edges_played_draw_them() {
+    let scenario = Scenario::jog_start_stop(false);
+    let m5 = |edges: EdgeMode| {
+        let (seed, frames) = RUNS[0];
+        let mut receiver = CurrentReceiver::new(SOURCE_WALLET).with_edges(edges);
+        let recording = run(&scenario, &Net::N1, frames, seed, &mut receiver);
+        measure_from(&recording, scenario.warm_up).perception
+    };
+    let linear = m5(EdgeMode::Straight);
+    assert!(linear.get("m5_smooth_pairs") >= 5.0, "{linear:?}");
+    assert_eq!(linear.get("m5_line_pct"), 100.0, "{linear:?}");
+    assert_eq!(linear.get("m5_rejected_pct"), 100.0, "{linear:?}");
+    assert!(linear.get("m5_step_p95").is_nan(), "{linear:?}");
+    let shared = m5(EdgeMode::SharedTangent);
+    assert!(shared.get("m5_step_p95").is_nan(), "{shared:?}");
+    let broken = shared.get("m5_clamped_pct") + shared.get("m5_line_pct");
+    assert!(
+        (shared.get("m5_rejected_pct") - broken).abs() < 1e-9,
+        "{shared:?}"
+    );
+    let two_piece = m5(EdgeMode::TwoPiece);
+    assert_eq!(two_piece.get("m5_clamped_pct"), 0.0, "{two_piece:?}");
+    assert!(two_piece.get("m5_rejected_pct") > 0.0, "{two_piece:?}");
+    assert!(m5(EdgeMode::OneSidedHermite)
+        .get("m5_rejected_pct")
+        .is_nan());
+}
+
 /// A missed clip change is held exactly: one the cell does not list is a new miss, and a listed
 /// count that moves by one is worse, better or fixed.
 #[test]

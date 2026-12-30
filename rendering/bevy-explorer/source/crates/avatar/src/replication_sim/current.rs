@@ -32,6 +32,8 @@ use crate::{
     remote_timeline::curve::{fitted, shared_draw, stepped_left, EdgeMode, Fitted, SharedDraw},
 };
 
+use super::Drawn;
+
 /// What arrived since the last frame, for the transport stand-in to raise as events.
 #[derive(Resource)]
 struct Inbox {
@@ -191,8 +193,9 @@ impl CurrentReceiver {
     }
 }
 
-/// The pair of states `timeline`'s pose is drawn between this frame, at its playhead.
-fn drawn_pair(timeline: &RemoteTimeline) -> Option<DrawnPair> {
+/// The pair of states `timeline`'s pose is drawn between this frame, at its playhead, as `edges`
+/// draw it.
+fn drawn_pair(timeline: &RemoteTimeline, edges: EdgeMode) -> Option<DrawnPair> {
     let t_play = timeline.probe().t_play?;
     let points = timeline.points();
     let i = points
@@ -203,10 +206,25 @@ fn drawn_pair(timeline: &RemoteTimeline) -> Option<DrawnPair> {
         return None;
     }
     let class = fitted(a, b);
+    let drawn = match edges {
+        EdgeMode::TwoPiece => Some(match class {
+            Fitted::Smooth => Drawn::Cubic,
+            Fitted::Stepped { .. } => Drawn::Stepped,
+            Fitted::Line => Drawn::Line,
+        }),
+        // straight across a hole, or with an end slope across the ground clamped
+        EdgeMode::SharedTangent => Some(match shared_draw(points, i) {
+            SharedDraw::Line => Drawn::Line,
+            SharedDraw::Cubic { clamped, .. } if clamped[0] || clamped[2] => Drawn::Clamped,
+            SharedDraw::Cubic { .. } => Drawn::Cubic,
+        }),
+        EdgeMode::Straight => Some(Drawn::Line),
+        EdgeMode::OneSidedHermite => None,
+    };
     let (step, left) = match (a.velocity, b.velocity) {
         (Some(va), Some(vb)) => {
             let left = match class {
-                Fitted::Stepped { share } => {
+                Fitted::Stepped { share } if drawn == Some(Drawn::Stepped) => {
                     stepped_left(a, b, va, vb, share).length() / (b.s - a.s) as f32
                 }
                 _ => 0.0,
@@ -218,14 +236,9 @@ fn drawn_pair(timeline: &RemoteTimeline) -> Option<DrawnPair> {
     Some(DrawnPair {
         from: a.s,
         to: b.s,
-        fitted: class,
+        drawn,
         step,
         left,
-        // the shared edges draw it straight, or with an end slope across the ground clamped
-        shared_break: match shared_draw(points, i) {
-            SharedDraw::Line => true,
-            SharedDraw::Cubic { clamped, .. } => clamped[0] || clamped[2],
-        },
     })
 }
 
@@ -257,13 +270,14 @@ impl Receiver for CurrentReceiver {
             )
         });
         let timeline = world.get::<RemoteTimeline>(self.avatar);
+        let edges = world.resource::<RemotePlayback>().shaping.edge;
         Some(RemotePose {
             pos: transform.translation,
             yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
             anim,
             clip_speed: emote.map_or(0.0, ActiveEmote::speed),
             playback: timeline.map(RemoteTimeline::probe),
-            pair: timeline.and_then(drawn_pair),
+            pair: timeline.and_then(|timeline| drawn_pair(timeline, edges)),
         })
     }
 
