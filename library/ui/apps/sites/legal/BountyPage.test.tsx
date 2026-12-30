@@ -7,7 +7,7 @@ describe('BountyPage', () => {
     render(<BountyPage />)
     const contracts = screen.getByRole('table', { name: 'Smart contracts in scope' })
     const websites = screen.getByRole('table', { name: 'Websites and applications in scope' })
-    expect(within(contracts).getAllByRole('row')).toHaveLength(58)
+    expect(within(contracts).getAllByRole('row')).toHaveLength(61)
     expect(within(websites).getAllByRole('row')).toHaveLength(22)
     const marketplace = within(contracts).getAllByRole('link', {
       name: 'https://polygonscan.com/address/0xa40b1d129b8906888720686f3a01921ddf37716f'
@@ -18,6 +18,48 @@ describe('BountyPage', () => {
     expect(
       within(websites).getByRole('link', { name: 'https://rpc-social-service-ea.decentraland.org' })
     ).toHaveAttribute('href', 'https://rpc-social-service-ea.decentraland.org')
+  })
+
+  it('lists the current marketplaces and coupon managers on their production networks', () => {
+    render(<BountyPage />)
+    const contracts = screen.getByRole('table', { name: 'Smart contracts in scope' })
+    for (const [network, name, url] of [
+      [
+        'Ethereum',
+        'Marketplace V5',
+        'https://etherscan.io/address/0x0f11d0d1671519683bd48abf3dbe779e300941cd'
+      ],
+      [
+        'Polygon',
+        'Marketplace V5',
+        'https://polygonscan.com/address/0xe38ef22abe871513555cba89adfe45ab4f548ada'
+      ],
+      [
+        'Ethereum',
+        'Coupon Manager',
+        'https://etherscan.io/address/0xf9180eed9fcd5f8b3921c1b8caeb771c10faeb26'
+      ],
+      [
+        'Polygon',
+        'Coupon Manager',
+        'https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813'
+      ]
+    ]) {
+      const links = within(contracts).getAllByRole('link', { name: url })
+      for (const link of links) {
+        expect(link).toHaveAttribute('href', url)
+        expect(within(link.closest('tr')!).getByRole('rowheader')).toHaveTextContent(name + network)
+      }
+    }
+    expect(
+      within(contracts).queryByRole('link', {
+        name: 'https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081'
+      })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Total Assets in Scope.*81/ })).toBeInTheDocument()
+    expect(
+      screen.getByText('81 entries: 60 smart contracts and 21 websites/applications.')
+    ).toBeInTheDocument()
   })
 
   it('shows the live program and updated website rewards', () => {

@@ -210,9 +210,9 @@ export function BountyPage() {
           <section id="scope" aria-labelledby="scope-heading">
             <h2 id="scope-heading">Assets in scope</h2>
             <p className={styles['notice']}>
-              <strong>78 source entries: 57 smart contracts and 21 websites/applications.</strong>{' '}
-              All entries are shown below. They represent 62 distinct URLs; repeated entries from
-              the saved program are retained.
+              <strong>81 entries: 60 smart contracts and 21 websites/applications.</strong> All
+              entries are shown below. They represent 65 distinct URLs; repeated entries from the
+              saved program are retained.
             </p>
             <div className={[styles['plain-panel'], styles['prose']].join(' ')}>
               <p>
@@ -228,7 +228,7 @@ export function BountyPage() {
               </p>
               <p>
                 <a className={styles.link} href="#smart-contract-assets">
-                  Smart contracts (57)
+                  Smart contracts (60)
                 </a>{' '}
                 ·{' '}
                 <a className={styles.link} href="#web-app-assets">
@@ -244,7 +244,7 @@ export function BountyPage() {
                 </a>
               </p>
             </div>
-            <h3 id="smart-contract-assets">Smart contracts — 57 entries</h3>
+            <h3 id="smart-contract-assets">Smart contracts — 60 entries</h3>
             <div
               className={styles.tableWrap}
               role="region"
@@ -970,11 +970,11 @@ export function BountyPage() {
                     <td data-label="Address / URL">
                       <a
                         className={styles.link}
-                        href="https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081"
+                        href="https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081
+                        https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813
                       </a>
                     </td>
                     <td data-label="Added (UTC)">
@@ -1042,11 +1042,11 @@ export function BountyPage() {
                     <td data-label="Address / URL">
                       <a
                         className={styles.link}
-                        href="https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081"
+                        href="https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081
+                        https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813
                       </a>
                     </td>
                     <td data-label="Added (UTC)">
@@ -1114,11 +1114,11 @@ export function BountyPage() {
                     <td data-label="Address / URL">
                       <a
                         className={styles.link}
-                        href="https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081"
+                        href="https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081
+                        https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813
                       </a>
                     </td>
                     <td data-label="Added (UTC)">
@@ -1186,11 +1186,11 @@ export function BountyPage() {
                     <td data-label="Address / URL">
                       <a
                         className={styles.link}
-                        href="https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081"
+                        href="https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081
+                        https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813
                       </a>
                     </td>
                     <td data-label="Added (UTC)">
@@ -1258,11 +1258,11 @@ export function BountyPage() {
                     <td data-label="Address / URL">
                       <a
                         className={styles.link}
-                        href="https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081"
+                        href="https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        https://polygonscan.com/address/0x3fd3056ee72a2a85e9392fab3a450e7736536081
+                        https://polygonscan.com/address/0x655fdfa91d69ea49f4ce1a8f7f7e2622c8630813
                       </a>
                     </td>
                     <td data-label="Added (UTC)">
@@ -1285,6 +1285,60 @@ export function BountyPage() {
                     </td>
                     <td data-label="Added (UTC)">
                       <time dateTime="2026-04-21T22:12:05.914Z">2026-04-21 22:12:05 UTC</time>
+                    </td>
+                  </tr>
+                  <tr data-asset-id="marketplace-v5-mainnet">
+                    <th scope="row">
+                      Marketplace V5<small>Ethereum</small>
+                    </th>
+                    <td data-label="Address / URL">
+                      <a
+                        className={styles.link}
+                        href="https://etherscan.io/address/0x0f11d0d1671519683bd48abf3dbe779e300941cd"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        https://etherscan.io/address/0x0f11d0d1671519683bd48abf3dbe779e300941cd
+                      </a>
+                    </td>
+                    <td data-label="Added (UTC)">
+                      <time dateTime="2026-12-30">2026-12-30 UTC</time>
+                    </td>
+                  </tr>
+                  <tr data-asset-id="marketplace-v5-polygon">
+                    <th scope="row">
+                      Marketplace V5<small>Polygon</small>
+                    </th>
+                    <td data-label="Address / URL">
+                      <a
+                        className={styles.link}
+                        href="https://polygonscan.com/address/0xe38ef22abe871513555cba89adfe45ab4f548ada"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        https://polygonscan.com/address/0xe38ef22abe871513555cba89adfe45ab4f548ada
+                      </a>
+                    </td>
+                    <td data-label="Added (UTC)">
+                      <time dateTime="2026-12-30">2026-12-30 UTC</time>
+                    </td>
+                  </tr>
+                  <tr data-asset-id="coupon-manager-mainnet">
+                    <th scope="row">
+                      Coupon Manager<small>Ethereum</small>
+                    </th>
+                    <td data-label="Address / URL">
+                      <a
+                        className={styles.link}
+                        href="https://etherscan.io/address/0xf9180eed9fcd5f8b3921c1b8caeb771c10faeb26"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        https://etherscan.io/address/0xf9180eed9fcd5f8b3921c1b8caeb771c10faeb26
+                      </a>
+                    </td>
+                    <td data-label="Added (UTC)">
+                      <time dateTime="2026-12-30">2026-12-30 UTC</time>
                     </td>
                   </tr>
                 </tbody>
@@ -2212,7 +2266,7 @@ export function BountyPage() {
             <a className={styles['asset-box']} href="#scope">
               <div>
                 <small>Total Assets in Scope</small>
-                <strong>78</strong>
+                <strong>81</strong>
               </div>
               <span aria-hidden="true">↗</span>
             </a>
