@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import tomllib
 import unittest
 from unittest import mock
@@ -376,8 +377,8 @@ class InventoryTests(unittest.TestCase):
              mock.patch.object(guard, "check_executable") as mandatory, \
              mock.patch.object(guard, "run_external") as execute:
             guard.check_external()
-        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket"])
-        self.assertEqual([call.args[1] for call in execute.call_args_list], [entry[2] for entry in guard.EXTERNAL])
+        cases = [("unit", guard.EXTERNAL[0][2]), ("socket", guard.EXTERNAL[1][2])]
+        self.assertCountEqual([call.args for call in execute.call_args_list], cases)
         self.assertEqual([call.args[0] for call in mandatory.call_args_list], list(required.values()))
         self.assertEqual([call.args[1] for call in mandatory.call_args_list], ["unit", "socket", "config", "auth", "owner", "content", "root", "retry"])
         expected = ["cargo", "test", "--locked", *guard.SELECTION.split(), "--lib"]
@@ -401,6 +402,20 @@ class InventoryTests(unittest.TestCase):
              mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")), \
              mock.patch.object(guard, "run", return_value=""), self.assertRaisesRegex(ValueError, "missing provisioned"):
             guard.check_external()
+
+    def test_external_checks_overlap_and_either_failure_fails_the_shard(self):
+        for failing in ("unit", "socket"):
+            started = threading.Barrier(2, timeout=5)
+
+            def run_case(binary, name):
+                started.wait()
+                if binary == failing:
+                    raise ValueError(f"failed {binary}")
+
+            with self.subTest(failing=failing), \
+                 mock.patch.object(guard, "run_external", side_effect=run_case), \
+                 self.assertRaisesRegex(ValueError, f"failed {failing}"):
+                guard.run_provisioned([("unit", "reconnect"), ("socket", "heartbeat")])
 
     def test_one_shard_of_a_run_executes_the_provisioned_tests(self):
         setting = guard.EXTERNAL_SHARD
