@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
 
 import {
   isValidNumericInput,
@@ -61,15 +61,19 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     fromTransformConfig,
   );
 
-  useEffect(() => {
-    if (!hasTransform) return;
-    if (!config) {
-      // no need to dispatch here, it will be dispatched with next user changes
-      sdk.operations.addComponent(entity, TransformConfig.componentId);
-    }
-  }, [hasTransform]);
-
-  const _getConfigProps = getConfigProps as LinkProps['getInputProps'];
+  const _getConfigProps: LinkProps['getInputProps'] = (path, getter) => {
+    const props = (getConfigProps as LinkProps['getInputProps'])(path, getter);
+    return {
+      ...props,
+      onChange: event => {
+        // An item can lack it, and to add it when the item is selected would be an edit.
+        if (!TransformConfig.has(entity)) {
+          sdk.operations.addComponent(entity, TransformConfig.componentId);
+        }
+        props.onChange?.(event);
+      },
+    };
+  };
 
   if (!hasTransform) return null;
 

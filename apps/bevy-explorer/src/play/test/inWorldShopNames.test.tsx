@@ -64,7 +64,7 @@ function serve(routes: Routes = {}): ReturnType<typeof vi.fn> {
   const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input), location.href)
     const path = url.pathname
-    if (path.endsWith('/dapps.json')) return Response.json({ flags: routes.flags ?? {}, variants: {} })
+    if (path === '/internal/feature-flags') return Response.json({ flags: routes.flags ?? {}, variants: {} })
     if (path.endsWith('/dcl-lists/banned-names')) {
       await routes.bannedAfter
       if (routes.bannedDown) return new Response('', { status: 503 })

@@ -46,7 +46,8 @@ import { readBannedNames } from '../../../../../sites/src/features/shop/names/re
 import { checkNameAvailability } from '@shop/names/name'
 import { quoteNameCredits } from '@shop/names/api'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
-import { primeRemoteFlags, readRemoteFlags, remoteFlag } from '@dcl/one-ui/apps/shop/remote-flags'
+import { remoteFlag } from '@dcl/one-ui/apps/shop/remote-flags'
+import { primeShellFlags } from './flags'
 import { parseEvmAddress } from '@shop/model/address'
 import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
 import { belowRelayMinimum } from '@shop/payment/rule'
@@ -347,7 +348,6 @@ export interface ShellShopDeps {
   services?: Partial<ShellShopServices>
 }
 
-const FLAGS_TIMEOUT_MS = 3000
 /** How long BUY NAME waits on each of its reads (the price, the banned list, the registrar). */
 const NAME_READ_TIMEOUT_MS = 10_000
 /** How long a page reads an unsettled purchase often (backing off); then every WATCH_SLOW_MS. */
@@ -473,11 +473,7 @@ const LIVE: ShellShopServices = {
   balance: (account, client) => getUsdBalance(account, client),
   resolvers: (client) => liveResolvers(client),
   reader: () => shopChainReader(),
-  primeFlags: async () => {
-    // With the variants: priming without them would drop an address list for the rest of the document.
-    const { flags, variants } = await readRemoteFlags(AbortSignal.timeout(FLAGS_TIMEOUT_MS))
-    primeRemoteFlags(flags, variants)
-  },
+  primeFlags: primeShellFlags,
   run: runGroup,
   watch: watchGroup,
   creditRecord: (buyer, creditIds, client) => creditRecordOutcome(buyer, creditIds, client),

@@ -29,6 +29,7 @@ import { COLOR_LABEL, COLOR_PRESETS, COLOR_TARGET } from '@explorer-core/feature
 import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
 import { catalystThumbUrl } from '@explorer-core/lib/identity'
@@ -635,7 +636,7 @@ export function BackpackPage({
   const toggleEquip = (w: Wearable): void => {
     if (w.equipped && REQUIRED_CATEGORIES.has(w.category)) return
     const next = w.equipped
-      ? backpack.equipped.filter((x) => x.urn !== w.urn).map((x) => x.urn)
+      ? backpack.equipped.filter((x) => !isWornItem(x.urn, w.urn)).map((x) => x.urn)
       : equipSetWith(w)
     backpack.equip(next)
     backpack.preview(null)
@@ -657,11 +658,11 @@ export function BackpackPage({
   }
   // An outfit matches the current look when its wearable set equals the equipped set. The equipped
   // set holds bare item urns; an outfit may carry token/deployed urns, so compare with the same
-  // item-urn matcher used for equipping (u === urn or u startsWith `${urn}:`).
+  // item-urn matcher used for equipping.
   const outfitMatchesEquipped = (outfit: Outfit): boolean => {
     const eq = backpack.equipped
     if (eq.length === 0 || outfit.wearables.length !== eq.length) return false
-    return eq.every((w) => outfit.wearables.some((u) => u === w.urn || u.startsWith(`${w.urn}:`)))
+    return eq.every((w) => outfit.wearables.some((u) => isWornItem(u, w.urn)))
   }
 
   const confirmDeleteOutfit = (slot: number): void => {

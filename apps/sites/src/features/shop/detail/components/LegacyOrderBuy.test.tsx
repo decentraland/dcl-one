@@ -452,7 +452,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"f".repeat(64)}`));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet."));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Vintage Jacket is yours. You can find it in My Items."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -999,13 +999,13 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     expect(executeLegacyOrder).toHaveBeenCalledOnce();
   });
 
-  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+  it("says, once bought, that it is in My Items", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
     openOnEthereum();
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
-    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is yours. You can find it in My Items.");
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is yours. You can find it in My Items.");
   });
 
   it("reads an Estate's fee only once its parcels are read, with the fingerprint they give", async () => {

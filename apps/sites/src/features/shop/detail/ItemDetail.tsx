@@ -99,7 +99,9 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
-import { useConfirmed } from "../market/lib/confirmed-sales";
+import { boughtHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
+import { useArrivals } from "../market/lib/arrivals";
+import { BoughtTokenNote } from "../market/components/BoughtNotice";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
 import "./itemdetail.css";
 
@@ -421,13 +423,26 @@ export default function ItemDetail() {
   // A sale the owner just signed, changed or took down shows before the reads have it, and they are asked again until they do.
   const { row: token, changed: saleChanged } = useConfirmed(
     ownedQ.data ?? tokenQ.data ?? null,
-    () => fetchTokenById(contractAddress, routeTokenId!, shopReads()),
+    account ?? null,
+    ({ chainId }) => fetchTokenById(contractAddress, routeTokenId!, shopReads(), chainId),
     (row) => {
       if (ownedKey) primeShopQuery(ownedKey, sameAddress(row.owner, account) ? row : null);
       primeShopQuery(["token", contractAddress, routeTokenId], row);
     },
   );
   const owned = ownedQ.data && token?.owner ? token : null;
+  const purchases = usePurchases();
+  // Bought here, and the reads don't say so yet: what others can do with it isn't offered.
+  // A LAND's page asks for its own (LandBranch).
+  const landPage = isTokenRoute && (token?.category === "parcel" || token?.category === "estate");
+  useArrivals(isTokenRoute && token && !landPage ? account : null, token, async () => {
+    const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads(), token!.chainId);
+    if (!row || tokenKey(row) !== tokenKey(token!) || !sameAddress(row.owner, account)) return false;
+    if (ownedKey) primeShopQuery(ownedKey, row);
+    primeShopQuery(["token", contractAddress, routeTokenId], row);
+    return true;
+  });
+  const justBought = isTokenRoute && !owned && !!token && !token.owner && !!account && !!boughtHere(purchases, token, account);
   // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token
   // ID can be the other network's copy. So the token's own read decides: until it has settled, no resale counts, and then
   // only one on the token's chain (or any, when the read found no token).
@@ -1262,7 +1277,11 @@ export default function ItemDetail() {
 
               <hr className="shop-detail__divider" />
 
-              {owns ? (
+              {justBought ? (
+                <div className="shop-detail__bought">
+                  <BoughtTokenNote />
+                </div>
+              ) : owns ? (
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
                 // its price, edit it or take it off sale). Its offers are reviewed from the Offers tab. A NAME has a third
                 // action, so its sale takes the look of owner-remove's first button and that action the text one.
@@ -1480,7 +1499,7 @@ export default function ItemDetail() {
           listings={listings}
           network={network}
           viewer={account}
-          bidHref={reported || !takesOffers || (picksCopy && !othersOwn) ? undefined : bidHref}
+          bidHref={reported || justBought || !takesOffers || (picksCopy && !othersOwn) ? undefined : bidHref}
           reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
           // Signed out, an Ethereum item's offer route would only lead back here.
           onMakeOffer={picksCopy && session.kind === "signedOut" ? () => openActivity("owners") : openOffer}
