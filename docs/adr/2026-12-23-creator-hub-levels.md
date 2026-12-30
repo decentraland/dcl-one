@@ -51,7 +51,9 @@ entity inside it, and an **override** is a value changed on one copy.
    written in the same step as the edit, so undo takes both back. Storing them, instead of
    comparing when needed, lets a copy be updated after its level changed outside the
    editor, such as with a git pull. An override whose part or property is gone is dropped and
-   reported. A copy's own position, rotation and name are never overrides.
+   reported. A copy's own position, rotation and name are never overrides. A smart platform at the
+   top of a level has its position in its Tween as well, so the level holds only how far it moves,
+   and each copy starts from where it stands.
 7. **A level inside another is stored as in a scene:** a link and its entities. Every file is
    flat. Updates run from the innermost level out. In a scene only the outermost copy records
    overrides; the links inside it are written from its level. Levels that contain each
@@ -158,7 +160,8 @@ entity inside it, and an **override** is a value changed on one copy.
     own id, and the tab and the command of Custom Items are not shown. The items' folder is only
     read, so with levels off everything is as before. An item that can't become a level keeps a card
     that says why, with Try again and Hide. It is tried again each time the editor opens. A
-    reference to an entity that the item never had is cleared, and the card says so. What was
+    reference to an entity that the item never had is cleared, and the card says so. An animated
+   model without an `Animator` gets one that stands still, as when the item is placed. What was
     placed from an item stays as it is: it holds no trace of the item that a link could be made
     from. `converted.json` in `My Levels` records what was done, with the folder of each item: a
     folder that was copied by hand has the id of the item too, and becomes a level of its own.
