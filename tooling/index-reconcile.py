@@ -212,6 +212,8 @@ def reference(index):
             primary.append(endpoint.strip())
     for endpoint in primary:
         host = urlsplit(endpoint).hostname
+        # Without a scheme there is no host to compare.
+        require(host or not endpoint, "walk_endpoint", "refused")
         require(not host or host.rstrip(".") != url.hostname.rstrip("."),
                 "shared_provider_host", "refused")
     return url

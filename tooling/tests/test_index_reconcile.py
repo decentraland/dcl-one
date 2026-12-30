@@ -227,6 +227,12 @@ class Reconcile(unittest.TestCase):
                     report = self.sample(index=index, env=default | override)
                     self.assertEqual((report["outcome"], report["reason"]), ("refused", "shared_provider_host"))
                     self.assertEqual(self.calls, [])
+            for override in ({walk: "walk.example"}, {walk: "rpc.decentraland.org:443/polygon"},
+                             dict(TRADE_RPC_URLS=f"{chain}=walk.example")):
+                with self.subTest(index=index, override=override):
+                    report = self.sample(index=index, env=default | {walk: "https://walk.example"} | override)
+                    self.assertEqual((report["outcome"], report["reason"]), ("refused", "walk_endpoint"))
+                    self.assertEqual(self.calls, [])
             report = self.sample(index=index, rows=[], logs=[], env=default | {walk: "https://walk.example"})
             self.assertEqual(report["outcome"], "equal")
         self.sample(env=ENV | dict(PGPASSWORD="private", PGSERVICE="private", PGOPTIONS="-c role=other"))
