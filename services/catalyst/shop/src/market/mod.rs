@@ -76,6 +76,7 @@ pub mod catalogue;
 mod category_jobs;
 pub mod chain_group;
 pub mod chain_jobs;
+pub mod chain_source;
 pub mod chain_walk;
 mod checkpoint;
 pub mod collections;
@@ -326,7 +327,7 @@ pub struct MarketSettings {
     pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
     /// `CHAIN_LOGS_SOURCE=shadow|portal`: the portal accepted windows are
     /// compared with, or windows it admits are read from.
-    pub portal: Option<chain_jobs::PortalSettings>,
+    pub portal: Option<chain_source::PortalSettings>,
 }
 
 /// No derived `Debug`: prints only whether the bearer tokens are set,
@@ -454,7 +455,7 @@ impl MarketSettings {
     }
 
     /// The portal and how the walks use it (`main.rs` fills it from `Config`).
-    pub fn with_portal(mut self, portal: Option<chain_jobs::PortalSettings>) -> Self {
+    pub fn with_portal(mut self, portal: Option<chain_source::PortalSettings>) -> Self {
         self.portal = portal;
         self
     }

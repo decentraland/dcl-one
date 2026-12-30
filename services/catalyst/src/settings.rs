@@ -346,7 +346,7 @@ pub(crate) fn market_settings(
             chain_id_matic: config.index_chain_ids().1,
             account_listings: config.marketplace.account_listings.parse()?,
         })?)
-        .with_portal(shop::market::chain_jobs::PortalSettings::parse(
+        .with_portal(shop::market::chain_source::PortalSettings::parse(
             &config.marketplace.chain_logs_source,
             config.marketplace.chain_logs_portal_url.as_deref(),
             &config.marketplace.chain_logs_portal_dataset_ethereum,

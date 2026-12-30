@@ -36,10 +36,8 @@
 //! lease, reads no chain and claims nothing. Without leases (one process),
 //! every projection is walked and claimed on the pool.
 //!
-//! With `CHAIN_LOGS_SOURCE=shadow`, each network also runs a shadow worker
-//! (`chain-logs-shadow-<network>`): the windows its walks accept are compared
-//! with a portal in the background ([`crate::chain_index::portal::shadow`]).
-//! The walks read and commit RPC data only, as without it.
+//! Every walk and close reads through its network's [`ChainSource`]: the RPC,
+//! and what `CHAIN_LOGS_SOURCE` puts around it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -55,110 +53,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::MarketplaceState;
 use super::chain_group::{self, Checkpoint, Member, MemberEnd};
+use super::chain_source::ChainSource;
 use super::chain_walk::{self, Budget, ChainIndex, ChainNet, Holdings, IndexSettings, PassOutcome};
-use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
-use crate::chain_index::portal::shadow::{self, Shadow, Shadowed};
-use crate::chain_index::portal::{AddressHistory, PortalReader, Secret};
 use crate::chain_index::rpc::RpcCost;
 use crate::jobs::{JobContext, JobState, Jobs, LeaseGuard, Leases, PeriodicCfg};
-
-/// How the walks use the portal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortalMode {
-    /// `CHAIN_LOGS_SOURCE=shadow`: accepted windows are compared with it.
-    Shadow,
-    /// `CHAIN_LOGS_SOURCE=portal`: windows it admits are read from it
-    /// ([`Admission`]), each admission and portal phase within `deadline`.
-    Source { deadline: Duration },
-}
-
-/// `CHAIN_LOGS_SOURCE=shadow|portal`: the portal and how the walks use it.
-/// `None` (`rpc`) reads everything from the RPC.
-#[derive(Clone, Debug)]
-pub struct PortalSettings {
-    pub mode: PortalMode,
-    pub origin: String,
-    pub dataset_ethereum: String,
-    pub dataset_matic: String,
-    pub key: Option<Secret>,
-    pub max_rps: f64,
-    pub history: AddressHistory,
-}
-
-impl PortalSettings {
-    /// The settings as the environment spells them: `None` for `rpc`; for
-    /// `shadow` or `portal`, a portal origin and two known datasets, refused
-    /// at startup otherwise.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one argument per environment variable it validates"
-    )]
-    pub fn parse(
-        source: &str,
-        origin: Option<&str>,
-        dataset_ethereum: &str,
-        dataset_matic: &str,
-        key: Option<String>,
-        max_rps: f64,
-        assert_full_history: bool,
-        deadline_secs: u64,
-    ) -> anyhow::Result<Option<Self>> {
-        let mode = match source {
-            "rpc" => return Ok(None),
-            "shadow" => PortalMode::Shadow,
-            "portal" => {
-                anyhow::ensure!(
-                    (1..=600).contains(&deadline_secs),
-                    "CHAIN_LOGS_PORTAL_DEADLINE_SECS must be between 1 and 600"
-                );
-                PortalMode::Source {
-                    deadline: Duration::from_secs(deadline_secs),
-                }
-            }
-            other => anyhow::bail!("CHAIN_LOGS_SOURCE={other}: rpc, shadow or portal"),
-        };
-        let Some(origin) = origin.map(str::trim).filter(|o| !o.is_empty()) else {
-            anyhow::bail!("CHAIN_LOGS_SOURCE={source} needs CHAIN_LOGS_PORTAL_URL");
-        };
-        anyhow::ensure!(
-            max_rps.is_finite() && max_rps > 0.0,
-            "CHAIN_LOGS_PORTAL_MAX_RPS must be above 0"
-        );
-        let settings = Self {
-            mode,
-            origin: origin.to_string(),
-            dataset_ethereum: dataset_ethereum.trim().to_string(),
-            dataset_matic: dataset_matic.trim().to_string(),
-            key: key.and_then(Secret::new),
-            max_rps,
-            history: if assert_full_history {
-                AddressHistory::AssertedByOperator
-            } else {
-                AddressHistory::Unknown
-            },
-        };
-        for net in ChainNet::ALL {
-            let reader = settings.reader(net).map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                reader.chain() == net.chain_id_u64(),
-                "the {} portal dataset {:?} is not {} mainnet",
-                net.db_name(),
-                reader.dataset(),
-                net.db_name()
-            );
-        }
-        Ok(Some(settings))
-    }
-
-    /// The reader of `net`'s dataset.
-    pub fn reader(&self, net: ChainNet) -> Result<PortalReader, String> {
-        let dataset = match net {
-            ChainNet::Ethereum => &self.dataset_ethereum,
-            ChainNet::Matic => &self.dataset_matic,
-        };
-        PortalReader::new(&self.origin, dataset, self.key.clone(), self.max_rps)
-    }
-}
 
 /// Decides whether an attempt walks now: `Ok(None)` walks, `Ok(Some(why))`
 /// waits for the next interval, an error fails the attempt.
@@ -190,11 +88,8 @@ pub struct NetworkConfig {
     pub post_fold_wait: Duration,
     /// What the shared walks cost, summed.
     pub stats: Arc<SharedStats>,
-    /// Where accepted windows are compared (`CHAIN_LOGS_SOURCE=shadow`).
-    pub shadow: Option<Arc<Shadow>>,
-    /// The portal windows are read from where it admits them
-    /// (`CHAIN_LOGS_SOURCE=portal`).
-    pub portal: Option<Arc<Admission>>,
+    /// What its walks and closes read through.
+    pub source: ChainSource,
 }
 
 /// The shared walks of a supervisor, summed: how many ran, the requests they
@@ -666,20 +561,25 @@ fn dispatch_group(
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = sent.clone();
     let handle = tasks.spawn(async move {
+        let recorder = crate::chain_index::observation::Recorder::new(&config.pool);
         let cost = RpcCost::group(walkers[0].index.net().db_name());
+        let source = config.source.over(
+            chain_walk::RpcSource::new(
+                crate::chain_index::rpc::Rpc::at(&config.http, &url)
+                    .with_cooldowns(&config.cooldowns)
+                    .with_timestamp_flights(config.timestamp_flights.as_ref())
+                    .with_cost(&cost)
+                    .counting(&counted),
+            )
+            .recording(&recorder),
+        );
         let walk = chain_group::walk_together(
             &config.pool,
-            crate::chain_index::rpc::Rpc::at(&config.http, &url)
-                .with_cooldowns(&config.cooldowns)
-                .with_timestamp_flights(config.timestamp_flights.as_ref())
-                .with_cost(&cost),
+            &source,
             &config.settings,
             walkers,
             &at,
             config.member_deadline,
-            &counted,
-            config.shadow.as_deref(),
-            config.portal.as_deref(),
         );
         tokio::select! {
             biased;
@@ -731,17 +631,11 @@ fn dispatch_close(
         let close = async {
             let projection = &config.projections[i];
             let cost = RpcCost::new(index.indexer(), index.net().db_name(), "close");
-            let source = Shadowed::new(
-                AdmittedPortal::new(
-                    chain_walk::RpcSource::new(
-                        crate::chain_index::rpc::Rpc::at(&config.http, &projection.url)
-                            .with_cooldowns(&config.cooldowns)
-                            .with_cost(&cost),
-                    ),
-                    config.portal.as_deref(),
-                ),
-                config.shadow.as_deref(),
-            );
+            let source = config.source.over(chain_walk::RpcSource::new(
+                crate::chain_index::rpc::Rpc::at(&config.http, &projection.url)
+                    .with_cooldowns(&config.cooldowns)
+                    .with_cost(&cost),
+            ));
             let owner = holdings
                 .owner(
                     &config.pool,
@@ -1413,18 +1307,14 @@ async fn attempt(
         }
         let recorder = crate::chain_index::observation::Recorder::new(&network_config.pool);
         let cost = RpcCost::new(index.indexer(), index.net().db_name(), "solo");
-        let source = Shadowed::new(
-            AdmittedPortal::new(
-                chain_walk::RpcSource::new(
-                    crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
-                        .with_cooldowns(&network_config.cooldowns)
-                        .with_timestamp_flights(network_config.timestamp_flights.as_ref())
-                        .with_cost(&cost),
-                )
-                .recording(&recorder),
-                network_config.portal.as_deref(),
-            ),
-            network_config.shadow.as_deref(),
+        let source = network_config.source.over(
+            chain_walk::RpcSource::new(
+                crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
+                    .with_cooldowns(&network_config.cooldowns)
+                    .with_timestamp_flights(network_config.timestamp_flights.as_ref())
+                    .with_cost(&cost),
+            )
+            .recording(&recorder),
         );
         let progress = |m: String| ctx.progress(format!("{}: {m}", projection.lease));
         let outcome = chain_walk::job_pass_with(
@@ -1867,14 +1757,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
             leases = ?projections.iter().map(|p| p.lease.as_str()).collect::<Vec<_>>(),
             "marketplace chain index supervisor"
         );
-        let portal = state.settings.market.portal.as_ref();
-        let shadow = portal
-            .filter(|p| p.mode == PortalMode::Shadow)
-            .and_then(|p| spawn_shadow(jobs, p, net));
-        let portal_source = portal.and_then(|p| match p.mode {
-            PortalMode::Source { deadline } => build_portal_source(p, net, deadline),
-            PortalMode::Shadow => None,
-        });
+        let source = ChainSource::start(jobs, state.settings.market.portal.as_ref(), net);
         spawn(
             jobs,
             NetworkConfig {
@@ -1893,61 +1776,10 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 member_deadline: Duration::from_secs(60),
                 post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
-                shadow,
-                portal: portal_source,
+                source,
             },
         );
     }
-}
-
-/// `net`'s portal as a source; `None` when its reader cannot be built
-/// (startup already checked it).
-fn build_portal_source(
-    settings: &PortalSettings,
-    net: ChainNet,
-    deadline: Duration,
-) -> Option<Arc<Admission>> {
-    let reader = match settings.reader(net) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(network = net.db_name(), error = %e, "chain logs portal off for this network");
-            return None;
-        }
-    };
-    tracing::info!(
-        network = net.db_name(),
-        dataset = reader.dataset(),
-        deadline_secs = deadline.as_secs(),
-        "chain logs portal: windows its coverage admits are read from the portal"
-    );
-    Some(Arc::new(Admission::new(reader, net.db_name(), deadline)))
-}
-
-/// `net`'s shadow worker, as a job of its own that ends with the process;
-/// `None` when its reader cannot be built (startup already checked it).
-fn spawn_shadow(jobs: &Jobs, settings: &PortalSettings, net: ChainNet) -> Option<Arc<Shadow>> {
-    let reader = match settings.reader(net) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(network = net.db_name(), error = %e, "chain logs shadow off for this network");
-            return None;
-        }
-    };
-    tracing::info!(
-        network = net.db_name(),
-        dataset = reader.dataset(),
-        address_history = ?settings.history,
-        "chain logs shadow: accepted windows are compared with a portal"
-    );
-    let (handle, worker) = shadow::channel(reader, net.db_name(), settings.history);
-    jobs.spawn(
-        format!("chain-logs-shadow-{}", net.db_name()),
-        move |ctx| async move {
-            worker.run(ctx.cancel.cancelled_owned()).await;
-            Ok(())
-        },
-    );
-    Some(handle)
 }
 
 /// What [`log_switches`] says of `MARKETPLACE_COLLECTIONS_INDEX_OWNS`.
@@ -2174,43 +2006,6 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_settings_are_read_as_the_environment_spells_them() {
-        let parse = |source: &str, origin: Option<&str>, deadline: u64| {
-            PortalSettings::parse(
-                source,
-                origin,
-                "ethereum-mainnet",
-                "polygon-mainnet",
-                None,
-                1.0,
-                false,
-                deadline,
-            )
-        };
-        let portal = Some("https://portal.example");
-        assert!(
-            parse("rpc", portal, 0).unwrap().is_none(),
-            "rpc reads nothing"
-        );
-        assert_eq!(
-            parse("portal", portal, 20).unwrap().unwrap().mode,
-            PortalMode::Source {
-                deadline: Duration::from_secs(20)
-            }
-        );
-        for deadline in [0, 601] {
-            assert!(parse("portal", portal, deadline).is_err(), "{deadline}");
-        }
-        // The deadline is only the portal mode's.
-        assert_eq!(
-            parse("shadow", portal, 0).unwrap().unwrap().mode,
-            PortalMode::Shadow
-        );
-        assert!(parse("portal", None, 20).is_err(), "portal needs a URL");
-        assert!(parse("lake", portal, 20).is_err());
-    }
-
-    #[test]
     fn idle_polling_needs_a_published_unchanged_checkpoint() {
         let pass = PassOutcome {
             stable_tip: true,
@@ -2419,8 +2214,7 @@ mod tests {
             member_deadline: Duration::from_secs(60),
             post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
-            shadow: None,
-            portal: None,
+            source: ChainSource::default(),
         }
     }
 

@@ -28,7 +28,6 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -39,12 +38,9 @@ use super::casts;
 use super::chain_jobs::Gate;
 use super::chain_walk::{
     self, Budget, ChainIndex, Cursor, Fenced, Holdings, IndexSettings, LogGroup, LogSource,
-    Opening, Owner, PassOutcome, RpcSource, ScanRange, ScanWidth, WrongChain, requests_for,
+    Opening, Owner, PassOutcome, ScanRange, ScanWidth, WrongChain, requests_for,
 };
 use crate::chain_index::logs::AcceptedView;
-use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
-use crate::chain_index::portal::shadow::{Shadow, Shadowed};
-use crate::chain_index::rpc::Rpc;
 use crate::chain_index::runtime::routing::{Filter, RequiresSolo, filter_of, route, union};
 use crate::chain_index::runtime::walker;
 use crate::jobs::LeaseControl;
@@ -217,33 +213,17 @@ fn failed(member: &Member, end: MemberEnd) -> MemberEnd {
     end
 }
 
-/// The shared walk of `members` from `at`, read from `rpc`, counting in
-/// `sent` every request it attempts (as it is sent, whatever its outcome),
-/// so a caller reads the walk's cost even when it is cut short. Returns how
-/// each member's part ended.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the members, where they stand, their source, their deadline and the count"
-)]
+/// The shared walk of `members` from `at`, read from `source`. A source that
+/// counts every request as it is sent gives the caller the walk's cost even
+/// when it is cut short. Returns how each member's part ended.
 pub async fn walk_together(
     pool: &PgPool,
-    rpc: Rpc<'_>,
+    source: &dyn LogSource,
     settings: &IndexSettings,
     members: Vec<Member>,
     at: &Checkpoint,
     deadline: Duration,
-    sent: &AtomicUsize,
-    shadow: Option<&Shadow>,
-    portal: Option<&Admission>,
 ) -> Vec<(usize, MemberEnd)> {
-    let recorder = crate::chain_index::observation::Recorder::new(pool);
-    let source = Shadowed::new(
-        AdmittedPortal::new(
-            RpcSource::new(rpc.counting(sent)).recording(&recorder),
-            portal,
-        ),
-        shadow,
-    );
     let mut ends = Vec::new();
     let started = std::time::Instant::now();
 
@@ -307,7 +287,6 @@ pub async fn walk_together(
 
     // Each member's claim, binding and opening, side by side.
     let at_header = &at_header;
-    let source_ref = &source;
     let opened = futures::future::join_all(open.into_iter().map(|member| async move {
         let ix = member.index.clone();
         if served != ix.chain_id() {
@@ -356,7 +335,7 @@ pub async fn walk_together(
             }
             let opened = chain_walk::open(
                 pool,
-                source_ref,
+                source,
                 ix.as_ref(),
                 settings,
                 &owner,
@@ -422,7 +401,7 @@ pub async fn walk_together(
     let net = walking[0].member.index.net();
     let heads = common(|| {
         let mut probe = PassOutcome::default();
-        async move { chain_walk::safe_head(source_ref, net, &mut probe).await }
+        async move { chain_walk::safe_head(source, net, &mut probe).await }
     })
     .await;
     let (head, safe, mut finalized) = match heads {
@@ -565,7 +544,7 @@ pub async fn walk_together(
         let groups = union(&filters);
         let extends = &walking[0].expected;
         let read = walker::read_window(
-            &source,
+            source,
             next,
             to,
             &groups,
@@ -614,7 +593,7 @@ pub async fn walk_together(
             return ends;
         }
         // The shared read is accepted (its commits may still fail): offered
-        // once to the shadow, whatever each member's share.
+        // once to the source, whatever each member's share.
         source.accepted(&AcceptedView {
             chain_id: served_id,
             from: next,
