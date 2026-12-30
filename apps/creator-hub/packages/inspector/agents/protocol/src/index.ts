@@ -37,6 +37,16 @@ export function isFrozenSceneStatus(stats: string): boolean {
   return blocked !== null && /"frozen"/i.test(blocked[1]);
 }
 
+/**
+ * Whether a console error says the pinned scene instance is gone: the engine replaced it
+ * (a reload, an unload), and commands go nowhere until `/set_scene` pins the new one.
+ */
+export function isPinnedSceneGone(error: unknown): boolean {
+  return /active inspection scene no longer exists/i.test(
+    error instanceof Error ? error.message : String(error),
+  );
+}
+
 /** A plain position on the wire (no engine vector type). */
 export interface BusVec3 {
   x: number;
@@ -250,6 +260,10 @@ export type AgentToPage =
   // `id`: the `reset-scene` or `reload-scene` it answers. `reloaded: false`: the
   // scene was not reloaded.
   | { kind: 'reset-complete'; ok: boolean; id?: number; reloaded?: boolean }
+  // The answer to `repin-scene`: the live scene instance is pinned and has frozen, or
+  // (`ok: false`) none could be pinned in time. None comes when a `reset-scene` or
+  // `reload-scene` took over: its `reset-complete` does.
+  | { kind: 'scene-repinned'; ok: boolean }
   // The inspected scene logged a runtime error (a throw in main()/a system — the
   // engine records it as a SceneError). The agent polls the scene logs and reports
   // each NEW error so the host can notify the user and stop the scene (#1448).
@@ -401,7 +415,8 @@ export type PageToScene =
   // subject to edit; the editor agent keeps running regardless. Editor default is
   // frozen; the toolbar toggle sends this. Enacted via the engine's
   // `/freeze_scene` / `/unfreeze_scene` console commands on the pinned scene.
-  | { kind: 'set-scene-frozen'; frozen: boolean }
+  // `stopped`: frozen at its initial state, not paused, so its UI is hidden.
+  | { kind: 'set-scene-frozen'; frozen: boolean; stopped?: boolean }
   // Stop/reset the inspected scene to its authored initial state (the toolbar's
   // Stop button, #1376). The agent restarts the scene in place via the engine's
   // `reload <hash>` console command on the pinned scene — fast, scene-scoped
@@ -413,6 +428,9 @@ export type PageToScene =
   // `reset-complete`, and `paused`: the scene lands paused, not stopped.
   | { kind: 'reset-scene'; id?: number; paused?: boolean }
   | { kind: 'reload-scene'; id?: number; paused?: boolean }
+  // The engine replaced the pinned scene instance on its own: pin the live one, without
+  // reloading it. Answered by `scene-repinned`.
+  | { kind: 'repin-scene' }
   // The fly-camera movement keys currently held on the HOST. While the editor
   // camera is free, the inspector swallows WASD / Space / E / Q on the engine window
   // (so the same keys can't also walk the engine's avatar — the engine never sees
