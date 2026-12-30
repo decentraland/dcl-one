@@ -97,11 +97,11 @@ const PICK_AND_UNPICK_IN_BULK_SQL: &str = "WITH requested AS (
 /// count: own picks count every grant (once on a private list without grants),
 /// other picks count matching grants. Only visible picks enter the page.
 const PICKS_BY_LIST_SQL: &str = "WITH acl AS (
-       SELECT count(*) AS all_grants, count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
+       SELECT count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
        FROM shop.list_acl WHERE list_id = $1::uuid
      )
      SELECT p.item_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at,
-            (sum(CASE WHEN p.user_address = $2 THEN greatest(all_grants, 1) ELSE matching END) OVER ())::bigint AS picks_count
+            count(*) OVER () AS picks_count
      FROM shop.picks p CROSS JOIN acl WHERE p.list_id = $1::uuid AND (p.user_address = $2 OR matching > 0)
      ORDER BY created_at DESC, p.item_id, p.user_address LIMIT $4 OFFSET $5";
 
@@ -339,7 +339,7 @@ pub async fn picks_stats(
         "SELECT items_to_find.item_id AS item_id, COUNT(DISTINCT p.user_address)::int8 AS count, \
                 CASE WHEN $2::text IS NULL THEN CAST(NULL AS boolean) ELSE COALESCE(BOOL_OR(p.user_address = $2), false) END AS picked_by_user \
          FROM (SELECT unnest($1::text[]) AS item_id) items_to_find \
-         LEFT JOIN shop.picks p ON p.item_id = items_to_find.item_id \
+         LEFT JOIN shop.picks p ON p.item_id = lower(items_to_find.item_id) \
          GROUP BY items_to_find.item_id",
     )
     .bind(item_ids)
@@ -573,7 +573,8 @@ async fn lists_inner(
     let p = Params::new(pairs);
     let sort_by = parse_sort_by(p.get_string("sortBy", None).as_deref())?;
     let sort_direction = parse_sort_direction(p.get_string("sortDirection", None).as_deref())?;
-    let item_id = p.get_string("itemId", None);
+    // The rows hold lower case, as in `pick_inner`.
+    let item_id = p.get_string("itemId", None).map(|id| id.to_lowercase());
     let q = p.get_string("q", None);
     let (results, total) = get_lists_rows(
         &state.pool,
@@ -781,6 +782,8 @@ async fn pick_inner(
     if !item_exists(state, item_id).await? {
         return Err(PicksError::ItemNotFound(item_id.to_string()));
     }
+    // The signature above covers the path as sent; the rows hold lower case.
+    let item_id = item_id.to_lowercase();
     let (pick_ids, unpick_ids) = if picked_for.is_empty() && unpicked_from.is_empty() {
         (
             vec![get_or_create_default_list(&state.pool, &user).await?],
@@ -790,7 +793,7 @@ async fn pick_inner(
         (picked_for, unpicked_from)
     };
     let picked_by_user =
-        pick_and_unpick_in_bulk(&state.pool, item_id, &user, &pick_ids, &unpick_ids).await?;
+        pick_and_unpick_in_bulk(&state.pool, &item_id, &user, &pick_ids, &unpick_ids).await?;
     state.catalog_cache.invalidate();
     Ok(ok(serde_json::json!({ "pickedByUser": picked_by_user })))
 }
@@ -816,7 +819,7 @@ pub async fn unpick_everywhere(
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = unpick_everywhere_rows(&state.pool, &item_id, &user).await {
+    if let Err(e) = unpick_everywhere_rows(&state.pool, &item_id.to_lowercase(), &user).await {
         return e.into_response();
     }
     state.catalog_cache.invalidate();
@@ -937,8 +940,9 @@ pub struct ListOut {
 /// Upstream `getListQuery`: the list when the caller owns it, when it is the
 /// shared default list (unless `consider_default` is off, as a grant needs
 /// an owner) or when the ACL grants the caller (or everyone) the required
-/// permission; the picks counted are the caller's and the owner's; the
-/// default list's `updated_at` is its newest pick. `None` = not found or
+/// permission; the items counted are the ones the caller or the owner picked,
+/// each once however many wallets the list is shared with (upstream counted it
+/// once per grant); the default list's `updated_at` is its newest pick. `None` = not found or
 /// not accessible: the two are one 404, so a private list is not probed.
 pub async fn get_list(
     pool: &PgPool,
@@ -952,7 +956,7 @@ pub async fn get_list(
     }
     let user = user.map(|u| u.to_lowercase()).unwrap_or_default();
     let updated_at = if is_default_list(list_id) {
-        "(EXTRACT(EPOCH FROM MAX(p.created_at)) * 1000)::int8"
+        "(EXTRACT(EPOCH FROM picked.newest) * 1000)::int8"
     } else {
         "(EXTRACT(EPOCH FROM l.updated_at) * 1000)::int8"
     };
@@ -975,13 +979,20 @@ pub async fn get_list(
     let sql = format!(
         "SELECT l.id::text AS id, l.name, l.description, l.user_address, \
                 (EXTRACT(EPOCH FROM l.created_at) * 1000)::int8 AS created_at, {updated_at} AS updated_at, \
-                a.permission AS permission, COUNT(p.item_id)::int8 AS items_count, COUNT(a.permission) = 0 AS is_private, \
-                (ARRAY_REMOVE(ARRAY_AGG(p.item_id ORDER BY p.created_at), NULL))[:4] AS preview \
+                a.permission AS permission, picked.items_count, COUNT(a.permission) = 0 AS is_private, \
+                COALESCE(picked.preview, ARRAY[]::text[]) AS preview \
          FROM shop.lists l \
-         LEFT JOIN shop.picks p ON l.id = p.list_id AND (p.user_address = $2 OR p.user_address = l.user_address) \
+         CROSS JOIN LATERAL ( \
+             SELECT count(*) AS items_count, max(newest) AS newest, \
+                    (ARRAY_AGG(item_id ORDER BY oldest, item_id))[:4] AS preview \
+             FROM (SELECT p.item_id, min(p.created_at) AS oldest, max(p.created_at) AS newest FROM shop.picks p \
+                   WHERE p.list_id = l.id AND (p.user_address = $2 OR p.user_address = l.user_address) \
+                   GROUP BY p.item_id) items \
+         ) picked \
          LEFT JOIN shop.list_acl a ON l.id = a.list_id \
          WHERE l.id = $1::uuid AND (l.user_address = $2{default_arm}{grant_arm}) \
-         GROUP BY l.id, a.permission ORDER BY a.permission ASC LIMIT 1"
+         GROUP BY l.id, a.permission, picked.items_count, picked.newest, picked.preview \
+         ORDER BY a.permission ASC LIMIT 1"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(list_id)

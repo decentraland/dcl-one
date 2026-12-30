@@ -63,7 +63,6 @@ export async function putEmail(
 export type SubscriptionGroupKey =
   | "marketplace"
   | "worlds"
-  | "credits"
   | "streaming"
   | "events"
   | "rewards"
@@ -87,12 +86,6 @@ export const SUBSCRIPTION_GROUPS: Record<SubscriptionGroupKey, readonly string[]
     "worlds_missing_resources",
     "worlds_permission_granted",
     "worlds_permission_revoked",
-  ],
-  credits: [
-    "credits_reminder_complete_goals",
-    "credits_reminder_claim_credits",
-    "credits_reminder_usage",
-    "credits_reminder_do_not_miss_out",
   ],
   streaming: [
     "streaming_key_expired",
@@ -118,7 +111,7 @@ export const SUBSCRIPTION_GROUPS: Record<SubscriptionGroupKey, readonly string[]
 
 /** Two independent columns on desktop; mobile reads them in this order as one. */
 export const SUBSCRIPTION_GROUP_COLUMNS: readonly (readonly SubscriptionGroupKey[])[] = [
-  ["marketplace", "credits", "events", "rewards", "dao"],
+  ["marketplace", "events", "rewards", "dao"],
   ["worlds", "streaming", "tips", "referral"],
 ];
 
@@ -227,6 +220,9 @@ export function emailConfirmationFailure(
   }
   if (server.startsWith("Email address invalid")) {
     return { message: "This email address can't be used. Set a different one from your account settings.", retry: false };
+  }
+  if (server.startsWith("Email already registered")) {
+    return { message: "This email address belongs to another account. Set a different one from your account settings.", retry: false };
   }
   return { message: "We couldn't confirm your email right now. Try again in a moment.", retry: true };
 }

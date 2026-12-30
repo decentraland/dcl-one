@@ -40,11 +40,12 @@ use axum::response::Response;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
+use crate::evm::rpc::Reads;
 use crate::http::Outbound;
 use crate::market::MarketplaceState;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
 use crate::shared::writes::DataWrites;
-use crate::types::ChainId;
+use crate::types::{ChainId, ManaWei};
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -57,6 +58,9 @@ pub struct Settings {
     /// `COLLECTIONS_CHAIN_ID`: which book of venues the process settles on
     /// ([`settlement_book`]).
     pub collections_chain_id: u64,
+    /// `MIN_SALE_VALUE_IN_WEI`, the relay's own (`evm::Settings`): below it the MANA of a sale is
+    /// offered only to a wallet that sends its own transaction. Zero: no minimum.
+    pub relay_minimum: ManaWei,
 }
 
 impl Default for Settings {
@@ -66,6 +70,7 @@ impl Default for Settings {
             track_interval: Duration::from_secs(15),
             idle_interval: Duration::ZERO,
             collections_chain_id: ChainId::POLYGON.0,
+            relay_minimum: ManaWei::default(),
         }
     }
 }
@@ -194,10 +199,12 @@ impl State {
     }
 
     /// The chain's reader: None when no endpoint is configured, a refusal
-    /// when the endpoint serves another chain than the book's.
+    /// when the endpoint serves another chain than the book's. `reads`
+    /// makes it one request's.
     pub async fn reader(
         &self,
         chain_id: ChainId,
+        reads: Option<Arc<Reads>>,
     ) -> Result<Option<chain::Reader>, chain::EndpointRefusal> {
         let Some(url) = self
             .venues
@@ -206,9 +213,11 @@ impl State {
         else {
             return Ok(None);
         };
-        chain::verified_reader(self.http.clone(), url, chain_id.0)
-            .await
-            .map(Some)
+        let mut reader = chain::Reader::new(self.http.clone(), url);
+        if let Some(reads) = reads {
+            reader = reader.within(reads);
+        }
+        chain::verified(reader, url, chain_id.0).await.map(Some)
     }
 
     async fn verify(
@@ -323,7 +332,7 @@ mod tests {
         settings.eth_network = eth_network.to_string();
         settings.market.indexes.chain_id_matic = indexed_matic;
         settings.market.trade_rpc_urls = crate::market::listings::RpcEndpoints::from_env(Some(
-            "137=https://polygon.test,80002=https://amoy.test",
+            "137=https://polygon.test,80002=https://amoy.test,11155111=https://sepolia.test",
         ));
         state_without_db_settings(settings)
     }
@@ -344,13 +353,18 @@ mod tests {
             assert_eq!(book.chain(chain.chain_id), Some(chain));
         }
         assert!(book.chain(ChainId::AMOY).is_none());
+        assert!(book.chain(ChainId::SEPOLIA).is_none());
     }
 
     #[tokio::test]
     async fn amoy_selects_the_testnet_book_over_amoys_own_endpoint() {
         let market = market("sepolia", 80_002);
         let book = settlement_book_for(80_002, 80_002, &market).unwrap();
-        assert_eq!(ids(&book), [80_002]);
+        assert_eq!(ids(&book), [80_002, 11_155_111]);
+        assert_eq!(
+            book.chain(ChainId::SEPOLIA).unwrap().rpc_url.as_deref(),
+            Some("https://sepolia.test")
+        );
         assert_eq!(
             book.chain(ChainId::AMOY).unwrap().rpc_url.as_deref(),
             Some("https://amoy.test"),
@@ -370,6 +384,7 @@ mod tests {
         let market = state_without_db_settings(settings);
         let book = settlement_book_for(80_002, 80_002, &market).unwrap();
         assert_eq!(book.chain(ChainId::AMOY).unwrap().rpc_url, None);
+        assert_eq!(book.chain(ChainId::SEPOLIA).unwrap().rpc_url, None);
     }
 
     #[tokio::test]
@@ -438,5 +453,117 @@ mod tests {
             chain::verified_reader(http, unreachable, 80_002).await,
             Err(chain::EndpointRefusal::Unknown { .. })
         ));
+    }
+
+    /// A stored trade of a reported or a flagged token is neither quoted nor
+    /// its bid prepared for acceptance; its signer can still cancel it. The
+    /// same trades of another token of the collection pass this rule, and
+    /// those of the flagged one once its flag is cleared.
+    #[tokio::test]
+    async fn a_reported_or_flagged_token_is_not_quoted_and_its_bid_is_not_accepted() {
+        use crate::types::{AssetId, EvmAddress, Session};
+        const COLLECTION: &str = "0x0de00d1d548c0ff2766754cedf695fd5c9e753dd";
+        let Some(db) = crate::test_db::OwnDatabase::create("reported_mana").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let market = market("mainnet", 137);
+        let rentals = Arc::new(crate::rentals::State::new(
+            pool.clone(),
+            Some(market.clone()),
+            crate::rentals::Settings {
+                writes_enabled: true,
+            },
+            None,
+        ));
+        let state: SharedState = Arc::new(State::with_venues(
+            pool.clone(),
+            Outbound::for_tests(),
+            market,
+            rentals,
+            Settings::default(),
+            venues::Book::production(|_| None),
+        ));
+        let chain = state.venues.chain(ChainId::POLYGON).unwrap().clone();
+        let venue = chain.latest_marketplace().unwrap().address;
+        let signer = Address::repeat_byte(0x44);
+        let actor = Address::repeat_byte(0x55);
+        let mut salt = 0;
+        let mut store = async |kind: &str, token_id: &str| {
+            salt += 1;
+            let nft = format!(
+                r#"{{"assetType":3,"contractAddress":"{COLLECTION}","tokenId":"{token_id}","extra":"0x","beneficiary":"{signer:#x}"}}"#
+            );
+            let paid = format!(
+                r#"{{"assetType":1,"contractAddress":"{:#x}","amount":"1000000000000000000","extra":"0x","beneficiary":"{signer:#x}"}}"#,
+                chain.mana
+            );
+            let (sent, received) = if kind == "bid" {
+                (paid, nft)
+            } else {
+                (nft, paid)
+            };
+            let trade = crate::market::listings::test_support::parse(&format!(
+                r#"{{"signer":"{signer:#x}","signature":"0x{salt:0130x}","type":"{kind}","network":"MATIC","chainId":137,
+                  "checks":{{"uses":1,"expiration":4102444800000,"effective":0,"salt":"0x{salt:064x}","contractSignatureIndex":0,"signerSignatureIndex":0,"allowedRoot":"0x","externalChecks":[]}},
+                  "sent":[{sent}],"received":[{received}]}}"#
+            ));
+            crate::market::listings::insert_trade(&pool, &trade, "MATIC", &format!("{venue:#x}"))
+                .await
+                .unwrap()
+        };
+        let listed = crate::reported::Refusal::Reported.to_string();
+        let flagged = crate::market::moderation::Refusal::Flagged.to_string();
+        let flags = crate::market::moderation::tests::flag;
+        let rates = quote::QuoteRates::default();
+        let reads = Arc::new(crate::evm::rpc::Reads::until(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        ));
+        flags(&pool, "matic", COLLECTION, "token", "357").await;
+        for (token_id, refusal) in [
+            ("359", Some(&listed)),
+            ("358", None),
+            ("357", Some(&flagged)),
+            ("357", None),
+        ] {
+            if refusal.is_none() && token_id == "357" {
+                crate::market::moderation::tests::clear(&pool, COLLECTION).await;
+            }
+            let reported = refusal.is_some();
+            let listing = store("public_nft_order", token_id).await;
+            let line: wire::LineRequest = serde_json::from_value(serde_json::json!({
+                "asset": AssetId::token(
+                    ChainId::POLYGON,
+                    EvmAddress::parse(COLLECTION).unwrap(),
+                    token_id.parse().unwrap(),
+                ),
+                "listing": { "tradeId": listing },
+            }))
+            .unwrap();
+            let session = Session::Web3 {
+                wallet: EvmAddress::new(actor),
+            };
+            let answer = quote::quote_line(&state, session, 0, &line, &rates, 1_000, &reads).await;
+            let refused = matches!(
+                &answer,
+                wire::OfferAnswer::Error(e) if e.error == "Forbidden" && Some(&e.message) == refusal
+            );
+            assert_eq!(refused, reported, "quote of {token_id}: {answer:?}");
+
+            let bid = store("bid", token_id).await;
+            for (kind, who, refused) in [
+                ("acceptBid", actor, reported),
+                ("cancelTrade", signer, false),
+            ] {
+                let answer = actions::prepared_status(&state, &chain, who, kind, &bid).await;
+                assert_eq!(
+                    answer == Err(StatusCode::FORBIDDEN),
+                    refused,
+                    "{kind} of {token_id}: {answer:?}"
+                );
+                assert_eq!(answer.is_ok(), !refused, "{kind} of {token_id}: {answer:?}");
+            }
+        }
+        db.drop().await;
     }
 }

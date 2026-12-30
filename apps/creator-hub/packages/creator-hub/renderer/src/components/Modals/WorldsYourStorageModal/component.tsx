@@ -7,6 +7,7 @@ import {
   InfoOutlinedIcon as InfoIcon,
 } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';
+import { CLAIM_NAME_URL } from '/@/modules/utils';
 import type { WorldsWalletStats } from '/@/lib/worlds';
 import { formatSize } from '/@/modules/file';
 import { getMbsFromAccountHoldings, type AccountHoldings } from '/@/lib/account';
@@ -127,7 +128,7 @@ const WorldsYourStorageModal: React.FC<Props> = React.memo(
             ) : null}
           </div>
           <LinkButton
-            href={`${MARKETPLACE_WEB_URL}/names/claim`}
+            href={CLAIM_NAME_URL}
             label={t('modal.worlds_storage.names_buy')}
             trackingAction="Click Buy NAME"
           />

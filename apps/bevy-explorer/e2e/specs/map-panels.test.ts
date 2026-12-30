@@ -5,8 +5,9 @@
 // and its places as cards; the search bar's Clear search closes it, sliding the panel out of view,
 // where it stays in the page, inert (map/panel/RightPanel.tsx). The search field is `Search`; Enter
 // runs the search (map/panel/SearchBar.tsx), whose results are cards like the category's, or a
-// "No results founds" status; it spends its first Escape clearing itself. The place card and its
-// JUMP IN are teleport.test.ts's.
+// "No results founds" status, or a "Couldn't load the results" status with Retry when the search
+// failed; it spends its first Escape clearing itself. The place card and its JUMP IN are
+// teleport.test.ts's.
 //
 // | Suite case | Here                                                                                 | Class   |
 // | Filters    | a category chip opens its side list with the three sorts and place cards; Close closes it | Partial |

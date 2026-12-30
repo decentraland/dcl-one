@@ -163,13 +163,9 @@ impl Book {
         Self { chains }
     }
 
-    /// The testnet book: Amoy (80002) alone for now, the chain the Shop's
-    /// testnet journeys settle on. It holds no mainnet chain, so a testnet
-    /// process cannot settle on one. Only venues whose address and EIP-712
-    /// domain the repo pins are in it: the off-chain marketplaces V3 and V2
-    /// (`listings`). Amoy's V1 (its domain is not pinned here), the legacy
-    /// order book (the legacy index does not walk Amoy), rentals, LAND,
-    /// estates and NAMEs are absent, so those purchases answer "unavailable".
+    /// Amoy settles trades through its pinned V3 and V2 marketplaces.
+    /// Sepolia supports direct NAME registration only. No mainnet venue
+    /// is available to a testnet checkout.
     pub fn testnet(rpc: impl Fn(u64) -> Option<String>) -> Self {
         let amoy = Chain {
             chain_id: ChainId::AMOY,
@@ -192,9 +188,35 @@ impl Book {
             rpc_url: rpc(ChainId::AMOY.0),
             confirmations: ChainNet::Matic.confirmations(),
         };
-        let mut chains = HashMap::new();
-        chains.insert(ChainId::AMOY.0, amoy);
-        Self { chains }
+        let sepolia = Chain {
+            chain_id: ChainId::SEPOLIA,
+            net: Some(ChainNet::Ethereum),
+            mana: address!("0xfa04d2e2ba9aec166c93dfeeba7427b2303befa9"),
+            marketplaces: Vec::new(),
+            legacy_marketplace: None,
+            rentals: None,
+            land: None,
+            estate: None,
+            name_registrar: Some(address!("0x7518456ae93eb98f3e64571b689c626616bb7f30")),
+            name_controller: Some(address!("0xd2046364317c21fa8d121d84185c39e6e910cf89")),
+            rpc_url: rpc(ChainId::SEPOLIA.0),
+            confirmations: ChainNet::Ethereum.confirmations(),
+        };
+        Self::default().with_chain(amoy).with_chain(sepolia)
+    }
+
+    /// Transfers and store purchases need no marketplace contract. Keep
+    /// those paths closed on the registration-only chain too.
+    pub(super) fn market_chain(&self, id: ChainId) -> Option<&Chain> {
+        self.chain(id).filter(|_| id != ChainId::SEPOLIA)
+    }
+
+    pub(super) fn execution_chain(&self, id: ChainId, kind: &str) -> Option<&Chain> {
+        if kind == "register_name" {
+            self.chain(id)
+        } else {
+            self.market_chain(id)
+        }
     }
 
     /// A book of one controlled chain (the anvil tests).
@@ -275,11 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn the_testnet_book_is_amoy_alone_over_the_repos_pinned_venues() {
+    fn the_testnet_book_keeps_amoys_pinned_venues() {
         let book = Book::testnet(|id| Some(format!("rpc-{id}")));
-        let ids: Vec<u64> = book.chains().map(|c| c.chain_id.0).collect();
-        assert_eq!(ids, [80_002], "no mainnet chain and no Sepolia");
-        for absent in [ChainId::ETHEREUM, ChainId::POLYGON, ChainId(11_155_111)] {
+        let mut ids: Vec<u64> = book.chains().map(|c| c.chain_id.0).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [80_002, 11_155_111]);
+        for absent in [ChainId::ETHEREUM, ChainId::POLYGON] {
             assert!(book.chain(absent).is_none(), "{absent:?}");
         }
         let amoy = book.chain(ChainId::AMOY).unwrap();
@@ -321,6 +344,42 @@ mod tests {
                 && amoy.name_controller.is_none(),
             "unverified venues stay unavailable"
         );
+    }
+
+    #[test]
+    fn sepolia_admits_only_name_registration() {
+        let book = Book::testnet(|_| None);
+        let id = ChainId::SEPOLIA;
+        let chain = book.chain(id).unwrap();
+        assert_eq!(chain.net, Some(ChainNet::Ethereum));
+        assert_eq!(chain.confirmations, 12);
+        assert!(book.market_chain(id).is_none());
+        for kind in crate::mana::executions::KINDS {
+            assert_eq!(
+                book.execution_chain(id, kind).is_some(),
+                kind == "register_name",
+                "{kind}"
+            );
+        }
+        let pins: serde_json::Value =
+            serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+        for (address, key) in [
+            (chain.mana, "MANAToken"),
+            (chain.name_registrar.unwrap(), "DCLRegistrar"),
+            (chain.name_controller.unwrap(), "DCLControllerV2"),
+        ] {
+            assert_eq!(
+                address,
+                pins["sepolia"][key]
+                    .as_str()
+                    .unwrap()
+                    .parse::<Address>()
+                    .unwrap()
+            );
+        }
+        assert!(chain.marketplaces.is_empty());
+        assert!(chain.legacy_marketplace.is_none() && chain.rentals.is_none());
+        assert!(chain.land.is_none() && chain.estate.is_none());
     }
 
     #[test]

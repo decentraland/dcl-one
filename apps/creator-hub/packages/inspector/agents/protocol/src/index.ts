@@ -150,6 +150,12 @@ export interface AvatarHitbox {
   scale: BusVec3;
 }
 
+/** A line of the scene's log. `text` may span several lines (an error's stack). */
+export interface SceneLogEntry {
+  level: 'log' | 'warn' | 'error';
+  text: string;
+}
+
 /**
  * agent → inspector (`to: 'page'`). Viewport interaction results:
  *  - `pick`: entity under the click (entity 0 = clean miss / deselect).
@@ -227,6 +233,8 @@ export type AgentToPage =
   // inspector works in the scene's origin frame. `target` is a point the camera
   // looks at (position + forward). Throttled by the agent.
   | { kind: 'camera-pose'; position: BusVec3; target: BusVec3 }
+  // Answers `query-drawn` with that id: what the host asked for before it is on screen.
+  | { kind: 'drawn'; id: number }
   // The agent has booted and is listening. One-shot editor state that the host
   // pushes (rather than the user triggering) — notably the spawn areas (#1374) —
   // is lost if posted before the agent's message listener is up. The agent emits
@@ -247,6 +255,11 @@ export type AgentToPage =
   // each NEW error so the host can notify the user and stop the scene (#1448).
   // `message` is the error's first log line.
   | { kind: 'scene-error'; message: string }
+  // What the inspected scene logged since the last report, for the editor's console.
+  // `instance` names the scene instance that wrote it: a reload starts another one,
+  // reported with no entries as soon as it starts, so the host can tell a run's lines
+  // from those the next instance writes while it loads.
+  | { kind: 'scene-logs'; instance: number; entries: SceneLogEntry[] }
   // The scene entity under the pointer while editing is OFF (Interact toggled on),
   // so the host can show its PointerEvents hover hint — e.g. "Press E" (#1476). The
   // engine's own hover-hint HUD isn't mounted in the editor. `entity` 0 = pointer
@@ -337,6 +350,16 @@ export type PageToScene =
   // The inspector sends the scene-local point to frame (its center); the agent
   // tweens the fly-camera to a fixed default standoff looking at it.
   | { kind: 'reset-camera'; position: BusVec3 }
+  // Move the editor camera to a scene-local position, looking at `target`, in that
+  // many seconds (0 = at once). Opening a level and going back to the scene fly.
+  | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
+  // Show an open level alone (`true`) or the scene (`false`). The host tells the
+  // engine; the agent puts a floor with a grid under it, or for a picture of the level
+  // nothing but a `backdrop` of one color ('#rrggbb') behind it.
+  // Re-sent on `editor-ready`.
+  | { kind: 'set-stage'; shown: boolean; backdrop?: string }
+  // Ask for a `drawn` once all that was asked before is on screen, but for a flight that takes time.
+  | { kind: 'query-drawn'; id: number }
   // Dolly the editor fly-camera along its look direction (the toolbar zoom in/out
   // buttons + scroll). `delta` > 0 zooms IN (move forward), < 0 zooms OUT; its
   // magnitude is a step count. The agent moves a fixed distance per step along the
@@ -425,11 +448,11 @@ export type PageToScene =
   // so it goes to the tool alone. The camera keeps working. Not persisted — the host
   // re-sends it on `editor-ready`.
   | { kind: 'set-tool-pointer'; capture: boolean; stream: boolean }
-  // Whether the camera button (right) is held over the viewport, as the host's DOM saw it.
-  // While a tool works in the viewport the camera turns only while it is held: the engine's
-  // own rules would keep turning it after a quick right click, until another one. Not
-  // persisted — the host re-sends it on `editor-ready`.
-  | { kind: 'set-tool-camera-held'; held: boolean }
+  // Whether the engine may lock the mouse to turn the camera. While the user edits, only as
+  // long as the camera button (right) is held, as the host's DOM saw it: the engine's own
+  // rules would keep turning it after a quick right click, until another one. Not persisted —
+  // the host re-sends it on `editor-ready`.
+  | { kind: 'set-camera-lock-allowed'; allowed: boolean }
   // Draw an editor tool's lines under an id it owns; an empty list removes them.
   | { kind: 'set-tool-overlay'; id: string; lines: ToolOverlayLine[] }
   // Answers an `onGround` gizmoPreview: how far the host lifted the dragged item to

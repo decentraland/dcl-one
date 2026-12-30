@@ -137,16 +137,20 @@ describe("a wallet's dialog opened from inside the checkout", () => {
   }, 30_000);
 });
 
-describe("the checkout dialog after an approval step drawn in its place", () => {
-  it("takes the focus back when the step gives the page back, and still returns it to Buy now as it closes", async () => {
-    await open("replace=1");
-    await page.press(await page.center("[data-testid=approve-step]"));
-    await page.until("document.querySelector('[data-testid=authorize]')?.open === true && document.querySelector('[data-testid=checkout]') === null");
-    // The step's own Escape does nothing; its Approve gives the page back.
+describe("the checkout dialog while a purchase shows its steps", () => {
+  it("keeps the focus as it changes shape, is closed by its close button alone, and still returns the focus to Buy now", async () => {
+    await open("steps=1");
+    await page.evaluate("(window.before = document.querySelector('[data-testid=checkout]'), true)");
+    await page.press(await page.center("[data-testid=start-steps]"));
+    await page.until("document.querySelector('[data-testid=end-steps]') !== null");
+    // The same dialog, never closed and opened again.
+    expect(await page.evaluate<boolean>("window.before === document.querySelector('[data-testid=checkout]') && window.before.open")).toBe(true);
+    expect(await focused()).toBe("checkout");
     await key("Escape");
-    expect(await page.evaluate<boolean>("document.querySelector('[data-testid=authorize]')?.open === true")).toBe(true);
-    await page.press(await page.center("[data-testid=authorized]"));
-    await page.until("document.querySelector('[data-testid=checkout]')?.open === true");
+    await page.press({ x: 4, y: 4 });
+    expect(await page.evaluate<string | null>("document.documentElement.dataset.closed ?? null")).toBeNull();
+    await page.press(await page.center("[data-testid=end-steps]"));
+    await page.until("document.querySelector('[data-testid=start-steps]') !== null");
     expect(await focused()).toBe("checkout");
     await key("Escape");
     await page.until("document.documentElement.dataset.closed === '1'");

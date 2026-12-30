@@ -1,6 +1,7 @@
 // @vitest-environment node
 import './test/setup'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { keccak256Hash } from '@dcl/hashing'
 import { MappingType } from '@dcl/schemas'
 import type { Hex } from 'viem'
 import { ApprovalError } from './approveCollection'
@@ -504,6 +505,26 @@ describe('deployLinkedItems', () => {
     )
     // The Catalyst refuses any difference between the two, in either direction.
     expect(uploaded).toEqual(entity.metadata.content)
+  })
+
+  it('uploads an item curated with its mapping keys in the order the node once answered as it was curated', async () => {
+    const mapped = (mapping: object) => ({ amoy: { '0xabc': [mapping] } }) as unknown as Item['mappings']
+    const curated = item('1', { mappings: mapped({ id: '7', type: 'single' }) })
+    const curatedAs = curated.currentContentHash!
+    const answered = { ...curated, mappings: mapped({ type: 'single', id: '7' }) }
+    const data = approvalData({ contentHashes: { '1': curatedAs, '9': hashOf('9') } })
+    const plan = await prepareLinkedApproval(collection, prepareDeps([answered], data))
+    const deps = deployDeps({
+      fetchItem: vi.fn(async () => answered),
+      approveItem: vi.fn(async () => ({ contentHash: curatedAs }))
+    })
+    const result = await deployLinkedItems(collection, plan, deps)
+    expect(result.failed).toEqual([])
+    expect(deps.approveItem).toHaveBeenCalledWith('1', curatedAs)
+    const form = vi.mocked(deps.deployEntity).mock.calls[0][0]
+    const { metadata } = JSON.parse(await (form.get(form.get('entityId') as string) as Blob).text())
+    // The Catalyst's check: the hash of the uploaded metadata, keys in the order it holds them.
+    expect(keccak256Hash(metadata, metadata.merkleProof.hashingKeys)).toBe(curatedAs)
   })
 
   it('takes back an approval recorded with content saved during the approval, and reports the item', async () => {

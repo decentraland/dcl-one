@@ -27,7 +27,8 @@
 //! reports the status of trades answers the unavailable envelope naming
 //! this index until it is current on every network ([`require_current`],
 //! called by `trades::ready`; the stored records of `/v1/trades` carry no
-//! status and wait for the trades mirror only), and
+//! status and wait for the trades mirror only, and the one record of
+//! `/v1/trades/{id}` says `unknown` until then, [`status_of`]), and
 //! `unified_trades` lists a trade only while its network's cursor is ready
 //! and its open verdict is published ([`listable_on_cursors_sql`]), in the same
 //! statement, so a cursor that falls behind after the gate drops the trade
@@ -973,8 +974,8 @@ pub fn unverifiable_sql(t: &str) -> String {
 /// fold ([`caught_up_sql`]): every one of them reads only such events.
 ///
 /// The reference form, reading the cursor once per trade: the feeds read
-/// [`listable_on_cursors_sql`], the same check over the statement's cursors, and this crate's
-/// tests read this one.
+/// [`listable_on_cursors_sql`], the same check over the statement's cursors; one trade's status
+/// ([`status_of`]) and this crate's tests read this one.
 pub fn listable_on_chain_sql(t: &str, now_p: &str) -> String {
     listable_on_chain_with(t, now_p, &caught_up_sql("c"))
 }
@@ -1180,6 +1181,53 @@ pub fn chain_status_sql(t: &str, now_p: &str) -> String {
     )
 }
 
+/// What the chain made of a stored trade, as far as the published verdicts tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TradeStatus {
+    /// The marketplace still takes it: the open-listing feeds may list it.
+    Open,
+    Cancelled,
+    Sold,
+    /// The verdicts are not published, or hold none that settles this trade.
+    Unknown,
+}
+
+impl TradeStatus {
+    /// The status under its wire name when the trade is over for good.
+    pub fn ended(self) -> Option<&'static str> {
+        match self {
+            Self::Cancelled => Some("cancelled"),
+            Self::Sold => Some("sold"),
+            Self::Open | Self::Unknown => None,
+        }
+    }
+}
+
+/// The status of the stored trade `id`, in one statement: closed as
+/// [`chain_status_sql`] reads it, open as the feeds list it
+/// ([`listable_on_chain_sql`]). Expiry stays the reader's rule. A trade this
+/// node does not hold reads `Unknown`.
+pub async fn status_of(pool: &PgPool, id: &str) -> Result<TradeStatus, sqlx::Error> {
+    let status: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE({closed}, CASE WHEN {open} THEN 'open' END) \
+         FROM shop.trades t WHERE t.id = $1::uuid",
+        closed = chain_status_sql("t", "$2"),
+        open = listable_on_chain_sql("t", "$2"),
+    )))
+    .bind(id)
+    .bind(Utc::now().naive_utc())
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(match status.as_deref() {
+        Some("open") => TradeStatus::Open,
+        Some("cancelled") => TradeStatus::Cancelled,
+        Some("sold") => TradeStatus::Sold,
+        _ => TradeStatus::Unknown,
+    })
+}
+
 /// What the notification needs of one asset.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AssetMeta {
@@ -1194,6 +1242,18 @@ pub(crate) struct AssetMeta {
 }
 
 impl AssetMeta {
+    fn is_land(&self) -> bool {
+        matches!(self.category.as_str(), "parcel" | "estate")
+    }
+
+    fn bid_amount(&self, price: &str) -> String {
+        if self.is_land() {
+            crate::shared::notifications::format_mana(&json!(price))
+        } else {
+            format_ether(price)
+        }
+    }
+
     fn link(&self, base: &str) -> String {
         match &self.token_id {
             Some(token) => format!("{base}/contracts/{}/tokens/{token}", self.contract_address),
@@ -1231,14 +1291,14 @@ pub(crate) fn bid_accepted_event(trade: &StoredTrade, asset: &AssetMeta, base: &
     insert_opt(&mut m, "nftName", &asset.name);
     m.insert("price".into(), json!(price));
     m.insert("title".into(), json!("Bid Accepted"));
-    m.insert(
-        "description".into(),
-        json!(format!(
-            "Your bid for {} MANA for this {} was accepted.",
-            format_ether(&price),
-            asset.name.as_deref().unwrap_or_default()
-        )),
-    );
+    let amount = asset.bid_amount(&price);
+    let name = asset.name.as_deref().unwrap_or_default();
+    let description = if asset.is_land() {
+        format!("Your bid of {amount} MANA for {name} was accepted.")
+    } else {
+        format!("Your bid for {amount} MANA for this {name} was accepted.")
+    };
+    m.insert("description".into(), json!(description));
     m.insert("network".into(), json!(trade.network));
     json!({ "type": "blockchain", "subType": "bid-accepted", "key": format!("bid-accepted-{}", trade.id), "timestamp": 0, "metadata": Value::Object(m) })
 }
@@ -1288,13 +1348,13 @@ pub(crate) fn bid_received_metadata(
     insert_opt(&mut m, "nftName", &meta.name);
     m.insert("price".into(), json!(price));
     m.insert("title".into(), json!("Bid Received"));
-    m.insert(
-        "description".into(),
-        json!(format!(
-            "You received a bid of {amount} MANA for this {}.",
-            meta.name.as_deref().unwrap_or_default()
-        )),
-    );
+    let name = meta.name.as_deref().unwrap_or_default();
+    let description = if meta.is_land() {
+        format!("You received a bid of {amount} MANA for {name}.")
+    } else {
+        format!("You received a bid of {amount} MANA for this {name}.")
+    };
+    m.insert("description".into(), json!(description));
     m.insert("network".into(), json!(network));
     Value::Object(m)
 }
@@ -1318,7 +1378,7 @@ pub(super) fn bid_received_notification(
         meta,
         format!("{marketplace_base}/account?section=bids"),
         price,
-        &format_ether(price),
+        &meta.bid_amount(price),
         network,
     );
     let mut n =
@@ -1345,14 +1405,14 @@ pub(crate) fn item_sold_event(
     insert_opt(&mut m, "rarity", &asset.rarity);
     m.insert("link".into(), json!(asset.link(base)));
     insert_opt(&mut m, "nftName", &asset.name);
-    m.insert("title".into(), json!("Item Sold"));
-    m.insert(
-        "description".into(),
-        json!(format!(
-            "Someone just bought your {}",
-            asset.name.as_deref().unwrap_or_default()
-        )),
-    );
+    let name = asset.name.as_deref().unwrap_or_default();
+    let (title, description) = match asset.category.as_str() {
+        "parcel" => ("LAND Sold", format!("Someone just bought {name}")),
+        "estate" => ("Estate Sold", format!("Someone just bought {name}")),
+        _ => ("Item Sold", format!("Someone just bought your {name}")),
+    };
+    m.insert("title".into(), json!(title));
+    m.insert("description".into(), json!(description));
     m.insert("network".into(), json!(trade.network));
     m.insert("tokenId".into(), json!(asset.token_or_item_id()));
     json!({ "type": "blockchain", "subType": "item-sold", "key": format!("item-sold-{}", trade.id), "timestamp": 0, "metadata": Value::Object(m) })
@@ -1964,6 +2024,24 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn primary_trade_log(
+        mut log: RpcLog,
+        recipient: &str,
+        currency: &str,
+        price: u128,
+    ) -> RpcLog {
+        let data = hex::decode(log.data.trim_start_matches("0x")).unwrap();
+        let (mut trade,) =
+            <(TradeTuple,) as alloy_sol_types::SolValue>::abi_decode_params(&data).unwrap();
+        trade.sent[0].assetType = U256::from(4);
+        trade.sent[0].beneficiary = recipient.parse().unwrap();
+        trade.received[0].assetType = U256::from(2);
+        trade.received[0].contractAddress = currency.parse().unwrap();
+        trade.received[0].value = U256::from(price);
+        log.data = format!("0x{}", hex::encode((trade,).abi_encode_params()));
+        log
+    }
+
     #[test]
     fn a_traded_log_decodes_its_signature_signer_and_assets_in_both_versions() {
         let market = marketplaces(ChainNet::Matic)[1].0;
@@ -2070,6 +2148,104 @@ pub(crate) mod tests {
             decode_log(&mk(vec![TOPIC_SIGNATURE_CANCELLED.into(), signer]), 1).is_err(),
             "a truncated log is an error, not a silent skip"
         );
+    }
+
+    #[tokio::test]
+    async fn land_notices_identify_the_asset_in_both_single_and_batch_reads() {
+        use crate::land_authz::{ESTATE_REGISTRY_SEPOLIA as ESTATE, LAND_REGISTRY_SEPOLIA as LAND};
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let owner = "0x00000000000000000000000000000000000000aa";
+        let bidder = "0x00000000000000000000000000000000000000bb";
+        let price = "1500000000000000000";
+        let base = "https://market.example";
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log)
+             VALUES ($1,1,-12,40,$3,1,0), ($1,2,3,4,$3,1,0), ($2,3,NULL,NULL,$3,1,0),
+                    ($2,4,NULL,NULL,$3,1,0), ($2,5,NULL,NULL,$3,1,0), ($2,6,NULL,NULL,$3,1,0)",
+        )
+        .bind(LAND).bind(ESTATE).bind(owner).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ($1,2,'My Plaza',1,0), ($2,3,'Sunset Park',1,0), ($2,4,'  ',1,0), ($2,5,'',1,0)",
+        )
+        .bind(LAND).bind(ESTATE).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log)
+             SELECT n, CASE WHEN n = 15 THEN 5 ELSE 4 END, 1, 0 FROM generate_series(10,15) n",
+        )
+        .execute(&pool).await.unwrap();
+
+        let cases = [
+            (LAND, "1", "LAND Sold", "Parcel -12,40"),
+            (LAND, "2", "LAND Sold", "My Plaza (Parcel 3,4)"),
+            (ESTATE, "3", "Estate Sold", "Sunset Park"),
+            (ESTATE, "4", "Estate Sold", "Estate (5 parcels)"),
+            (ESTATE, "5", "Estate Sold", "Estate (1 parcel)"),
+            (ESTATE, "6", "Estate Sold", "an Estate"),
+        ];
+        let keys: Vec<_> = cases
+            .iter()
+            .map(|(c, t, ..)| (c.to_string(), t.to_string()))
+            .collect();
+        let batch = nft_metas(
+            &mut pool.acquire().await.unwrap(),
+            "",
+            "ethereum",
+            11155111,
+            &keys,
+        )
+        .await
+        .unwrap();
+        for ((contract, token, title, label), key) in cases.into_iter().zip(keys) {
+            let bid: TradeCreation = serde_json::from_value(json!({
+                "signer":bidder, "signature":"0x", "type":"bid", "network":"ETHEREUM", "chainId":11155111,
+                "checks":{"uses":1,"expiration":1,"effective":0,"salt":"0","contractSignatureIndex":0,
+                    "signerSignatureIndex":0,"allowedRoot":"0x"},
+                "sent":[{"assetType":crate::types::ASSET_TYPE_ERC20,"contractAddress":"mana","amount":price}],
+                "received":[{"assetType":crate::types::ASSET_TYPE_ERC721,"contractAddress":contract,"tokenId":token}]
+            })).unwrap();
+            let single = bid_asset(&pool, "", "ETHEREUM", &bid)
+                .await
+                .unwrap()
+                .unwrap();
+            let received =
+                bid_received_notification(&single, base, "trade", "ETHEREUM", &bid).unwrap();
+            let trade = StoredTrade {
+                id: "trade".into(),
+                network: "ETHEREUM".into(),
+                signer: bidder.into(),
+                sent_amount: Some(price.into()),
+                trade_type: "bid".into(),
+                contract: contract.into(),
+                assets: vec![],
+            };
+            let sold = item_sold_event(&trade, &batch[&key], bidder, base);
+            let accepted = bid_accepted_event(&trade, &batch[&key], base);
+            assert_eq!(
+                sold["metadata"]["description"],
+                format!("Someone just bought {label}")
+            );
+            assert_eq!(sold["metadata"]["title"], title);
+            assert_eq!(
+                sold["metadata"]["link"],
+                format!("{base}/contracts/{contract}/tokens/{token}")
+            );
+            assert_eq!(received.metadata["title"], "Bid Received");
+            assert_eq!(
+                received.metadata["description"],
+                format!("You received a bid of 1.50 MANA for {label}.")
+            );
+            assert_eq!(accepted["metadata"]["title"], "Bid Accepted");
+            assert_eq!(
+                accepted["metadata"]["description"],
+                format!("Your bid of 1.50 MANA for {label} was accepted.")
+            );
+            for meta in [&received.metadata, &sold["metadata"], &accepted["metadata"]] {
+                assert_eq!(meta["nftName"], label);
+            }
+        }
     }
 
     #[test]
@@ -2901,6 +3077,120 @@ ON CONFLICT (id) DO UPDATE
             .execute(pool)
             .await
             .unwrap();
+    }
+
+    /// A trade of several assets, which either writer receives in the signed
+    /// order, is read back in that order, wherever its rows lie.
+    #[tokio::test]
+    async fn a_trades_assets_are_read_back_in_the_signed_order() {
+        use crate::market::trades;
+        use trades::{AssetValue, TradeScope, UpstreamTradeAsset, UpstreamTradeHead};
+        let v3 = listings::offchain_marketplace_v3(137).unwrap();
+        let mut trade = listings::test_support::signed_trade_on(137, &v3);
+        let tokens = ["42", "7", "31", "5", "19", "3", "28", "11"].map(str::to_owned);
+        trade.sent = tokens
+            .iter()
+            .map(|token_id| TradeAssetInput {
+                asset_type: crate::types::ASSET_TYPE_ERC721,
+                contract_address: "0x1111111111111111111111111111111111111111".to_owned(),
+                extra: None,
+                beneficiary: None,
+                amount: None,
+                token_id: Some(token_id.clone()),
+                item_id: None,
+            })
+            .collect();
+        listings::test_support::sign(&mut trade, &v3);
+        let signed = listings::signing_hash(&trade, &v3).unwrap();
+        let hashed_signature = listings::hashed_signature(&trade.signature);
+        let signer = trade.signer.to_lowercase();
+        let now = chrono::Utc::now();
+        let head = UpstreamTradeHead {
+            id: uuid::Uuid::new_v4().to_string(),
+            network: "MATIC".to_owned(),
+            chain_id: 137,
+            signature: trade.signature.clone(),
+            hashed_signature: hashed_signature.clone(),
+            checks: listings::checks_json(&trade.checks),
+            signer: signer.clone(),
+            trade_type: trade.trade_type.clone(),
+            expires_at: now + chrono::Duration::days(1),
+            effective_since: now,
+            created_at: now,
+            contract: v3.address.to_owned(),
+        };
+        let asset = |direction, a: &TradeAssetInput| UpstreamTradeAsset {
+            direction,
+            asset_type: i16::try_from(a.asset_type).unwrap(),
+            contract_address: a.contract_address.to_lowercase(),
+            beneficiary: a.beneficiary.as_deref().map(str::to_lowercase),
+            extra: String::new(),
+            value: match (&a.token_id, &a.amount) {
+                (Some(token_id), _) => AssetValue::Erc721 {
+                    token_id: token_id.clone(),
+                },
+                (None, amount) => AssetValue::Erc20 {
+                    amount: amount.clone().unwrap(),
+                },
+            },
+        };
+        let upstream: Vec<_> = trade.sent.iter().map(|a| asset("sent", a)).collect();
+        let price = trade.received.iter().map(|a| asset("received", a));
+        let upstream: Vec<_> = upstream.into_iter().chain(price).collect();
+        for mirrored in [false, true] {
+            let Some(db) = crate::market::tests::support::OwnDb::create("trade_order").await else {
+                return;
+            };
+            let pool = &db.pool;
+            let id = if mirrored {
+                assert!(
+                    trades::insert_trade(pool, &head, &upstream, "test")
+                        .await
+                        .unwrap()
+                );
+                head.id.clone()
+            } else {
+                listings::insert_trade(pool, &trade, "MATIC", v3.address)
+                    .await
+                    .unwrap_or_else(|e| panic!("the fixture trade is stored: {e}"))
+            };
+            // The first rows written move behind the others.
+            sqlx::query("UPDATE shop.trade_assets SET extra = extra WHERE id IN (SELECT asset_id FROM shop.trade_assets_erc721 WHERE token_id = ANY($1))")
+                .bind(&tokens[..3])
+                .execute(pool)
+                .await
+                .unwrap();
+            let rebuilt = trade_creation(pool, id.parse().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                listings::signing_hash(&rebuilt, &v3).unwrap(),
+                signed,
+                "mirrored: {mirrored}"
+            );
+            let mut conn = pool.acquire().await.unwrap();
+            let stored = stored_trade(&mut conn, &hashed_signature)
+                .await
+                .unwrap()
+                .unwrap();
+            let read: Vec<_> = stored.assets.into_iter().filter_map(|a| a.2).collect();
+            assert_eq!(read, tokens, "mirrored: {mirrored}");
+            drop(conn);
+            let served = trades::get_trade_by_id(pool, &id, None, TradeScope::Any)
+                .await
+                .unwrap()
+                .unwrap();
+            let listed = trades::trades_of_address(pool, &signer, 5, None)
+                .await
+                .unwrap()
+                .remove(0);
+            for read in [served, listed] {
+                let read: Vec<_> = read.sent.into_iter().filter_map(|a| a.token_id).collect();
+                assert_eq!(read, tokens, "mirrored: {mirrored}");
+            }
+            db.drop().await;
+        }
     }
 
     /// The queue-driven digest candidates are main's at every step, on both

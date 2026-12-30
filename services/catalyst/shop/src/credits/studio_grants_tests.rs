@@ -277,15 +277,7 @@ async fn an_operator_grants_out_of_the_studio_budget() {
         })
         .await
         .unwrap();
-    let (status, _, v) = send(
-        &app,
-        "POST",
-        "/credits/admin/credits/grant",
-        admin_bearer(),
-        Some(json!({ "address": player.address, "amount": "5", "reason": "support" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
+    super::tests::historical_grant(&db.pool, &player.address, "5", "support").await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO credits.ledger (address, kind, bucket, amount, tx_ref, created_at) \
          VALUES ('{p}', 'grant', 'paid', 2, 'credits-server:credit:old-iap', timezone('UTC', now()) - interval '3 days'), \
@@ -329,8 +321,8 @@ async fn an_operator_grants_out_of_the_studio_budget() {
 }
 
 /// Every refusal writes nothing, in credits-server's order: the studio's own
-/// refusals come before the player's flag, so a paused or empty studio cannot
-/// learn which wallets carry one.
+/// refusals come before the player's flag or block, so a paused or empty studio
+/// cannot learn which wallets carry one.
 #[tokio::test]
 async fn a_refused_studio_grant_writes_nothing() {
     let Some(db) = OwnDatabase::create("studio_grant_refused").await else {
@@ -341,10 +333,16 @@ async fn a_refused_studio_grant_writes_nothing() {
     let other_operator = scratch_wallet();
     let player = scratch_wallet();
     let flagged = scratch_wallet();
+    let blocked = scratch_wallet();
     let studio = funded_studio(&app, "Acme", 30, &operator).await;
     add_operator(&app, &studio, &other_operator.address).await;
     sqlx::query("INSERT INTO credits.wallet_flags (address, source) VALUES ($1, 'test')")
         .bind(&flagged.address)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO credits.wallets (address, is_blocked_for_claiming) VALUES ($1, true)")
+        .bind(&blocked.address)
         .execute(&db.pool)
         .await
         .unwrap();
@@ -408,16 +406,18 @@ async fn a_refused_studio_grant_writes_nothing() {
     let (status, v) = grant(&app, &operator, &studio, &player.address, 31, "key-00004").await;
     assert_eq!(status, StatusCode::CONFLICT);
     refused(status, &v, "STUDIO_BUDGET_EXCEEDED");
-    // The flag is judged last: an empty budget is told first.
-    let (status, v) = grant(&app, &operator, &studio, &flagged.address, 31, "key-00005").await;
-    refused(status, &v, "STUDIO_BUDGET_EXCEEDED");
-    let (status, v) = grant(&app, &operator, &studio, &flagged.address, 1, "key-00006").await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    refused(status, &v, "RECIPIENT_NOT_ELIGIBLE");
-    assert_eq!(
-        v["error"],
-        "This account cannot receive Credits from a studio"
-    );
+    // The flag and the block are judged last: an empty budget is told first.
+    for recipient in [&flagged.address, &blocked.address] {
+        let (status, v) = grant(&app, &operator, &studio, recipient, 31, "key-00005").await;
+        refused(status, &v, "STUDIO_BUDGET_EXCEEDED");
+        let (status, v) = grant(&app, &operator, &studio, recipient, 1, "key-00006").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        refused(status, &v, "RECIPIENT_NOT_ELIGIBLE");
+        assert_eq!(
+            v["error"],
+            "This account cannot receive Credits from a studio"
+        );
+    }
 
     let (status, _, v) = send(
         &app,
@@ -760,51 +760,6 @@ async fn a_grant_judges_what_commits_while_it_waits_for_the_studio() {
     db.drop().await;
 }
 
-/// An admin grant is Decentraland's: naming a studio is refused, on the
-/// credits route as on the console's.
-#[tokio::test]
-async fn an_admin_grant_refuses_a_studio_name() {
-    let Some(db) = OwnDatabase::create("studio_grant_admin").await else {
-        return;
-    };
-    let app = app(grant_state(db.pool.clone(), Some(500)));
-    let player = scratch_wallet();
-    let before = written(&db.pool).await;
-    let (status, _, v) = send(
-        &app,
-        "POST",
-        "/credits/admin/credits/grant",
-        admin_bearer(),
-        Some(json!({ "address": player.address, "amount": "5", "studioName": "Acme" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
-    assert!(v.to_string().contains("/operator/studios/"), "{v}");
-    assert_eq!(written(&db.pool).await, before);
-    let (status, _, v) = send(
-        &app,
-        "POST",
-        "/credits/admin/credits/grant",
-        admin_bearer(),
-        Some(json!({ "address": player.address, "amount": "5", "studioName": null })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    // Blank is none, as for every optional field of the admin routes.
-    for blank in ["", "  "] {
-        let (status, _, v) = send(
-            &app,
-            "POST",
-            "/credits/admin/credits/grant",
-            admin_bearer(),
-            Some(json!({ "address": player.address, "amount": "5", "studioName": blank })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{blank:?}: {v}");
-    }
-    db.drop().await;
-}
-
 /// Each operator wallet is paced: a grant, or a repeat of one, counts once
 /// its wallet is known to act for the studio, and past the window's grants
 /// the next is answered 429. A wallet that does not act for the studio is
@@ -1134,15 +1089,7 @@ async fn an_inexact_gift_is_left_out_of_the_block() {
     let (status, v) = grant(&app, &operator, &studio, &player.address, 2, "exact-key-1").await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     for amount in ["0.05", "1000000000000000000", "2.5"] {
-        let (status, _, v) = send(
-            &app,
-            "POST",
-            "/credits/admin/credits/grant",
-            admin_bearer(),
-            Some(json!({ "address": player.address, "amount": amount, "reason": "support" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{amount}: {v}");
+        super::tests::historical_grant(&db.pool, &player.address, amount, "support").await;
     }
     let orders = format!("/credits/users/{}/credit-orders", player.address);
     let (status, v) = call(&app, &player, "get", &orders, &[], None).await;

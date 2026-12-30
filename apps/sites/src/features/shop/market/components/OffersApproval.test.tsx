@@ -47,7 +47,7 @@ const again = () => screen.findByRole("button", { name: "Authorize again" });
 describe("OffersApproval", () => {
   it("should ask for the open offers alone, and send it only once confirmed", async () => {
     await mount();
-    expect(await screen.findByText(/add up to 180 MANA, more than you have authorized now/)).toBeInTheDocument();
+    expect(await screen.findByText(/add up to/)).toHaveTextContent("add up to 180 MANA, more than you have authorized now");
     expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 180n * MANA, price: 0n });
     fireEvent.click(await again());
     expect(did.confirm).not.toHaveBeenCalled();
@@ -100,6 +100,30 @@ describe("OffersApproval", () => {
     const dialog = await screen.findByRole("dialog", { name: title });
     did.refresh.mockClear();
     fireEvent.click(within(dialog).getByRole("button", { name: /again/i }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("should say that another transaction goes first over a failure whose turned-down step was kept, link it and look again", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 1n }] } });
+    await mount();
+    // A step of it went: the banner opens what became of it.
+    fireEvent.click(await screen.findByRole("button", { name: "View status" }));
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("should say that another transaction goes first over a new fee a read finds behind it, with no fee to confirm", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    await mount();
+    fireEvent.click(await screen.findByRole("button", { name: "View status" }));
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(did.refresh).toHaveBeenCalledOnce();
   });
 

@@ -3,12 +3,13 @@
 // on the foundation's table and fixture offers: requests are matched to ENDPOINTS by method and path
 // (canonical or legacy alias), and trades are shaped for payment/fixtures' BOOK assets.
 
-import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, zeroAddress, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
 import { ENDPOINTS, SHOP_API_PREFIX, type EndpointName } from "@shop/api/endpoints";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ShopTransport, TransportRequest } from "@shop/api/signer";
+import { sameAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK, ITEM, TOKEN } from "@shop/payment/fixtures";
 import { AGGREGATOR_ABI, ERC20_ABI, ERC721_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
@@ -135,8 +136,10 @@ export type FakeChain = ChainReader & {
   transactions: Map<string, { from: string | null; to: string | null; input: Hex }>;
   nonces: Map<string, bigint>;
   allowances: Map<string, bigint>;
-  /** `${chainId}:${collection}:${owner}:${operator}` -> approved. */
+  /** `${chainId}:${collection}:${owner}:${operator}` -> approved. Unset, only `BOOK.reseller` approves, and everyone. */
   approvals: Map<string, boolean>;
+  /** `${chainId}:${collection}:${tokenId}` -> who holds it: `BOOK.reseller`, unset. */
+  owners: Map<string, string>;
   manaBalances: Map<string, bigint>;
   calls: { chainId: number; to: string; data: Hex }[];
   /** The finalized block's time (unix seconds) `finalizedTime` answers; this moment's, unless a test sets it. */
@@ -156,6 +159,7 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
   const allowances = new Map<string, bigint>();
   const manaBalances = new Map<string, bigint>();
   const approvals = new Map<string, boolean>();
+  const owners = new Map<string, string>();
   const calls: FakeChain["calls"] = [];
   const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000));
   return {
@@ -164,6 +168,7 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
     nonces,
     allowances,
     approvals,
+    owners,
     manaBalances,
     calls,
     chainTime: null,
@@ -186,8 +191,13 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
       if (selector === "0xe985e9c5") {
         const { args } = decodeFunctionData({ abi: ERC721_ABI, data });
         const key = `${chainId}:${to.toLowerCase()}:${String(args[0]).toLowerCase()}:${String(args[1]).toLowerCase()}`;
-        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", result: approvals.get(key) ?? false });
+        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", result: approvals.get(key) ?? sameAddress(String(args[0]), BOOK.reseller) });
       }
+      if (selector === "0x6352211e") {
+        const { args } = decodeFunctionData({ abi: ERC721_ABI, data });
+        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "ownerOf", result: (owners.get(`${chainId}:${to.toLowerCase()}:${args[0]}`) ?? BOOK.reseller) as Hex });
+      }
+      if (selector === "0x081812fc") return encodeFunctionResult({ abi: ERC721_ABI, functionName: "getApproved", result: zeroAddress });
       if (selector === "0x70a08231") {
         const { args } = decodeFunctionData({ abi: ERC20_ABI, data });
         return encodeFunctionResult({ abi: ERC20_ABI, functionName: "balanceOf", result: manaBalances.get(`${chainId}:${String(args[0]).toLowerCase()}`) ?? 0n });

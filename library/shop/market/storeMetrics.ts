@@ -164,6 +164,7 @@ export type BestSeller = {
   thumbnail: string
   rarity: string
   collectionName: string
+  network?: string
   sold: number
   earnedWei: bigint
 }
@@ -192,6 +193,7 @@ export function bestSellers(collections: StoreCollection[], limit = 5): BestSell
           thumbnail: item.thumbnail,
           rarity: item.rarity,
           collectionName: collection.name,
+          network: collection.network,
           sold: item.sold,
           earnedWei: item.earnedWei
         }))

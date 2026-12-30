@@ -56,6 +56,7 @@
       - tooling/ci-publication.py
       - tooling/tests/test_ci_publication.py
       - tooling/tests/test_image_publish.py
+      - .github/workflows/apis-sites-main.yml
       - .github/workflows/apis-sites-images.yml
       - .github/workflows/apis-sites-compile.yml
   pull_request:
@@ -208,6 +209,7 @@ jobs:
         run: python3 tooling/bevy-ci.py plan
       - name: Select image consumers
         id: consumers
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -445,10 +447,10 @@ jobs:
         run: |
           cp Cargo.lock ../bevy/Cargo.lock
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes --target-dir target/fork-tests
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
@@ -476,8 +478,10 @@ jobs:
           # Reports belong to this run, including when an older target was restored.
           rm -rf target/cargo-timings
           # Build both the sidecar and its tests with the embedded runtime on Linux.
+          test_runner=()
           runtime_features=()
           if [ "$RUNNER_OS" = Linux ]; then
+            test_runner=(python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" --parallel-avatar target/cargo-messages/native-tests.jsonl)
             runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)
           fi
           # The dcl_deno_ipc integration test makes Cargo build the sidecar in this invocation.
@@ -487,7 +491,7 @@ jobs:
             cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
           fi
           python3 "$GITHUB_WORKSPACE/tooling/dev-regressions.py" --bevy-artifacts target/cargo-messages/native-tests.jsonl
-          cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
+          "${test_runner[@]}" cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
       - name: Test environment and shadow shader pipelines
         if: runner.os == 'Linux'
         env:
@@ -612,6 +616,13 @@ jobs:
           cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
             > target/cargo-messages/satellite-capture.jsonl
           cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked
+      - name: Test the imposter baker binary
+        # The node runs it (services/catalyst/explore/src/imposters/bake.rs) and relies on its arguments and exit codes.
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p decentra-bevy --no-default-features --features=impost --bin impost --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/impost.jsonl
+          cargo test -p decentra-bevy --no-default-features --features=impost --bin impost --profile ci-test --locked
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1072,6 +1083,11 @@ jobs:
         shell: bash
       - name: Windowless satellite renderer with its shipping feature
         run: cargo clippy --locked -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/satellite-capture.jsonl
+        shell: bash
+      - name: Imposter baker with its feature
+        run: |
+          cargo clippy --locked -p decentra-bevy --no-default-features --features=impost --bin impost --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/impost.jsonl
+          cargo clippy --locked -p decentra-bevy --no-default-features --features=impost --bin impost --profile test --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/impost-tests.jsonl
         shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target

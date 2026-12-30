@@ -14,6 +14,47 @@ SPEC.loader.exec_module(gateway)
 
 
 class ConfigurationTest(unittest.TestCase):
+    def test_referrer_policy_preserves_stricter_upstream_policies(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        maps = nginx_map.parse(text)
+        default = "strict-origin-when-cross-origin"
+        for policy, expected in (("", default), ("no-referrer", "no-referrer"), ("same-origin", "same-origin"),
+                                 ("strict-origin", "strict-origin"), ("unsafe-url", default), ("unknown", default)):
+            with self.subTest(policy=policy):
+                request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
+                self.assertEqual(request["gateway_referrer_policy"], expected)
+
+    def test_every_level_that_hides_a_header_also_hides_the_upstream_referrer_policy(self):
+        # nginx inherits proxy_hide_header only where a level declares none of its own.
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_CONTENT_DIR": "/content",
+               "GATEWAY_APIS_UPSTREAMS": "a:1", "GATEWAY_PRIMARY_UPSTREAMS": "a:1"}
+        for active in ("false", "true"):
+            with self.subTest(active=active):
+                text = gateway.render(table, gateway.settings({**env, "GATEWAY_ACTIVE_READINESS": active}), "/mime.types")
+                # Each location's own directives, up to its closing brace.
+                locations = [body.split("\n}")[0] for body in re.sub(r"(?m)^\s+\}$", "}", text).split("location ")[1:]]
+                hiding = [body for body in locations if re.search(r"proxy_hide_header (?!Referrer-Policy)", body)]
+                self.assertEqual(bool(hiding), active == "true")
+                self.assertEqual(text.count("    proxy_hide_header Referrer-Policy;\n    # A gateway error"), 1)
+                for body in hiding:
+                    self.assertIn("proxy_hide_header Referrer-Policy;", body)
+
+    def test_preview_protects_the_token_when_the_upstream_cannot_supply_headers(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        maps = nginx_map.parse(gateway.render(table, cfg, "/mime.types"))
+        for uri in ("/blog/preview", "/blog/preview/", "/Blog/Preview", "/BLOG/PREVIEW/"):
+            with self.subTest(uri=uri):
+                request = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(request["gateway_referrer_policy"], "no-referrer")
+        for uri in ("/blog/preview-guide", "/blog/preview/guide", "/x/blog/preview"):
+            with self.subTest(uri=uri):
+                ordinary = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(ordinary["gateway_referrer_policy"], "strict-origin-when-cross-origin")
+
     def test_explicit_content_mount_preserves_legacy_default_and_redirect_gate(self):
         table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
         for values, expected in (({}, ""),
@@ -223,7 +264,7 @@ class ConfigurationTest(unittest.TestCase):
                 # The app's deploy answers are axum Json: application/json, no charset.
                 self.assertIn("default_type application/json;", body)
                 for header in ["X-Content-Type-Options nosniff",
-                               "Referrer-Policy strict-origin-when-cross-origin",
+                               "Referrer-Policy $gateway_referrer_policy",
                                "Cross-Origin-Opener-Policy $coop_fallback",
                                "Access-Control-Allow-Origin $cors_fallback"]:
                     self.assertIn(f"add_header {header} always;", body)

@@ -126,13 +126,11 @@ pub(super) async fn ops_states(
             store_max_bytes: Some(config.imposters.bvimposters_store_max_bytes),
             mem_cache_bytes: Some(config.imposters.bvimposters_mem_cache_bytes),
             upstream_url: imposters_upstream,
-            upstream_realm: non_empty(&Some(config.imposters.bvimposters_upstream_realm.clone())),
             publication_dir: config.imposters.imposters_dir.clone(),
             bake_dir: config.imposters.imposter_bakes_dir.clone(),
             realms: config.imposters.bvimposters_realms.0.clone(),
             // Only a set PUBLIC_URL: the bind address is no name requests use.
             public_url: non_empty(&config.node.public_url),
-            bake_realm: non_empty(&config.imposters.bvimposters_bake_realm),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,
@@ -274,6 +272,7 @@ pub(super) async fn worlds_states(
                         max_pending_bytes: config.content.max_pending_bytes,
                         max_bytes_per_minute: config.content.max_partial_upload_bytes_per_minute,
                         completed_upload_ttl_ms: config.worlds.completed_upload_ttl,
+                        ..Default::default()
                     })
             })
             .context(

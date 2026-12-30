@@ -46,8 +46,9 @@ export function serverNameOffer(fetch: (label: NameLabel, signal: AbortSignal) =
 
 /**
  * The Shop's one offer seam (checkout services) asked for a NAME registration: the query
- * names the registrar token and the label. A null answer is a NAME that cannot be registered (it
- * exists). Null when no host installed a source, so the caller falls back to `interimNameOffer`.
+ * names the registrar token and the label. A null answer is a NAME that exists: any other refusal says
+ * nothing of who has it, so it fails the check. Null when no host installed a source, so the caller falls
+ * back to `interimNameOffer`.
  */
 export function seamNameOffer(source: OfferSource, chainId: ChainId = landChainId()): NameOfferSource | null {
   if (source === missingOfferRoute) return null;
@@ -55,7 +56,7 @@ export function seamNameOffer(source: OfferSource, chainId: ChainId = landChainI
     const network = landNetwork(chainId);
     const asset = nameAsset({ chainId, contract: network.nameRegistrar }, label);
     const key = `name:${label.toLowerCase()}`;
-    const answers = await source([{ key, asset, listing: { name: label } }], session, signal);
+    const answers = await source([{ key, asset, listing: { name: label }, nullOnlyFor: "nameTaken" }], session, signal);
     const offer = answers[key];
     if (!offer) throw new NameAlreadyRegisteredError(label);
     return offer;

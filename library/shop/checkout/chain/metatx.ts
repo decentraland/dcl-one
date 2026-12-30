@@ -12,7 +12,7 @@ import type { ChainId } from "../../model/chain";
 import { assertReviewLive, ReviewEndedError, type ReviewToken } from "../../model/review";
 import { NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "./abi";
 import type { MetaTxStyle } from "./contracts";
-import { accountCodeKind, type WalletRequests } from "./wallet-network";
+import { accountCodeKind, askingFor, wasRefusedBeforeWallet, type WalletRequests } from "./wallet-network";
 
 type MetaTxReader = {
   call(chainId: ChainId, target: string, data: Hex): Promise<Hex>;
@@ -214,6 +214,8 @@ export type RelayOptions = NonceChoice & {
    * and again once it has signed, before anything goes to the relay. Ended at either point, nothing is signed for or sent.
    */
   review: ReviewToken;
+  /** Awaited before the wallet is asked to sign and again once it has: a throw stops it there, with nothing sent. */
+  check?: () => Promise<void>;
   /** Fired once the buyer signed (the prompt is gone), before the relay is called. */
   onSigned?: () => void;
   /**
@@ -259,18 +261,22 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
     const nonce = exactNonce ?? (minNonce !== undefined && minNonce > read ? minNonce : read);
     const typed = metaTxTypedData(target, from, nonce, functionData);
 
+    await opts.check?.();
     assertReviewLive(opts.review);
     checkCooldown(base);
     let signature: Hex;
     try {
-      signature = (await provider.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as Hex;
+      signature = (await provider.request(askingFor({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] }, { review: opts.review }))) as Hex;
     } catch (e) {
       // The review ended while the wallet signed (its signer checks it too): that, not a signing failure.
       if (e instanceof ReviewEndedError) throw e;
+      // The page refused it for a reason of its own, which another way of sending it doesn't lift.
+      if (wasRefusedBeforeWallet(e)) throw e;
       if (declined(e)) throw new SignatureDeclinedError((e as Error)?.message ?? "Signature declined");
       throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
     }
     signature = normalizeSignature(signature);
+    await opts.check?.();
     // The wallet's wait: the review may have ended while it asked.
     assertReviewLive(opts.review);
     opts.onSigned?.();

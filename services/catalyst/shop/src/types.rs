@@ -218,6 +218,24 @@ impl AssetId {
         }
     }
 
+    /// The asset a trade's row names, `None` for an amount of MANA or a row
+    /// that does not read as an asset.
+    pub fn of_row(
+        chain_id: ChainId,
+        asset_type: i64,
+        contract: &str,
+        token_id: Option<&str>,
+        item_id: Option<&str>,
+    ) -> Option<Self> {
+        let contract = EvmAddress::parse(&contract.trim().to_ascii_lowercase()).ok()?;
+        let id = |id: Option<&str>| parse_decimal(id?.trim()).ok();
+        match i32::try_from(asset_type).ok()? {
+            ASSET_TYPE_ERC721 => Some(Self::token(chain_id, contract, id(token_id)?)),
+            ASSET_TYPE_COLLECTION_ITEM => Some(Self::item(chain_id, contract, id(item_id)?)),
+            _ => None,
+        }
+    }
+
     /// The registrar token a NAME is (or will be once registered).
     pub fn name(registrar: ContractRef, label: &NameLabel) -> Self {
         Self::token(registrar.chain_id, registrar.contract, label.token_id())
@@ -690,9 +708,9 @@ impl Session {
     /// Whether this session may pay MANA settling on `chain`: a web3 wallet
     /// anywhere; a web2 (managed) account only where the payment is a relayed
     /// meta-transaction (no native gas), since its in-app signer signs EIP-712
-    /// data and holds no gas. For a MANA-only line the route must also be one
-    /// the relay takes (`policy`'s `relayed`). The chain refuses a payment
-    /// without the MANA; clients offer it only while the account holds some.
+    /// data and holds no gas. The route must also be one the relay takes
+    /// (`policy`'s `relayed`). The chain refuses a payment without the MANA;
+    /// clients offer it only while the account holds some.
     pub fn pays_mana_on(self, chain: ChainId) -> bool {
         match self {
             Self::Web3 { .. } => true,
@@ -865,6 +883,52 @@ pub enum Offer {
     },
 }
 
+impl Offer {
+    /// The assets a purchase of this offer moves, all of a bundle's.
+    pub fn assets(&self) -> Vec<AssetId> {
+        match self {
+            Self::StoreMint {
+                venue,
+                collection,
+                item_id,
+                ..
+            } => vec![AssetId::item(venue.chain_id, *collection, *item_id)],
+            Self::Trade { trade, .. } => trade
+                .sent
+                .iter()
+                .chain(&trade.received)
+                .filter_map(|asset| {
+                    let chain_id = trade.venue.chain_id;
+                    match asset.asset_type {
+                        TradeAssetType::Erc721 => {
+                            Some(AssetId::token(chain_id, asset.contract, asset.value))
+                        }
+                        TradeAssetType::CollectionItem => {
+                            Some(AssetId::item(chain_id, asset.contract, asset.value))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect(),
+            Self::LegacyOrder {
+                venue,
+                nft,
+                token_id,
+                ..
+            } => vec![AssetId::token(venue.chain_id, *nft, *token_id)],
+            Self::NameRegistration {
+                registrar, label, ..
+            } => vec![AssetId::name(*registrar, label)],
+            Self::Rental {
+                venue,
+                contract,
+                token_id,
+                ..
+            } => vec![AssetId::token(venue.chain_id, *contract, *token_id)],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreItem {
     pub collection: EvmAddress,
@@ -1017,6 +1081,26 @@ impl CreditSizing {
             .with_cap_headroom(self.headroom_pct)
     }
 
+    /// The part of a credit's signed `value` its purchase may consume inside
+    /// the charge: the value without the headroom, and never less than the
+    /// group's `need` plus the buffer when the credit was sized from one (a
+    /// need above the buffered quote is signed for on purpose, so it is the
+    /// purchase and not headroom). Never above `value`; with no headroom it
+    /// is `value`.
+    pub fn purchase_share(self, value: ManaWei, need: Option<ManaWei>) -> Option<ManaWei> {
+        let without_headroom = ManaWei::new(
+            value
+                .get()
+                .checked_mul(U256::from(100u64))?
+                .div_ceil(U256::from(self.headroom_pct)),
+        );
+        let share = match need {
+            Some(need) => without_headroom.max(need.buffered(self.buffer_bps)?),
+            None => without_headroom,
+        };
+        Some(share.min(value))
+    }
+
     pub fn rate(self) -> ManaUsdRate {
         self.rate
     }
@@ -1076,6 +1160,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_purchase_share_is_the_value_without_headroom_or_the_buffered_need() {
+        let mana =
+            |tenths: u64| ManaWei::new(U256::from(tenths) * U256::from(10u64).pow(U256::from(17)));
+        let rate = ManaUsdRate::parse_usd_per_mana("0.30").unwrap();
+        let sizing = |headroom| CreditSizing::new(rate, 200, headroom).unwrap();
+        // 6.00 USD: 20 MANA, 20.4 buffered, 30.6 signed at 150%.
+        let signed = sizing(150).cap(UsdCents::new(600)).unwrap();
+        assert_eq!(signed, mana(306));
+        assert_eq!(sizing(150).purchase_share(signed, None), Some(mana(204)));
+        // A need of 24 MANA signed for inside that value is the purchase's, with its buffer.
+        assert_eq!(
+            sizing(150).purchase_share(signed, Some(mana(240))),
+            Some(ManaWei::new(
+                mana(240).get() * U256::from(102u64) / U256::from(100u64)
+            ))
+        );
+        // A need below the buffered quote changes nothing, and none is above the value.
+        assert_eq!(
+            sizing(150).purchase_share(signed, Some(mana(100))),
+            Some(mana(204))
+        );
+        assert_eq!(
+            sizing(150).purchase_share(signed, Some(mana(306))),
+            Some(signed)
+        );
+        // With no headroom the whole value is the purchase's, whatever the need.
+        for need in [None, Some(mana(100)), Some(mana(204))] {
+            let value = sizing(100).cap(UsdCents::new(600)).unwrap();
+            assert_eq!(sizing(100).purchase_share(value, need), Some(value));
+        }
+        // Every value signed at a headroom gives back its buffered quote.
+        for cents in [1, 7, 599, 600, 601, 12_345] {
+            for headroom in [101, 125, 133, 150] {
+                let buffered = ManaWei::from_usd_cents(
+                    UsdCents::new(cents),
+                    rate.rate(),
+                    rate.decimals(),
+                    200,
+                )
+                .unwrap();
+                let value = sizing(headroom).cap(UsdCents::new(cents)).unwrap();
+                assert_eq!(
+                    sizing(headroom).purchase_share(value, None),
+                    Some(buffered),
+                    "{cents} at {headroom}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_chain_id_past_its_column_is_refused() {
         assert_eq!(chain_id_column::<i32>(137), Ok(137));
         assert_eq!(
@@ -1086,6 +1221,28 @@ mod tests {
             chain_id_column::<i64>(u64::MAX),
             Err(ChainIdOverflow(u64::MAX))
         );
+    }
+
+    #[test]
+    fn a_usd_amount_settles_for_the_floored_mana() {
+        let wad = U256::from(10u64).pow(U256::from(18u64));
+        for text in [
+            "0.26960836",
+            "1",
+            "0.000000000000000001",
+            "12345.678901234567890123",
+        ] {
+            let rate = ManaUsdRate::parse_usd_per_mana(text).unwrap();
+            let largest = U256::MAX / wad;
+            for usd_wei in [U256::ZERO, U256::from(1), wad + U256::from(3), largest] {
+                assert_eq!(
+                    ManaWei::from_usd_wei(usd_wei, rate),
+                    Some(ManaWei(usd_wei * wad / rate.rate())),
+                    "{text} {usd_wei}"
+                );
+            }
+            assert_eq!(ManaWei::from_usd_wei(largest + U256::from(1), rate), None);
+        }
     }
 
     #[test]

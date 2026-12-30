@@ -132,7 +132,9 @@ Success example (both trees; values fake):
 **Data dependency**: `content.deployments`, `content.active_pointers`, `content.content_files`, synced
 from peers by the sync worker for the types in `SYNC_ENTITY_TYPES`; with `READ_THROUGH_ENABLED` a
 miss is filled from `SYNC_SOURCE` (`services/catalyst/content/src/read_through.rs:466-506`). A node
-that does not sync a type answers `[]` for it (upstream full nodes hold every type).
+that does not sync a type answers `[]` for it (upstream full nodes hold every type). A request for
+one pointer of an account, its profile, its outfits or its store, is a 503 with `Retry-After` when its
+fill failed, has not ended or found no free slot. Any other request leaves out what could not be filled.
 
 ---
 
@@ -193,6 +195,7 @@ emote types synced.
 | `{}`; both keys; empty array; empty string element; extra property; non-string element; `null` value; non-object body; > 1000 items | 400 | `{"ok":false,"message":"Invalid JSON body","data":<ajv errors>}`: the first error of each `oneOf` branch, then the `oneOf` error, each `{instancePath, schemaPath, keyword, params, message}` in that key order (`captures/content-reads/CR-2-*.json`, eleven cases) | json | `active-entities-handler.ts:8-23` | the same `ok`/`message`, with `data` built as AJV's first error per `oneOf` branch plus the `oneOf` error (`validation.rs`; fixtures `tests/fixtures/content/active-entities-400-*.json`), written in the captured key order (`validation.rs` `ordered_refusal_json`) | MATCH (CR-2) |
 | element containing NUL | 500 `{"error":"Internal Server Error"}` (`captures/content-reads/CR-2-nul-element.json`) | | | | 500 `{"error":"Internal Server Error"}` (`validation.rs` `active_entities_body`) | MATCH (CR-2) |
 | success | 200 | `Entity[]` as section 1; unknown ids/pointers omitted; denylisted dropped; duplicates collapsed | no `Cache-Control` (`captures/content-reads/CR-14-active-entity-key-order.json`) | `active-entities-handler.ts:34-47` | `active_entities.rs` `get_active_entities`, no `Cache-Control` | MATCH (CR-8) |
+| success, a profile whose stored metadata is over its share of the read, or has more than 20 avatars. Of a read of `n` ids, pointers or page entries each profile may take 128 MiB / `n`, at most 4 MiB, and once parsed 320 MiB / `n`, at most 10 MiB | 200 | the entity whole | | `active-entities-handler.ts:34-47` | the entity without `metadata`, and `/lambdas/profiles` answers it as a profile not held (`queries.rs` `row_to_doc`, `entity_limits.rs` `StoredProfileLimits`); `/contents/{id}` serves the whole entity file | DIVERGENT (intentional): a read of up to 50 has every profile this node takes whole, and one of 1,000 those up to 134 KB; the clients write one avatar |
 | success with `?fields=` | 200 | upstream ignores the query: full entities | | `active-entities-handler.ts:34-42` | `active_entities.rs` `get_active_entities` masks (a non-empty `fields`) | DIVERGENT: kept as this node's superset (CR-8) |
 | DB error | 500 | `{"error":"Internal Server Error"}` | | `middlewares.ts:72-81` | `errors.rs:52-57` | MATCH |
 
@@ -200,8 +203,9 @@ Order and duplicates: upstream cache-first then DB order; a pointer answered fro
 pointer of the same entity answered from the DB can return that entity twice
 (`logic/active-entities/component.ts:323-351`). dcl-one returns each entity once. No item.
 
-**Data dependency**: as section 1. Read-through applies to the unmasked path only
-(`active_entities.rs:48-62`); the masked path reads the DB directly (`active_entities.rs:72-93`).
+**Data dependency**: as section 1, its 503 included. With `READ_THROUGH_ENABLED` the masked path
+reads whole entities, filled as in section 1, and masks them; without it, it reads only the columns
+it answers (`active_entities.rs` `lookup_masked`).
 
 ---
 
@@ -298,7 +302,7 @@ relies on read-through), cids an upstream full node holds answer `false`.
 | trigger | status | body | upstream | dcl-one | verdict |
 |---|---|---|---|---|---|
 | type not recognised | 400 | `{"error":"Unrecognized type: <raw :type>"}` | `decentraland/catalyst:src/controllers/handlers/get-audit-handler.ts:17-20` | `audit.rs:17-21` | MATCH (fixtures `audit-404-outfits-accepted.json`, `audit-400-outfitss-rejected.json`, `audit-400-outfit-rejected.json`) |
-| no deployment with that id **and that type** | 404 | `{"error":"No deployment found"}` | `get-audit-handler.ts:22-30` (filters `entityIds` and `entityTypes`, includes overwritten and denylisted) | `audit.rs`, `queries.rs` `audit_info` (`WHERE d.entity_id = $1 AND d.entity_type = $2`) | MATCH |
+| no deployment with that id **and that type** | 404 | `{"error":"No deployment found"}` | `get-audit-handler.ts:22-30` (filters `entityIds` and `entityTypes`, includes overwritten and denylisted) | `audit.rs`, `queries.rs` `audit_info` (`WHERE d.entity_id = $1 AND d.entity_type = $2`) | MATCH, except that dcl-one also answers this 404 for an id on the node's denylist, as its entity reads leave that entity out (`audit.rs`; test `entity_reads_over_seeded_rows`) |
 | found | 200 | `{"version":"v3","localTimestamp":number,"authChain":[{"type":string,"payload":string,"signature":string}]}`; `overwrittenBy`, `isDenylisted`, `denylistedContent` are never set by the query (`adapters/deployments-repository/component.ts:84-98` selects no `overwritten_by`), so they are absent | `get-audit-handler.ts:32-44` | `queries.rs:913-925` | MATCH on fields; dcl-one adds `localProvenance` for entities published to its write API |
 | DB error | 500 | `{"error":"Internal Server Error"}` | `middlewares.ts:72-81` | `errors.rs:84-93` | MATCH |
 
