@@ -85,7 +85,7 @@ import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
-import { donatePlaceOf, donateSceneKey, worldOfScene } from '@explorer-core/features/donate/place'
+import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -3525,9 +3525,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           welcomeRef.current = null
           break
         }
-        case 'sceneInfo':
+        case 'sceneInfo': {
           setSceneTitle(msg.title)
-          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: worldOfScene(msg) ?? msg.realm ?? '' })
+          const sceneWorld = worldOfRealmReport(msg.baseUrl ?? '', msg.realm ?? '')
+          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: sceneWorld ?? msg.realm ?? '' })
           {
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
@@ -3547,7 +3548,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             setPermissionRules(null)
           }
           if (msg.title !== '' && msg.parcel != null && !msg.preview) {
-            const realm = msg.genesis ? msg.realm : worldOfScene(msg)
+            const realm = msg.genesis ? msg.realm : sceneWorld
             const key = `${realm ?? ''}|${msg.title}`
             if (realm && key !== visitedTitle.current) {
               visitedTitle.current = key
@@ -3555,6 +3556,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             }
           }
           break
+        }
         case 'placesAt':
         case 'placeSearch':
         case 'placeLike':

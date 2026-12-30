@@ -27,6 +27,7 @@ import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
 import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
 import { eventDestination } from '@explorer-core/features/events/eventsApi'
 import { placeTeleport } from '@explorer-core/features/places/placesApi'
+import { isLandingPlace } from '@explorer-core/features/map/home'
 import { LobbyLayout, familyTitle, widgetFamily, widgetSpan } from '@explorer-core/features/lobby/layout'
 import { loadLayout, saveLayout } from '@explorer-core/features/lobby/layoutStorage'
 import { fetchCrowd, type LobbyPlace } from '@explorer-core/features/lobby/lobbyApi'
@@ -63,7 +64,7 @@ import { LobbyProfileMenu } from './LobbyProfileMenu'
 import { inviteLink } from '../sidebar/inviteLink'
 import { LobbyWidget, widgetShown, type LobbyWidgetContext } from './LobbyWidgets'
 import { cellRect, type Rect } from './grid'
-import { isLandingPlace, offlineTitle, refreshWhere, useFriendLocations, useLanding, usePlaces } from './useLobbyData'
+import { offlineTitle, refreshWhere, useFriendLocations, useLanding, usePlaces } from './useLobbyData'
 import { STAGE_BACKDROPS } from './stageBackdrops'
 import styles from './LobbyHome.module.css'
 import type { EngineViewportRegion } from '@explorer-core/engine/protocol'
@@ -257,7 +258,7 @@ export function LobbyHome({
   const places = usePlaces()
   // the landing card, while it is on the board, already offers the home place
   const homeCard = saved.all.some((p) => widgetFamily(p.widget) === 'Landing') ? landing.dest : null
-  const recent = homeCard == null ? places.recent : (places.recent?.filter((p) => !isLandingPlace(p, homeCard)) ?? null)
+  const recent = homeCard == null ? places.recent : (places.recent?.filter((p) => !isLandingPlace(homeCard, p)) ?? null)
   const eventStore = session.events.data.store
   const eventsQuery = eventStore.queries.lobby
   const events = useMemo(() => splitEvents(lobbyEvents(eventStore)), [eventStore])
