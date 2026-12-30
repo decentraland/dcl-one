@@ -8,7 +8,7 @@ import { toFile } from '../level';
 import { LEVEL_INSTANCE } from '../links';
 import type { Levels } from '../sync';
 import { findLoops } from '../sync';
-import { mapComposite, mapCompositeFiles } from './component-files';
+import { keepScriptValues, mapComposite, mapCompositeFiles } from './component-files';
 import type { FoundFiles, ReadFile, ToPath } from './find-files';
 import { findFiles, LevelFilesError } from './find-files';
 import { relocateLevels, sortLevels } from './relocate';
@@ -109,11 +109,12 @@ export function getFingerprint(
     const withHashes = mapCompositeFiles(composite, text =>
       text.startsWith(ASSET_PATH) ? (hashes.get(text.slice(ASSET_PATH.length)) ?? text) : text,
     );
-    // The version of a level inside is told by its own contents, which are here too.
-    const withoutVersions = mapComposite(withHashes, (component, value) =>
-      component === LEVEL_INSTANCE ? { ...(value as object), revision: '' } : value,
-    );
-    return `${id}:${getRevision(withoutVersions)}`;
+    const own = mapComposite(withHashes, (component, value) => {
+      // The version of a level inside is told by its own contents, which are here too.
+      if (component === LEVEL_INSTANCE) return { ...(value as object), revision: '' };
+      return component === ComponentName.SCRIPT ? keepScriptValues(value) : value;
+    });
+    return `${id}:${getRevision(own)}`;
   });
   return [...contents.sort(), ...[...new Set(hashes.values())].sort()].join('\n');
 }

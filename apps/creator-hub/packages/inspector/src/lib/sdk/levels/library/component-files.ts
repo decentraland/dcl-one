@@ -107,6 +107,24 @@ const mapScripts = (value: Json, map: MapText): Json =>
     ),
   );
 
+const keepInputValues = (layout: Json): Json => {
+  if (!isObject(layout) || !isObject(layout.params)) return layout;
+  const params = Object.entries(layout.params).map(
+    ([name, param]) => [name, isObject(param) ? param.value : param] as [string, Json],
+  );
+  return params.sort(([a], [b]) => (a < b ? -1 : 1));
+};
+
+/** Scripts with only the values of their inputs. The editor reads the rest from their files. */
+export const keepScriptValues = (value: Json): Json =>
+  mapEntries(value, scripts =>
+    mapEntries(scripts, script =>
+      isObject(script) && 'layout' in script
+        ? { ...script, layout: mapJsonText(script.layout, keepInputValues) }
+        : script,
+    ),
+  );
+
 const mapActions = (value: Json, map: MapText): Json => {
   if (!isObject(value)) return value;
   const actions = mapEntries(value.value, action => {

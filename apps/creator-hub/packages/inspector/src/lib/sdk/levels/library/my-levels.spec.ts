@@ -420,6 +420,26 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect(getNames()).toEqual([]);
     });
 
+    it('should not differ when the editor read more about the inputs of a script', async () => {
+      await mine.save(id);
+      const setInput = async (input: object) => {
+        const script = scene.Script.getMutable(top).value[0];
+        const layout = JSON.parse(script.layout!);
+        Object.assign(layout.params.speed, input);
+        script.layout = JSON.stringify({ ...layout, events: [] });
+        const level = scene.session.getState().levels.get(id)!;
+        const Script = level.engine.getComponent(scene.Script.componentId) as typeof scene.Script;
+        const [[part]] = [...level.engine.getEntitiesWith(Script)];
+        Script.createOrReplace(part, structuredClone(scene.Script.get(top)));
+        await scene.session.save(level);
+        await mine.compare();
+      };
+      await setInput({ optional: true });
+      expect(mine.getState().isSame.get(id)).toBe(true);
+      await setInput({ value: 5 });
+      expect(mine.getState().isSame.get(id)).toBe(false);
+    });
+
     it('should differ after an edit of a big file that leaves its size as it was', async () => {
       const big = 'a'.repeat(2 * 1024 * 1024);
       await scene.write('assets/models/door.bin', big);

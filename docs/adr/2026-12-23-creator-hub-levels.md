@@ -143,7 +143,8 @@ entity inside it, and an **override** is a value changed on one copy.
     with the copy. When the scene has the level, its own version is placed. The creator updates My
     levels from a scene, or a scene from My levels, by asking for it; both refuse while the
     level has edits that are not saved. Whether both are the same is told by their contents and the
-    contents of their files, not by the revision, which also depends on where the files are.
+    contents of their files, not by the revision, which also depends on where the files are. Of
+    the inputs of a script only the values count, since the editor reads the rest from its file.
 22. **With levels on, Custom Items are My levels.** Each becomes a level once, with its
     own id, and the tab and the command of Custom Items are not shown. The items' folder is only
     read, so with levels off everything is as before. An item that can't become a level keeps a card
