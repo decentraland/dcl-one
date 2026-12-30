@@ -3541,7 +3541,8 @@ it is closed and replaced, as one that failed the ping was.
 
 - **Inside a read scope:** the market's GET and HEAD routes and its POST
   routes that only read (the lambdas profiles, the signature check, the
-  historical holdings reads, the profile faces). The connection gets two
+  historical holdings reads, profile faces and transaction publication checks).
+  The connection gets two
   session settings:
   - `statement_timeout` = min(10 s, the time the request has left before the
     node's request timeout), never under 100 ms;
@@ -19715,5 +19716,11 @@ database snapshot. Each check has at most 32 event positions at one height.
 The event primary keys support these probes by block number and log index,
 with network where applicable. Transaction hashes are comparisons at those
 keys. A cursor past the height without the exact event is insufficient.
-LAND movements also need a ready publication of the expected registries.
+A retained Shop checkpoint at the inclusion height must match the block.
+Above that height the same transaction can reappear with different effects.
+Compare the published event with the decoded token and parties, order and
+terms or signed handle, caller and execution data. LAND transfers need the
+same token and both parties on the expected registries' ready publication.
+Before the LAND and event queries, the transaction limits the statement to
+the smaller of the read scope bound and what remains of the 2.5 s request.
 There are no new tables, indexes, writes or background polls.

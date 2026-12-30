@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 pub(super) const PATH: &str = "/v1/transaction-effects";
 
@@ -89,9 +89,10 @@ pub(super) async fn check(
     .map(|ip| crate::shared::client_ip::source_key(&ip))
     .unwrap_or_default();
     headers.remove(signed_fetch::ORIGINAL_PATH_HEADER);
-    let result = timeout(
-        Duration::from_millis(2500),
-        run(&state, uri.path(), &headers, &source, &body),
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let result = timeout_at(
+        deadline,
+        run(&state, uri.path(), &headers, &source, &body, deadline),
     )
     .await
     .unwrap_or_else(|_| Err(unavailable()));
@@ -109,6 +110,7 @@ async fn run(
     headers: &HeaderMap,
     source: &str,
     body: &[u8],
+    deadline: Instant,
 ) -> Result<Json<Value>, ApiError> {
     let limits = &state.effects;
     if limits.sources.check(source) == RateLimitDecision::Deny {
@@ -176,7 +178,13 @@ async fn run(
             json!({"status":if matches!(receipt.as_ref(),Evidence::Pending){"pending"}else{"reverted"},"published":false}),
         ));
     };
-    let Some(published) = publication(state, net, &q, *block, hash, events, &signer).await? else {
+    let Some(published) = published(state, net, &q, (*block, hash), events, &signer, deadline)
+        .await
+        .map_err(|err| {
+            crate::db::read_scope::observe(&err);
+            unavailable()
+        })?
+    else {
         return Ok(Json(json!({"status":"uncertain","published":false})));
     };
     Ok(Json(
@@ -371,6 +379,7 @@ struct Event {
     emitter: String,
     asset: Option<String>,
     parties: Vec<String>,
+    identity: Value,
 }
 
 fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
@@ -419,27 +428,25 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
             .iter()
             .find(|(market, at, _)| emitter == *market && height >= *at)
         {
-            let (kind, parties) = match topic.as_str() {
+            let cancelled = match topic.as_str() {
                 trade_events::TOPIC_SIGNATURE_CANCELLED
                     if topics == 3 && size == 2 && address(1) =>
                 {
-                    let e = trade_events::decode_log(log, 0).ok()??;
-                    (e.kind, vec![e.caller])
+                    true
                 }
-                trade_events::TOPIC_TRADED if !v3 && topics == 3 => {
-                    (trade_events::KIND_TRADED, vec![])
-                }
-                trade_events::TOPIC_TRADED_V3 if *v3 && topics == 4 => {
-                    (trade_events::KIND_TRADED, vec![])
-                }
+                trade_events::TOPIC_TRADED if !v3 && topics == 3 && address(1) => false,
+                trade_events::TOPIC_TRADED_V3 if *v3 && topics == 4 && address(1) => false,
                 _ => continue,
             };
+            let e = trade_events::decode_log(log, 0).ok()??;
             seen.push(Event {
                 pos,
-                kind,
+                kind: e.kind,
                 emitter,
                 asset: None,
-                parties,
+                identity: json!({"caller":e.caller, "handle":e.hashed_signature,
+                                "signer":e.signer, "assets":e.assets}),
+                parties: if cancelled { vec![e.caller] } else { vec![] },
             });
         } else {
             let legacy = contracts
@@ -461,6 +468,10 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
             if e.to_address.as_deref() == Some(nft::ZERO_ADDRESS) {
                 continue;
             }
+            let identity = json!({
+                "token":e.token_id, "sender":e.from_address, "recipient":e.to_address,
+                "amount":e.amount, "expiry":e.expires_at, "order":e.detail
+            });
             let parties = e
                 .from_address
                 .into_iter()
@@ -473,6 +484,7 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
                 emitter,
                 asset: Some(e.contract_address),
                 parties,
+                identity,
             });
         }
         if seen.len() > 32 {
@@ -485,16 +497,21 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
 // A movement and a cancellation can publish at different times. The receipt
 // may also carry movements for another account. Only the authenticated
 // account's positions can supply a reason to answer included.
-async fn publication(
+async fn published(
     state: &MarketplaceState,
     net: ChainNet,
     q: &Query,
-    block: i64,
-    hash: &str,
+    (block, hash): (i64, &str),
     events: &[Event],
     signer: &str,
-) -> Result<Option<bool>, ApiError> {
-    let d = nft::deployments::Deployments::for_chain(net, q.chain_id).ok_or_else(invalid)?;
+    deadline: Instant,
+) -> sqlx::Result<Option<bool>> {
+    let Some(d) = nft::deployments::Deployments::for_chain(net, q.chain_id) else {
+        return Ok(None);
+    };
+    let Ok(chain_id) = i32::try_from(q.chain_id) else {
+        return Ok(None);
+    };
     let mut keys = Vec::new();
     let mut land = None;
     let mut participant = false;
@@ -520,7 +537,7 @@ async fn publication(
         let fixed = registry.is_some() || e.asset.is_none() || e.asset.as_deref() == d.registrar();
         keys.push(json!({
             "pos":e.pos, "kind":e.kind, "emitter":e.emitter,
-            "asset":e.asset, "known":fixed, "source":source
+            "asset":e.asset, "known":fixed, "source":source, "identity":e.identity
         }));
     }
     if !participant {
@@ -532,6 +549,7 @@ async fn publication(
         .await?;
     let land_ready = if let Some(l) = land {
         use crate::land_authz::indexer;
+        bound(&mut tx, deadline).await?;
         indexer::cursor_observed(&mut *tx, l.network)
             .await?
             .is_some_and(|o| {
@@ -551,7 +569,7 @@ async fn publication(
     let sql = format!(
         r#"
        WITH positions AS (
-         SELECT * FROM jsonb_to_recordset($1) AS p(pos int, kind text, emitter text, asset text, known bool, source text)
+         SELECT * FROM jsonb_to_recordset($1) AS p(pos int, kind text, emitter text, asset text, known bool, source text, identity jsonb)
        ), recognized AS (
          -- A scalar lookup by the collection key keeps a small batch from hashing the catalogue.
          SELECT * FROM positions p WHERE p.known OR (
@@ -564,25 +582,38 @@ async fn publication(
                  JOIN land_authz.index_cursor k ON k.network=$8
                  WHERE (k.folded_block>$4 OR k.folded_block_hash=$6)
                    AND (l.block_number,l.log_index)=($4,p.pos)
-                   AND l.token_address=p.emitter AND l.tx_hash=$5 AND l.kind=p.kind)
+                   AND l.token_address=p.emitter AND l.tx_hash=$5 AND l.kind=p.kind
+                   AND l.token_id=(p.identity->>'token')::numeric
+                   AND l.from_address=p.identity->>'sender' AND l.account=p.identity->>'recipient')
               ELSE EXISTS (SELECT FROM shop.chain_cursor c
                   WHERE (c.indexer,c.network)=(p.source,$2) AND {ready}
                     AND c.diverged_at IS NULL AND c.rebuild_requested_at IS NULL
                     AND (c.folded_block>$4 OR (c.folded_block=$4 AND c.last_block_hash=$6)))
+                AND NOT EXISTS (SELECT FROM shop.chain_checkpoint h
+                  WHERE (h.indexer,h.network,h.block_number)=(p.source,$2,$4) AND h.block_hash<>$6)
                 AND CASE WHEN p.source='trade_events' THEN EXISTS (
                   SELECT FROM shop.trade_event e WHERE (e.network,e.block_number,e.log_index)=($2,$4,p.pos)
-                    AND e.marketplace_address=p.emitter AND e.tx_hash=$5 AND e.kind=p.kind)
+                    AND e.marketplace_address=p.emitter AND e.tx_hash=$5 AND e.kind=p.kind
+                    AND e.caller=p.identity->>'caller' AND e.hashed_signature=p.identity->>'handle'
+                    AND e.signer IS NOT DISTINCT FROM p.identity->>'signer'
+                    AND e.assets IS NOT DISTINCT FROM NULLIF(p.identity->'assets','null'::jsonb))
                 ELSE EXISTS (
                   SELECT FROM shop.nft_event e WHERE (e.network,e.block_number,e.log_index)=($2,$4,p.pos)
-                    AND e.emitter=p.emitter AND e.contract_address=p.asset AND e.tx_hash=$5 AND e.kind=p.kind)
+                    AND e.emitter=p.emitter AND e.contract_address=p.asset AND e.tx_hash=$5 AND e.kind=p.kind
+                    AND e.token_id=(p.identity->>'token')::numeric AND e.from_address=p.identity->>'sender'
+                    AND e.to_address IS NOT DISTINCT FROM p.identity->>'recipient'
+                    AND e.amount IS NOT DISTINCT FROM (p.identity->>'amount')::numeric
+                    AND e.expires_at IS NOT DISTINCT FROM (p.identity->>'expiry')::bigint
+                    AND e.detail IS NOT DISTINCT FROM p.identity->>'order')
                 END END)
        FROM recognized p"#
     );
+    bound(&mut tx, deadline).await?;
     let (involved, covered): (Option<bool>, Option<bool>) =
         sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(Value::Array(keys))
             .bind(net.db_name())
-            .bind(i32::try_from(q.chain_id).map_err(|_| invalid())?)
+            .bind(chain_id)
             .bind(block)
             .bind(&q.tx_hash)
             .bind(hash)
@@ -594,6 +625,16 @@ async fn publication(
     Ok(involved
         .unwrap_or(false)
         .then_some(covered.unwrap_or(false)))
+}
+
+// RPC and pool acquisition spend the same budget as the two publication reads.
+// Refresh the PostgreSQL bound before each statement that can wait for a table.
+async fn bound(conn: &mut sqlx::PgConnection, deadline: Instant) -> sqlx::Result<()> {
+    super::catalogue::limit_statement_to(
+        conn,
+        deadline.min(Instant::now() + crate::db::read_scope::statement_bound()),
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -180,39 +180,7 @@ async fn receipt_precedes_publication_and_replacement_withdraws_it() {
     let Some(db) = OwnDb::create("effects").await else {
         return;
     };
-    let served = Arc::new(parking_lot::Mutex::new(receipt(vec![transfer()])));
-    let mock = {
-        let served = served.clone();
-        move |Json(req): Json<Value>| {
-            let result = match req["method"].as_str().unwrap() {
-                "eth_chainId" => json!("0x1"),
-                "eth_getTransactionReceipt" => served.lock().clone(),
-                "eth_getBlockByNumber" => {
-                    json!({"number":format!("{BLOCK:#x}"),"hash":hash('a'),"transactions":[hash('c')]})
-                }
-                _ => panic!(),
-            };
-            async move { Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result})) }
-        }
-    };
-    let rpc = Router::new().route("/", post(mock));
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("1=http://{}/", socket.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(socket, rpc).await.unwrap() });
-    let settings = market::Settings::for_tests().with_market(market::MarketSettings {
-        trade_rpc_urls: RpcEndpoints::from_env(Some(&url)),
-        ..Default::default()
-    });
-    let state = Arc::new(MarketplaceState::new(
-        db.pool.clone(),
-        crate::http::Outbound::for_tests(),
-        settings,
-    ));
-    state
-        .test_allow_loopback
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    let app = Router::new().nest("/shop-api", market::market_router(state.clone()));
-    let headers = signed(&body(), &format!("/shop-api{PATH}"), "dcl:marketplace").await;
+    let (state, app, served, server, headers) = fixture(db.pool.clone(), Duration::ZERO).await;
     let read = || call(&app, body(), headers.clone());
     let (status, result) = read().await;
     assert_eq!(status, StatusCode::OK, "{result}");
@@ -257,6 +225,36 @@ async fn receipt_precedes_publication_and_replacement_withdraws_it() {
         .unwrap(),
         Some(false)
     );
+    let (block_hash, viewer) = (hash('a'), address());
+    let probe = || {
+        publication(
+            &state,
+            ChainNet::Ethereum,
+            &q,
+            BLOCK,
+            &block_hash,
+            &es,
+            &viewer,
+        )
+    };
+    sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,fold_through=$1,folded_block=$1")
+        .bind(BLOCK + 1)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(probe().await.unwrap(), Some(true));
+    sqlx::query("UPDATE shop.nft_event SET token_id=token_id+1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(probe().await.unwrap(), Some(false));
+    sqlx::query("UPDATE shop.nft_event SET token_id=token_id-1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(probe().await.unwrap(), Some(true));
+    sqlx::query("INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time) VALUES ('nft','ethereum',$1,$2,1)").bind(BLOCK).bind(hash('b')).execute(&db.pool).await.unwrap();
+    assert_eq!(probe().await.unwrap(), Some(false));
     served.lock()["blockHash"] = json!(hash('b'));
     assert_eq!(read().await.0, StatusCode::SERVICE_UNAVAILABLE);
     *served.lock() = Value::Null;
@@ -365,6 +363,25 @@ async fn one_receipt_two_participants_and_an_unknown_contract() {
             .unwrap(),
         Some(false)
     );
+    let viewer = address();
+    let read = || publication(&state, net, &q, BLOCK, &block_hash, &es, &viewer);
+    sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,fold_through=$1,folded_block=$1")
+        .bind(BLOCK + 1)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE shop.trade_event SET hashed_signature=$1")
+        .bind(hash('4'))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(false));
+    sqlx::query("UPDATE shop.trade_event SET hashed_signature=$1")
+        .bind(hash('3'))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(true));
     sqlx::query("UPDATE shop.trade_event SET tx_hash=$1")
         .bind(hash('b'))
         .execute(&db.pool)
@@ -398,9 +415,9 @@ async fn land_needs_the_ready_matching_registry_and_event() {
     let es = events(&q, &r, BLOCK).unwrap();
     let (h, viewer) = (hash('a'), address());
     let read = || publication(&st, ChainNet::Ethereum, &q, BLOCK, &h, &es, &viewer);
-    sqlx::query("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account,tx_hash)
-       VALUES ($1,1,1,$2,'transfer',$3::text::numeric,$4,$5)").bind(BLOCK).bind(l.land_registry)
-       .bind(alloy_primitives::U256::from_str_radix(&hash('1')[2..],16).unwrap().to_string()).bind(&viewer).bind(&q.tx_hash)
+    sqlx::query("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account,tx_hash,from_address)
+       VALUES ($1,1,1,$2,'transfer',$3::text::numeric,$4,$5,$6)").bind(BLOCK).bind(l.land_registry)
+       .bind(alloy_primitives::U256::from_str_radix(&hash('1')[2..],16).unwrap().to_string()).bind(&viewer).bind(&q.tx_hash).bind(nft::ZERO_ADDRESS)
        .execute(&db.pool).await.unwrap();
     assert_eq!(read().await.unwrap(), Some(false));
     sqlx::query("INSERT INTO land_authz.index_cursor(network,land_registry,estate_registry,last_block,folded_block,folded_block_hash,folded_at)
@@ -409,6 +426,213 @@ async fn land_needs_the_ready_matching_registry_and_event() {
     assert_eq!(read().await.unwrap(), Some(true));
     sqlx::query("UPDATE land_authz.index_cursor SET folded_block_hash=$1")
         .bind(hash('b'))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(false));
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block=$1,folded_block=$1")
+        .bind(BLOCK + 1)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(true));
+    sqlx::query("UPDATE land_authz.authz_event SET token_id=token_id+1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(false));
+    sqlx::query("UPDATE land_authz.authz_event SET token_id=token_id-1,from_address=NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(false));
+    drop(st);
+    db.drop().await;
+}
+
+async fn fixture(
+    pool: sqlx::PgPool,
+    delay: Duration,
+) -> (
+    Arc<MarketplaceState>,
+    Router,
+    Arc<parking_lot::Mutex<Value>>,
+    tokio::task::JoinHandle<()>,
+    HeaderMap,
+) {
+    let served = Arc::new(parking_lot::Mutex::new(receipt(vec![transfer()])));
+    let mock = {
+        let served = served.clone();
+        move |Json(req): Json<Value>| {
+            let result = match req["method"].as_str().unwrap() {
+                "eth_chainId" => json!("0x1"),
+                "eth_getTransactionReceipt" => served.lock().clone(),
+                "eth_getBlockByNumber" => {
+                    json!({"number":format!("{BLOCK:#x}"),"hash":hash('a'),"transactions":[hash('c')]})
+                }
+                _ => panic!(),
+            };
+            async move {
+                tokio::time::sleep(delay).await;
+                Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result}))
+            }
+        }
+    };
+    let rpc = Router::new().route("/", post(mock));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("1=http://{}/", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, rpc).await.unwrap() });
+    let settings = market::Settings::for_tests().with_market(market::MarketSettings {
+        trade_rpc_urls: RpcEndpoints::from_env(Some(&url)),
+        ..Default::default()
+    });
+    let state = Arc::new(MarketplaceState::new(
+        pool,
+        crate::http::Outbound::for_tests(),
+        settings,
+    ));
+    state
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let app = Router::new().nest("/shop-api", market::market_router(state.clone()));
+    let headers = signed(&body(), &format!("/shop-api{PATH}"), "dcl:marketplace").await;
+    (state, app, served, server, headers)
+}
+
+#[tokio::test]
+async fn slow_rpc_leaves_only_the_remaining_time_for_a_blocked_read() {
+    let Some(db) = OwnDb::create("blocked_effect").await else {
+        return;
+    };
+    let (state, app, _served, server, headers) =
+        fixture(db.pool.clone(), Duration::from_millis(550)).await;
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.nft_event IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let locks = "SELECT EXISTS (SELECT FROM pg_locks WHERE relation='shop.nft_event'::regclass AND NOT granted)";
+    let blocked = async {
+        while !sqlx::query_scalar::<_, bool>(locks)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    };
+    let ((status, result), observed) = tokio::join!(
+        call(&app, body(), headers),
+        timeout(Duration::from_secs(3), blocked)
+    );
+    observed.expect("the request must have reached the locked table");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(result.get("status").is_none());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let waiting = sqlx::query_scalar::<_, bool>(locks)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    assert!(!waiting);
+    blocker.rollback().await.unwrap();
+    server.abort();
+    drop((app, state));
+    db.drop().await;
+}
+
+async fn publication(
+    state: &MarketplaceState,
+    net: ChainNet,
+    q: &Query,
+    block: i64,
+    hash: &str,
+    events: &[Event],
+    signer: &str,
+) -> sqlx::Result<Option<bool>> {
+    published(
+        state,
+        net,
+        q,
+        (block, hash),
+        events,
+        signer,
+        Instant::now() + Duration::from_millis(2500),
+    )
+    .await
+}
+#[tokio::test]
+async fn same_position_needs_matching_order_terms_and_traded_assets() {
+    let Some(db) = OwnDb::create("order_effect").await else {
+        return;
+    };
+    let st = MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        market::Settings::for_tests(),
+    );
+    let net = ChainNet::Ethereum;
+    let q = query();
+    let viewer = address();
+    let h = hash('a');
+    let market = nft::deployments::Deployments::for_chain(net, 1)
+        .unwrap()
+        .markets[0]
+        .0;
+    let data = format!(
+        "{}{:0>64}{:064x}{:064x}",
+        hash('4'),
+        &nft::DCL_REGISTRAR[2..],
+        8,
+        1000
+    );
+    let order = log(
+        market,
+        &[nft::TOPIC_ORDER_CREATED, &hash('1'), &party()],
+        &data,
+    );
+    let (venue, _, v3) = *trade_events::deployments(1).last().unwrap();
+    let mut r: Receipt = serde_json::from_value(receipt(vec![order, transfer()])).unwrap();
+    let mut traded =
+        trade_events::tests::traded_log(100_000_000, 2, venue, &viewer, &viewer, "0x1234", 1, v3);
+    traded.transaction_hash = Some(q.tx_hash.clone());
+    traded.block_hash = Some(h.clone());
+    let marker = trade_events::decode_log(&traded, 1).unwrap().unwrap();
+    r.logs[1].log = traded;
+    let es = events(&q, &r, BLOCK).unwrap();
+    let read = || publication(&st, net, &q, BLOCK, &h, &es, &viewer);
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer, network, start_block,last_block,last_block_hash,fold_through,folded_block,folded_at,full_history,chain_id)
+         SELECT src,'ethereum',0,$1,$2,$1,$1,timezone('UTC', now()),true,1 FROM unnest(ARRAY['nft','trade_events']) src").bind(BLOCK+1).bind(hash('b')).execute(&db.pool).await.unwrap();
+    let mut tx = db.pool.begin().await.unwrap();
+    trade_events::insert_events(&mut tx, net, &[marker])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,amount,expires_at,detail,tx_hash)
+         VALUES ('ethereum',$1,1,1,'order_created',$2,$3,$4::text::numeric,$5,8,$6,$7,$8)")
+        .bind(BLOCK).bind(market).bind(nft::DCL_REGISTRAR).bind(alloy_primitives::U256::from_str_radix(&hash('1')[2..],16).unwrap().to_string())
+        .bind(&viewer).bind(nft::expires_ms(1000)).bind(hash('4')).bind(&q.tx_hash).execute(&db.pool).await.unwrap();
+    assert_eq!(read().await.unwrap(), Some(true));
+    for edit in ["amount=9", "amount=8,detail=NULL", "expires_at=42"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.nft_event SET {edit}"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(read().await.unwrap(), Some(false));
+        sqlx::query("UPDATE shop.nft_event SET detail=$1")
+            .bind(hash('4'))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE shop.nft_event SET expires_at=$1")
+        .bind(nft::expires_ms(1000))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(true));
+    sqlx::query("UPDATE shop.trade_event SET assets=NULL")
         .execute(&db.pool)
         .await
         .unwrap();
