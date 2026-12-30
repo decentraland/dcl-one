@@ -26,7 +26,7 @@ playhead, at the playhead since.
 --edges sets two runs of the rig side by side, each cell of the first against the same cell of the
 second: typically the shipped edges against a run with others (`RIG_EDGES=<name>`, any name
 `/remote_playback edges` takes). Each column is labelled with the edges its run printed, or with
-its file's name when both printed the same. It prints the perception measures (M1 to M13,
+its file's name when both printed the same (its path when the names match too). It prints the perception measures (M1 to M13,
 replication_sim/perception.rs) with their bars: first over the cells both runs have (their median,
 a sum for counts, the largest for maxima, the least for minima; a bar that holds up to a network
 level, over the cells at that level or below), then a table for each cell. A value past its bar,
@@ -154,9 +154,9 @@ ROWS = (
     ("m5_rejected_pct", "M5 pairs on smooth motion not one cubic, %", 1, "med", "< 5", _le(5), None),
     ("m5_line_pct", "M5 pairs on smooth motion drawn straight, %", 1, "med", "", None, None),
     ("m5_step_p95", "M5 step of stepped pairs on smooth motion P95, m/s", 2, "med", "≤ 0.13", _le(0.13), None),
-    ("m5_left_p95", "M5 |left|/Δs of stepped pairs P95, m/s", 2, "med", "", None, None),
-    ("m5_shared_break_pct", "M5 pairs on smooth motion the shared edges clamp, %", 1, "med", "", None, None),
-    ("m5_jitter_corr", "M5 correlation of not one cubic with |Δs − 100 ms|", 2, "med", "", None, None),
+    ("m5_left_p95", "M5 \\|left\\|/Δs of stepped pairs P95, m/s", 2, "med", "", None, None),
+    ("m5_clamped_pct", "M5 pairs on smooth motion drawn as one cubic with a slope clamped, %", 1, "med", "", None, None),
+    ("m5_jitter_corr", "M5 correlation of not one cubic with \\|Δs − 100 ms\\|", 2, "med", "", None, None),
     ("m6_over_cm", "M6 stop overshoot max, cm", 1, "max", "≤ 5", _le(5), None),
     ("m6_return_cm", "M6 stop return max, cm", 1, "max", "≤ 5 (target 2)", _le(5), None),
     ("m6_v_back", "M6 stop v_back max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
@@ -220,6 +220,12 @@ def perception_table(columns, level=None):
     return "\n".join(out)
 
 
+def column_names(after, other):
+    """Each run's file name, or its path as given when both files have the same name."""
+    names = (Path(after).stem, Path(other).stem)
+    return (after, other) if names[0] == names[1] else names
+
+
 def labels(first, second, names):
     """Each run's column label: the edges its cells printed, else its file's name."""
     def edges(cells):
@@ -269,7 +275,7 @@ def main():
         ap.error("--cells chooses the cells of --edges: give --edges too")
     after = parse(a.after)
     if a.edges:
-        names = (Path(a.after).stem, Path(a.edges).stem)
+        names = column_names(a.after, a.edges)
         print(edges_report(after, parse(a.edges), names, set(a.cells.split(",")) if a.cells else None))
         return
     before = parse(a.before) if a.before else None
