@@ -631,7 +631,7 @@ describe('Explorer', () => {
 
   test('hoverEntity, clickEntity, raycast and scene log commands compose the lines', async () => {
     const report = JSON.stringify({ hit: null, entries: [], events: [], diagnosis: 'blocked by entity 9' })
-    const fake = new FakeConsole({ hover_entity: report, click_entity: report, raycast_stats: JSON.stringify({ budgetMs: 1.67, ran: 1, deferred: 0, spentMs: 0.1, uncappedRan: 2, uncappedSpentMs: 0.2 }), raycast_budget: 'raycast budget: 0.00 ms (override)', scene_logs: 'latestSeq=7 dropped=0 source=scene\n5 [1.00] [scene] info a\n7 [2.00] [scene] info b' })
+    const fake = new FakeConsole({ hover_entity: report, click_entity: report, raycast_stats: JSON.stringify({ budgetMs: 1.67, ran: 1, deferred: 0, spentMs: 0.1, uncappedRan: 2, uncappedSpentMs: 0.2, movementRan: 5, movementSpentMs: 0.6 }), raycast_budget: 'raycast budget: 0.00 ms (override)', scene_logs: 'latestSeq=7 dropped=0 source=scene\n5 [1.00] [scene] info a\n7 [2.00] [scene] info b' })
     const explorer = new Explorer(fake)
     assert.equal((await explorer.hoverEntity(512, { bounds: true, frames: 10 })).diagnosis, 'blocked by entity 9')
     await explorer.clickEntity('512', { button: 'primary', event: 'down', timeoutFrames: 60 })

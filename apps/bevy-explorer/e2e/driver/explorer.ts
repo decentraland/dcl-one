@@ -212,6 +212,9 @@ export interface RaycastStats {
   spentMs: number
   uncappedRan: number
   uncappedSpentMs: number
+  /** Of the scene that moves the player, cast ahead of its tick. */
+  movementRan: number
+  movementSpentMs: number
 }
 
 /** A `/media_state` player row; the retry fields are the web backend's. An `engine video` is one the

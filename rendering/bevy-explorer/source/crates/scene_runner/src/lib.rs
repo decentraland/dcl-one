@@ -700,10 +700,9 @@ fn update_scene_priority(
         .iter_mut()
         .filter(|(ent, _, context, maybe_super)| {
             missing_in_flight.remove(ent);
-            let allow = !context.in_flight()
-                && !context.broken()
-                && (context.blocked.is_empty() || maybe_super.is_some());
-            if context.in_flight() {
+            let allow = can_tick(context, maybe_super.is_some());
+            // the movement scene can be in flight with this frame's tick
+            if context.in_flight() && context.last_sent < elapsed {
                 skipped_in_flight += 1;
             }
             if !allow {
@@ -747,6 +746,11 @@ fn update_scene_priority(
 
     // remove any scenes we didn't see from the in-flight set
     updates.jobs_in_flight = &updates.jobs_in_flight - &missing_in_flight;
+}
+
+/// Whether a scene can be sent a tick, if it has not been sent this frame's.
+fn can_tick(context: &RendererSceneContext, super_user: bool) -> bool {
+    !context.in_flight() && !context.broken() && (context.blocked.is_empty() || super_user)
 }
 
 /// The scenes the player is in and the scenes the engine wakes ([`player_scenes`]).

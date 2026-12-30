@@ -1,20 +1,35 @@
-//! The replies of the portable experience that moves the player ([`SceneUpdates::movement_scene`]).
-//! The scene loop can end before the reply to the frame's tick is there. Received in the next
-//! frame's loop, it would move the player a frame late and cost the scene that frame's tick, as
-//! the loop's queue is built by then. So the engine looks for it again right before the movement
-//! step ([`take_late_reply`]) and as the next frame starts ([`take_missed_reply`]). It never waits,
-//! and leaves the other scenes' replies to the next loop.
+//! The tick and the replies of the portable experience that moves the player
+//! ([`SceneUpdates::movement_scene`]), so that a key moves the player in its own frame.
 //!
-//! A parcel scene that moves the player keeps to the loop: its platforms move with its reply, and
-//! their colliders are placed before the movement step.
+//! It is sent its tick as soon as the frame's input is settled, ahead of the scene loop
+//! ([`MovementSceneSets`]). What it moves by, other than the input, is of the frame before in
+//! either place.
+//!
+//! The loop can still end before the reply is there. Received in the next frame's loop, it would
+//! move the player a frame late and cost the scene that frame's tick. So the engine looks for it
+//! again right before the movement step ([`take_late_reply`]) and as the next frame starts
+//! ([`take_missed_reply`]). It never waits, and leaves the other scenes' replies to the next loop.
+//!
+//! A parcel scene that moves the player keeps to the loop: it reads its trigger areas and pointer
+//! in the frame they change, and its platforms, whose colliders are placed before the movement
+//! step, move with its reply.
 
 use std::collections::VecDeque;
 
-use bevy::{diagnostic::FrameCount, prelude::*};
-use common::sets::{MovementSceneSets, PostUpdateSets};
+use bevy::{diagnostic::FrameCount, input::InputSystem, math::FloatOrd, prelude::*};
+use common::sets::{MovementSceneSets, PostUpdateSets, SceneSets};
 use dcl_types::{SceneId, SceneResponse, TryRecvError};
+use input_manager::InputManagerSet;
+use ui_core::ui_actions::UiFocusActionSet;
 
-use crate::{update_scene::raycast_result::place_moved_raycasts, SceneLoopSchedule, SceneUpdates};
+use crate::{
+    can_tick,
+    initialize_scene::{SceneLoading, SuperUserScene},
+    renderer_context::RendererSceneContext,
+    send_scene_updates,
+    update_scene::raycast_result::place_moved_raycasts,
+    SceneLoopSchedule, SceneUpdates,
+};
 
 /// Part of [`SceneUpdates`].
 #[derive(Default)]
@@ -92,15 +107,53 @@ pub fn take_missed_reply(world: &mut World) {
     take_reply(world, frame.wrapping_sub(1));
 }
 
+/// Queues the movement scene alone for `send_scene_updates`, unless it still owes a reply. The loop
+/// builds its own queue, which leaves out a scene sent this frame's tick.
+fn queue_movement_scene(
+    scenes: Query<(&RendererSceneContext, Has<SuperUserScene>), Without<SceneLoading>>,
+    mut updates: ResMut<SceneUpdates>,
+    time: Res<Time>,
+) {
+    let now = time.elapsed_secs_f64();
+    let due = updates.movement_scene.entity.filter(|scene| {
+        scenes.get(*scene).is_ok_and(|(context, super_user)| {
+            can_tick(context, super_user) && context.last_sent < now
+        })
+    });
+    updates.scene_queue = due
+        .map(|scene| (scene, FloatOrd(0.0)))
+        .into_iter()
+        .collect();
+    updates.eligible_jobs = updates.scene_queue.len();
+}
+
 pub(crate) struct MovementScenePlugin;
 
 impl Plugin for MovementScenePlugin {
     fn build(&self, app: &mut App) {
+        app.configure_sets(
+            PreUpdate,
+            (
+                MovementSceneSets::TakeReply,
+                MovementSceneSets::Input,
+                MovementSceneSets::Send,
+            )
+                .chain()
+                .after(InputSystem)
+                .after(InputManagerSet)
+                .after(SceneSets::UiActions)
+                .after(UiFocusActionSet),
+        );
         app.add_systems(
             PreUpdate,
-            (take_missed_reply, place_moved_raycasts)
-                .chain()
-                .in_set(MovementSceneSets::TakeReply),
+            (
+                (take_missed_reply, place_moved_raycasts)
+                    .chain()
+                    .in_set(MovementSceneSets::TakeReply),
+                (queue_movement_scene, send_scene_updates)
+                    .chain()
+                    .in_set(MovementSceneSets::Send),
+            ),
         );
         app.add_systems(
             PostUpdate,

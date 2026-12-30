@@ -88,7 +88,10 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<SceneDrivenAnimationFeedback>();
         app.init_resource::<UnplayedAnimation>();
 
-        app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
+        app.add_systems(
+            PreUpdate,
+            broadcast_movement_info.in_set(MovementSceneSets::Input),
+        );
 
         let pick = || {
             (

@@ -23,6 +23,10 @@ All set types live in `crates/common/src/sets.rs`; the chains are configured in
 
 ```mermaid
 flowchart LR
+  subgraph PreUpdate
+    direction LR
+    INP[input and HUD focus] --> TR[TakeReply] --> MI[Input] --> SD[Send]
+  end
   subgraph Update
     direction LR
     UA[UiActions] --> I[Init] --> PI[PostInit] --> IN[Input] --> RL[RunLoop] --> PL[PostLoop] --> RA[RestrictedActions]
@@ -35,7 +39,7 @@ flowchart LR
     TP --> LS[LodSelect] --> VP[bevy VisibilityPropagate]
     CP[bevy CameraUpdateSystem] --> LS
   end
-  Update --> PostUpdate
+  PreUpdate --> Update --> PostUpdate
 ```
 
 `PreUpdate`, `RunFixedMainLoop`, `Update`, `SpawnScene` and `Last` run their systems one
@@ -54,7 +58,7 @@ must be ordered.
 | `UiActions` | System-UI interaction resolved before anything else reads input | `ui_core` focus and action dispatch |
 | `Init` | Scene spawn and load, and per-frame setup that must precede scene work. Runs after bevy's `scene_spawner_system`; console commands land just before it (`ConsoleSet::PostCommands`) | `initialize_scene`, collider registration into the scene's qbvh, imposter tick start |
 | `PostInit` | Adding data to scenes that just appeared | scene collider data, gltf readiness, scene UI root, avatar colliders |
-| `Input` | Systems that produce this frame's engine-to-scene messages | pointer results, raycasts, trigger areas, pointer lock, camera mode, time and FOV into the CRDT |
+| `Input` | Systems that produce this frame's engine-to-scene messages, other than those the [movement scene](#the-movement-scene) reads | raycasts, trigger areas, pointer lock, camera mode, time and FOV into the CRDT |
 | `RunLoop` | The scene loop (below), the partitions it ranks by, and the download priorities published from them | `update_scene_partitions`, `publish_download_priorities`, `update_scene_priority`, `run_scene_loop` |
 | `PostLoop` | Reacting to scene state the loop wrote: by far the largest set. The mesh renderer and materials charge an entity's first mesh and first material to the frame's instantiation slice (`InstantiationBudget`), and leave what does not fit marked for the next frame | materials, mesh renderer, gltf container, lights, animation, fonts, scene UI, tween, audio, NFT, texture camera, avatar attach and animate |
 | `RestrictedActions` | Anything that may move the player, change realm, or alter engine-level state on a scene's behalf | teleport and move player, settings, profile updates, emote reports, imposter render |
@@ -208,17 +212,37 @@ reads the CRDT store directly; it queries the component the `UpdateWorld` system
 ### The movement scene
 
 The portable experience that moves the player (`SceneUpdates::movement_scene`, set in `PostLoop`)
-often answers after the loop has ended. Left to the next loop, such a reply would move the player
-a frame late, and the scene would get no tick in that frame, whose queue is built before the loop
-receives. So the engine looks for its reply twice more, and never waits for it
-(`scene_runner/src/movement_scene.rs`):
+is sent its tick at the end of `PreUpdate`, not in the loop, so that it has most of the frame to
+answer (`scene_runner/src/movement_scene.rs`). `MovementSceneSets` runs after bevy's
+`InputSystem`, the input manager (`InputManagerSet`) and the UI's focus and actions, which settle
+the frame's keys and what holds them from scenes:
+
+| Set | What runs |
+|---|---|
+| `TakeReply` | the reply that missed the last frame (below) |
+| `Input` | what the scene moves by: every scene's input events (`send_action_events` and the hover and proximity events before it), `broadcast_movement_info`, and the raycasts of the movement scene alone. The other scenes' raycasts stay in `SceneSets::Input` |
+| `Send` | `send_scene_updates` with that scene alone in the queue, unless it is in flight, broken or blocked |
+
+Only the input is of this frame, as it would be in the loop. The camera, the player, the
+velocities applied and the colliders the raycasts meet are where the last `PostUpdate` left them,
+and nothing before the loop moves them, short of a console teleport. What differs is a collider
+that `Init` adds or switches: the scene's raycasts meet it a frame later. What the other systems
+of `SceneSets::Input` write for a scene (its trigger areas, the pointer's place and lock, the
+camera mode) also reaches the movement scene a frame later; the default one reads none of it.
+
+`update_scene_priority` leaves a scene that was sent this frame's tick out of the loop's queue.
+The scene keeps its slot until it answers, as when the loop sends it first.
+
+The scene often answers after the loop has ended all the same. Left to the next loop, such a reply
+would move the player a frame late, and the scene would get no tick in that frame. So the engine
+looks for its reply twice more, and never waits for it:
 
 - `take_late_reply`, in `PostUpdate` right before `PlayerUpdate`: the reply moves the player in
   the frame of its tick. Its animation plays from the next frame's `PostLoop`.
-- `take_missed_reply`, in `PreUpdate`: a reply that missed the movement step too is received
-  before the frame's raycasts and queue, so the scene is sent this frame's tick. It counts to the
-  frame before (`last_update_frame`), and moves the player if this frame's own reply misses its
-  step.
+- `take_missed_reply`, in `TakeReply`: a reply that missed the movement step too is received
+  before the scene's raycasts and tick, so it is sent this frame's. It counts to the frame before
+  (`last_update_frame`), and moves the player if this frame's own reply misses its step. A reply
+  that comes later still is received in the loop, and the scene is sent nothing in that frame.
 
 Each runs one pass of the loop's schedule that receives from that scene alone and sends nothing;
 what other scenes have sent waits for the next loop. After each, `PickMovement` picks the player's
@@ -229,8 +253,8 @@ velocity of a reply that has not moved the player yet as the requested one
 (`broadcast_movement_info`): it takes any other for the engine moving the player itself, and would
 drop a jump it has just launched.
 
-A parcel scene that moves the player keeps to the loop, since the colliders of its platforms are
-placed in `ColliderUpdate`, before the late reply is taken.
+A parcel scene that moves the player keeps to the loop: it can read its trigger areas and pointer,
+and the colliders of its platforms are placed in `ColliderUpdate`, before a late reply is taken.
 
 ## PostUpdate
 
@@ -298,7 +322,7 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
   there that runs before it moves the frame's start, and the deadline mode's deadline, later.
 - **`PreUpdate`**: `UiActionSet` (system-UI actions; interact sounds before it, text links
   after), the web livekit page-event dispatch, media source serving, the headless supervisor,
-  the movement scene's missed reply (`MovementSceneSets`, [above](#the-movement-scene)).
+  then the movement scene's tick (`MovementSceneSets`, [above](#the-movement-scene)).
   The input manager's readers (bindings, the system-action stream, native input) run after
   bevy's `InputSystem`, so each reads the frame's input once. Analytics runs `mark_local_scene`
   here so producers in `Update` see the realm and preview mode set in the previous

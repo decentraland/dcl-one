@@ -2603,6 +2603,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   PhysX 4.1 source and not seen in a build, Unity's glider also closes on the tree's cone. Don't
   copy that close: a glide that grazes a slope drops into a slide, which players reported as the
   glider disappearing.
+- **The scene that moves the player is sent its tick before the scene loop, and its reply is
+  taken whenever it comes.** The default movement scene needs one to two milliseconds to answer,
+  and the scene loop can end one millisecond after it starts, so on a busy frame a reply to a tick
+  sent in the loop misses it, and a key moves the player one or two frames late. Sending the tick
+  as soon as the frame's input is settled and looking for the reply again before the movement step
+  ([The movement scene](scheduling.md#the-movement-scene)) keeps the frame's length as it is.
+  Waiting for the reply after the loop does not: a scene slower than the wait makes every frame
+  longer and still answers late. A longer minimum for the loop also lengthens the frames whose
+  reply comes in time. The cost is that the scene's raycasts meet a collider that has just
+  appeared one frame later. Only a portable experience is treated so: a parcel scene that moves
+  the player ticks in the loop with the platforms and trigger areas it reads.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same

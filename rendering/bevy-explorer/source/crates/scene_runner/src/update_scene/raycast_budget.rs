@@ -38,6 +38,8 @@ pub struct RaycastStats {
     pub budget: Duration,
     pub capped: TierStats,
     pub uncapped: TierStats,
+    /// Uncapped too, cast apart from the rest ahead of the movement scene's tick.
+    pub movement: TierStats,
 }
 
 /// A console override of the capped tier's budget, for tests and the debug panel; None follows
@@ -55,7 +57,8 @@ pub fn budget(frame_target: Option<Duration>, budget_override: RaycastBudgetOver
 }
 
 /// Report, as JSON, the capped tier's `budgetMs` and its last pass (`ran`, `deferred`,
-/// `spentMs`), and the uncapped tier's last pass (`uncappedRan`, `uncappedSpentMs`).
+/// `spentMs`), the uncapped tier's last pass (`uncappedRan`, `uncappedSpentMs`), and the last one
+/// for the scene that moves the player, ahead of its tick (`movementRan`, `movementSpentMs`).
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/raycast_stats")]
 pub(super) struct RaycastStatsCommand;
@@ -77,6 +80,8 @@ pub(super) fn raycast_stats(
                 "spentMs": ms(stats.capped.spent),
                 "uncappedRan": stats.uncapped.ran,
                 "uncappedSpentMs": ms(stats.uncapped.spent),
+                "movementRan": stats.movement.ran,
+                "movementSpentMs": ms(stats.movement.spent),
             })
             .to_string(),
         );

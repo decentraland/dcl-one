@@ -966,8 +966,8 @@ The HUD and input:
   `aimedByCommand` and `ray`. It
   presses and hovers nothing ([Interaction](interaction.md#reading-the-pointer-target)).
 - `/raycast_stats` (JSON: the capped tier's `budgetMs`, `ran`, `deferred` and `spentMs`, and the
-  uncapped tier's `uncappedRan` and `uncappedSpentMs`, each for its last frame with raycasts to
-  cast) and `/raycast_budget [ms|auto]` (show the capped budget, a tenth of the target frame, or
+  uncapped tier's `uncappedRan` and `uncappedSpentMs`, with `movementRan` and `movementSpentMs` for
+  the scene that moves the player, each for its last frame with raycasts to cast) and `/raycast_budget [ms|auto]` (show the capped budget, a tenth of the target frame, or
   override it from 0 to 10 ms; `auto` ends the override).
 
 The accepted design makes these commands the client's agent surface in every build,

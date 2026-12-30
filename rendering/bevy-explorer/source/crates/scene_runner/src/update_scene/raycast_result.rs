@@ -17,6 +17,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     dynamics::{PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS},
+    sets::MovementSceneSets,
     structs::PrimaryUser,
 };
 use web_time::Instant;
@@ -54,7 +55,11 @@ pub struct RaycastResultPlugin;
 
 impl Plugin for RaycastResultPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, run_raycasts.in_set(SceneSets::Input));
+        app.add_systems(
+            PreUpdate,
+            run_raycasts::<true>.in_set(MovementSceneSets::Input),
+        );
+        app.add_systems(Update, run_raycasts::<false>.in_set(SceneSets::Input));
         app.init_resource::<DebugRaycast>();
         app.init_resource::<RaycastStats>();
         app.init_resource::<RaycastBudgetOverride>();
@@ -72,6 +77,8 @@ impl Plugin for RaycastResultPlugin {
                 ("Capped spent (last pass, ms)", "spentMs"),
                 ("Uncapped ran (last pass)", "uncappedRan"),
                 ("Uncapped spent (last pass, ms)", "uncappedSpentMs"),
+                ("Movement scene ran (last pass)", "movementRan"),
+                ("Movement scene spent (last pass, ms)", "movementSpentMs"),
             ],
             inputs: &[DebugInput {
                 label: "Capped budget override (ms)",
@@ -704,7 +711,9 @@ pub(crate) fn place_moved_raycasts(
     }
 }
 
-fn run_raycasts(
+/// Casts the raycasts that are due: with `MOVEMENT_SCENE`, those of the movement scene alone, ahead
+/// of its tick, and later in the frame everyone's that are left.
+fn run_raycasts<const MOVEMENT_SCENE: bool>(
     mut raycast_requests: RaycastRequests,
     target_positions: Query<&GlobalTransform>,
     mut scene_context: SceneContexts,
@@ -737,6 +746,9 @@ fn run_raycasts(
     let mut uncapped: Vec<Entity> = Vec::new();
     let mut capped: Vec<(Entity, Candidate)> = Vec::new();
     for (e, scene_ent, raycast, _) in raycast_requests.iter() {
+        if MOVEMENT_SCENE && updates.movement_scene.entity != Some(scene_ent.root) {
+            continue;
+        }
         let Ok((_, context, _, _, super_user)) = scene_context.get(scene_ent.root) else {
             continue;
         };
@@ -811,11 +823,16 @@ fn run_raycasts(
                 elapsed_secs,
             );
         }
-        stats.uncapped = TierStats {
+        let tier = TierStats {
             ran,
             deferred: 0,
             spent: start.elapsed(),
         };
+        if MOVEMENT_SCENE {
+            stats.movement = tier;
+        } else {
+            stats.uncapped = tier;
+        }
     }
     // the frame target is the previous scene loop's, as raycasts run before the loop
     stats.budget = budget(updates.frame_target, *budget_override);

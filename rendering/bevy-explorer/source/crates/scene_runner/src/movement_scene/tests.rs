@@ -6,23 +6,34 @@ use bevy::{
 };
 use bevy_console::PrintConsoleLine;
 use common::{
+    inputs::InputMap,
     rpc::RpcCallEvent,
     sets::SceneLoopSets,
-    structs::{AppConfig, CurrentRealm, PreviewMode},
+    structs::{AppConfig, CurrentRealm, CursorLocks, PreviewMode, PrimaryUser},
 };
 use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
+use dcl_component::{
+    proto_components::sdk::components::{
+        common::{InputAction, PointerEventType},
+        PbPointerEventsResult,
+    },
+    SceneComponentId, SceneEntityId,
+};
 use dcl_types::{interface::CrdtStore, RendererResponse, SceneCensus, SceneElapsedTime, SceneWake};
+use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
+use prost::Message;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use super::*;
 use crate::{
-    initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+    initialize_scene::{LiveScenes, PortableKind, PortableScenes, PortableSource, ScenePointers},
     loop_pacing::LoopPacingPlugin,
     receive_scene_updates,
-    renderer_context::{RendererSceneContext, SceneState},
+    renderer_context::{SceneState, FROZEN_BLOCK},
     run_scene_loop,
     scene_spawn_slice::tests::scene_updates,
-    send_scene_updates, update_scene_priority,
+    update_scene::pointer_results::add_scene_events,
+    update_scene_priority,
     update_world::CrdtExtractors,
     CrdtSnapshotEvent, EntityAllocatedEvent, HudFullscreen, InteractableArea, MobileUiEmulation,
     SceneProfileEvent, SceneThreadHandle, Toasts,
@@ -31,9 +42,12 @@ use crate::{
 /// When in a frame the movement scene answers the ticks it was sent.
 #[derive(Clone, Copy, PartialEq)]
 enum Answers {
+    BeforeTheLoop,
     InTheLoop,
     AfterTheLoop,
     AfterTheMovementStep,
+    /// In the next frame, before the loop.
+    BeforeTheNextLoop,
     Never,
 }
 
@@ -83,14 +97,19 @@ fn run_runtime(
     now: Answers,
 ) -> impl FnMut(ResMut<Runtime>, Res<SceneUpdates>, Res<FrameCount>) + Send + Sync + 'static {
     move |mut runtime, updates, frame| {
+        let earlier = runtime.unanswered;
         while let Ok(RendererResponse::Ok(crdt, _, dt)) = runtime.ticks.try_recv() {
             runtime.sent.push((frame.0, crdt, dt));
             runtime.unanswered += 1;
         }
-        if runtime.answers == now {
-            for _ in 0..std::mem::take(&mut runtime.unanswered) {
-                answer(&updates, runtime.scene);
-            }
+        let answered = match runtime.answers {
+            answers if answers == now => runtime.unanswered,
+            Answers::BeforeTheNextLoop if now == Answers::BeforeTheLoop => earlier,
+            _ => 0,
+        };
+        runtime.unanswered -= answered;
+        for _ in 0..answered {
+            answer(&updates, runtime.scene);
         }
     }
 }
@@ -172,6 +191,7 @@ fn app(answers: Answers) -> App {
     .add_systems(
         Update,
         (
+            run_runtime(Answers::BeforeTheLoop),
             update_scene_priority,
             run_scene_loop,
             run_runtime(Answers::AfterTheLoop),
@@ -236,10 +256,123 @@ fn in_flight(world: &World, scene: Entity) -> bool {
 
 #[test]
 fn a_reply_in_time_is_received_in_the_loop() {
+    // the tick is sent before the loop, and not again in it
+    for answers in [Answers::BeforeTheLoop, Answers::InTheLoop] {
+        let mut app = app(answers);
+        let runtime = run(&mut app, 3);
+        assert_eq!(runtime.frames_sent(), [0, 1, 2]);
+        assert_eq!(runtime.steps, [(TICK + 1, 0), (TICK + 2, 1), (TICK + 3, 2)]);
+        let since_the_last: Vec<_> = runtime.sent.iter().map(|(.., dt)| *dt).collect();
+        assert!(since_the_last
+            .iter()
+            .all(|dt| (dt - FRAME.as_secs_f64()).abs() < 1e-6));
+        let updates = app.world().resource::<SceneUpdates>();
+        assert_eq!(
+            updates.skipped_in_flight, 0,
+            "no frame of the scene is lost"
+        );
+    }
+}
+
+#[test]
+fn a_reply_that_comes_after_the_early_send_was_due_is_left_to_the_loop() {
+    let mut app = app(Answers::BeforeTheNextLoop);
+    let runtime = run(&mut app, 4);
+    assert_eq!(runtime.frames_sent(), [0, 2], "never two ticks in flight");
+    let steps = [(TICK, 0), (TICK + 1, 1), (TICK + 1, 1), (TICK + 2, 3)];
+    assert_eq!(runtime.steps, steps);
+}
+
+#[test]
+fn a_frozen_scene_is_not_sent_a_tick() {
     let mut app = app(Answers::InTheLoop);
-    let runtime = run(&mut app, 3);
-    assert_eq!(runtime.frames_sent(), [0, 1, 2]);
-    assert_eq!(runtime.steps, [(TICK + 1, 0), (TICK + 2, 1), (TICK + 3, 2)]);
+    let scene = app.world().resource::<Runtime>().scene;
+    let mut context = app
+        .world_mut()
+        .get_mut::<RendererSceneContext>(scene)
+        .unwrap();
+    context.blocked.insert(FROZEN_BLOCK);
+    assert!(run(&mut app, 2).sent.is_empty());
+}
+
+#[test]
+fn a_parcel_scene_that_moves_the_player_is_sent_its_tick_in_the_loop() {
+    // an early tick would be answered in its frame's loop
+    let mut app = app(Answers::BeforeTheLoop);
+    app.world_mut()
+        .resource_mut::<SceneUpdates>()
+        .movement_scene
+        .entity = None;
+    let runtime = run(&mut app, 2);
+    assert_eq!(runtime.frames_sent(), [0]);
+    assert_eq!(runtime.steps, [(TICK, 0), (TICK + 1, 1)]);
+}
+
+#[test]
+fn the_other_scenes_are_sent_their_ticks_in_the_loop() {
+    let mut app = app(Answers::BeforeTheLoop);
+    let (other, mut ticks) = running_scene(app.world_mut());
+    run(&mut app, 1);
+    assert!(ticks.try_recv().is_ok() && ticks.try_recv().is_err());
+    assert!(in_flight(app.world(), other));
+}
+
+/// The buttons a tick tells the scene went down or up.
+fn buttons(tick: &CrdtStore) -> Vec<(PointerEventType, InputAction)> {
+    let results = tick.go.get(&SceneComponentId::POINTER_RESULT);
+    results
+        .and_then(|results| results.0.get(&SceneEntityId::ROOT))
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let result = PbPointerEventsResult::decode(entry.data.as_slice()).unwrap();
+            (result.state(), result.button())
+        })
+        .collect()
+}
+
+#[test]
+fn a_key_is_in_the_tick_of_its_frame() {
+    let mut app = app(Answers::BeforeTheLoop);
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<CumulativeAxisData>()
+        .init_resource::<CursorLocks>()
+        .init_resource::<InputMap>()
+        .init_resource::<InputPriorities>()
+        .init_resource::<WalkToggle>();
+    add_scene_events(&mut app);
+    let world = app.world_mut();
+    world.spawn((PrimaryUser::default(), GlobalTransform::default()));
+    let scene = world.resource::<Runtime>().scene;
+    let mut live = world.resource_mut::<LiveScenes>();
+    live.scenes.insert(String::new(), scene);
+    let source = PortableSource {
+        pid: String::new(),
+        parent_scene: None,
+        ens: None,
+        super_user: false,
+        kind: PortableKind::Startup,
+        realm_name: None,
+    };
+    let mut portables = world.resource_mut::<PortableScenes>();
+    portables.insert(String::new(), source);
+
+    run(&mut app, 1);
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::KeyW);
+    let runtime = run(&mut app, 1);
+    let [(0, first, _), (1, second, _)] = &runtime.sent[..] else {
+        panic!("one tick a frame: {:?}", runtime.frames_sent());
+    };
+    assert!(buttons(first).is_empty());
+    let forward = (PointerEventType::PetDown, InputAction::IaForward);
+    assert_eq!(buttons(second), [forward]);
+    assert_eq!(
+        runtime.steps[1],
+        (TICK + 2, 1),
+        "it moves the player at once"
+    );
 }
 
 #[test]
