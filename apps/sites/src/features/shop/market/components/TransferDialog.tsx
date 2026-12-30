@@ -38,6 +38,7 @@ import {
   useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { mayLeave } from "../lib/confirmed-sales";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { useEthereumAfterSignIn } from "../signerAway";
 import { keptTransfer } from "../ethereum/persisted";
@@ -236,6 +237,8 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         wait,
         onSubmitted: (hash) => {
           sent = hash;
+          // From here its pages ask who has it, whether this dialog sees it confirm or not.
+          mayLeave(token, account ?? "");
           setPhase({ kind: "working", sent: true });
         },
       });
@@ -245,7 +248,9 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
     } catch (error) {
       // It may have moved from another tab: another try starts from the token as it is now.
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      setPhase(transferFailure(error, sent, token, web3, inApp));
+      const ended = transferFailure(error, sent, token, web3, inApp);
+      if (ended.kind === "unknown") mayLeave(token, account ?? "");
+      setPhase(ended);
     }
   }
 
