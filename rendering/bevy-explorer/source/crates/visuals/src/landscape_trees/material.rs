@@ -1,7 +1,7 @@
 //! The surfaces of the trees, bushes and stones: their authored values on bevy's lit material, the
 //! leaves swaying in the wind, and the stones taking the ground's colour and moss.
 
-#[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+#[cfg(ranked_landscape)]
 use bevy::render::storage::ShaderStorageBuffer;
 use bevy::{
     image::{
@@ -21,7 +21,7 @@ use bevy::{
         },
     },
 };
-use boimp::{bake::ImposterBakeMaterialExtension, Imposter};
+use boimp::bake::ImposterBakeMaterialExtension;
 
 use super::ASSET_DIR;
 
@@ -223,7 +223,7 @@ pub(crate) struct TreeSway {
     /// The shares of a model's range over which its sway fades out ([`super::lod::wind_rest`]).
     #[uniform(103)]
     rest: Vec4,
-    #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+    #[cfg(ranked_landscape)]
     #[storage(104, read_only, visibility(fragment))]
     lod_noise: Handle<ShaderStorageBuffer>,
 }
@@ -235,7 +235,7 @@ impl Default for TreeSway {
             direction: Vec4::ZERO,
             flutter: Vec4::ZERO,
             rest: Vec4::ZERO,
-            #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+            #[cfg(ranked_landscape)]
             lod_noise: scene_material::lod_noise_buffer(),
         }
     }
@@ -257,23 +257,17 @@ impl TreeSway {
                 f32::from(u8::from(enabled)),
             ),
             rest: Vec4::new(fading, still, 0.0, 0.0),
-            #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+            #[cfg(ranked_landscape)]
             lod_noise: scene_material::lod_noise_buffer(),
-        }
-    }
-}
-
-fn ranked_fragment(descriptor: &mut RenderPipelineDescriptor) {
-    if super::RANKED_LANDSCAPE {
-        if let Some(fragment) = &mut descriptor.fragment {
-            fragment.shader_defs.push("RANKED_LANDSCAPE".into());
         }
     }
 }
 
 /// Bevy omits the fragment stage on opaque depth-only draws. A fading trunk or stone
 /// would then write depth through every hole in its colour, hiding the incoming impostor.
-/// Keep the cheaper vertex-only pipeline for solid meshes and shadow maps.
+/// Bevy selects this pipeline by range, even when the model is close enough to draw
+/// at full coverage. Every tree and stone with a fade margin pays for the fragment
+/// stage in a depth-only view. Shadow maps do not use the range key.
 fn range_prepass(
     pipeline: &MaterialExtensionPipeline,
     descriptor: &mut RenderPipelineDescriptor,
@@ -294,7 +288,9 @@ fn range_prepass(
             targets: Vec::new(),
         });
     }
-    ranked_fragment(descriptor);
+    if let Some(fragment) = &mut descriptor.fragment {
+        fragment.shader_defs.push("RANKED_LANDSCAPE".into());
+    }
 }
 
 impl MaterialExtension for TreeSway {
@@ -312,7 +308,7 @@ impl MaterialExtension for TreeSway {
     fn fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
     }
-    #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+    #[cfg(ranked_landscape)]
     fn prepass_fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
     }
@@ -323,48 +319,6 @@ impl MaterialExtension for TreeSway {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         range_prepass(pipeline, descriptor, key.mesh_key);
-        Ok(())
-    }
-}
-
-pub(crate) type TreeImpostor = ExtendedMaterial<ImpostorLight>;
-
-/// boimp's impostor material, lit as the trees' surfaces are and dithered over its visibility
-/// range (`landscape_tree_impostor.wgsl`).
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
-#[cfg_attr(
-    not(all(feature = "ranked-landscape", not(target_arch = "wasm32"))),
-    derive(Default)
-)]
-pub(crate) struct ImpostorLight {
-    #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
-    #[storage(104, read_only, visibility(fragment))]
-    lod_noise: Handle<ShaderStorageBuffer>,
-}
-
-#[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
-impl Default for ImpostorLight {
-    fn default() -> Self {
-        Self {
-            lod_noise: scene_material::lod_noise_buffer(),
-        }
-    }
-}
-
-impl MaterialExtension for ImpostorLight {
-    type Base = Imposter;
-
-    fn fragment_shader() -> ShaderRef {
-        super::impostor_fragment()
-    }
-
-    fn specialize(
-        _pipeline: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        ranked_fragment(descriptor);
         Ok(())
     }
 }
@@ -397,7 +351,7 @@ pub(crate) struct StoneBlend {
     #[texture(102)]
     #[sampler(103)]
     pub(crate) terrain_texture: Handle<Image>,
-    #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+    #[cfg(ranked_landscape)]
     #[storage(104, read_only, visibility(fragment))]
     lod_noise: Handle<ShaderStorageBuffer>,
 }
@@ -409,7 +363,7 @@ impl MaterialExtension for StoneBlend {
         super::soft_shadows_fragment()
     }
 
-    #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+    #[cfg(ranked_landscape)]
     fn prepass_fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
     }
@@ -480,7 +434,7 @@ pub(crate) fn stone_material(
             moss: Vec4::new(moss.red, moss.green, moss.blue, 0.0),
             terrain: Vec4::new(stone.moss_mask, TERRAIN_TILING, TERRAIN_OFFSET, 0.0),
             terrain_texture,
-            #[cfg(all(feature = "ranked-landscape", not(target_arch = "wasm32")))]
+            #[cfg(ranked_landscape)]
             lod_noise: scene_material::lod_noise_buffer(),
         },
     };

@@ -1895,7 +1895,7 @@ test('with the zoom locked the wheel and a touch start never reach the engine an
   assert.equal(page.listenerOptions.touchstart?.capture, true);
   assert.deepEqual(page.wheel(), { prevented: false, reachesEngine: false });
   assert.deepEqual(page.touch(), { prevented: false, reachesEngine: false });
-  // vertical swipes scroll the page (index.html: `page-scroll`); the engine reads no touch input, so a touch turns nothing
+  // Vertical swipes scroll the page. winit reads horizontal drags separately through pointer events.
   assert.equal(page.bodyClasses['page-scroll'], true);
 });
 

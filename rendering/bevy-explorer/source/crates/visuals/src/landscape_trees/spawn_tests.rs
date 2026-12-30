@@ -741,7 +741,7 @@ fn spawned_meshes_wear_the_surface_materials() {
     .init_asset::<TreeMaterial>()
     .init_asset::<StoneMaterial>()
     .init_asset::<boimp::Imposter>()
-    .init_asset::<super::material::TreeImpostor>()
+    .init_asset::<scene_material::imposter_light::LitImposter>()
     .init_resource::<TreeWind>()
     .add_systems(Startup, setup)
     .add_systems(PostUpdate, dress_trees);
@@ -880,7 +880,7 @@ fn every_surface_is_used() {
 /// The tree and stone shaders compile on this machine's adapter, in a renderer with no window: a
 /// swaying leaf surface (cut out, both faces), the trunk (opaque, normal-mapped) and a stone (its
 /// terrain colour and moss) in front of a camera with the prepasses and a shadowing light. Needs a
-/// GPU, so `#[ignore]`d and skipped by CI:
+/// GPU. Linux CI runs it explicitly with both the default and ranked materials.
 ///
 /// ```text
 /// cargo test -p visuals landscape_tree_shader_compiles -- --ignored --nocapture
@@ -889,10 +889,7 @@ fn every_surface_is_used() {
 #[ignore = "needs a GPU; run with --ignored"]
 fn landscape_tree_shader_compiles() {
     use bevy::render::{
-        render_resource::{
-            AsBindGroup, CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal,
-        },
-        renderer::RenderDevice,
+        render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal},
         view::VisibilityRange,
         RenderApp,
     };
@@ -970,17 +967,6 @@ fn landscape_tree_shader_compiles() {
     let ok = compile_pipelines(&mut app);
     assert_web_binding_budget::<TreeMaterial>(&app);
     assert_web_binding_budget::<StoneMaterial>(&app);
-    let device = app.world().resource::<RenderDevice>();
-    for layout in [
-        TreeMaterial::bind_group_layout_entries(device, true),
-        StoneMaterial::bind_group_layout_entries(device, true),
-        super::material::TreeImpostor::bind_group_layout_entries(device, true),
-    ] {
-        assert_eq!(
-            layout.iter().any(|entry| entry.binding == 104),
-            super::RANKED_LANDSCAPE
-        );
-    }
     // whether a pipeline's fragment shader is the stones' variant
     let is_stone = |descriptor: &PipelineDescriptor| {
         let PipelineDescriptor::RenderPipelineDescriptor(descriptor) = descriptor else {
@@ -993,44 +979,6 @@ fn landscape_tree_shader_compiles() {
         })
     };
     let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
-    // Exercise the depth-only path where Bevy would omit the fragment stage for
-    // trunks and stones. Leaves also need to apply their alpha cutoff in each prepass.
-    for normal in [false, true] {
-        for masked in [false, true] {
-            let compiled = cache.pipelines().any(|pipeline| {
-                let PipelineDescriptor::RenderPipelineDescriptor(descriptor) = &pipeline.descriptor
-                else {
-                    return false;
-                };
-                let has = |name: &str| {
-                    descriptor
-                        .vertex
-                        .shader_defs
-                        .contains(&ShaderDefVal::from(name))
-                };
-                let valid_fragment = match &descriptor.fragment {
-                    None => !super::RANKED_LANDSCAPE && !normal && !masked,
-                    Some(fragment) => {
-                        (super::RANKED_LANDSCAPE || normal || masked)
-                            && fragment
-                                .shader_defs
-                                .contains(&ShaderDefVal::from("RANKED_LANDSCAPE"))
-                                == super::RANKED_LANDSCAPE
-                    }
-                };
-                matches!(pipeline.state, CachedPipelineState::Ok(_))
-                    && has("PREPASS_PIPELINE")
-                    && has("VISIBILITY_RANGE_DITHER")
-                    && has("NORMAL_PREPASS") == normal
-                    && has("MAY_DISCARD") == masked
-                    && valid_fragment
-            });
-            assert!(
-                compiled,
-                "missing range prepass (normal={normal}, masked={masked})"
-            );
-        }
-    }
     let stone_ok = cache
         .pipelines()
         .filter(|pipeline| {

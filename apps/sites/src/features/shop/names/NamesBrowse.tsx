@@ -3,13 +3,14 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // RESALE NAME: the NAMEs being resold, laid out as the collectibles grid is (the design's filter-names beside the
 // results bar and the shop-card grid). A resale is a secondary sale: MANA only (SHOP.md), so the cards show MANA and
-// the buy happens on the NAME's token page, where a session without a web3 wallet gets the wallet and network
+// the buy happens on the NAME's token page, where a session that can't pay on Ethereum gets the network
 // guidance. The Shop's own registration is the UNIQUE NAME pill, for a NAME nobody holds yet.
 
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 
 import {
+  Alert,
   Button,
   ChromeLink,
   EmptyState,
@@ -22,6 +23,7 @@ import {
   ShopSkeletonCards,
   type ShopFilterChip as FilterChip,
 } from "@dcl/one-ui";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopClient } from "@shop/api/shop";
 import { indexOutage } from "@shop/land/api";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -36,7 +38,6 @@ import "./names.css";
 const CATEGORY_HREFS = {
   wearables: `${SHOP_BASE}/items?category=wearable`,
   emotes: `${SHOP_BASE}/items?category=emote`,
-  lands: `${SHOP_BASE}/lands`,
 };
 
 const SORT_OPTIONS = (Object.keys(NAME_SORT_LABEL) as NameResaleQuery["sort"][]).map((key) => ({ key, label: NAME_SORT_LABEL[key] }));
@@ -56,6 +57,7 @@ export function normalizeNamePrice({ minPrice, maxPrice }: { minPrice: string; m
 }
 
 export default function NamesBrowse({ client }: { client?: ShopClient }) {
+  const signedIn = useShopWallet().session.kind !== "signedOut";
   const [params, setParams] = useSearchParams();
   const query = nameResaleQueryFromSearch(`?${params}`);
   const [draft, setDraft] = useState(query.search);
@@ -117,7 +119,8 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
         sidebarWidth={291}
         sidebar={
           <ShopNamesFilters
-            hrefs={CATEGORY_HREFS}
+            // LAND is the Marketplace's, whose links show only once signed in.
+            hrefs={signedIn ? { ...CATEGORY_HREFS, lands: `${SHOP_BASE}/lands` } : CATEGORY_HREFS}
             linkComponent={ChromeLink}
             minPrice={query.minPrice}
             maxPrice={query.maxPrice}
@@ -165,19 +168,13 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
           }
         />
         {outage ? (
-          <div className="shop-land-note shop-land-note--warn" role="status">
-            <p>NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.</p>
-            <Button size="sm" variant="secondary" onClick={results.reload}>
-              Try again
-            </Button>
-          </div>
+          <Alert tone="warning" actions={<Button size="sm" variant="secondary" onClick={results.reload}>Try again</Button>}>
+            NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.
+          </Alert>
         ) : results.status === "error" ? (
-          <div className="shop-page__error" role="alert">
-            <p>The NAMEs on resale could not be loaded.</p>
-            <Button size="sm" variant="secondary" onClick={results.reload}>
-              Try again
-            </Button>
-          </div>
+          <Alert tone="error" actions={<Button size="sm" variant="secondary" onClick={results.reload}>Try again</Button>}>
+            The NAMEs on resale could not be loaded.
+          </Alert>
         ) : loading ? (
           <div className="shop-grid" aria-hidden="true">
             <ShopSkeletonCards count={skeletonCount} />

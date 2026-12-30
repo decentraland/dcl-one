@@ -1,7 +1,9 @@
 // Catalyst collections lambda: item DEFINITIONS (name / rarity / thumbnail / category / collection
 // address) resolved by item urn, for wearables and emotes alike.
 //   from: GET /lambdas/collections/wearables?wearableId=… and /lambdas/collections/emotes?emoteId=…
-import { getJson } from '../http'
+//         POST /content/entities/active (linked wearables, which the lambdas don't list)
+import { getJson, signedBody } from '../http'
+import { isLinked } from './urns'
 import type { HideData } from '@explorer-core/engine/avatarHides'
 
 export type ItemDef = {
@@ -34,13 +36,28 @@ export function thumbnailUrl(baseUrl: string, itemUrn: string): string {
   return `${baseUrl}/lambdas/collections/contents/${itemUrn}/thumbnail`
 }
 
+type ItemEntity = { pointers: string[]; metadata?: Pick<ItemDef, 'name' | 'rarity' | 'data' | 'i18n'> }
+
+// Pointers are lower case; a definition is keyed by the urn as the caller spells it.
+async function fetchLinkedDefs(baseUrl: string, urns: string[]): Promise<ItemDef[]> {
+  if (urns.length === 0) return []
+  const pointers = urns.map((u) => u.toLowerCase())
+  const entities = (await signedBody<ItemEntity[]>(`${baseUrl}/content/entities/active`, 'POST', { pointers })) ?? []
+  return urns.flatMap((id, i) => {
+    const metadata = entities.find((e) => e.pointers.includes(pointers[i]))?.metadata
+    if (metadata == null) return []
+    const { name, rarity, data, i18n } = metadata
+    return [{ id, name, rarity, data, i18n }]
+  })
+}
+
 /** Resolve item definitions by item urn. Cached hits skip the network; only misses are fetched,
  *  batched. An empty input costs nothing. */
 export async function resolveDefsByUrn(kind: ItemKind, baseUrl: string, itemUrns: string[]): Promise<Map<string, ItemDef>> {
   return (await resolveDefsByUrnChecked(kind, baseUrl, itemUrns)).defs
 }
 
-/** `failed` tells an urn the lambda couldn't be asked about from one it doesn't know. */
+/** `failed` tells an urn the catalyst couldn't be asked about from one it doesn't know. */
 export async function resolveDefsByUrnChecked(
   kind: ItemKind,
   baseUrl: string,
@@ -50,11 +67,18 @@ export async function resolveDefsByUrnChecked(
   const out = new Map<string, ItemDef>()
   const failed = new Set<string>()
   const missing: string[] = []
+  const linked: string[] = []
   for (const u of itemUrns) {
     const cached = cache.get(u)
     if (cached != null) out.set(u, cached)
-    else missing.push(u)
+    else (isLinked(u) ? linked : missing).push(u)
   }
+  // Asked now and awaited below, so it runs beside the lambda's requests.
+  const linkedDefs = fetchLinkedDefs(baseUrl, linked).catch((e: unknown) => {
+    console.error('[collections] linked wearables resolve failed', e)
+    for (const u of linked) failed.add(u)
+    return []
+  })
   for (let i = 0; i < missing.length; i += CHUNK) {
     const chunk = missing.slice(i, i + CHUNK)
     const qs = chunk.map((u) => `${QUERY_KEY[kind]}=${u}`).join('&')
@@ -69,6 +93,10 @@ export async function resolveDefsByUrnChecked(
       cache.set(d.id, d)
       out.set(d.id, d)
     }
+  }
+  for (const d of await linkedDefs) {
+    cache.set(d.id, d)
+    out.set(d.id, d)
   }
   return { defs: out, failed }
 }

@@ -28,6 +28,7 @@ use common::{
     terrain::Occupancy,
 };
 use console::DoAddConsoleCommand;
+use scene_material::imposter_light::{add_lit_imposter_plugin, ImposterLight, LitImposter};
 use scene_runner::{initialize_scene::ScenePointers, vec3_to_parcel};
 use serde_json::json;
 
@@ -44,8 +45,8 @@ use lod::{
     ImpostorsEnabled, ModelRange, TreeInstances, IMPOSTOR_SCALES,
 };
 use material::{
-    stone_material, surface_material, ImpostorLight, StoneMaterial, Surface, SurfaceMaterial,
-    TreeImpostor, TreeMaterial, TreeSway, ALL_SURFACES,
+    stone_material, surface_material, StoneMaterial, Surface, SurfaceMaterial, TreeMaterial,
+    TreeSway, ALL_SURFACES,
 };
 use prototypes::PROTOTYPES;
 
@@ -71,13 +72,13 @@ impl Plugin for LandscapeTreesPlugin {
             .get_resource::<common::structs::PreviewMode>()
             .is_some_and(|preview| preview.is_preview);
         add_impostor_plugins(app, !preview);
+        add_lit_imposter_plugin(app);
         app.init_asset::<TreeLayout>()
             .init_asset::<TreeLayouts>()
             .init_asset_loader::<TreeLayoutLoader>()
             .add_plugins((
                 MaterialPlugin::<TreeMaterial>::default(),
                 MaterialPlugin::<StoneMaterial>::default(),
-                MaterialPlugin::<TreeImpostor>::default(),
             ))
             .init_resource::<TreeWind>()
             .add_console_command::<TreeWindCommand, _>(tree_wind_command)
@@ -140,33 +141,16 @@ pub(crate) fn wind_padding(wind: Option<&material::Wind>) -> f32 {
     wind.map_or(0.0, |wind| wind_reach(wind) / smallest)
 }
 
-// Keep both sides on the same path. The experimental prepass costs extra work in
-// dense fades, so the default and web pipelines still use Bevy's original pattern.
-const RANKED_LANDSCAPE: bool = cfg!(all(
-    feature = "ranked-landscape",
-    not(target_arch = "wasm32")
-));
+// The material bindings and shader definitions must agree on every target.
+const RANKED_LANDSCAPE: bool = cfg!(ranked_landscape);
 
 fn embed_shaders(app: &mut App) {
     if RANKED_LANDSCAPE {
         scene_material::init_lod_buffer(app.world_mut());
     }
-    embedded_asset!(app, "landscape_dither.wgsl");
     embedded_asset!(app, "landscape_tree.wgsl");
     embedded_asset!(app, "soft_shadows.wgsl");
     embedded_asset!(app, "landscape_tree_bake.wgsl");
-    embedded_asset!(app, "landscape_tree_impostor.wgsl");
-}
-
-/// The impostors' fragment stage.
-pub(crate) fn impostor_fragment() -> ShaderRef {
-    ShaderRef::Path(
-        format!(
-            "embedded://{}",
-            embedded_path!("landscape_tree_impostor.wgsl").display()
-        )
-        .into(),
-    )
 }
 
 /// The tree material's fragment stage when it is baked into an impostor.
@@ -256,7 +240,7 @@ fn setup(
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut stone_materials: ResMut<Assets<StoneMaterial>>,
     wind: Res<TreeWind>,
-    (mut meshes, impostor_materials): (ResMut<Assets<Mesh>>, Res<Assets<TreeImpostor>>),
+    (mut meshes, impostor_materials): (ResMut<Assets<Mesh>>, Res<Assets<LitImposter>>),
 ) {
     let mut textures = Vec::new();
     let surfaces: Vec<_> = ALL_SURFACES
@@ -362,7 +346,7 @@ fn scale_impostors(
     assets: Option<Res<LandscapeTreeAssets>>,
     draw: Option<Res<ImpostorDraw>>,
     imposters: Res<Assets<Imposter>>,
-    mut materials: ResMut<Assets<TreeImpostor>>,
+    mut materials: ResMut<Assets<LitImposter>>,
 ) {
     let (Some(assets), Some(draw)) = (assets, draw) else {
         events.clear();
@@ -386,13 +370,7 @@ fn scale_impostors(
             let mut scaled = base.clone();
             let scale = scaled.data.center_and_scale.w * impostor_step_scale(prototype, step);
             scaled.data.center_and_scale = impostor_centre(prototype).extend(scale);
-            materials.insert(
-                handle.id(),
-                TreeImpostor {
-                    base: scaled,
-                    extension: ImpostorLight::default(),
-                },
-            );
+            materials.insert(handle.id(), ImposterLight::material(scaled));
         }
     }
 }
@@ -743,7 +721,7 @@ fn update_trees(
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "ranked-landscape", not(target_arch = "wasm32")))]
+#[cfg(all(test, ranked_landscape))]
 mod depth_tests;
 #[cfg(test)]
 mod spawn_tests;

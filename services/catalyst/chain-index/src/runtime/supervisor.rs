@@ -119,7 +119,16 @@ pub async fn run<D: NetworkDriver>(mut driver: D) {
             biased;
             _ = stop.cancelled() => break,
             Some(done) = tasks.join_next_with_id(), if !tasks.is_empty() => {
-                driver.settle(&mut slots, &mut tasks, done, stop.is_cancelled()).await;
+                // Make already completed peers visible to the same dispatch
+                // scan. Snapshot before settling so follow-up tasks cannot
+                // extend the drain and hold up a due slot.
+                let mut ready = Vec::new();
+                while let Some(other) = tasks.try_join_next_with_id() {
+                    ready.push(other);
+                }
+                for result in std::iter::once(done).chain(ready) {
+                    driver.settle(&mut slots, &mut tasks, result, stop.is_cancelled()).await;
+                }
             }
             _ = any_cancelled(leases) => {}
             _ = sleep_until(next) => {}
@@ -154,6 +163,7 @@ pub async fn any_cancelled(tokens: Vec<CancellationToken>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::time::Duration;
     use tokio::sync::mpsc;
 
@@ -227,6 +237,22 @@ mod tests {
             if matches!(self.fault, Some(Fault::NoDispatch)) {
                 return;
             }
+            if let Some(Fault::ReadyTogether { requests, .. }) = &mut self.fault {
+                if i == 2 {
+                    slots[i].phase = Phase::Requesting;
+                    tasks.spawn(self.finish.clone().cancelled_owned());
+                    return;
+                }
+                if slots[i].acquisition.is_none() {
+                    slots[i].phase = Phase::Requesting;
+                    let events = self.events.clone();
+                    let task = tasks.spawn(async move { events.send("complete").unwrap() });
+                    requests.insert(task.id(), i);
+                    return;
+                }
+                assert_eq!(i, 0);
+                assert!(slots[1].can_join(&(), now, |lease| !lease.is_cancelled()));
+            }
             match i {
                 0 => {
                     for slot in &mut slots[..2] {
@@ -277,7 +303,27 @@ mod tests {
                 self.events.send("recovered").unwrap();
                 return;
             }
-            result.unwrap();
+            let (id, ()) = result.unwrap();
+            if let Some(Fault::ReadyTogether {
+                requests,
+                stop_after_first,
+            }) = &mut self.fault
+                && let Some(i) = requests.remove(&id)
+            {
+                let slot = &mut slots[i];
+                assert!(slot.phase == Phase::Requesting);
+                slot.phase = Phase::Idle;
+                slot.acquisition = Some(CancellationToken::new());
+                slot.checkpoint = Some(());
+                slot.due = Instant::now();
+                self.events
+                    .send(if stopping { "stopping" } else { "settled" })
+                    .unwrap();
+                if *stop_after_first {
+                    self.stop.cancel();
+                }
+                return;
+            }
             assert!(stopping);
             if matches!(self.fault, Some(Fault::StopDuringRequest)) {
                 assert!(slots[0].phase == Phase::Requesting);
@@ -296,6 +342,10 @@ mod tests {
         StopDuringRequest,
         NoDispatch,
         RetainLease,
+        ReadyTogether {
+            requests: HashMap<Id, usize>,
+            stop_after_first: bool,
+        },
     }
 
     async fn run_faulty(fault: Fault) {
@@ -327,6 +377,54 @@ mod tests {
     #[should_panic(expected = "expired acquisition retained")]
     async fn expire_must_drop_a_cancelled_lease() {
         run_faulty(Fault::RetainLease).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finished_peers_share_one_dispatch_scan_without_waiting_for_a_pending_request() {
+        for stop_after_first in [false, true] {
+            let (events, mut rx) = mpsc::unbounded_channel();
+            let stop = CancellationToken::new();
+            let finish = CancellationToken::new();
+            let start = Instant::now();
+            let mut handle = std::pin::pin!(run(Driver {
+                stop: stop.clone(),
+                events,
+                panic_once: false,
+                fault: Some(Fault::ReadyTogether {
+                    requests: HashMap::new(),
+                    stop_after_first
+                }),
+                crashing: None,
+                idle: CancellationToken::new(),
+                finish: finish.clone(),
+            }));
+            // Keep the supervisor unpolled until two tasks have completed
+            // on this thread. The third task stays pending through shutdown.
+            assert!(futures::poll!(&mut handle).is_pending());
+            for _ in 0..2 {
+                assert_eq!(rx.recv().await, Some("complete"));
+            }
+            assert!(futures::poll!(&mut handle).is_pending());
+            assert_eq!(rx.try_recv().unwrap(), "settled");
+            if stop_after_first {
+                assert_eq!(rx.try_recv().unwrap(), "stopping");
+            } else {
+                assert_eq!(rx.try_recv().unwrap(), "settled");
+                assert_eq!(rx.try_recv().unwrap(), "running");
+                stop.cancel();
+            }
+            assert!(rx.is_empty());
+            assert_eq!(Instant::now(), start);
+            finish.cancel();
+            handle.await;
+            assert_eq!(rx.recv().await, Some("drained"));
+            if !stop_after_first {
+                assert_eq!(rx.recv().await, Some("drained"));
+            }
+            assert_eq!(rx.recv().await, Some("released"));
+            assert_eq!(rx.recv().await, Some("released"));
+            assert_eq!(rx.recv().await, None);
+        }
     }
 
     #[tokio::test(start_paused = true)]

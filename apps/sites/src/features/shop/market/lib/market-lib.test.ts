@@ -8,7 +8,7 @@ import { LISTS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS, MADE_
 import { setShopClient } from "@shop/api/document-client";
 import { fakeShop } from "../testing";
 import { fetchUserSales } from "@shop/market/activityReads";
-import { bidAssetKey, dataUnavailable, fetchBidAssets, fetchBidsByAddress, fetchMyAssets, fetchOwnedToken, fetchVolume, fetchRankings } from "@shop/market/lib/api";
+import { bidAssetKey, dataUnavailable, fetchBidAssets, fetchBidsByAddress, fetchBidsOnToken, fetchMyAssets, fetchOwnedToken, fetchVolume, fetchRankings } from "@shop/market/lib/api";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { MetaTransactionError } from "./metaTx";
 import { fetchFavoriteStats } from "./favoriteStats";
@@ -178,6 +178,82 @@ describe("owned assets and sales", () => {
     expect(bids.made).toHaveLength(1);
   });
 
+  describe("a list of open bids", () => {
+    /** The service: at most 100 a request, whatever is asked, of `count` bids received (`made` of them made). */
+    const book = (count: number, made = 0) => {
+      let underWay = 0;
+      const seen = { atOnce: 0 };
+      const shop = fakeShop([
+        {
+          method: "GET",
+          path: /^\/v1\/bids$/,
+          reply: async ({ url }) => {
+            const q = url.searchParams;
+            const all = Array.from({ length: q.has("bidder") ? made : count }, (_, i) => ({ ...RECEIVED_BIDS[0]!, id: `bid-${i}` }));
+            const offset = Number(q.get("offset"));
+            seen.atOnce = Math.max(seen.atOnce, ++underWay);
+            await Promise.resolve();
+            underWay--;
+            return { body: { ok: true, data: { results: all.slice(offset, offset + Math.min(100, Number(q.get("limit")))), total: all.length } } };
+          },
+        },
+      ]);
+      const offsets = (of: string) => shop.requests.filter((r) => r.url.searchParams.has(of)).map((r) => r.url.searchParams.get("offset"));
+      return { shop, seen, offsets };
+    };
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => `bid-${i}`);
+
+    it.each([
+      [0, ["0"]],
+      [100, ["0"]],
+      [101, ["0", "100"]],
+      [250, ["0", "100", "200"]],
+      [1_200, ["0", "100", "200", "300", "400", "500", "600", "700", "800", "900"]],
+    ])("reads %i received in as many pages as they take, a thousand bids at most", async (count, pages) => {
+      const { shop, offsets } = book(count, 3);
+      const { received, made } = await fetchBidsByAddress(shop.client, BOOK.buyer);
+      expect(received.map((bid) => bid.id)).toEqual(ids(Math.min(count, 1_000)));
+      expect(made).toHaveLength(3);
+      expect(offsets("seller")).toEqual(pages);
+      expect(offsets("bidder")).toEqual(["0"]);
+    });
+
+    it("reads those on a token one page after another", async () => {
+      const { shop, seen, offsets } = book(250);
+      expect((await fetchBidsOnToken(shop.client, BOOK.collection.toUpperCase().replace("0X", "0x"), "77")).map((bid) => bid.id)).toEqual(ids(250));
+      expect(offsets("tokenId")).toEqual(["0", "100", "200"]);
+      expect(shop.requests[0]!.url.searchParams.get("contractAddress")).toBe(BOOK.collection.toLowerCase());
+      expect(seen.atOnce).toBe(1);
+    });
+
+    it("lists two on-chain bids of one id on two networks", async () => {
+      const at = (chainId: number) => ({ ...RECEIVED_BIDS[0]!, id: "one", chainId });
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [at(1), at(137)], total: 2 } } }) }]);
+      expect((await fetchBidsOnToken(shop.client, BOOK.collection, "77")).map((bid) => bid.chainId)).toEqual([1, 137]);
+    });
+
+    it("lists once a bid that a new one pushed onto the next page", async () => {
+      const at = (id: string) => ({ ...RECEIVED_BIDS[0]!, id });
+      const shop = fakeShop([
+        {
+          method: "GET",
+          path: /^\/v1\/bids$/,
+          reply: ({ url }) => ({ body: { ok: true, data: url.searchParams.get("offset") === "0" ? { results: ids(100).map(at), total: 101 } : { results: ["bid-99", "bid-100"].map(at), total: 102 } } }),
+        },
+      ]);
+      expect((await fetchBidsOnToken(shop.client, BOOK.collection, "77")).map((bid) => bid.id)).toEqual(ids(101));
+    });
+
+    it("asks for no other page once the list is no longer wanted", async () => {
+      const { shop } = book(250);
+      const left = new AbortController();
+      const read = fetchBidsOnToken(shop.client, BOOK.collection, "77", { signal: left.signal });
+      left.abort();
+      await expect(read).rejects.toThrow();
+      expect(shop.requests.length).toBeLessThan(2);
+    });
+  });
+
   describe("what a list of bids is on", () => {
     type Row = ReturnType<typeof nftRow>;
     const wireId = (r: Row) => `${r.nft.contractAddress.toLowerCase()}-${r.nft.tokenId}`;
@@ -288,6 +364,28 @@ describe("owned assets and sales", () => {
     const shop = fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [], total: 0 } }) }]);
     await fetchBidAssets(shop.client, Array.from({ length: 41 }, (_, i) => ({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: String(i) })));
     expect(shop.requests.map((r) => r.url.searchParams.getAll("id").length)).toEqual([40, 1]);
+  });
+
+  it("reads what a long list of bids is on eight requests at a time, and a hundred bids' all at once", async () => {
+    let underWay = 0;
+    let atOnce = 0;
+    const shop = fakeShop([
+      {
+        method: "GET",
+        path: /^\/v1\/nfts$/,
+        reply: async () => {
+          atOnce = Math.max(atOnce, ++underWay);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          underWay--;
+          return { body: { data: [], total: 0 } };
+        },
+      },
+    ]);
+    const tokens = (n: number) => Array.from({ length: n }, (_, i) => ({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: String(i) }));
+    await fetchBidAssets(shop.client, tokens(100));
+    expect([shop.requests.length, atOnce]).toEqual([3, 3]);
+    await fetchBidAssets(shop.client, tokens(1_000));
+    expect([shop.requests.length, atOnce]).toEqual([28, 8]);
   });
 
   it("surfaces a 503 unavailable envelope as the missing source, not as an empty page", async () => {

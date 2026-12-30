@@ -2721,6 +2721,7 @@ async fn replayed(replay: &Replay, path: &str, raw: &Value, prefix: &str) -> Vec
     let mut fx: Fixture =
         serde_json::from_value(raw.clone()).unwrap_or_else(|e| panic!("{path}: {e}"));
     let name = Path::new(path).file_stem().unwrap().to_str().unwrap();
+    let mut sent_validation: Option<(String, String)> = None;
     if let Some(collection) = raw.get("validation_of").and_then(Value::as_str) {
         let (validation, claim) = replay
             .claims
@@ -2730,6 +2731,9 @@ async fn replayed(replay: &Replay, path: &str, raw: &Value, prefix: &str) -> Vec
             .cloned()
             .unwrap_or_else(|| panic!("{path}: the node holds no claim of {collection}"));
         let body = fx.request.body.as_mut().expect("a verdict has a body");
+        if let (Some(node), Some(captured)) = (validation.as_str(), body["validationId"].as_str()) {
+            sent_validation = Some((node.to_string(), captured.to_string()));
+        }
         body["validationId"] = validation;
         body["claimId"] = claim;
     }
@@ -2775,17 +2779,31 @@ async fn replayed(replay: &Replay, path: &str, raw: &Value, prefix: &str) -> Vec
     if repeat > 0 {
         fresh_budget();
     }
+    // Publication starts a background topic. The captures show the collection
+    // before the forum replies, even when the loopback server wins the race.
+    let publishing = fx.request.method == "POST"
+        && fx.request.path.starts_with("/v1/collections/")
+        && fx.request.path.ends_with("/publish");
+    if publishing {
+        replay.forum.hold();
+    }
     for _ in 0..repeat {
         replay_with(&replay.app, prefix, name, &fx, &auth, &every_key).await;
     }
     let (mut notes, body) = replay_with(&replay.app, prefix, name, &fx, &auth, &every_key).await;
+    if publishing {
+        replay.forum.release();
+    }
     if repeat > 0 {
         fresh_budget();
     }
     notes.extend(volatile_notes(raw, &body));
     replay.state.notices.settled().await;
     replay.state.topics.settled().await;
-    let sent = Value::Array(replay.slack.take());
+    let mut sent = Value::Array(replay.slack.take());
+    if let Some((node, captured)) = &sent_validation {
+        sent = serde_json::from_str(&sent.to_string().replace(node, captured)).unwrap();
+    }
     let recorded = raw
         .get("slack")
         .cloned()

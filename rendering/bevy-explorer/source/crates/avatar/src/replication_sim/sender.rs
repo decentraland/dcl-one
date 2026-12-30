@@ -6,7 +6,7 @@
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
 use common::{
-    movement_clip::ClipMotion,
+    movement_clip::{ClipMotion, HARD_LANDING_ENTER_CLIP, LONG_FALL_CLIP, SLIDE_CLIP},
     structs::{
         AvatarDynamicState, HeadSync, LocomotionSpeeds, PointAtSync, SceneDrivenAnimationRequest,
     },
@@ -59,6 +59,9 @@ fn clip_file(motion: ClipMotion, clip: Clip) -> String {
         ClipMotion::GlideOpening => "Gliding_AvatarStartRig",
         ClipMotion::Gliding => "Gliding_AvatarForwardRig",
         ClipMotion::GlideClosing => "Gliding_AvatarEndRig",
+        ClipMotion::LongFall => LONG_FALL_CLIP,
+        ClipMotion::Slide => SLIDE_CLIP,
+        ClipMotion::Stunned => HARD_LANDING_ENTER_CLIP,
         ClipMotion::None => clip.scene_name(),
     };
     format!("assets/animations/{stem}.glb")
@@ -111,7 +114,7 @@ impl Sender {
             head_sync: HeadSync::default(),
             point_at: PointAtSync::default(),
             speeds: LocomotionSpeeds::default(),
-            ground_carry: Vec3::ZERO,
+            ground_carry: frame.carry,
             over_pulse: self.over_pulse,
         };
         let address = self.address;
@@ -138,6 +141,32 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replication_sim::{rig::SOURCE_WALLET, source::Scenario};
+
+    /// a player standing on a moving platform sends the platform's velocity as its own
+    #[test]
+    fn a_rider_sends_the_velocity_its_ground_carries_it_at() {
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);
+        let mut carried = Vec::new();
+        for frame in Scenario::platform_ride(false).frames {
+            let Some(sent) = sender.frame(&frame) else {
+                continue;
+            };
+            let state = sent.state.expect("on the grid");
+            let velocity = Vec3::new(
+                state.velocity_x_dequantized(),
+                state.velocity_y_dequantized(),
+                state.velocity_z_dequantized(),
+            );
+            if (1.2..2.8).contains(&frame.t) {
+                carried.push(velocity);
+            }
+        }
+        assert!(carried.len() >= 10, "{carried:?}");
+        for velocity in carried {
+            assert!((velocity - Vec3::X * 2.0).length() < 0.1, "{velocity}");
+        }
+    }
 
     /// the sender reads the motion from the clip's file, so each file names the motion it stands
     /// for
@@ -150,6 +179,9 @@ mod tests {
             ClipMotion::GlideOpening,
             ClipMotion::Gliding,
             ClipMotion::GlideClosing,
+            ClipMotion::LongFall,
+            ClipMotion::Slide,
+            ClipMotion::Stunned,
         ] {
             for clip in Clip::ALL {
                 assert_eq!(ClipMotion::of_clip(&clip_file(motion, clip)), motion);

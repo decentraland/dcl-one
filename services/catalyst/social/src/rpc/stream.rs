@@ -11,9 +11,11 @@
 //! the upgrade (the verifier's `400` or `401` refused, `503` when the
 //! verification could not run), or
 //! as the first frame, with `auth_in_progress` for any frame sent while it is
-//! verified, `3003` when refused and `3004` when none arrives in the auth
-//! window. A ready socket gets `{"type":"ready"}`, then answers `subscribe`,
-//! `unsubscribe` and `ping`.
+//! verified, `3003` when refused and `3004` when none arrives within the
+//! first-frame deadline (`WS_AUTH_TIMEOUT_IN_MS`, else the auth window and at
+//! most 10 s) or its verdict is not in by the auth timeout
+//! (`WS_AUTH_TIMEOUT_IN_MS`, else the auth window). A ready socket gets
+//! `{"type":"ready"}`, then answers `subscribe`, `unsubscribe` and `ping`.
 //!
 //! Each stream reads the same per-address channel (`pubsub`) as its RPC
 //! procedure, with the same filters and delivery guards, and maps its events
@@ -234,7 +236,8 @@ pub async fn ws_upgrade(
     // A first-frame handshake verifies after the upgrade, in the task it
     // spawns: it keeps the request's client source for the EIP-1654 budget.
     crate::shared::eip1654_budget::on_upgrade(
-        ws.max_message_size(state.settings.stream.max_payload_bytes),
+        ws.read_buffer_size(crate::shared::rpc::ws::READ_BUFFER_BYTES)
+            .max_message_size(state.settings.stream.max_payload_bytes),
         move |socket| async move {
             let mut socket = Socket::new(socket, "social_stream");
             let max = state.settings.ws_max_concurrent_connections;
@@ -591,8 +594,8 @@ impl Session {
     /// The fallback handshake: the first application frame is the chain.
     async fn first_frame_handshake(&mut self, paths: &[String]) -> Option<String> {
         let close = self.close.clone();
-        let window = self.state.settings.auth_timeout();
-        let deadline = tokio::time::sleep(window);
+        let opened = tokio::time::Instant::now();
+        let deadline = tokio::time::sleep_until(opened + self.state.settings.first_frame_timeout());
         tokio::pin!(deadline);
         let frame = tokio::select! {
             _ = close.ended() => return None,
@@ -615,6 +618,11 @@ impl Session {
         let state = self.state.clone();
         let verification = verify(&state, paths, &frame);
         tokio::pin!(verification);
+        // The frame arrived in time: its verification has the rest of the
+        // auth timeout, which is no shorter than the first-frame deadline.
+        deadline
+            .as_mut()
+            .reset(opened + state.settings.auth_timeout());
         let verdict = loop {
             tokio::select! {
                 biased;
@@ -1060,7 +1068,11 @@ async fn online_friends(ctx: &Context, me: &str) -> Vec<String> {
     let mut online = Vec::new();
     let mut after = String::new();
     loop {
-        let Ok(page) = ctx.db().connectivity_friends_page(me, &after, true).await else {
+        let Ok(page) = ctx
+            .db()
+            .connectivity_friends_page(me, &after, true, None)
+            .await
+        else {
             return online;
         };
         let snapshot = ctx.topology().snapshot();

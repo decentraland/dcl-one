@@ -731,6 +731,11 @@ async fn the_offers_are_the_live_rows_on_both_networks() {
         .await;
     let eth_token = fx.token(1, 1).await;
     fx.own_nft("ethereum", ETH, &eth_token, HOLDER).await;
+    fx.sql(&format!(
+        "UPDATE shop.nft SET wearable_id = '1', issued_id = 1 \
+         WHERE network = 'ethereum' AND contract_address = '{ETH}' AND token_id = {eth_token}"
+    ))
+    .await;
     let eth_nft = fx
         .nft_order(
             "ethereum",
@@ -2125,8 +2130,8 @@ fn the_decision_is_pinned_to_its_version() {
     assert_eq!(
         (item_offer::VERSION, item_offer::decision_sha256().as_ref()),
         (
-            2,
-            "5bcc45f290cdf7fb9004739342c62c4b0b6c913139706b0b1779bbc8b7362876"
+            3,
+            "98c2d8b9fe850c2323fe15e9174eecf5285bb13bea84c306c6200939dd4bde3f"
         )
     );
 }

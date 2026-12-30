@@ -1,5 +1,5 @@
 #ifdef RANKED_LANDSCAPE
-#import "embedded://visuals/landscape_dither.wgsl"::landscape_dither
+#import "embedded://shaders/landscape_dither.wgsl"::landscape_dither
 #else
 #import bevy_pbr::pbr_functions
 #endif

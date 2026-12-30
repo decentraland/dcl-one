@@ -56,12 +56,12 @@ export function getPublicationFee(rarities: BlockchainRarity[], itemCount: numbe
   }
 }
 
-/** MANA wei → a compact decimal string: whole numbers stay whole, fractions keep up to 2 decimals. */
-export function formatMana(wei: bigint, maxDecimals = 2): string {
+/** MANA wei → a compact decimal in the language's format: whole numbers stay whole, fractions keep up to 2 decimals. */
+export function formatMana(wei: bigint, locale: string): string {
   const value = Number(formatEther(wei))
-  return value.toLocaleString('en-US', { maximumFractionDigits: maxDecimals })
+  return value.toLocaleString(locale, { maximumFractionDigits: 2 })
 }
 
-export function formatCredits(credits: number): string {
-  return credits.toLocaleString('en-US', { maximumFractionDigits: 0 })
+export function formatCredits(credits: number, locale: string): string {
+  return credits.toLocaleString(locale, { maximumFractionDigits: 0 })
 }

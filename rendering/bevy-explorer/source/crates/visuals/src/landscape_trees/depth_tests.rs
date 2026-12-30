@@ -12,7 +12,6 @@ fn landscape_fade_reveals_background_in_both_prepasses() {
         },
         render::{
             camera::{Exposure, RenderTarget},
-            gpu_readback::{Readback, ReadbackComplete},
             render_resource::TextureUsages,
             view::VisibilityRange,
         },
@@ -108,25 +107,7 @@ fn landscape_fade_reveals_background_in_both_prepasses() {
             for _ in 0..4 {
                 app.update();
             }
-            let (tx, rx) = std::sync::mpsc::channel();
-            let readback = app
-                .world_mut()
-                .spawn(Readback::texture(target.clone()))
-                .observe(move |event: Trigger<ReadbackComplete>| {
-                    let _ = tx.send(event.event().0.clone());
-                })
-                .id();
-            let mut pixels = None;
-            pipeline_test::update_until(&mut app, |_| {
-                pixels = rx.try_recv().ok();
-                if pixels.is_some() {
-                    vec![]
-                } else {
-                    vec!["landscape card readback"]
-                }
-            });
-            app.world_mut().despawn(readback);
-            let pixels = pixels.unwrap();
+            let pixels = pipeline_test::read_target(&mut app, &target);
             assert_eq!(pixels.len(), 64 * 64 * 4);
             let mut counts = [0usize; 4];
             // Bgra8UnormSrgb, 256 bytes per row without padding.

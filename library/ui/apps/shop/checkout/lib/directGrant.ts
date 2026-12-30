@@ -11,7 +11,7 @@ import { defaultSleep, type ChainReader, type TxReceipt } from "../chain/rpc";
 import { gasTokenSymbol } from "@shop/model/chain";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { assertSender } from "../chain/sender";
-import { isWalletRefusal, RefusedBeforeWallet, sendAndConfirm, TxRevertedError, type SendOptions } from "../chain/wallet";
+import { isWalletRefusal, sendAndConfirm, TxRevertedError, wasRefusedBeforeWallet, type SendOptions } from "../chain/wallet";
 import {
   asGrantCancelled,
   AuthorizationKind,
@@ -38,23 +38,23 @@ export class AllowanceUnreadError extends Error {
 }
 
 /**
- * Off the relay's chain a sale spends only what the buyer's wallet already allowed at its step (`grantDirect`): short or
- * unread right before the sale, nothing is bought, and no second or wider approval is asked for in its place.
+ * A sale that spends only what the buyer allowed at its step (`grantDirect` off the relay's chain): short right before it,
+ * nothing is bought, and no second or wider approval is asked for in its place.
  */
 export class AllowanceShortError extends Error {
   constructor() {
-    super("The approval hasn't taken effect yet, so nothing was bought.");
+    super("Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment.");
     this.name = "AllowanceShortError";
   }
 }
 
 /**
- * Off the relay's chain, a sale whose allowance no read answered right before it: nothing was sent for it. An approval may
+ * Such a sale whose allowance no read answered right before it: nothing was sent for it. An approval may
  * already be on its way, so it is never told as short.
  */
 export class SaleAllowanceUnreadError extends Error {
   constructor() {
-    super("We couldn't check your MANA allowance, so the purchase wasn't submitted.");
+    super("We couldn't check your MANA authorization, so nothing was bought. Try again in a moment.");
     this.name = "SaleAllowanceUnreadError";
   }
 }
@@ -745,6 +745,7 @@ async function sendLeg(
       data,
       what: "The authorization",
       review: opts.review,
+      check: opts.check && (() => opts.check!(cleared ? "cleared" : undefined)),
       wait: opts.wait,
       // Kept before the wallet is asked: should this page close with the prompt open, the next approval waits for it.
       onHandoff: () => {
@@ -768,9 +769,9 @@ async function sendLeg(
   } catch (e) {
     stopLookup();
     if (!handedOver) throw e;
-    // Turned down in the wallet, or refused by the page's own guard before the wallet got it (that class alone says so):
+    // Turned down in the wallet, or refused by the page's own guard before the wallet got it (it alone says so):
     // nothing went out. The guard's error goes on as it is, not as the buyer's.
-    if (hash === null && (isWalletRefusal(e) || e instanceof RefusedBeforeWallet)) {
+    if (hash === null && (isWalletRefusal(e) || wasRefusedBeforeWallet(e))) {
       clearDirectGrant(key, attempt);
       throw e;
     }

@@ -220,7 +220,7 @@
 .makeOffer:hover {
   text-decoration: underline;
 }
-/* MAKE OFFER leaves for the web Marketplace: the arrow says so, as Buy resale's does. */
+/* MAKE AN OFFER leaves for the web Marketplace: the arrow says so, as Buy resale's does. */
 .makeOffer[data-external] {
   display: inline-flex;
   align-items: center;
