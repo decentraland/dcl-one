@@ -6,9 +6,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 
 import { Alert, Button, formatEth, shopEthereumChecks, ShopEthereumFundsCheck, useMediaQuery, type ShopFeeToken } from "@dcl/one-ui";
+import { signInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isGaslessUnavailable } from "@shop/checkout/chain/metatx";
-import { switchChain } from "@shop/checkout/chain/wallet-network";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { HIGH_FEES_TEXT, payInstead, type PayInstead, type RefusedCall, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
@@ -17,6 +17,7 @@ import { usePolUsd } from "../ethereum/usd";
 import { type CallFee, useCallFee } from "../lib/callFee";
 import { CANT_COMPLETE, MetaTransactionError } from "../lib/metaTx";
 import { payingOnly } from "../lib/paidCall";
+import { switchChain } from "../lib/switchChain";
 import { useShopProvider, web3ProviderOf } from "./kit";
 import styles from "./payFee.module.css";
 import { NewTabLink } from "./tokenDialog";
@@ -35,7 +36,7 @@ export type PayOffer = {
 export function payOffer(error: unknown): PayOffer | null {
   // The site's own relay client, or the one the checkout shares with Settings.
   const refused =
-    error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) ? { notSent: error.reason === "relayer-rejected", code: error.refusal.error, reason: error.detail, call: error.call } : null;
+    error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) && !error.earlierOpen ? { notSent: error.reason === "relayer-rejected", code: error.refusal.error, reason: error.detail, call: error.call } : null;
   const kind = refused && payInstead(refused);
   if (!kind || !refused.call) return null;
   const limit = relayLimitText(error);
@@ -44,6 +45,9 @@ export function payOffer(error: unknown): PayOffer | null {
 
 /** What `onFails` is handed: read as the relay's own word that the network would reject the call. */
 const wouldFail = () => new MetaTransactionError(`${CANT_COMPLETE} Nothing was sent.`, "invalid_transaction", undefined, true, {}, true);
+
+/** Whether the sign-in that asked for `call` isn't the one here any more, even if it looks the same. */
+const askedBefore = ({ signIn }: RefusedCall) => signIn !== undefined && signIn !== signInNow();
 
 /**
  * `payFee`: the wallet moves to `chainId` if it isn't there, and `send` runs once it is, with a wallet that sends the call of
@@ -55,7 +59,7 @@ export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { 
   const provider = useShopProvider();
   const [state, setState] = useState<"idle" | "switching" | "refused" | "unavailable">("idle");
   const [asked] = useState({ account: wallet.account, provider });
-  const ended = !asked.provider || provider !== asked.provider || wallet.account !== asked.account || wallet.account?.toLowerCase() !== offer.call.from.toLowerCase();
+  const ended = !asked.provider || provider !== asked.provider || wallet.account !== asked.account || wallet.account?.toLowerCase() !== offer.call.from.toLowerCase() || askedBefore(offer.call);
   const latest = useRef({ offer, payable, ended });
   latest.current = { offer, payable, ended };
   const open = useRef(true);
@@ -69,16 +73,24 @@ export function usePayFee({ chainId, offer, payable, onEnds, readTimeoutMs }: { 
     if (ended) ends.current();
   }, [ended]);
   const { now } = wallet;
+  // Once the sign-in or the wallet was another, the choice is over, even if the first one is back.
+  const left = useRef(false);
+  if (ended) left.current = true;
+  const same = () => {
+    left.current ||= askedBefore(offer.call) || now().account !== asked.account || web3ProviderOf(now()) !== asked.provider;
+    return !left.current;
+  };
   async function payFee(send: (from: Eip1193Provider) => void) {
     const from = asked.provider;
     if (!from || ended || !payable || state === "switching") return;
     setState("switching");
-    const switched = await switchChain(from, chainId, readTimeoutMs);
+    const switched = await switchChain(from, chainId, () => open.current && same(), readTimeoutMs);
     if (!open.current) return;
     setState(switched === "done" ? "idle" : switched);
-    // The wallet's answer may have taken long: what was offered may be another, or not payable any more.
-    if (switched !== "done" || latest.current.ended || latest.current.offer !== offer || !latest.current.payable) return;
-    send(payingOnly(from, offer.call, () => now().account === asked.account && web3ProviderOf(now()) === from));
+    // The wallet's answer may have taken long: what was offered may be another, or not payable any more. Each refusal has
+    // its own call, whatever the page drew again meanwhile.
+    if (switched !== "done" || !same() || latest.current.ended || latest.current.offer.call !== offer.call || !latest.current.payable) return;
+    send(payingOnly(from, offer.call, same));
   }
   return { state, payFee, ended };
 }

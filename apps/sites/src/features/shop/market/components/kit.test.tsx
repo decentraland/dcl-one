@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { ShopApiError } from "@shop/api/client";
 import { MetaTransactionError } from "../lib/metaTx";
 import { TxPendingError, TxRevertedError } from "../lib/tx";
-import { LoadFailure, WriteStatus } from "./kit";
+import { fakeWallet } from "../testing";
+import { LoadFailure, useWrite, WriteStatus } from "./kit";
+import { StoryShell } from "@/routes/shop/market-test-harness";
 
 const HASH = `0x${"a".repeat(64)}`;
 /** The notice with the text, as it is drawn and read out. */
@@ -41,5 +43,33 @@ describe("LoadFailure", () => {
     rerender(<LoadFailure error={new ShopApiError("behind", 503, "/v1/nfts", { source: "sales-index", message: "the sales index is not published yet" })} what="Your items" />);
     expect(drawn(/^We can't load your items right now: our index is still catching up\./)).toEqual(["warning", "alert"]);
     expect(document.body).not.toHaveTextContent(/sales.index|not published/);
+  });
+});
+
+describe("a write whose account signed in another way meanwhile", () => {
+  it.each(["done", "failed"] as const)("tells the new sign-in that it goes on, and not how it %s", async (end) => {
+    let settle = () => {};
+    function Page() {
+      const write = useWrite();
+      return (
+        <>
+          <button onClick={() => void write.run("Confirm in your wallet…", "Issued.", () => new Promise((done, fail) => (settle = () => (end === "done" ? done(null) : fail(new Error("insufficient funds for gas"))))))}>Send</button>
+          <WriteStatus state={write.state} />
+          <p>{write.busy ? "busy" : "free"}</p>
+        </>
+      );
+    }
+    const wallet = fakeWallet();
+    const page = (who: "web3" | "web2") => <StoryShell who={who} wallet={wallet}><Page /></StoryShell>;
+    const view = render(page("web3"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Confirm in your wallet…");
+    view.rerender(page("web2"));
+    expect(screen.getByRole("status")).toHaveTextContent("Finishing the last request…");
+    expect(screen.getByText("busy")).toBeInTheDocument();
+    await act(async () => settle());
+    expect(screen.getByText("free")).toBeInTheDocument();
+    expect(screen.queryByText(/wallet|Issued/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

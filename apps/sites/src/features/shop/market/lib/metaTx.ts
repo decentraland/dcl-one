@@ -14,13 +14,13 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { catalystBase } from "@web-core/catalyst/client";
 import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { pageOverride } from "@web-core/shop-chain-env";
-import { holdRelayed } from "@shop/checkout/chain/relayed-calls";
+import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { payInstead, type RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import type { ContractData } from "@shop/market/lib/contracts";
-import { mayStillRun, readNonce } from "./relayedCalls";
+import { asEarlier, attemptReads, readNonce } from "./attempts";
 import { bounded, chainSalt, EarlierMayRunError, isTxReverted, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
 
-export { readNonce } from "./relayedCalls";
+export { readNonce } from "./attempts";
 
 const EXECUTE_ABI = parseAbi([
   "function executeMetaTransaction(address userAddress, bytes functionSignature, bytes32 sigR, bytes32 sigS, uint8 sigV) payable returns (bytes)",
@@ -135,6 +135,8 @@ export async function sendMetaTransaction(opts: {
   fetchImpl?: typeof fetch;
   /** The nonce to sign instead of the contract's current one (a retry that must replace, never add to, a signed one). */
   nonce?: bigint;
+  /** The order or offer confirmed, for a call that names only its token (`inTurn`). */
+  reviewed?: string;
   /**
    * The account this write was decided for. Another one on the wallet throws WalletAccountChangedError before any
    * prompt, and a signature by another account is never posted.
@@ -162,42 +164,47 @@ export async function sendMetaTransaction(opts: {
   const from = await read(walletAccount(opts.provider));
   const expected = opts.account?.toLowerCase();
   if (expected && from !== expected) throw new WalletAccountChangedError();
-  const nonce = opts.nonce ?? (await read(readNonce(opts.contract, from)));
-  await opts.beforeSign?.();
-  // The nonce's wait, and that check's: the wallet may have moved meanwhile.
-  if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
-  const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
-  checkCooldown();
-  const signature = await signTypedData(opts.provider, from, typed, opts.review);
-  if (expected) {
-    const signer = await recoverTypedDataAddress({ ...typed, signature } as Parameters<typeof recoverTypedDataAddress>[0]);
-    if (signer.toLowerCase() !== expected) throw new WalletAccountChangedError();
-  }
-  const txData = executeMetaTransactionData(opts.kind, from, signature, opts.functionData);
-  await opts.beforePost?.();
-  // The wallet's wait: the confirmation may have ended while it asked.
-  assertReviewLive(opts.review);
-  checkCooldown();
-  const call: RefusedCall = { chainId: opts.contract.chainId, from, to: opts.contract.address, data: opts.functionData };
-  const letGo = holdRelayed(call, nonce);
-  const res = await (opts.fetchImpl ?? fetch)(`${base}/transactions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transactionData: { from, params: [opts.contract.address, txData] } }),
-  });
-  const body = (await res.json().catch(() => null)) as { ok?: boolean; txHash?: string; message?: string; code?: string; error?: unknown; reason?: unknown } | null;
-  if (!body || body.ok === false || !body.txHash) {
-    // The refusal's code: `code` (the upstream transactions-server's, which dcl-one's relay also answers), else
-    // dcl-one's own `error` (its only one before), else the status.
-    const refusal = readRelayRefusal(base, res, body);
-    const code = refusal.error ?? String(res.status);
-    const reason = typeof body?.reason === "string" ? body.reason : undefined;
-    const error = new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, call);
-    if (error.notSent) {
-      letGo();
-      if (payInstead(error) && (await mayStillRun(call))) throw new EarlierMayRunError(error);
+  const call: RefusedCall = { chainId: opts.contract.chainId, from, to: opts.contract.address, data: opts.functionData, signIn: opts.review.signIn };
+  return inTurn(call, "relay", { review: opts.review, reads: attemptReads(call), reviewed: opts.reviewed }, async (turn) => {
+    const nonce = turn.nonce ?? opts.nonce ?? (await read(readNonce(opts.contract, from)));
+    // Its caller keeps the nonce it asked for, and an earlier call may still run at another.
+    if (opts.nonce !== undefined && opts.nonce !== nonce) throw new EarlierMayRunError();
+    await opts.beforeSign?.();
+    // The nonce's wait, and that check's: the wallet may have moved meanwhile.
+    if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
+    const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
+    checkCooldown();
+    const signature = await signTypedData(opts.provider, from, typed, opts.review);
+    if (expected) {
+      const signer = await recoverTypedDataAddress({ ...typed, signature } as Parameters<typeof recoverTypedDataAddress>[0]);
+      if (signer.toLowerCase() !== expected) throw new WalletAccountChangedError();
     }
-    throw error;
-  }
-  return body.txHash;
+    const txData = executeMetaTransactionData(opts.kind, from, signature, opts.functionData);
+    await opts.beforePost?.();
+    // The wallet's wait: the confirmation may have ended while it asked.
+    assertReviewLive(opts.review);
+    checkCooldown();
+    const record = turn.open(nonce);
+    const res = await (opts.fetchImpl ?? fetch)(`${base}/transactions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ transactionData: { from, params: [opts.contract.address, txData] } }),
+    });
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; txHash?: string; message?: string; code?: string; error?: unknown; reason?: unknown } | null;
+    if (!body || body.ok === false || !body.txHash) {
+      // The refusal's code: `code` (the upstream transactions-server's, which dcl-one's relay also answers), else
+      // dcl-one's own `error` (its only one before), else the status.
+      const refusal = readRelayRefusal(base, res, body);
+      const code = refusal.error ?? String(res.status);
+      const reason = typeof body?.reason === "string" ? body.reason : undefined;
+      const error = new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, call);
+      if (error.notSent) {
+        record.refused();
+        if (turn.earlier && payInstead(error)) throw new EarlierMayRunError(error);
+      }
+      throw error;
+    }
+    record.sent(body.txHash);
+    return body.txHash;
+  }).catch(asEarlier);
 }

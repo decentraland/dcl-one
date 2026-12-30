@@ -6,6 +6,7 @@
 // press, that one is what it confirms, and both steps go through the relay. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
 // A token on sale is taken off sale first: its listings are read again before each write (`useOwnListing`).
 
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -62,7 +63,8 @@ type Phase =
   /** The wallet or the relay was asked and its answer was lost. `relayed`: the relay had the step, so no wallet's activity shows it. */
   | { kind: "unknown"; wait?: string; step: AcceptStep; relayed?: boolean }
   /** `retry`: the same offer can be accepted again. `at`: from the step it failed in. */
-  | { kind: "error"; message: ReactNode; retry: boolean; at?: At }
+  /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
+  | { kind: "error"; message: ReactNode; retry: boolean; at?: At; busy?: boolean }
   /** The relay sent nothing of `step`, and its owner may send it from the wallet and pay the fee. */
   | { kind: "pays"; step: AcceptStep; offer: PayOffer; at?: At }
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
@@ -94,6 +96,12 @@ class EmailTradingOffError extends Error {
 /** Another try may do. After the permission went through, it isn't said that nothing was sent. */
 const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment.");
 
+/** What another request for the same thing makes of this one: the earlier one may have done it, or one is still being made. */
+function attemptFailure(error: unknown, step: AcceptStep): Phase | null {
+  if (error instanceof AttemptEndedError) return { kind: "unknown", step };
+  return error instanceof AttemptBusyError ? { kind: "error", retry: true, busy: true, message: error.message } : null;
+}
+
 /**
  * How an email account's acceptance ended when it threw at `step`: its wallet asked nobody, and only the relay sends.
  * `permissionGiven`: the marketplace's permission went through in this dialog, and stays.
@@ -102,6 +110,8 @@ function emailAcceptFailure(thrown: unknown, step: AcceptStep, token: TokenRecor
   const error = failureFor(thrown, true);
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
+  const attempted = attemptFailure(error, step);
+  if (attempted) return attempted;
   // The permission was sent: what follows only says that the item is still the account's.
   const unsent = permissionGiven ? "You still have your item." : "Nothing was sent.";
   const gone = (title: string, message: string): Phase => ({ kind: "gone", title, message });
@@ -140,6 +150,8 @@ function emailAcceptFailure(thrown: unknown, step: AcceptStep, token: TokenRecor
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
+  const attempted = attemptFailure(error, step);
+  if (attempted) return attempted;
   const gone = (title: string, message: string, unasked = ""): Phase => ({ kind: "gone", title, message: permissionGiven ? message : `${message}${unasked}` });
   if (error instanceof OfferClosedError) {
     // Only an offer that ended once the permission was there ends after the wallet was asked.
@@ -432,8 +444,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
       // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
-      // Found missing since, it starts at the first step again.
-      setPhase(ended.kind === "error" || ended.kind === "pays" ? { ...ended, at: at && (permissionGiven ? "action" : "authorize") } : ended);
+      // Found missing since, it starts at the first step again. What changed since it was opened is reviewed again.
+      setPhase(ended.kind === "error" || ended.kind === "pays" ? { ...ended, at: error instanceof AttemptStaleError ? undefined : at && (permissionGiven ? "action" : "authorize") } : ended);
     }
   }
 
@@ -618,7 +630,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} closeLabel={!phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.busy ? "" : "The offer wasn't accepted."} message={phase.message} closeLabel={!phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "gone" ? (
         <TokenDoneBody testId="shop-accept-gone" failed text={phase.message}>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { readFileSync } from "node:fs";
-import { resetRelayedCallsForTests } from "@shop/checkout/chain/relayed-calls";
+import { resetAttemptsForTests } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { join } from "node:path";
 
@@ -64,7 +64,7 @@ let restore: (() => void) | null = null;
 
 afterEach(() => {
   restore?.();
-  resetRelayedCallsForTests();
+  resetAttemptsForTests();
   restore = null;
   globalThis.fetch = originalFetch;
   setShopCapabilities(null);
@@ -1233,6 +1233,8 @@ describe("an email account's in-app signer in the creator's store, which pays no
     await expect(issue()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
     await expect(issue(true)).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
     nonce = 1n;
+    // The press that finds it over sends nothing, whatever it did.
+    await expect(issue()).rejects.toMatchObject({ name: "AttemptEndedError" });
     await expect(issue()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
     expect(wallet.sent).toHaveLength(0);
     await issue(true).catch(() => {});

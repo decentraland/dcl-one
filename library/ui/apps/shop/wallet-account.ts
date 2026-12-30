@@ -1,5 +1,6 @@
 import { createElement, useMemo, useSyncExternalStore, type ReactNode, createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 
+import { useSignInTurns } from "./checkout/sign-in-turn";
 import { shopSession, type ShopWalletHost } from "./session";
 import { SIGNED_OUT, sessionAccount, type Session } from "@shop/model/settlement";
 import type { Eip1193Provider } from "../../../web-core/auth/eip1193";
@@ -177,6 +178,7 @@ export function ShopWalletProvider({
     () => (session.kind === "web3" ? (host.provider?.() ?? null) : null),
     [session.kind, host.provider],
   );
+  useSignInTurns(account, session.kind, provider);
   const chain = useWalletChain(provider);
   const { account: walletAccount, read: walletRead } = useWalletAccountRead(provider);
 

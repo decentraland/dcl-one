@@ -6,11 +6,14 @@
 // awaited: from that moment the call may be consumed on chain whatever happens next.
 
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
+import { isShared, type Opened } from "@shop/checkout/chain/attempts";
+import { inTurn } from "./attempts";
 import { numberToHex, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../../web-core/auth/eip1193";
-import { CHAIN, type ChainId } from "@shop/model/chain";
-import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
+import { CHAIN, isPolygon, type ChainId } from "@shop/model/chain";
+import { askingFor, requireChain, walletRefused } from "@shop/checkout/chain/wallet-network";
+import { readMetaTxNonce } from "@shop/checkout/chain/metatx";
 import { waitForReceipt, type ChainReader, type TxReceipt, type WaitOptions } from "./rpc";
 
 /** Amoy enforces a ~25 gwei minimum priority fee that wallets often undershoot (upstream `amoyGasOverrides`). */
@@ -88,8 +91,6 @@ export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
     // It takes a while: the wallet may have moved to another network meanwhile.
     await requireChain(opts.provider, opts.chainId);
   }
-  assertReviewLive(opts.review);
-  opts.onHandoff?.();
   const request = {
     method: "eth_sendTransaction",
     params: [
@@ -102,7 +103,32 @@ export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
       },
     ],
   };
-  const txHash = (await opts.provider.request(askingFor(request, opts))) as Hex;
+  const ask = async (record?: Opened) => {
+    opts.onHandoff?.();
+    try {
+      return (await opts.provider.request(askingFor(request, opts))) as Hex;
+    } catch (e) {
+      if (walletRefused(e)) record?.refused();
+      throw e;
+    }
+  };
+  let txHash: Hex;
+  if (isPolygon(opts.chainId) && isShared(opts.data)) {
+    const reads = {
+      nonce: () => readMetaTxNonce(opts.reader, { address: opts.to as Hex, chainId: opts.chainId, metaTx: "functionSignature" }, opts.from),
+      over: async (hash: string) => (await opts.reader.receipt(opts.chainId, hash as Hex)) !== null,
+    };
+    txHash = await inTurn({ chainId: opts.chainId, from: opts.from, to: opts.to, data: opts.data }, "wallet", { review: opts.review, reads }, async (turn) => {
+      assertReviewLive(opts.review);
+      const record = turn.open();
+      const hash = await ask(record);
+      record.sent(hash);
+      return hash;
+    });
+  } else {
+    assertReviewLive(opts.review);
+    txHash = await ask();
+  }
   opts.onBroadcast?.(txHash);
   const receipt = await waitForReceipt(opts.reader, opts.chainId, txHash, opts.wait);
   if (!receipt) throw new TxPendingError(txHash, opts.what);

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { readFileSync } from "node:fs";
-import { resetRelayedCallsForTests } from "@shop/checkout/chain/relayed-calls";
+import { AttemptEndedError } from "@shop/checkout/chain/attempts";
+import { resetAttemptsForTests } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { reviewAttempt } from "@shop/model/review";
 import { join } from "node:path";
 
@@ -79,7 +80,7 @@ function selectorOf(contract: string, prefix: string): string {
 let restore: (() => void) | null = null;
 afterEach(() => {
   restore?.();
-  resetRelayedCallsForTests();
+  resetAttemptsForTests();
   restore = null;
 });
 
@@ -503,8 +504,9 @@ describe("cancelling a listing", () => {
     await expect(relay(next)).rejects.toBeInstanceOf(OutcomeUnknownError);
     await expect(pay()).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(provider.sent).toHaveLength(0);
-    // The lost one ran, or was replaced: its nonce is past.
+    // The lost one ran, or was replaced: its nonce is past, and the press that finds it sends nothing.
     nonce = 4n;
+    await expect(relay(next)).rejects.toBeInstanceOf(AttemptEndedError);
     await expect(relay(next)).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
     await pay();
     expect(provider.sent).toHaveLength(1);
@@ -599,6 +601,7 @@ describe("cancelling a listing", () => {
       await expect(cancelTrade({ review: reviewAttempt(), provider: wallet, trade, mode: "direct", wait: noWait })).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
       expect(wallet.sent).toHaveLength(0);
       nonce = 4n;
+      await expect(cancelTrade({ review: reviewAttempt(), provider: wallet, trade, mode: "direct", wait: noWait })).rejects.toBeInstanceOf(AttemptEndedError);
       const hash = await cancelTrade({ review: reviewAttempt(), provider: wallet, trade, mode: "direct", wait: noWait });
       expect(wallet.sent).toHaveLength(1);
       expect(wallet.sent[0]!.data.slice(0, 10)).toBe(selectorOf("DecentralandMarketplacePolygon", "cancelSignature"));
@@ -897,7 +900,7 @@ describe("a permission still confirming", () => {
       expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
     });
 
-    it("signs it again at the first one's nonce, even when the owner's nonce moves while it is asked", async () => {
+    it("signs nothing more when the owner's nonce moves as it is about to be asked for again", async () => {
       const { state, wallet, ask } = confirming();
       const relay = globalThis.fetch;
       globalThis.fetch = (async () => {
@@ -909,9 +912,8 @@ describe("a permission still confirming", () => {
       // The next call's read of the nonce still finds the first one's; any read after it would find the next one.
       let reads = 0;
       Object.defineProperty(state, "nonce", { get: () => (reads++ < 1 ? 0n : 1n) });
-      await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
-      const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
-      expect(nonces).toEqual(["0", "0"]);
+      await expect(ask()).rejects.toMatchObject({ name: "AttemptEndedError" });
+      expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
     });
 
     it("signs nothing more when the first one lands while the next call reads the chain", async () => {
@@ -1067,7 +1069,7 @@ describe("a permission still confirming", () => {
       expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
     });
 
-    it("asks for it as any other once the owner's nonce stayed below the one it signed for longer than a node lags", async () => {
+    it("is held for as long as the owner's nonce stays below the one it signed: time doesn't end it", async () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
         const { state, wallet, ask } = confirming();
@@ -1079,199 +1081,14 @@ describe("a permission still confirming", () => {
         }) as unknown as typeof fetch;
         await expect(ask()).rejects.toBeInstanceOf(TypeError);
         globalThis.fetch = relay;
-        // A nonce the chain never reached (read from a node ahead, or reorganized away): the chain stays below it.
         state.nonce = 4n;
-        vi.advanceTimersByTime(119_000);
+        vi.advanceTimersByTime(30 * 86_400_000);
         await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
-        vi.advanceTimersByTime(1_000);
-        await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
-        const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
-        expect([state.posts, nonces]).toEqual([2, ["5", "4"]]);
+        expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
       } finally {
         vi.useRealTimers();
       }
     });
-
-    it.each<[string, (state: ReturnType<typeof confirming>["state"]) => void, string]>([
-      ["its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED],
-      ["the relay refuses it", (s) => void (globalThis.fetch = refusing(s)), ""],
-    ])("says the permission is there when it is asked for afresh at the lost one's nonce and fails because the first ran: %s", async (_, fail, asked) => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      try {
-        const { state, wallet, ask } = confirming();
-        state.nonce = 5n;
-        const relay = globalThis.fetch;
-        globalThis.fetch = (async () => {
-          state.posts += 1;
-          throw new TypeError("Failed to fetch");
-        }) as unknown as typeof fetch;
-        await expect(ask()).rejects.toBeInstanceOf(TypeError);
-        globalThis.fetch = relay;
-        fail(state);
-        // Past the limit the nonce reads 4, and 5 again by the time it is signed. The first runs at 5 meanwhile: the
-        // permission shows once the second has failed.
-        vi.advanceTimersByTime(120_000);
-        let nonceReads = 0;
-        Object.defineProperty(state, "nonce", { get: () => (nonceReads++ === 0 ? 4n : 5n) });
-        let grantReads = 0;
-        Object.defineProperty(state, "granted", { get: () => grantReads++ > 1 });
-        expect(await ask()).toBe(asked);
-        const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
-        expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it.each<[string, string, (state: ReturnType<typeof confirming>["state"]) => void, string, string[], number]>([
-      ["declines it", "its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED, ["5", "5"], 2],
-      ["declines it", "the relay refuses it", (s) => void (globalThis.fetch = refusing(s)), "", ["5", "5"], 2],
-      ["is told the relay sent nothing", "its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED, ["5", "4", "5"], 3],
-      ["is told the relay sent nothing", "the relay refuses it", (s) => void (globalThis.fetch = refusing(s)), "", ["5", "4", "5"], 3],
-    ])(
-      "keeps the lost one's nonce when an attempt past the limit %s, so a later signature at it that fails because the first ran says the permission is there: %s",
-      async (first, _, fail, asked, nonces, posts) => {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        try {
-          const { state, wallet, ask } = confirming();
-          state.nonce = 5n;
-          const relay = globalThis.fetch;
-          globalThis.fetch = (async () => {
-            state.posts += 1;
-            throw new TypeError("Failed to fetch");
-          }) as unknown as typeof fetch;
-          await expect(ask()).rejects.toBeInstanceOf(TypeError);
-          // Past the limit the nonce reads 4, and that attempt ends with nothing sent.
-          vi.advanceTimersByTime(120_000);
-          state.nonce = 4n;
-          if (first === "declines it") {
-            globalThis.fetch = relay;
-            wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
-            await expect(ask()).rejects.toMatchObject({ code: 4001 });
-          } else {
-            globalThis.fetch = (async () => {
-              state.posts += 1;
-              return new Response(JSON.stringify({ ok: false, not_sent: true, message: "refused" }), { status: 400 });
-            }) as unknown as typeof fetch;
-            await expect(ask()).rejects.toMatchObject({ name: "OutcomeUnknownError", relayed: true });
-          }
-          // The next call reads 5 and signs there. The first runs at 5 meanwhile: the permission shows once this one failed.
-          globalThis.fetch = relay;
-          fail(state);
-          state.nonce = 5n;
-          let grantReads = 0;
-          Object.defineProperty(state, "granted", { get: () => grantReads++ > 0 });
-          expect(await ask()).toBe(asked);
-          const signed = (wallet.signed as { message: { nonce: unknown } }[]).map((entry) => String(entry.message.nonce));
-          expect([state.posts, signed]).toEqual([posts, nonces]);
-        } finally {
-          vi.useRealTimers();
-        }
-      },
-    );
-
-    /** A lost permission at nonce 5, and the limit past: what the next call reads is up to the test. */
-    async function lostAtFive() {
-      const harness = confirming();
-      const { state, ask } = harness;
-      state.nonce = 5n;
-      const relay = globalThis.fetch;
-      globalThis.fetch = (async () => {
-        state.posts += 1;
-        throw new TypeError("Failed to fetch");
-      }) as unknown as typeof fetch;
-      await expect(ask()).rejects.toBeInstanceOf(TypeError);
-      globalThis.fetch = relay;
-      vi.advanceTimersByTime(120_000);
-      return { ...harness, relay };
-    }
-
-    /** Makes every read of the owner's nonce fail, counting them. */
-    function nonceDown(state: ReturnType<typeof confirming>["state"]) {
-      const reads = { count: 0 };
-      Object.defineProperty(state, "nonce", {
-        get: () => {
-          reads.count += 1;
-          throw new Error("The node didn't answer.");
-        },
-      });
-      return reads;
-    }
-
-    it("lets a permission that shows through while the owner's nonce can't be read, with a lost one kept past the limit, and forgets that one", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      try {
-        const { state, wallet, ask } = await lostAtFive();
-        // The nonce reads 4, and the owner declines: the lost one is kept.
-        state.nonce = 4n;
-        wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
-        await expect(ask()).rejects.toMatchObject({ code: 4001 });
-        // The first one lands, while the node can't read the owner's nonce.
-        state.granted = true;
-        const reads = nonceDown(state);
-        expect(await ask()).toBeNull();
-        // Forgotten: the next call reads the permission alone.
-        reads.count = 0;
-        expect(await ask()).toBeNull();
-        expect([reads.count, state.posts]).toEqual([0, 1]);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("forgets a lost one kept below its nonce once the permission shows, so a later failed nonce read doesn't hold it", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      try {
-        const { state, ask } = await lostAtFive();
-        // The nonce reads 4 with the permission missing, and the permission shows on the read after.
-        state.nonce = 4n;
-        let grantReads = 0;
-        Object.defineProperty(state, "granted", { get: () => grantReads++ > 0 });
-        expect(await ask()).toBeNull();
-        const reads = nonceDown(state);
-        expect(await ask()).toBeNull();
-        expect([reads.count, state.posts]).toEqual([0, 1]);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    // `before`: the permission's reads before the call at 5 signs. A record kept at 4 adds one.
-    it.each<[string, string, (state: ReturnType<typeof confirming>["state"]) => void, string, number]>([
-      ["the relay refuses it", "its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED, 1],
-      ["the relay refuses it", "the relay refuses it", (s) => void (globalThis.fetch = refusing(s)), "", 1],
-      ["its receipt reverts", "its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED, 0],
-      ["its receipt reverts", "the relay refuses it", (s) => void (globalThis.fetch = refusing(s)), "", 0],
-    ])(
-      "says the permission is there when an attempt past the limit at a lower nonce %s, and the next, at the lost one's, fails because the first ran: %s",
-      async (second, _, fail, asked, before) => {
-        vi.useFakeTimers({ toFake: ["Date"] });
-        try {
-          const { state, wallet, ask, relay } = await lostAtFive();
-          // A node behind reads 4: that one is sent, and fails.
-          state.nonce = 4n;
-          if (second === "the relay refuses it") {
-            globalThis.fetch = refusing(state);
-            await expect(ask()).rejects.toMatchObject({ name: "MetaTransactionError" });
-          } else {
-            Object.assign(state, { pending: false, reverted: true });
-            await expect(ask()).rejects.toMatchObject({ name: "TxRevertedError" });
-            Object.assign(state, { pending: true, reverted: false });
-          }
-          // The next call reads 5 and signs there. The first runs at 5 meanwhile: the permission shows once this one failed.
-          globalThis.fetch = relay;
-          fail(state);
-          state.nonce = 5n;
-          let grantReads = 0;
-          Object.defineProperty(state, "granted", { get: () => grantReads++ > before });
-          expect(await ask()).toBe(asked);
-          const signed = (wallet.signed as { message: { nonce: unknown } }[]).map((entry) => String(entry.message.nonce));
-          expect([state.posts, signed]).toEqual([3, ["5", "4", "5"]]);
-        } finally {
-          vi.useRealTimers();
-        }
-      },
-    );
 
     it("asks for it as any other once the owner's nonce is past it", async () => {
       const { state, wallet, ask } = confirming();
@@ -1282,8 +1099,9 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // Another meta-transaction of the owner's ran: the first can never run now.
+      // Another meta-transaction of the owner's ran: the first can never run now. That call finds it, and the next one asks.
       state.nonce = 1n;
+      await expect(ask()).rejects.toMatchObject({ name: "AttemptEndedError" });
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
       const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
       expect(nonces).toEqual(["0", "1"]);
@@ -1299,10 +1117,9 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // Another meta-transaction of the owner's ran, and the owner declines this attempt.
+      // Another meta-transaction of the owner's ran.
       state.nonce = 6n;
-      wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
-      await expect(ask()).rejects.toMatchObject({ code: 4001 });
+      await expect(ask()).rejects.toMatchObject({ name: "AttemptEndedError" });
       // A node behind reads 4 right after: nothing of the lost one is left to keep it unknown.
       state.nonce = 4n;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });

@@ -7,13 +7,14 @@ import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 
+import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { payTheFee, readyToPay } from "../../market/components/payFee.testing";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { fakeChain } from "../../market/testing";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, EarlierMayRunError, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
@@ -503,6 +504,32 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect(await screen.findByTestId("order-unknown")).toHaveTextContent(says);
     expect(screen.getByRole("dialog", { name: `${title} — Vintage Jacket` })).toBeInTheDocument();
     for (const name of ["Pay the fee yourself", "Try again", "Buy"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("checks an earlier purchase again with nothing sent, and goes back to the review once it is over", async () => {
+    const check = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("no answer")).mockResolvedValueOnce(false);
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, false, check));
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    const again = async () => act(async () => fireEvent.click(await screen.findByRole("button", { name: "Check again" })));
+    await again();
+    expect(screen.getByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket.");
+    await again();
+    expect(screen.getByTestId("order-unknown")).toBeInTheDocument();
+    await again();
+    expect(await buyButton()).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't say that it failed when an earlier purchase has finished, or another one is open", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new AttemptBusyError()).mockRejectedValueOnce(new AttemptEndedError());
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect((await screen.findByRole("alert")).textContent!.trim()).toBe("Another request for this is still open, here or in another tab. Nothing new was sent.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My items");
   });
 });
 

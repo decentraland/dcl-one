@@ -8,6 +8,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { setShopClient } from "@shop/api/document-client";
 import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
@@ -199,6 +200,26 @@ describe("TransferDialog", () => {
       await payTheFee(pays);
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should not say that it failed when an earlier request has finished, as that one may have moved it", async () => {
+      const { wallet } = await ready({ item: true, network });
+      wallet.failNext("eth_signTypedData_v4", new AttemptEndedError());
+      await confirm(FREE);
+      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of Neon Jacket went out.");
+      expect(screen.queryByText(/didn't go through/)).toBeNull();
+    });
+
+    it.each([
+      [new AttemptBusyError(), /^Another request for this is still open, here or in another tab\. Nothing new was sent\.$/],
+      [new AttemptStaleError(), /^The transfer didn't go through\. This changed since you opened it, so nothing was sent\. Review it and try again\.$/],
+    ])("should say what stopped it, and go back to the review: %s", async (error, says) => {
+      const { wallet } = await ready({ item: true, network });
+      wallet.failNext("eth_signTypedData_v4", error);
+      await confirm(FREE);
+      expect((await screen.findByRole("alert")).textContent!.trim()).toMatch(says);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-transfer-confirm")).toBeInTheDocument();
     });
 
     it("should say that the network's fees are too high to cover", async () => {

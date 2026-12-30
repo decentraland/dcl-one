@@ -4,6 +4,7 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { signInNow, useSignInTurns } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { CHAIN } from "@shop/model/chain";
 import { MetaTransactionError } from "../lib/metaTx";
 import { READ_TIMEOUT_MS } from "@web-core/bounded";
@@ -47,14 +48,14 @@ afterEach(() => {
 function open(code: string, fee?: { gas?: bigint; fails?: boolean; balance?: bigint }, Kind: "body" | "alert" = "body") {
   restore = fakeChain({ fee });
   const props = { testId: "pays", chainId: CHAIN.POLYGON, offer: refused(code), unavailable: "It isn't available right now, and nothing was sent.", onLater: () => {}, onFails, onEnds, send };
-  const page = () => (
+  const page = (offer = props.offer) => (
     <QueryClientProvider client={client}>
-      {Kind === "body" ? <PayFeeBody {...props} after={<p>One step only.</p>}>an item</PayFeeBody> : <PayFeeAlert {...props} after="One step only." />}
+      {Kind === "body" ? <PayFeeBody {...props} offer={offer} after={<p>One step only.</p>}>an item</PayFeeBody> : <PayFeeAlert {...props} offer={offer} after="One step only." />}
     </QueryClientProvider>
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(page());
-  return { again: () => view.rerender(page()) };
+  return { offer: props.offer, again: (offer?: typeof props.offer) => view.rerender(page(offer)) };
 }
 const names = () => screen.getAllByRole("button").map((button) => button.textContent);
 
@@ -154,6 +155,20 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     });
 
+    it("sends from that press though the page drew the same refusal again meanwhile", async () => {
+      const { again, offer, move } = await switching();
+      again({ ...offer });
+      await move();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    });
+
+    it("sends nothing when another refusal took its place", async () => {
+      const { again, offer, move } = await switching();
+      again({ ...offer, call: { ...offer.call } });
+      await move();
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it("sends nothing when the same account signed in again", async () => {
       const { again, move } = await switching();
       session.provider = wallet();
@@ -202,6 +217,49 @@ describe("a call the network rejects, read slowly", () => {
     await act(() => vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS + 1_000));
     expect(screen.getByRole("button", { name: "Pay the fee yourself" })).toBeDisabled();
     expect(onFails).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("another sign-in than the one that asked", () => {
+  const offered = (signIn: number) => ({ ...refused("high_congestion"), call: { ...call, signIn } });
+  const choice = (signIn: number) => {
+    restore = fakeChain({ fee: {} });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><PayFeeBody testId="pays" chainId={CHAIN.POLYGON} offer={offered(signIn)} unavailable="No." onLater={() => {}} onFails={onFails} onEnds={onEnds} send={send}>an item</PayFeeBody></QueryClientProvider>);
+  };
+  function SignIn({ provider }: { provider: object }) {
+    useSignInTurns(call.from, provider);
+    return null;
+  }
+
+  it("never gets the choice, though the same account is back", async () => {
+    const [first, second] = [{}, {}];
+    const view = render(<SignIn provider={first} />);
+    const asked = signInNow();
+    view.rerender(<SignIn provider={second} />);
+    view.rerender(<SignIn provider={first} />);
+    choice(asked);
+    expect(onEnds).toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the sign-in goes and comes back while the wallet switches", async () => {
+    const [first, second] = [{}, {}];
+    const view = render(<SignIn provider={first} />);
+    let chain = "0x1";
+    let moved = () => {};
+    session.provider = wallet(async ({ method }) => {
+      if (method === "eth_chainId") return chain;
+      await new Promise<void>((done) => (moved = done));
+      chain = "0x89";
+      return null;
+    });
+    choice(signInNow());
+    await payTheFee();
+    view.rerender(<SignIn provider={second} />);
+    view.rerender(<SignIn provider={first} />);
+    await act(async () => moved());
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

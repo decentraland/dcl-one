@@ -6,6 +6,7 @@
 // that went out, or may have, is never sent again from here. An email account sends a token on Ethereum from its own
 // address (`useEthereumByEmail`): after the address, that is EthereumTransfer's.
 
+import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -75,7 +76,8 @@ type Phase =
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
   | { kind: "unknown"; wait?: string }
-  | { kind: "error"; message: ReactNode }
+  /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
+  | { kind: "error"; message: ReactNode; busy?: boolean }
   | { kind: "done"; txHash: string };
 
 /**
@@ -96,6 +98,9 @@ function transferFailure(thrown: unknown, sent: string | null, token: TokenRecor
     };
   if (txHash) return { kind: "pending", txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  // The earlier one may have moved it.
+  if (error instanceof AttemptEndedError) return { kind: "unknown" };
+  if (error instanceof AttemptBusyError) return { kind: "error", busy: true, message: error.message };
   if (error instanceof WalletAccountChangedError && inApp) return { kind: "error", message: SIGN_IN_CHANGED };
   if (error instanceof WalletAccountChangedError)
     return {
@@ -420,7 +425,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="The transfer didn't go through." message={phase.message} onClose={onClose} onRetry={() => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.busy ? "" : "The transfer didn't go through."} message={phase.message} onClose={onClose} onRetry={() => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody

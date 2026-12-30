@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionData, getAddress, parseAbi, type Hex } from "viem";
-import { resetRelayedCallsForTests } from "@shop/checkout/chain/relayed-calls";
+import { resetAttemptsForTests } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -74,7 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   restore?.();
-  resetRelayedCallsForTests();
+  resetAttemptsForTests();
   restore = null;
   globalThis.fetch = originalFetch;
   vi.unstubAllGlobals();

@@ -1,5 +1,6 @@
 // from: shop@94584a5c:app/src/lib/authorizations.ts; marketplace@f3956826:webapp/src/components/SettingsPage/SettingsPage.tsx
 //       (the MANA/NFT approvals a buyer and seller hold). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
+import { AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { decodeFunctionResult, encodeFunctionData, maxUint256, type Hex } from "viem";
 
@@ -11,6 +12,7 @@ import { gaslessEnabled, rpcUrl } from "../chain/config";
 import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
 import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
+import { inTurn } from "../chain/attempts";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError, wasRefusedBeforeWallet } from "../chain/wallet";
 import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
@@ -424,7 +426,19 @@ async function confirmGrant(opts: AuthorizationContext & { auth: ShopAuthorizati
 async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAuthorization }, grant: PendingGrant, reader: ChainReader): Promise<void> {
   const { auth, account } = opts;
   try {
-    const txHash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review });
+    const target = metaTxTargetFor(auth);
+    const signed = target && decodeExecuteMetaTransaction(target.metaTx, grant.data);
+    if (!signed) throw new AuthorizationPendingError();
+    const call = { chainId: auth.chainId, from: account, to: grant.to, data: signed.functionData };
+    const reads = { nonce: () => readMetaTxNonce(reader, target, account), over: async () => false };
+    const txHash = await inTurn(call, "relay", { review: opts.review, reads }, async (turn) => {
+      const nonce = BigInt(grant.nonce);
+      if (turn.nonce !== undefined && turn.nonce !== nonce) throw new AuthorizationPendingError();
+      const record = turn.open(nonce);
+      const hash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review });
+      record.sent(hash);
+      return hash;
+    });
     const receipt = await waitForReceipt(reader, auth.chainId, txHash);
     if (!receipt) throw new TxPendingError(txHash, "The authorization");
     if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
@@ -537,6 +551,7 @@ export async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
+    if (e instanceof AttemptEndedError || e instanceof AttemptStaleError) throw new AuthorizationPendingError();
     throw e instanceof ReviewEndedError && !(e instanceof GrantCancelledError) ? new GrantCancelledError() : e;
   }
 }

@@ -789,7 +789,7 @@ export async function cancelBid(opts: {
   const { tokenId } = bid;
   return guardStep(opts.provider, async (to) => {
     const call = { abi: LEGACY_BID_ABI, functionName: "cancelBid", args: [bid.contractAddress, BigInt(tokenId)] } as const;
-    const bound = { review: opts.review, account: bidder, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS };
+    const bound = { review: opts.review, reviewed: bid.id, account: bidder, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS };
     const hash = await (relayed
       ? sendMetaTransaction({ provider: to.provider, contract: venue, kind: "collection", functionData: encodeFunctionData(call as never), fetchImpl: postingWith(to.onPosted), ...bound })
       : sendCall(to.provider, { chainId: bid.chainId, to: bidContract, ...call, ...bound }));

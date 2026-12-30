@@ -2,6 +2,8 @@
 // The shared MANA approval path's amounts: a grant is in full unless an exact amount is named (the CreditsManager a
 // credits + MANA split pays through), a revoke is always zero, and an exact amount is only ever a positive allowance.
 
+import { AttemptOpenError } from "@shop/checkout/chain/attempts";
+import { resetAttemptsForTests } from "../chain/attempts";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -174,9 +176,8 @@ describe("an exact grant that may still land", () => {
     expect(readPendingGrant(allowance, BOOK.buyer)).toBeNull();
   });
 
-  it("a lost approve landing right after the retry reads its nonce is never signed again at the next nonce: the same call goes, then its nonce settles it", async () => {
-    // The resend of a call whose nonce is spent reverts on chain.
-    const { chain, relay, ctx, sent, signed } = rail("fail-after-send", (post) => (post === 1 ? "success" : "reverted"));
+  it("a lost approve landing right after the retry reads its nonce is never sent again, nor signed at the next nonce", async () => {
+    const { chain, relay, ctx, sent, signed } = rail("fail-after-send");
     await expect(setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(AuthorizationPendingError);
     relay.state.mode = "ok";
     let land = true;
@@ -198,16 +199,15 @@ describe("an exact grant that may still land", () => {
     } finally {
       clock.mockRestore();
     }
-    // Only the call signed at nonce 0 was ever sent, twice; nothing at nonce 1, nothing from the wallet.
+    // Only the call signed at nonce 0 was ever sent; nothing at nonce 1, nothing from the wallet.
     expect(signed()).toEqual(["0"]);
-    expect(relay.posts).toHaveLength(2);
-    expect(relay.posts[1]).toEqual(relay.posts[0]);
+    expect(relay.posts).toHaveLength(1);
     expect(sent()).toEqual([]);
     // Next try: past its nonce the record goes, and the allowance it left is enough.
     await setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true, amount: GAP });
     expect(readPendingGrant(allowance, BOOK.buyer)).toBeNull();
     expect(signed()).toEqual(["0"]);
-    expect(relay.posts).toHaveLength(2);
+    expect(relay.posts).toHaveLength(1);
   });
 
   it("past its nonce a recorded approve can never run: the record goes and a new one is signed at the next nonce", async () => {
@@ -215,6 +215,8 @@ describe("an exact grant that may still land", () => {
     await expect(setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(AuthorizationPendingError);
     chain.nonces.set(nonceKey, 1n);
     relay.state.mode = "ok";
+    // The try that finds it over asks for nothing.
+    await expect(setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(AuthorizationPendingError);
     await setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true, amount: GAP });
     expect(signed()).toEqual(["0", "1"]);
     expect(relay.posts).toHaveLength(2);
@@ -734,8 +736,12 @@ describe("an exact grant that may still land", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("an ordinary grant keeps its behavior: a lost answer falls back to the wallet, in full", async () => {
-    const { ctx, sent } = rail("fail-after-send");
+  it("an ordinary grant whose answer was lost isn't sent from the wallet too, and one the relay didn't send is, in full", async () => {
+    const { relay, ctx, sent } = rail("fail-after-send");
+    await expect(setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true })).rejects.toBeInstanceOf(AttemptOpenError);
+    expect(sent()).toEqual([]);
+    resetAttemptsForTests();
+    relay.state.mode = "refuse";
     await setAuthorization({ review: reviewAttempt(), ...ctx, auth: allowance, active: true });
     expect(sent()).toEqual([maxUint256]);
   });

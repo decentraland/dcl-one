@@ -11,6 +11,7 @@
 // A price that moved since the page's quote is shown and must be accepted; a broadcast that has not
 // confirmed is pending, and one nobody can tell went out is said so: neither is sent again.
 
+import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -51,7 +52,7 @@ import { useShopServices } from "../../checkout/services";
 import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { DialogHint } from "../../market/components/tokenDialog";
 import { CANT_COMPLETE, MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, EarlierMayRunError, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -112,10 +113,14 @@ type Phase =
   | PurchaseUnderWay
   /** The relay sent nothing of `step`, and the buyer may send it from the wallet and pay the fee. */
   | { kind: "pays"; step: Step; offer: PayOffer }
-  /** `step` may have gone out: nothing here sends it again. `relayed`: the relay had it, so no wallet's activity shows it. */
-  | { kind: "unknown"; step: Step; relayed: boolean; wait?: string }
+  /**
+   * `step` may have gone out: nothing here sends it again. `relayed`: the relay had it, so no wallet's activity shows it.
+   * `check`: whether an earlier one still may, read again with nothing sent or asked.
+   */
+  | { kind: "unknown"; step: Step; relayed: boolean; wait?: string; check?: () => Promise<boolean> }
   | { kind: "success"; txHash: string }
-  | Extract<PurchaseFailure, { kind: "error" }>
+  /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
+  | (Extract<PurchaseFailure, { kind: "error" }> & { busy?: boolean })
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
 const unknownTitle = ({ step, relayed }: { step: Step; relayed: boolean }) => (!relayed ? "Check your wallet" : step === "sale" ? "Check My items" : "Authorization not confirmed");
@@ -187,6 +192,15 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     seller.again();
     setPhase({ kind: "review" });
   };
+  const [checking, setChecking] = useState(false);
+  /** Whether the earlier purchase may still run. Once it can't, its owner reviews this one again from data read anew. */
+  async function checkAgain(check: () => Promise<boolean>) {
+    if (checking) return;
+    setChecking(true);
+    const open = await check().catch(() => true);
+    setChecking(false);
+    if (!open) retry();
+  }
   useLeaveHold(busy);
 
   function bought(hash: string) {
@@ -234,8 +248,14 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           // The MANA may be spent, and the token bought.
           invalidateAfterPurchase(qc, { contractAddress, tokenId });
           if (step === "sale") onPending?.(null);
-          return setPhase({ kind: "unknown", step, relayed: e.relayed, wait: e.wait });
+          return setPhase({ kind: "unknown", step, relayed: e.relayed, wait: e.wait, check: e instanceof EarlierMayRunError ? e.check : undefined });
         }
+        if (e instanceof AttemptEndedError) {
+          // The earlier one may have bought it.
+          invalidateAfterPurchase(qc, { contractAddress, tokenId });
+          return setPhase({ kind: "unknown", step, relayed: true });
+        }
+        if (e instanceof AttemptBusyError) return setPhase({ kind: "error", busy: true, message: e.message });
         if (e instanceof MetaTransactionError) return setPhase({ kind: "error", message: relayFailure(e, step) });
         if (noFundsForFee(e)) return setPhase({ kind: "error", message: `You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.` });
       }
@@ -408,9 +428,14 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           }
         >
           <DialogCtas>
-            <DialogButton variant="primary" onClick={close}>
+            <DialogButton variant={phase.check ? "secondary" : "primary"} onClick={close}>
               Close
             </DialogButton>
+            {phase.check ? (
+              <DialogButton variant="primary" loading={checking} onClick={() => void checkAgain(phase.check!)}>
+                Check again
+              </DialogButton>
+            ) : null}
           </DialogCtas>
         </PendingBody>
       ) : null}
@@ -431,7 +456,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} closeLabel={changed || phase.final ? "Close" : undefined} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.busy ? "" : undefined} message={phase.message} closeLabel={changed || phase.final ? "Close" : undefined} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

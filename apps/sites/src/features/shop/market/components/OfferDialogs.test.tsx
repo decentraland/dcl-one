@@ -12,6 +12,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { setShopClient } from "@shop/api/document-client";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
@@ -411,6 +412,26 @@ describe("AcceptOfferDialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, false]);
+  });
+
+  it("should not say that it failed when an earlier request has finished, as that one may have accepted it", async () => {
+    const { wallet } = await review();
+    wallet.failNext("eth_signTypedData_v4", new AttemptEndedError());
+    await accept();
+    expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the offer for Neon Jacket was accepted.");
+    expect(screen.queryByText(/wasn't accepted/)).toBeNull();
+  });
+
+  it.each([
+    [new AttemptBusyError(), /^Another request for this is still open, here or in another tab\. Nothing new was sent\.$/],
+    [new AttemptStaleError(), /^The offer wasn't accepted\. This changed since you opened it, so nothing was sent\. Review it and try again\.$/],
+  ])("should say what stopped it: %s", async (error, says) => {
+    const { wallet, locked } = await review();
+    wallet.failNext("eth_signTypedData_v4", error);
+    await accept();
+    expect((await screen.findByRole("alert")).textContent!.trim()).toMatch(says);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(locked()).toBe(false);
   });
 
   it("should send nothing while another acceptance on the token is on its way from the page", async () => {
@@ -1610,6 +1631,17 @@ describe("CancelOfferDialog", () => {
     expect(await within(pays).findByTestId("shop-cancel-offer-pays-network")).toHaveTextContent("We couldn't switch your wallet to Polygon, so nothing was sent.");
     expect(within(pays).getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
+  });
+
+  it("should not say that it failed when an earlier request has finished or another is open", async () => {
+    const { wallet } = await review();
+    wallet.failNext("eth_signTypedData_v4", new AttemptBusyError());
+    await cancel();
+    expect((await screen.findByRole("alert")).textContent!.trim()).toBe("Another request for this is still open, here or in another tab. Nothing new was sent.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    wallet.failNext("eth_signTypedData_v4", new AttemptEndedError());
+    await cancel();
+    expect(await screen.findByTestId("shop-cancel-offer-unknown")).toHaveTextContent("We couldn't tell whether your offer for Neon Jacket was cancelled.");
   });
 
   it("should send nothing while another cancellation of the offer is on its way from the page", async () => {

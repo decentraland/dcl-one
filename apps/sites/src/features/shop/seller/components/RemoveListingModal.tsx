@@ -8,6 +8,7 @@
 // An on-chain order there is an email account's to cancel through the relay too, and a web3 wallet's to send.
 // An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
+import { AttemptBusyError, AttemptEndedError, AttemptError, EARLIER_ENDED } from "@shop/checkout/chain/attempts";
 import { cancellationAttempt, type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, inProgress, OtherOrderRemovedError, RemovalCheckFailed, removeOnce, removeOrderOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -84,7 +85,8 @@ type Phase =
   | { kind: "pays"; offer: PayOffer; replacement?: CancellationAttempt }
   | { kind: "pending"; txHash: string; repeated?: boolean; attempt?: string }
   | { kind: "unknown"; wait?: string; relayed: boolean }
-  | { kind: "error"; message: ReactNode; retry: boolean; repeated?: boolean }
+  /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
+  | { kind: "error"; message: ReactNode; retry: boolean; repeated?: boolean; busy?: boolean }
   | { kind: "done"; txHash: string; remaining: SellerOrder[] | null };
 
 function rejectedRemoval(token: TokenRecord): Phase {
@@ -106,6 +108,9 @@ function cancelFailure(thrown: unknown, token: TokenRecord, relaysOnly: boolean,
   if (error instanceof RemovalCheckFailed) return { kind: "error", retry: true, message: check ?? "Try again in a moment." };
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, relayed: error.relayed };
+  // The earlier one may have removed it.
+  if (error instanceof AttemptEndedError) return { kind: "error", retry: true, repeated: true, message: `${EARLIER_ENDED} Check My items to see if it's still for sale.` };
+  if (error instanceof AttemptBusyError) return { kind: "error", retry: true, busy: true, message: error.message };
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: `Removing listings from this account isn't available right now.${after}` };
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
@@ -324,7 +329,8 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       // what it says. A cancellation that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
-      setReviewAgain(undefined);
+      // Nothing was sent, and what is known of the earlier one was said already: another try goes straight to the review.
+      if (!(error instanceof AttemptError)) setReviewAgain(undefined);
       // A missing trade ends this review only. A 404 cannot settle the stored attempt.
       if (retry && listing.kind === "trade" && error instanceof TradeNotFoundError && error.tradeId === listing.id) {
         return setPhase({ kind: "inactive" });
@@ -507,7 +513,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline={phase.repeated ? "We couldn't confirm the removal." : "The listing wasn't removed."} message={phase.message} closeLabel={phase.retry ? undefined : "Close"} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.busy ? "" : phase.repeated ? "We couldn't confirm the removal." : "The listing wasn't removed."} message={phase.message} closeLabel={phase.retry ? undefined : "Close"} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody testId="shop-remove-done" text={

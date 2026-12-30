@@ -1,5 +1,8 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
+import { type Seen } from "@shop/checkout/chain/attempts";
+import { seenForForm } from "./chain/attempts";
+import { signInNow } from "./sign-in-turn";
 import { reviewAttempt, type ReviewAttempt } from "@shop/model/review";
 
 export type ReviewAttempts = {
@@ -16,6 +19,11 @@ export type ReviewAttempts = {
 export function useReviewAttempts(ended = false): ReviewAttempts {
   const current = useRef<ReviewAttempt | null>(null);
   const endedNow = useRef(ended);
+  // What it knew of earlier requests as it opened: one made since, here or in another tab, makes what it shows old.
+  const seen = useRef<Seen | null>(null);
+  useLayoutEffect(() => {
+    seen.current ??= seenForForm(null);
+  }, []);
   // Set as the page commits, so an action whose wallet answers at once already reads it.
   useLayoutEffect(() => {
     endedNow.current = ended;
@@ -31,7 +39,7 @@ export function useReviewAttempts(ended = false): ReviewAttempts {
     () => ({
       begin() {
         current.current?.revoke();
-        const attempt = reviewAttempt();
+        const attempt = reviewAttempt((seen.current = seenForForm(seen.current)), signInNow());
         if (endedNow.current) attempt.revoke();
         current.current = attempt;
         return attempt;

@@ -253,7 +253,7 @@ export async function cancelLegacyOrder(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
-  order: Pick<Order, "owner" | "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
+  order: Pick<Order, "id" | "owner" | "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
   onSubmitted?: (hash: string) => void;
   /** Its book again, right before the wallet is asked: the call names only the token. Throwing asks nothing. */
   check?: () => Promise<void>;
@@ -263,6 +263,7 @@ export async function cancelLegacyOrder(opts: {
   const venue = opts.order.marketplaceAddress?.toLowerCase() || LEGACY_MARKETPLACE[chainId]?.address;
   if (!venue || !opts.order.tokenId) throw new Error("This order cannot be cancelled from the Shop.");
   const hash = await sendCall(opts.provider, { review: opts.review,
+    reviewed: opts.order.id,
     chainId,
     account: opts.order.owner,
     to: venue,
@@ -284,7 +285,7 @@ export async function cancelLegacyOrder(opts: {
 export async function relayCancelOrder(opts: {
   provider: Eip1193Provider;
   review: ReviewToken;
-  order: { owner: string; contractAddress: string; tokenId: string | null; chainId: number; marketplaceAddress: string };
+  order: { id: string; owner: string; contractAddress: string; tokenId: string | null; chainId: number; marketplaceAddress: string };
   wait?: WaitOptions;
   reserveNonce: (nonce: bigint) => void;
   /** Its book again, before the wallet is asked to sign and before the relay is handed it. Throwing sends nothing. */
@@ -302,7 +303,7 @@ export async function relayCancelOrder(opts: {
   // The nonce is kept with the attempt before anything is signed: one tried again replaces it, and never adds to it.
   const nonce = await bounded(readNonce(book, account), readTimeoutMs);
   opts.reserveNonce(nonce);
-  const hash = await sendMetaTransaction({ review, provider, contract: book, kind: "collection", functionData: cancelOrderCall(token), nonce, account, readTimeoutMs, beforeSign: opts.check, beforePost: opts.check, fetchImpl: postingWith(opts.onPosted) });
+  const hash = await sendMetaTransaction({ review, provider, contract: book, kind: "collection", functionData: cancelOrderCall(token), reviewed: order.id, nonce, account, readTimeoutMs, beforeSign: opts.check, beforePost: opts.check, fetchImpl: postingWith(opts.onPosted) });
   opts.onSubmitted?.(hash);
   const { logs } = await waitForMined(chainId, hash, "The cancellation", opts.wait);
   return { hash, removed: removedOrder(logs, book.address, account, token) };

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
+import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
 import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
 import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
@@ -748,6 +749,20 @@ describe("List a token for sale: a resale, MANA only", () => {
     await confirm();
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect((posted[0] as Trade).received).toMatchObject([{ assetType: 1, amount: MANA(1) }]);
+  });
+
+  it.each<[string, Error]>([
+    ["has finished", new AttemptEndedError()],
+    ["is still open", new AttemptBusyError()],
+  ])("never says that the price change failed when another request for its listing %s", async (_what, error) => {
+    const wallet = fakeWallet();
+    const routes = await repriced(wallet, []);
+    wallet.failNext("eth_signTypedData_v4", error);
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await sell("3");
+    if (error instanceof AttemptEndedError) expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("We couldn't tell whether the current listing of Neon Jacket was taken down");
+    else expect((await dialog().findByRole("alert")).textContent!.trim()).toBe(error.message);
+    expect(screen.queryByText(/We couldn't (list it|change its price)/)).toBeNull();
   });
 
   it.each<[string, () => Response | Promise<Response>]>([
@@ -2196,6 +2211,13 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
     await remove();
+    if (result !== "still possible") {
+      // This press only finds that out: it sends nothing, and the next one starts from what is on sale now.
+      expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't confirm the removal. An earlier request for this has finished, so nothing new was sent. Check My items to see if it's still for sale.");
+      expect(relayed).toHaveLength(1);
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      await remove();
+    }
     if (result === "rejected") {
       expect(await dialog().findByRole("alert")).toHaveTextContent("The network rejected it.");
       expect(wallet.sent).toHaveLength(0);

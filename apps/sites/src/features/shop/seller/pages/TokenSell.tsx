@@ -8,6 +8,7 @@
 // Marketplace move the collection's items, to take the current listing down, and to sign the listing. While the first is
 // missing, its owner goes on in two steps, each with its press: Authorize, and then Sign.
 
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, OtherOrderRemovedError, removeOnce, removeOrderOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -195,6 +196,9 @@ function sellFailure(thrown: unknown, step: Step, removed: boolean, token: Token
   if (step === "publish") return listingRefused(error) ? failed(dateRefused(error) ?? "The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
+  // The earlier one may have done it; with one still being made, it isn't known yet that it failed.
+  if (error instanceof AttemptEndedError) return { kind: "unknown", step };
+  if (error instanceof AttemptBusyError) return { kind: "error", headline: "", message: error.message };
   const throttle = relayThrottleText(error);
   if (throttle) return stopped(throttle);
   // That listing may be sold or gone already: nothing is said of it.
@@ -614,8 +618,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       if (error instanceof CancellationBusy && prior && endedCancellation(cancellationAttempt(prior.key))) return setPhase({ kind: "form" });
       const failure = sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, stillUp);
       if (orderMarket && !down && (failure.kind === "pending" || failure.kind === "unknown")) setSubmittedMarket(orderMarket);
-      // One the Shop refused may need another price: that is the form's.
-      setPhase(failure.kind === "error" && step !== "publish" ? { ...failure, at: at === "action" && !stands ? "authorize" : at } : failure);
+      // One the Shop refused may need another price, and what changed since it was opened another look: that is the form's.
+      setPhase(failure.kind === "error" && step !== "publish" && !(error instanceof AttemptStaleError) ? { ...failure, at: at === "action" && !stands ? "authorize" : at } : failure);
     }
   }
 

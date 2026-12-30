@@ -106,30 +106,6 @@ export async function requestChainSwitch(provider: WalletRequests, chainId: numb
 }
 
 /**
- * `requestChainSwitch`, with how it ended by the network the wallet is on afterwards, whatever it answered: `refused` when its
- * user declined, `unavailable` when it can't switch, didn't, or doesn't say its network within `readTimeoutMs`. Call ONLY
- * from the buyer's click.
- */
-export async function switchChain(provider: WalletRequests, chainId: number, readTimeoutMs = 15_000): Promise<"done" | "refused" | "unavailable"> {
-  const read = async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const silent = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), readTimeoutMs)));
-    return Promise.race([readChainId(provider).catch(() => null), silent]).finally(() => clearTimeout(timer));
-  };
-  const from = await read();
-  if (from === chainId) return "done";
-  if (from === null) return "unavailable";
-  let thrown: unknown;
-  try {
-    await requestChainSwitch(provider, chainId);
-  } catch (e) {
-    thrown = e;
-  }
-  if ((await read()) === chainId) return "done";
-  return isUserRejection(thrown) ? "refused" : "unavailable";
-}
-
-/**
  * Did the WALLET refuse the request as unauthorized (-32006 / 4100, or an HTTP 401 inside a provider
  * error)? Never a contract problem, though providers dress it up as a revert. Matched on codes only,
  * walking the nested errors wallets stack up; a message match would also catch our own API's 401s.
@@ -152,4 +128,22 @@ export function isWalletUnauthorizedError(e: unknown, depth = 0): boolean {
 export function accountCodeKind(code: unknown): "eoa" | "contract" | "unknown" {
   if (code === "0x") return "eoa";
   return typeof code === "string" && /^0x(?:[0-9a-fA-F]{2})+$/.test(code) ? "contract" : "unknown";
+}
+
+/** The wallet declined (4001, or ethers' ACTION_REJECTED), or said so in words (EIP-1193 wallets vary). */
+export function declined(e: unknown): boolean {
+  if (isUserRejection(e) || (e as { code?: unknown } | null)?.code === "ACTION_REJECTED") return true;
+  return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
+}
+
+export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
+
+/**
+ * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
+ * 4100 and 4200), no funds for the fee; or this page's own refusal, before the wallet was asked. Not a wallet that
+ * disconnected meanwhile (4900, 4901), which may have sent it.
+ */
+export function walletRefused(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return wasRefusedBeforeWallet(e) || declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }

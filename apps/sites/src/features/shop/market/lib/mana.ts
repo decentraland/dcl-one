@@ -6,6 +6,7 @@
 // (MANA (PoS) supports native meta-transactions); on Ethereum the wallet sends it and pays gas.
 
 import type { ReviewToken } from "@shop/model/review";
+import { settleAttempt } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { encodeFunctionData } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -180,6 +181,7 @@ async function decideApproval(
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
+    await settleAttempt(earlier.hash);
   }
   let allowance: bigint;
   try {

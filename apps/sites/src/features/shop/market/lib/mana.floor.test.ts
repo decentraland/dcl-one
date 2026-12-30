@@ -380,7 +380,7 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
 
     expect(await ask()).toBeNull();
     expect(state.posts).toBe(1);
-    expect(state.calls).toEqual([`getNonce@${hex(101n)}`, `allowance@${hex(101n)}`]);
+    expect(state.calls).toEqual([`getNonce@${hex(101n)}`, "getNonce@latest", `allowance@${hex(101n)}`]);
   });
 
   it("keeps the approval pending, with nothing posted again, when its nonce read as of the newest block fails", async () => {

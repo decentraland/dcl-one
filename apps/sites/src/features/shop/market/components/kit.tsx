@@ -8,6 +8,7 @@ import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { NOT_DONE, SIGN_IN_CHANGED } from "../lib/paidCall";
 import type { ReviewToken } from "@shop/model/review";
+import { signInNow, useSignInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
@@ -287,10 +288,13 @@ export function useShopAccountKind(): ShopAccountKind {
  * its category (`failureReport`), and ends the same way whether or not that report works.
  */
 export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: number }) {
-  const [state, setState] = useState<WriteState>({ kind: "idle" });
+  const signIn = useSignInNow();
+  const [written, setWritten] = useState<{ state: WriteState; signIn: number }>({ state: { kind: "idle" }, signIn });
   const attempts = useReviewAttempts(ended);
   const accountKind = useShopAccountKind();
   const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
+    const by = signInNow();
+    const setState = (state: WriteState) => setWritten({ state, signIn: by });
     setState({ kind: "working", label });
     try {
       const hash = await action((next) => setState({ kind: "working", label: next }), attempts.begin());
@@ -304,7 +308,10 @@ export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: num
       return false;
     }
   };
-  return { state, run, fail: (error: unknown) => setState({ kind: "failed", error }), reset: () => setState({ kind: "idle" }), busy: state.kind === "working" };
+  const setState = (state: WriteState) => setWritten({ state, signIn: signInNow() });
+  // What it said was for the sign-in that began it: another one, which may have no wallet, only sees that it goes on.
+  const shown: WriteState = written.signIn === signIn ? written.state : written.state.kind === "working" ? { kind: "working", label: "Finishing the last request…" } : { kind: "idle" };
+  return { state: shown, run, fail: (error: unknown) => setState({ kind: "failed", error }), reset: () => setState({ kind: "idle" }), busy: shown.kind === "working" };
 }
 
 export function formatDate(ms: number): string {

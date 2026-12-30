@@ -21,12 +21,11 @@ import { setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizati
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { relayedMayRun } from "@shop/checkout/chain/relayed-calls";
-import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
+import { AttemptOpenError } from "@shop/checkout/chain/attempts";
 import { readPages } from "@shop/api/pages";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { isGaslessUnavailable, provedNotSent, readMetaTxNonce } from "@shop/checkout/chain/metatx";
-import { isWrongNetworkError, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
+import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
@@ -222,10 +221,6 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
    */
   const whileUnsent = (pressed: ReviewToken) => liveWhile(pressed, () => onlineManager.isOnline() && !sentPermission(account, permission.id));
 
-  /** Whether something the relay was handed on the same permission before may still run. */
-  const earlierMayRun = (call: RefusedCall) =>
-    relayedMayRun(call, () => readMetaTxNonce(services.reader, { address: call.to, chainId: permission.chainId, metaTx: "functionSignature" }, account));
-
   /** Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have turned it off. */
   async function assertStillOn(review: ReviewToken) {
     if (!(await readNow())) throw new ReviewEndedError();
@@ -289,14 +284,6 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
             const signs = asked.method === "eth_signTypedData_v4";
             if (sends) {
               await assertStillOn(review);
-              if (permission.chainId === settlementChainId()) {
-                const { to = "", data = "0x" } = (asked.params?.[0] ?? {}) as { to?: string; data?: `0x${string}` };
-                if (await earlierMayRun({ chainId: permission.chainId, from: account, to, data })) {
-                  sent.current = true;
-                  throw refusedBeforeWallet(new ReviewEndedError());
-                }
-                assertReviewLive(review);
-              }
             }
             if (sends || signs) setAsking(true);
             const answer = await provider
@@ -318,6 +305,10 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         review,
       });
     } catch (e) {
+      if (e instanceof AttemptOpenError) {
+        sent.current = true;
+        return setError({ text: UNKNOWN });
+      }
       if (e instanceof ReviewEndedError) {
         // Off or on its way already: its row goes, or links the one on its way.
         const needless = qc.getQueryData(query.queryKey)?.on === false || sentPermission(account, permission.id);
@@ -338,8 +329,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       if (declined) return setError({ text: "You declined it in your wallet. It's still on." });
       // Never once a press before may have sent it, or something else on the same permission: paying for it could be for nothing.
       if (relays) {
+        if (e.earlierOpen) return setError({ text: UNKNOWN });
         const pays = (!relaysOnly && payOffer(e)) || undefined;
-        if (pays && (await earlierMayRun(pays.call))) return setError({ text: UNKNOWN });
         return setError({ text: limited ?? NOT_SENT, pays });
       }
       setError({ text: noFundsForFee(e) ? `You don't have enough ${gasTokenSymbol(permission.chainId)} for the network fee.` : friendlyError(e, NOT_SENT) });
@@ -635,8 +626,9 @@ function SettingsScreen() {
                   {ACTIONS[action]}
                 </h2>
                 <ul className={styles.list}>
+                  {/* What a row says of its wallet goes with the sign-in it was for. */}
                   {group.map((row) => (
-                    <PermissionRow key={`${account}:${row.permission.id}`} {...row} account={account} control={controlOf(row.permission)} hadFocus={hadFocus} all={all} />
+                    <PermissionRow key={`${account}:${controlOf(row.permission)}:${row.permission.id}`} {...row} account={account} control={controlOf(row.permission)} hadFocus={hadFocus} all={all} />
                   ))}
                 </ul>
               </section>

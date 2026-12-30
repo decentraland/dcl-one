@@ -10,6 +10,7 @@
 // read as the dialog opens and matched to exactly the row shown (`prepareOfferCancel`), Cancel offer waiting until it is.
 // That frozen trade is the confirmed intent, under the sign-in it was read with.
 
+import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ShopManaLine } from "@dcl/one-ui";
@@ -108,6 +109,9 @@ function cancelFailure(thrown: unknown, bid: Bid, web3: boolean, switches: boole
   const error = failureFor(thrown, !web3);
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  // The earlier one may have cancelled it; with one still being made, it isn't known yet that it failed.
+  if (error instanceof AttemptEndedError) return { kind: "unknown" };
+  if (error instanceof AttemptBusyError) return { kind: "error", retry: true, headline: "", message: error.message };
   /** Nothing is left to try: the only way on is to close. */
   const over = (headline: string, message: string, closeLabel = "Close"): Phase => ({ kind: "error", retry: false, headline, message, closeLabel });
   const throttle = relayThrottleText(error);

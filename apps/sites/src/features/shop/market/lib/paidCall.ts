@@ -1,7 +1,7 @@
 // The wallet of someone who chose to pay for the call the relay turned down: it sends that call and no other.
-import { readChainId, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+import { askedFor, askingFor, readChainId, refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
-import { ReviewEndedError } from "@shop/model/review";
+import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 
 /** What someone reads when the sign-in changed under what they confirmed. */
@@ -24,7 +24,9 @@ export function payingOnly(provider: Eip1193Provider, call: RefusedCall, same: (
         if (!exact || (await readChainId(provider)) !== call.chainId) throw refuse(NOT_DONE);
       }
       if (/^eth_send|sign/i.test(request.method) && !same()) throw refuse(SIGN_IN_CHANGED);
-      return provider.request(request);
+      // Whoever asks the wallet for it reads the review last, after reads of its own: the sign-in is read there too.
+      const what = askedFor(request);
+      return provider.request(what ? askingFor({ ...request }, { ...what, review: liveWhile(what.review, same) }) : request);
     },
   };
 }

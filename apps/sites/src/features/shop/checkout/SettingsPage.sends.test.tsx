@@ -10,7 +10,8 @@ import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { encodeFunctionData } from "viem";
-import { holdRelayed } from "@shop/checkout/chain/relayed-calls";
+import { inTurn } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { NO_REVIEW } from "@shop/model/review";
 import { deployedOffChainMarketplaces, ERC20_ABI, manaToken } from "@shop/market/lib/contracts";
 import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
@@ -576,7 +577,7 @@ describe("what the relay sent", () => {
     const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
     const mana = manaToken(CHAIN.POLYGON).address;
     const approval = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [MARKET, 5n] });
-    holdRelayed({ chainId: CHAIN.POLYGON, from: BOOK.buyer as `0x${string}`, to: mana, data: approval }, 1_000n);
+    await inTurn({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: mana, data: approval }, "relay", { review: NO_REVIEW, reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => void turn.open(1_000n));
     await press(await button(V3));
     expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: PAY })).toBeNull();
@@ -876,5 +877,25 @@ describe("a row that goes", () => {
     as(BOOK.creator);
     expect(await screen.findByText(NOTHING)).toBeInTheDocument();
     expect(screen.queryByText(/^Turned off/)).toBeNull();
+  });
+});
+
+describe("the same account, signed in by email while its wallet was asked", () => {
+  it.each(["answered", "failed"])("isn't told of that wallet, nor of how it %s", async (end) => {
+    const demo = open({ relay: "refuse" }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    const asked = demo.wallet.request.bind(demo.wallet);
+    let settle = () => {};
+    demo.wallet.request = (what) =>
+      what.method === "eth_sendTransaction"
+        ? new Promise((done, fail) => (settle = () => (end === "failed" ? fail(new Error("insufficient funds for gas")) : done(HASH))))
+        : asked(what);
+    await press(await readyToPay());
+    expect(await screen.findByText("Confirm it in your wallet")).toBeInTheDocument();
+    demo.view.rerender(<DemoShell demo={{ ...demo, host: { ...demo.host, walletKind: "managed" } }} path="/shop/settings"><SettingsPage /></DemoShell>);
+    await waitFor(() => expect(screen.queryByText("Confirm it in your wallet")).toBeNull());
+    await act(async () => settle());
+    await later();
+    expect(document.body.textContent).not.toMatch(/your wallet|network fee|POL\b/);
   });
 });
