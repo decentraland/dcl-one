@@ -2825,6 +2825,20 @@ describe('the in-world purchase with MANA', () => {
       expect(relayedTo(w)).toEqual([BOOK.marketplace.contract.toLowerCase()])
     })
 
+    it.each(['web3', 'managed'] as const)('asks a %s wallet for no approval once its listing was taken down, and ends with the reason', async (kind) => {
+      const w = world()
+      const listing = manaTrade()
+      const p = page(w, { kind, offer: manaListingOffer, trade: () => listing })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      auth.handlers.onAuthorize?.()
+      const failed = await p.until('failed')
+      expect(failed.view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+      expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
     it('asks for a new confirmation when the listing it would accept isn’t the one shown, even at the same price', async () => {
       const w = world()
       w.chain.allowances.set(`137:${BUYER}:${BOOK.marketplace.contract.toLowerCase()}`, maxUint256)
