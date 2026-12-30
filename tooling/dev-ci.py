@@ -42,6 +42,8 @@ LINUX_ONLY = ('apps/sites/**', 'apps/bevy-explorer/src/play/**', 'apps/creator-h
 RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library/dcl-*/**', 'library/vendor/rusty_enet/**',
                'library/vendor/basisu/**',
                'schemas/**', 'library/protocol/**', 'library/catalyst-api/**',
+               # Keep the Shop client's missing-order contract covered even if the orders.rs comment changes.
+               'library/ui/apps/shop/credits/payments-stripe.ts',
                '.cargo/**', '**/rust-toolchain*', 'flake.nix', 'flake.lock', 'Makefile',
                'infra/dev/**', 'infra/packages/**',
                # The workers' images, which the flake evaluates beside the packages, and what they import.
@@ -165,7 +167,7 @@ def plan(event, base, head):
 # Shared types, configuration, manifests, schemas and unknown crates keep full CI.
 BACKEND_CRATES = frozenset({
     'builder', 'camera-reel', 'chain-index', 'comms', 'content', 'db', 'explore',
-    'fed', 'jobs', 'land-authz', 'price', 'shop', 'social', 'storage', 'testing', 'worlds',
+    'fed', 'jobs', 'land-authz', 'price', 'social', 'storage', 'testing', 'worlds',
 })
 FRONTEND_ROOTS = ('apps/sites', 'apps/bevy-explorer/src/play', 'library')
 SOURCE_EXTENSIONS = ('ts', 'tsx', 'js', 'jsx', 'mts', 'mjs', 'cts', 'cjs', 'json')
@@ -189,6 +191,10 @@ def backend_source(path):
         return False
     if parts[:2] != ('services', 'catalyst'):
         return False
+    # Only Shop market implementations are eligible. Keep full Web coverage for
+    # credits, MANA, the relay and any new Shop modules.
+    if parts[2:5] == ('shop', 'src', 'market'):
+        return len(parts) >= 6
     if len(parts) >= 4 and parts[2] in ('src', 'tests'):
         return True
     return (len(parts) >= 5 and parts[2] in BACKEND_CRATES

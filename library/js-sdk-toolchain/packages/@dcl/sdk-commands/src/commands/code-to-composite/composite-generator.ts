@@ -14,11 +14,13 @@ async function ensureDirectoryExists({ fs }: Pick<CliComponents, 'fs'>, filePath
 }
 
 /**
- * Generates composite and CRDT files from an ECS engine state.
+ * Generates composite and CRDT files from an ECS engine state. The three files go inside
+ * `projectWorkingDirectory`, the folder of the scene.
  */
 export async function generateCompositeFiles(
   components: Pick<CliComponents, 'fs' | 'logger'>,
   engine: IEngine,
+  projectWorkingDirectory: string,
   compositeFilePath: string,
   crdtFilePath: string,
   entityNamesFilePath: string
@@ -42,7 +44,6 @@ export async function generateCompositeFiles(
   const crdtData = dumpEngineToCrdtCommands(_engine)
   await writeFileAtomically(components, crdtFilePath, crdtData)
 
-  const workingDirectory = path.dirname(compositeFilePath)
-  const fsAdapter: FileSystemInterface = createFileSystemInterfaceFromFsComponent(components, workingDirectory)
+  const fsAdapter: FileSystemInterface = createFileSystemInterfaceFromFsComponent(components, projectWorkingDirectory)
   await generateEntityNamesType(_engine, entityNamesFilePath, 'EntityNames', fsAdapter)
 }

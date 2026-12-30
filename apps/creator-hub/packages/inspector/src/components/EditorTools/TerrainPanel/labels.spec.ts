@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TerrainState } from '../../../lib/tools/terrain/session';
 import { DEFAULT_GRASS, NEW_TERRAIN_VARIATION } from '../../../lib/tools/terrain/codec';
 import { NO_MASK } from '../../../lib/tools/terrain/masks';
-import { budgetLevel, cursorText, hiddenSettingsChanged, moreSettingsName } from './labels';
+import { budgetLevel, cursorText, hiddenSettingsChanged } from './labels';
 
 const terrain = (patch: Partial<TerrainState> = {}, brush: Partial<TerrainState['brush']> = {}) =>
   ({
@@ -76,9 +76,9 @@ describe('when labelling the pointer', () => {
     expect(cursorText(terrain({ flattenHeight: 2.5 }, { kind: 'flatten' }))).toBe(
       'Flatten to 2.50 m',
     );
-    expect(cursorText(terrain({ mode: 'water', waterHover: 'runs-off' }))).toBe(
-      'No hollow: water runs off',
-    );
+    const hover = (open: boolean) => terrain({ mode: 'water', waterHover: { level: 0.5, open } });
+    expect(cursorText(hover(false))).toBe('Fills to 0.50 m · click');
+    expect(cursorText(hover(true))).toBe('Fills to the scene’s edge at 0.50 m · click');
     expect(cursorText(terrain())).toBeNull();
   });
 });
@@ -103,12 +103,5 @@ describe("when marking a tool's hidden settings", () => {
     ).toBe(true);
     // A setting of another tool doesn't mark this one.
     expect(hiddenSettingsChanged(terrain({ layers: snowy }), 'sculpt')).toBe(false);
-  });
-});
-
-describe('when naming the "More settings" row', () => {
-  it('should say when a closed section hides a changed setting', () => {
-    expect(moreSettingsName(true)).toBe('More settings, some changed');
-    expect(moreSettingsName(false)).toBe('More settings');
   });
 });

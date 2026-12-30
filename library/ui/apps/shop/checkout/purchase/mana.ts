@@ -123,17 +123,30 @@ const RELAYED_ALLOWANCE_WAIT_MS = 15_000;
 /** How long each may take: the buyer's step stays busy meanwhile, so one that hangs can't hold it. */
 const RELAYED_ALLOWANCE_READ_MS = 4_000;
 
+/** How long the read as of a block has to answer before the one at "latest" starts beside it. */
+const RELAYED_ALLOWANCE_ALONE_MS = 1_000;
+/** How long it has in all, when the one at "latest" says short: a little less than the try, which takes that answer then. */
+const RELAYED_ALLOWANCE_BESIDE_MS = RELAYED_ALLOWANCE_READ_MS - 100;
+
 /**
  * One read of a relayed sale's allowance: as of the last block this page saw a transaction mined in, or later. When no node
- * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so.
+ * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so. A read as of
+ * a block is two requests in a row: once it has taken `RELAYED_ALLOWANCE_ALONE_MS`, the one at "latest" starts beside it. The
+ * first of the two to answer is taken, but for one at "latest" that is short: it is only when the other says nothing in
+ * `RELAYED_ALLOWANCE_BESIDE_MS`.
  */
 async function readRelayedAllowance(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined): Promise<{ covered: boolean; behind: boolean }> {
   const mined = ctx.reader.callAt && ctx.reader.blockNumber ? minedThrough(auth.chainId) : undefined;
-  if (mined) {
-    const allowance = await directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined);
-    if (allowance !== null) return { covered: allowanceCovers(allowance, requiredWei), behind: false };
-  }
-  return { covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined };
+  const latest = async () => ({ covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined });
+  if (!mined) return latest();
+  const began = Date.now();
+  const since = directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined).then((allowance) => (allowance === null ? null : { covered: allowanceCovers(allowance, requiredWei), behind: false }));
+  const soon = await deadline(since, RELAYED_ALLOWANCE_ALONE_MS).catch(() => null);
+  if (soon) return soon;
+  const other = latest();
+  // Counted from the start of the try: a busy page may get here late.
+  const beside = deadline(since, RELAYED_ALLOWANCE_BESIDE_MS - (Date.now() - began)).catch(() => null);
+  return Promise.any([other.then(async (read) => (read.covered ? read : ((await beside) ?? read))), since.then((read) => read ?? other)]);
 }
 
 /**
@@ -249,6 +262,7 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     gasless: ctx.gasless,
     relayOnly: ctx.relayOnly,
     review: ctx.review,
+    check: ctx.check,
     requiredWei,
     exact,
   });
@@ -293,6 +307,7 @@ async function relayOrSend(
         relayerUrl: ctx.relayerUrl,
         fetchImpl: ctx.fetchImpl,
         review: ctx.review,
+        check: ctx.check && (() => ctx.check!()),
         onSigned,
         onSignedCall: opts.onSignedCall,
       });
@@ -313,6 +328,7 @@ async function relayOrSend(
     to: opts.target.address,
     data: opts.data,
     review: ctx.review,
+    check: ctx.check && (() => ctx.check!()),
     onHandoff: () => {
       onSigned();
       opts.onWalletSend?.();

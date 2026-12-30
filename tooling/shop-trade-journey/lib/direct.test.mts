@@ -4,8 +4,8 @@ import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } f
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
-import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -263,6 +263,23 @@ describe("a wallet's permissions on Sepolia", () => {
   });
 });
 
+describe("the permissions of a run on Sepolia", () => {
+  it("leave out the masks: it never reads or puts back one that was on", async () => {
+    const [read, sent]: [string[], object[]] = [[], []];
+    let on = true;
+    const chain = { chain: sepolia, readContract: async ({ address, functionName }: { address: string; functionName: string }) => {
+      read.push(address.toLowerCase());
+      return functionName === "allowance" ? 0n : address.toLowerCase() === SEPOLIA_MASKS && on;
+    } };
+    const wallet = { address: SIGNER, sendOwn: async (tx: object) => void sent.push(tx) };
+    const back = await permissionsNow({ chain, item: { contract: ITEMS, itemId: "0" } } as never, "A", wallet as never);
+    // Someone turns it off while the run goes.
+    on = false;
+    assert.deepEqual(await back(), { said: "A's permissions: none to put back", left: [] });
+    assert.deepEqual([read.includes(SEPOLIA_LAND.toLowerCase()), read.includes(SEPOLIA_MASKS), sent], [true, false, []]);
+  });
+});
+
 describe("cancelLeftOpen, with a rental", () => {
   it("takes down once what is still open for each LAND, and nothing that already ended", async () => {
     const { c, x, wallet, counts, calls } = onSepolia();
@@ -306,5 +323,70 @@ describe("cancelLeftOpen, with a rental", () => {
     wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" });
     wallet.sendOwn = async () => { throw new Error("no funds for gas"); };
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: ["what A was asked to rent it may still be open: no funds for gas"] });
+  });
+});
+
+describe("givenBack", () => {
+  const [A, B, OTHER] = ["a1", "b2", "c3"].map((x) => `0x${x.repeat(20)}` as Hex) as [Hex, Hex, Hex];
+  const token = { contract: SEPOLIA_ESTATES, tokenId: "7" };
+  type Sent = { hash: string; block?: number; reverts?: true };
+  /** `owners`: from each block on. `a` and `b`: what each sent, with no block when it isn't mined. `lost`: how many of B's have no
+   * hash. `back`: whether what the cleanup sends changes the owner. */
+  const asks = async ({ owners, a = [], b = [], lost = 0, back = true }: { owners: Record<number, Hex>; a?: Sent[]; b?: Sent[]; lost?: number; back?: boolean }) => {
+    const moves: string[] = [];
+    const at: Record<number, Hex> = { ...owners };
+    let head = 9;
+    const person = (name: string, address: Hex, sent: Sent[], gone: number) => ({
+      name, address, relayed: [],
+      wallet: { sent: sent.map((x) => x.hash), lost: gone, wanted: [], sendOwn: async ({ to }: { to: string }) => {
+        moves.push(`${name} to ${to}`);
+        if (back) at[12] = A;
+        return "0xback";
+      } },
+    }) as unknown as Person;
+    const c = { chain: {
+      chain: sepolia,
+      waitForTransactionReceipt: async ({ hash }: { hash: string }) => {
+        const one = hash === "0xback" ? { hash, block: 12 } : [...a, ...b].find((x) => x.hash === hash)!;
+        if (!one.block) throw new Error("Timed out");
+        return { status: "reverts" in one ? "reverted" : "success", blockNumber: BigInt(one.block) };
+      },
+      // A node that is behind, and catches up.
+      getBlockNumber: async () => BigInt(head++),
+      readContract: async ({ blockNumber }: { blockNumber: bigint }) => at[Math.max(...Object.keys(at).map(Number).filter((n) => n <= Number(blockNumber)))]!,
+    } } as unknown as Context;
+    const s = { wait: async <T,>(what: string, read: () => Promise<T | undefined>) => {
+      for (let n = 0; n < 9; n++) {
+        const got = await read();
+        if (got !== undefined) return got;
+      }
+      throw new Error(`gave up on ${what}`);
+    } } as unknown as Parameters<typeof givenBack>[1];
+    const said = await givenBack(c, s, person("A", A, a, 0), person("B", B, b, lost), token).catch((e: Error) => `fails: ${e.message}`);
+    return [said, moves.length];
+  };
+  const out = { hash: "0xout", block: 11 };
+  it("sends it back when the other one has it, and sees it with its owner", async () => {
+    assert.deepEqual(await asks({ owners: { 0: A, 11: B }, a: [out] }), ["B had it, and gave it back", 1]);
+    // Its own return failed for sure.
+    assert.deepEqual(await asks({ owners: { 0: A, 5: B }, a: [{ ...out, block: 5 }], b: [{ hash: "0xhome", block: 8, reverts: true }] }), ["B had it, and gave it back", 1]);
+  });
+  it("sends nothing when it is back, or never left", async () => {
+    assert.deepEqual(await asks({ owners: { 0: A } }), ["A has it", 0]);
+    assert.deepEqual(await asks({ owners: { 0: A, 5: B, 7: A }, a: [{ ...out, block: 5 }], b: [{ hash: "0xhome", block: 7 }] }), ["A has it", 0]);
+    // Its return got there while its receipt didn't.
+    assert.deepEqual(await asks({ owners: { 0: A, 5: B, 9: A }, a: [{ ...out, block: 5 }], b: [{ hash: "0xhome" }] }), ["A has it", 0]);
+  });
+  it("sends no second return while the first may still get there, and fails", async () => {
+    for (const first of [{ b: [{ hash: "0xhome" }] }, { lost: 1 }]) {
+      const [said, sent] = await asks({ owners: { 0: A, 5: B }, a: [{ ...out, block: 5 }], ...first });
+      assert.match(String(said), /^fails: B has it, and nobody knows what became of something that it sent.*nothing else is sent$/);
+      assert.equal(sent, 0);
+    }
+  });
+  it("fails when it may still leave, when neither has it, and when the return doesn't show", async () => {
+    assert.match(String((await asks({ owners: { 0: A }, a: [{ hash: "0xout" }] }))[0]), /^fails: A has it, .*it may still move$/);
+    assert.deepEqual(await asks({ owners: { 0: OTHER } }), ["fails: neither A nor B has it", 0]);
+    assert.deepEqual(await asks({ owners: { 0: B }, back: false }), ["fails: gave up on ownerOf to be A, after B sent it back", 1]);
   });
 });

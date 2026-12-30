@@ -23,13 +23,15 @@ export type ActionReads = {
   offer(args: EthereumActionArgs["acceptOffer"]): Promise<OfferReads>;
   /** The order the older marketplace holds for a token, zeros for none, and who holds the token. */
   order(args: EthereumActionArgs["removeOrder"]): Promise<{ id: string; seller: string; expiresAt: bigint; owner: string; time: bigint }>;
+  /** Who holds a NAME, and who controls its ENS record. */
+  record(token: { contract: string; tokenId: bigint }): Promise<{ owner: string; controller: string }>;
 };
 
 /** What an offer's acceptance needs beside the trade itself. `open`: its marketplace takes trades; `parcels`: an Estate holds what the offer was made for. */
 export type OfferReads = { open: boolean; owner: string; allowed: boolean; paid: boolean; parcels: boolean; time: bigint };
 
 /** How an action ends once nothing is left to send. */
-export type ActionDone = "unlisted" | "taken-back" | "allowed" | "sold";
+export type ActionDone = "unlisted" | "taken-back" | "allowed" | "sold" | "record-taken";
 
 type ActionEntry<Args> = {
   /** What tells one from another of its name, lowercase and without a colon at either end: two alike are the same send. */
@@ -149,6 +151,20 @@ const ACTIONS: { readonly [N in EthereumActionName]: ActionEntry<EthereumActionA
     done: "sold",
     waitsForNobody: true,
     trades: true,
+  },
+  takeRecord: {
+    key: ({ token }) => assetKey(token),
+    async state({ owner, token }, reads) {
+      const now = await reads.record(token);
+      if (!isSame(now.owner, owner)) return { kind: "ended", cause: "moved" };
+      return isSame(now.controller, owner) ? { kind: "over" } : { kind: "live" };
+    },
+    causes: ["moved"],
+    step: "take-record",
+    done: "record-taken",
+    waitsForNobody: true,
+    // Handed over since, it is taken again.
+    again: true,
   },
 };
 
