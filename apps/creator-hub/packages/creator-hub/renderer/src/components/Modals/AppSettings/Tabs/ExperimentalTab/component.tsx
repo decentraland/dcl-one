@@ -28,43 +28,43 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
   const [{ runningOnDclOne, envFromArgument, canRelaunch }] = useState(readRunningEnv);
   const handleDevAssetCatalogChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, useDevAssetCatalog: checked });
+      updateSettings({ useDevAssetCatalog: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
   const handleTerrainChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, experimentalTerrain: checked });
+      updateSettings({ experimentalTerrain: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleLevelsChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, experimentalLevels: checked });
+      updateSettings({ experimentalLevels: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleBlocksChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, experimentalBlocks: checked });
+      updateSettings({ experimentalBlocks: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleDclDevPlayChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, useDclDevPlay: checked });
+      updateSettings({ useDclDevPlay: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleDclOneEnvChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, useDclOneEnv: checked });
+      updateSettings({ useDclOneEnv: checked });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   const handleRestart = useCallback(() => {

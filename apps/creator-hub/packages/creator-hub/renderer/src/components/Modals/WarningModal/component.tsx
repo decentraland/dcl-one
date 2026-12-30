@@ -32,7 +32,6 @@ export function WarningModal({ open, onClose }: Props) {
 
     if (dontShowAgain) {
       updateAppSettings({
-        ...settings,
         previewOptions: {
           ...settings.previewOptions,
           showWarnings: false,
@@ -40,7 +39,7 @@ export function WarningModal({ open, onClose }: Props) {
       });
     }
     onClose(true);
-  }, [isLoading, dontShowAgain, settings, updateAppSettings, onClose]);
+  }, [isLoading, dontShowAgain, settings.previewOptions, updateAppSettings, onClose]);
 
   return (
     <Modal

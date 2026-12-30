@@ -6,7 +6,8 @@ import type { EditorConfig } from '/shared/types/config';
  */
 export interface BaseTabProps {
   settings: AppSettings;
-  updateSettings: (settings: AppSettings) => void;
+  /** Saves only what the user changed. */
+  updateSettings: (changes: Partial<AppSettings>) => void;
 }
 
 export interface ScenesTabProps extends BaseTabProps {

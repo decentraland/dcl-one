@@ -69,12 +69,15 @@ const pending = new Map<Locale, Pending>(
   translated.map(locale => {
     const current = texts.get(locale)!;
     const changed = new Set(changedKeys(english, recorded, locale));
-    const keys = Object.keys(english).filter(key => changed.has(key) || !(key in current));
+    const keys = Object.keys(english).filter(
+      key => changed.has(key) || translationProblem(english[key], current[key]) !== null,
+    );
     const waiting: Pending = {};
     for (const key of keys) waiting[key] = { english: english[key], previous: current[key] };
-    for (const [text, { places }] of editorTexts) {
-      if (text in editor.get(locale)!) continue;
-      waiting[text] = { english: text, shownIn: places[0].file };
+    const inEditor = editor.get(locale)!;
+    for (const [text, { places, formatted }] of editorTexts) {
+      if (translationProblem(text, inEditor[text], formatted) === null) continue;
+      waiting[text] = { english: text, previous: inEditor[text], shownIn: places[0].file };
     }
     return [locale, waiting];
   }),

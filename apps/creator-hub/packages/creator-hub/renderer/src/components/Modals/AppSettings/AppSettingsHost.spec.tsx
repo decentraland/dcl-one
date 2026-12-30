@@ -56,6 +56,34 @@ describe('AppSettingsHost', () => {
     expect(screen.getByRole('tab', { name: 'ESCENAS' })).toBeTruthy();
   });
 
+  it('should keep the last choice when a setting is switched back before it is saved', async () => {
+    renderAt('/home');
+    await act(
+      async () =>
+        void (await store.dispatch(
+          workspaceActions.updateSettings({ experimentalTerrain: false }),
+        )),
+    );
+    fireEvent.click(await screen.findByRole('tab', { name: 'EXPERIMENTAL' }));
+    const save = vi.mocked(preload.updateAppSettings).mockClear();
+    // The preload writes one change after another.
+    const finish: (() => void)[] = [];
+    save.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+    const terrain = screen.getByRole('switch', { name: /terrain/i });
+
+    fireEvent.click(terrain);
+    fireEvent.click(terrain);
+    await act(async () => finish[0]());
+    await act(async () => finish[1]());
+    save.mockResolvedValue(undefined);
+
+    expect(save.mock.calls.map(([changes]) => changes)).toEqual([
+      { experimentalTerrain: true },
+      { experimentalTerrain: false },
+    ]);
+    expect(store.getState().workspace.settings.experimentalTerrain).toBe(false);
+  });
+
   it('should open on About for a check for updates', async () => {
     renderAt('/home');
     act(() => void store.dispatch(actions.openAppSettingsToCheckForUpdates()));

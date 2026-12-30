@@ -16,8 +16,8 @@ const GeneralTab: React.FC<BaseTabProps> = ({ settings, updateSettings }) => {
   const language = toLocale(settings.language ?? current);
 
   const handleLanguageChange = useCallback(
-    (value: Locale) => updateSettings({ ...settings, language: value }),
-    [settings, updateSettings],
+    (value: Locale) => updateSettings({ language: value }),
+    [updateSettings],
   );
 
   return (

@@ -370,10 +370,11 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
   [workspaceActions.updateSettings.fulfilled.type]: {
     eventName: 'App Settings Changed',
     getPayload: (
-      action: ActionWithPayload<void, AppSettings>,
+      action: ActionWithPayload<void, Partial<AppSettings>>,
       getState: GetState,
     ): Events['App Settings Changed'] | null => {
-      const changed = changedSettings(getState().workspace.settings, action.meta.arg);
+      const previous = getState().workspace.settings;
+      const changed = changedSettings(previous, { ...previous, ...action.meta.arg });
       return changed.length > 0 ? { changed } : null;
     },
   },

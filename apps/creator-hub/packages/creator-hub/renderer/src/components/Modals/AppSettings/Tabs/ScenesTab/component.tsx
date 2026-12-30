@@ -25,22 +25,17 @@ const ScenesTab: React.FC<ScenesTabProps> = ({
 
   const handleChangeSceneFolder = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
-      const newSettings = { ...settings, scenesPath: event.target.value };
-      updateSettings(newSettings);
-      onValidateScenesPath(newSettings.scenesPath);
+      updateSettings({ scenesPath: event.target.value });
+      onValidateScenesPath(event.target.value);
     },
-    [settings, updateSettings, onValidateScenesPath],
+    [updateSettings, onValidateScenesPath],
   );
 
   const handleChangeUpdateDependenciesStrategy = useCallback(
     (value: string) => {
-      const newSettings = {
-        ...settings,
-        dependencyUpdateStrategy: value as DEPENDENCY_UPDATE_STRATEGY,
-      };
-      updateSettings(newSettings);
+      updateSettings({ dependencyUpdateStrategy: value as DEPENDENCY_UPDATE_STRATEGY });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   return (

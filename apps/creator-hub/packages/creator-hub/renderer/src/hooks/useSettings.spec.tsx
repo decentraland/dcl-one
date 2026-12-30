@@ -19,9 +19,7 @@ describe('when a setting is saved before the stored ones have loaded', () => {
     });
     const { locale } = store.getState().translation;
 
-    await act(async () =>
-      result.current.updateAppSettings({ ...result.current.settings, aiAssistant: false }),
-    );
+    await act(async () => result.current.updateAppSettings({ aiAssistant: false }));
 
     expect(save.mock.calls[0][0]).toEqual({ aiAssistant: false });
     expect(result.current.settings.aiAssistant).toBe(false);
