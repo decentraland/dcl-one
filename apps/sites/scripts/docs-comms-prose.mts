@@ -69,6 +69,55 @@ const updates: Record<string, readonly (readonly [string | RegExp, string])[]> =
       "Other explorers have their own limits. The Unity explorer lowers emission rates once more than 1000 particles are alive in the scene. For the mobile app, see [Lights and particles](/docs/creator/build-for-mobile/develop/optimize-performance/#lights-and-particles).",
     ],
   ],
+  // Levels are made in this repository: `@dcl/sdk/levels` and the Creator Hub's level actions.
+  "creator/scene-editor/interactivity/smart-items-advanced.md": [
+    [
+      /^- \*\*Spawn Entity\*\*.*$/m,
+      [
+        "$&",
+        "- **Load Level**: Loads a level where the item is, in place of the one it loaded before. See [About loading levels](/docs/creator/scene-editor/interactivity/smart-items-advanced/#about-loading-levels).",
+        "- **Unload Level**: Removes the level that the item loaded, with everything in it.",
+      ].join("\n"),
+    ],
+    [
+      /^## About click triggers$/m,
+      [
+        "## About loading levels",
+        "A level is a group of items that you make once and place as many times as you want, such as a room or an enemy. Use a **Load Level** action to bring one into the scene while it's running, for example to replace one room of a game with the next.",
+        "Levels are experimental. To see them, turn on **Levels** under **Experimental** in the settings of the Creator Hub. The scene needs a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.",
+        "A **Load Level** action has two fields:",
+        "- **Level**: The level to load. Pick from the levels of your scene.\n- **Visible to**: **Everyone** loads it for all players, and those who arrive later see it too. **Only the player who triggers it** leaves the other players as they were.",
+        "The level appears at the position of the item with the action, and turns, scales and moves with it. An invisible item works well for this. An item has one level at a time: loading another one takes its place, and loading the same one again changes nothing. **Unload Level** removes it, along with what its scripts and smart items made.",
+        "Smart items and scripts inside a level start when it's loaded. Each copy has its own actions, triggers, states and counters.",
+        "> [!NOTE]\n> **💡 Tip**: To load levels from code instead, see [Load and unload levels](/docs/creator/sdk7/architecture/composites/#load-and-unload-levels).",
+      ].join("\n\n") + "\n\n\n$&",
+    ],
+  ],
+  "creator/sdk7/architecture/composites.md": [
+    [
+      /^## Related pages$/m,
+      [
+        "## Load and unload levels",
+        "A level is a group of entities that you make once in the Creator Hub and place as many times as you want. Its original is in `assets/levels`. Use `levels` to load and unload them while the scene runs. Players share what is loaded by default, and those who arrive later see the same.",
+        "Levels are experimental. They need a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.",
+        "### A place for one level at a time",
+        "Use `levels.slot()` for the part of a scene that changes for everyone, such as the current stage of a game:",
+        "```ts\nimport { levels } from '@dcl/sdk/levels'\n\nexport function main() {\n  const stage = levels.slot('stage', {\n    initial: 'Forest',\n    position: { x: 8, y: 0, z: 8 }\n  })\n\n  // Later, for example when the players win\n  stage.load('Castle')\n\n  // Leaves the place empty\n  stage.unload()\n}\n```",
+        "The name of the slot is the same for every player, so call `levels.slot()` from code that every player runs, such as `main()`. Loading the level that is already there does nothing. A name that isn't a level of the scene throws an error that lists the ones there are.",
+        "What `main()` loads right away is only a starting point: a player who arrives later keeps what the others have loaded since.",
+        "### Copies made during play",
+        "Use `levels.spawn()` to add a copy each time, for example for each enemy:",
+        "```ts\nimport { Transform } from '@dcl/sdk/ecs'\nimport { levels } from '@dcl/sdk/levels'\n\nconst enemy = levels.spawn('Enemy', { position: { x: 4, y: 0, z: 4 } })\n\n// Moves the copy, for everyone\nTransform.getMutable(enemy.entity).position.x = 6\n\nenemy.unload()\n```",
+        "Each call makes a copy that all players see. Code that every player runs, such as `main()`, makes one for each player, so spawn from code that runs for one of them, such as the handler of a click. To remove a copy use `unload()`, and not `engine.removeEntity()`.",
+        "### Options",
+        "| Option | What it does |\n| --- | --- |\n| `position`, `rotation`, `scale` | Where the level stands. |\n| `parent` | The entity it hangs from. For a copy that players share, the parent must be shared too, with `syncEntity`. |\n| `shared` | `false` loads it only for this player. `true` by default. |\n| `initial` | For a slot: the level that is there until somebody loads another. |",
+        "### Scripts",
+        "The scripts of a level start when it loads. A script can have a `stop()` method, which runs when the level is unloaded. Entities, systems, timers and event handlers that a script makes go away with the level.",
+        "> [!WARNING]\n> **📔 Note**: This doesn't cover what a script makes after an `await`. Remove those things in `stop()`.",
+        "$&",
+      ].join("\n\n"),
+    ],
+  ],
   // Hosted lifecycle logs, persistent quotas and pod metrics are specific to Scene Insights on ONE.
   [sceneInsights]: [
     [
