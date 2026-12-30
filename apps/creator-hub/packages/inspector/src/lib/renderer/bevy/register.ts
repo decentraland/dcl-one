@@ -27,6 +27,7 @@ import { createCameraBridge } from './camera-bridge';
 import { createDropPointBridge } from './drop-point-bridge';
 import { createBevyToolSurface } from './tool-surface-bridge';
 import { createForwardEditBridge } from './forward-edits';
+import { createPendingEdits } from './pending-edits';
 import { connectSceneReload } from './scene-reload';
 import { createInputFocusBridge } from './input-focus-bridge';
 import { createLayoutReloadBridge } from './layout-reload-bridge';
@@ -614,6 +615,7 @@ export function registerBevyRenderer(): void {
         iframe: engine.iframe,
         subscribe: onSceneBuildEvent,
         isOwnWrite,
+        edits: createPendingEdits(loadAsset),
         isStopped: () => sceneRunBridge.isStopped(),
         takeStage: () => forwardBridge?.takeStage() ?? false,
         postRunning: running => sceneRunBridge.setRunning(running),
