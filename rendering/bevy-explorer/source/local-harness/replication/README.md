@@ -239,8 +239,10 @@ uv run local-harness/replication/rig-table.py rig-after.txt --edges rig-shared.t
 ```
 
 With other edges the cells print their lines and hold nothing, since each cell's list records the
-shipped edges. The table gives each measure with its bar over the cells, then cell by cell, with ✗
-past a bar.
+shipped edges. M5 classes each pair as the edges played draw it: one cubic, one cubic with a slope
+clamped, two pieces with a step, or a line (`old` is not classed). `RIG_EDGES` reaches the cells
+only; the bad-network, gait and silence tests keep the shipped edges. The table gives each measure
+with its bar over the cells, then cell by cell, with ✗ past a bar.
 
 Each cell's scenario lasts a few seconds, so a cell is mostly the start of a session, and a
 network's rarer events (a burst of loss every 15 s) may not fall in it. For a long session, the
