@@ -159,6 +159,7 @@ export async function sendUseCredits(
     to: opts.manager.address,
     data: opts.data,
     review: ctx.review,
+    check: ctx.check && (() => ctx.check!()),
     onHandoff: opts.onHandoff,
     onBroadcast: opts.onBroadcast,
     wait: ctx.wait,

@@ -10,7 +10,7 @@ import { DialogButton, DialogLinkButton } from "../../checkout/components/Checko
 import type { Block } from "../../market/components/tokenDialog";
 import { endOf, readReceipt, useTxWatch } from "../../market/components/useTxWatch";
 import { readContract } from "../../market/lib/rpc";
-import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
+import { SIGNATURES_ABI, tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { onChainTrade } from "../../market/lib/trades";
 import { bounded, EarlierMayRunError, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder, relayCancelOrder } from "../../market/purchase/executeOrder";
@@ -98,7 +98,7 @@ async function ended(token: Token, { listing, market }: Target) {
   if (!trade) throw new RemovalCheckFailed();
   const keys = tradeSignatureKeys(onChainTrade(trade, token.owner) as unknown as OnChainTrade, trade.contract, token.chainId);
   const reads = await Promise.allSettled(keys.map((key) => readContract({
-    chainId: token.chainId as ChainId, address: trade.contract, abi: CANCELLED_SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key],
+    chainId: token.chainId as ChainId, address: trade.contract, abi: SIGNATURES_ABI, functionName: "cancelledSignatures", args: [key],
   })));
   if (reads.some((read) => read.status === "fulfilled" && read.value === true)) return true;
   // Polling can wait for another read. A retry needs a definite negative for every key.

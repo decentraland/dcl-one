@@ -1,7 +1,7 @@
 import type { Entity, IEngine, Vector3Type } from '@dcl/ecs';
 import { COMPONENTS_WITH_ID, getNextId } from '@dcl/asset-packs';
 import { isLastWriteWinComponent } from '../../../hooks/sdk/useComponentValue';
-import { CoreComponents } from '../components/types';
+import { CoreComponents, EditorComponentNames } from '../components/types';
 import { addNetworkEntity } from '../enum-entity';
 import { PLAYER } from '../tree';
 import { DEFAULT_BODY_SHAPE, getBaseOutfitUrns } from '../../logic/wearables';
@@ -67,6 +67,8 @@ export function addComponent(engine: IEngine) {
       }
       if (isSyncedByAdmin(component)) {
         syncAdminItems(engine, entity);
+      } else if (component.componentName === EditorComponentNames.AdminTools) {
+        syncAdminItems(engine);
       }
     } else {
       throw new Error('Cannot add component: it must be an LWW component');

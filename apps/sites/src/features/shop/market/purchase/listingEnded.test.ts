@@ -8,13 +8,13 @@ import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, COLLECTION_V2_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import { SIGNATURES_ABI, tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import { setShopClient } from "@play/shop/api";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { resetUnconfirmedApprovalsForTests } from "../lib/mana";
-import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../lib/tradeSignatureKeys";
 import { createManaListing, onChainTrade } from "../lib/trades";
 import { purchaseFailure } from "../lib/tx";
 import { fakeChain, fakeShop, fakeWallet, noWait, STALL, type FakeWallet } from "../testing";
@@ -103,7 +103,7 @@ function listen() {
           return order ?? [id, seller, BOOK.land, price, BigInt(ENDS)];
         },
       },
-      [MARKET]: { abi: [...MARKETPLACE_ABI, ...CANCELLED_SIGNATURES_ABI], answer },
+      [MARKET]: { abi: [...MARKETPLACE_ABI, ...SIGNATURES_ABI], answer },
     },
   });
 }
@@ -136,6 +136,7 @@ const ENDED: [string, "an order" | "a signed listing", (chain: State) => void][]
   // Either one proves it, whatever happens to the read of the other.
   ["was cancelled with all its seller had signed, and nobody answers about its contract", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: 1n, contractSignatureIndex: STALL })],
   ["was cancelled with all that was signed for its contract, and nobody answers about its seller", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: 1n, signerSignatureIndex: STALL })],
+  ["was bought already", "a signed listing", ({ listing }) => void (listing.indexes = { signatureUses: 1n })],
   ["ran out by the chain's clock", "a signed listing", (now) => void (now.time = ENDS)],
   ["is for a token its seller no longer holds", "a signed listing", ({ listing }) => void (listing.owner = NEXT)],
 ];

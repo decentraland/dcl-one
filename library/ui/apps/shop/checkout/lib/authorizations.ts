@@ -318,11 +318,12 @@ export async function underGrantLock<T>(opts: AuthorizationContext & { auth: Sho
  * the relay's own refusal). A successful receipt for the hash the relay answered retires no record on its own: the record
  * goes once the target's nonce has passed the one it signed, and the allowance then says whether the grant is in place.
  */
-async function grantExactly(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<void> {
+async function grantExactly(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<boolean> {
   return underGrantLock(opts, () => grantExactlyHeld(opts));
 }
 
-async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<void> {
+/** Whether it granted: false when the allowance covered `amount` already. */
+async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthorization; amount: bigint }): Promise<boolean> {
   const { auth, amount, provider, account } = opts;
   const reader = opts.reader ?? readProvider();
   const target = metaTxTargetFor(auth);
@@ -339,15 +340,17 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       // for another gap, and a lost approve never keeps this account waiting.
       if (BigInt(pending.amount) === amount) {
         // A cancelled purchase sends nothing, not even again: the recorded approve stays as it is, to reconcile later.
+        await opts.check?.();
         if (!opts.review.live()) throw new GrantCancelledError();
-        return resendPendingGrant(opts, pending, reader);
+        await resendPendingGrant(opts, pending, reader);
+        return true;
       }
       supersede = pending;
     } else {
       clearPendingGrant(auth, account, pending);
     }
   }
-  if (!supersede && (await getAuthorizationStatus(auth, account, amount, reader))) return;
+  if (!supersede && (await getAuthorizationStatus(auth, account, amount, reader))) return false;
   if (!relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) || !target) throw new ExactGrantUnavailableError();
   const attempt = newAttemptId();
   const functionData = encodeAuthorizationCall(auth, true, amount);
@@ -362,6 +365,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       relayerUrl: opts.relayerUrl,
       fetchImpl: opts.fetchImpl,
       review: opts.review,
+      check: opts.check && (() => opts.check!()),
       // A replacement is signed only at the replaced one's own nonce, read as exactly that before the wallet is asked.
       ...(supersede ? { exactNonce: BigInt(supersede.nonce) } : {}),
       onSignedCall: ({ to, data, nonce }) => {
@@ -378,6 +382,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
     if (!receipt) throw new TxPendingError(txHash, "The authorization");
     if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
     await confirmGrant(opts, sent.grant!, amount, reader, target);
+    return true;
   } catch (e) {
     throw await settleFailedGrant(opts, e, sent.grant, supersede, reader, target);
   }
@@ -482,7 +487,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
   if (opts.amount !== undefined && (auth.kind !== AuthorizationKind.Allowance || opts.amount <= 0n || !active)) {
     throw new Error("An exact amount is granted only as a positive MANA allowance");
   }
-  if (opts.amount !== undefined) return grantExactly({ ...opts, amount: opts.amount });
+  if (opts.amount !== undefined) return void (await grantExactly({ ...opts, amount: opts.amount }));
   const reader = opts.reader ?? readProvider();
   const functionData = encodeAuthorizationCall(auth, active, opts.amount);
   const target = metaTxTargetFor(auth);
@@ -547,13 +552,13 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
 /**
  * Grants `auth` unless it already covers `requiredWei`. With `exact`, an allowance short of `requiredWei` is set to exactly
  * `requiredWei`, never more (the spender that pulls a credits + MANA gap), and only once no recorded exact grant can still
- * run (`grantExactly`); otherwise it is granted in full.
+ * run (`grantExactly`); otherwise it is granted in full. Resolves to whether it granted, false when it was covered already.
  */
-export async function ensureAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<void> {
+export async function ensureAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<boolean> {
   return asGrantCancelled(() => ensureAuthorizationNow(opts));
 }
 
-async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<void> {
+async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<boolean> {
   if (opts.exact && (opts.requiredWei === undefined || opts.requiredWei <= 0n)) {
     throw new Error("An exact allowance needs a positive amount");
   }
@@ -561,8 +566,9 @@ async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopA
   // Exact: a recorded grant is reconciled before the allowance is read (one another grant covers does not retire it).
   if (exact) return grantExactly({ ...rest, amount: requiredWei! });
   const authorized = await getAuthorizationStatus(opts.auth, opts.account, requiredWei, opts.reader ?? readProvider());
-  if (authorized) return;
+  if (authorized) return false;
   await setAuthorizationNow({ ...rest, active: true });
+  return true;
 }
 
 /** A review that ended inside a grant (read by the relay or the wallet's send) is the grant's cancellation, as its callers say it. */

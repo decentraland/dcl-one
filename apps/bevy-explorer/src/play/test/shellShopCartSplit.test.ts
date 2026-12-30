@@ -5,13 +5,13 @@
 import '@dcl/one-ui/apps/shop/checkout/attempts-setup'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256, type Hex } from 'viem'
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
+import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { createLedger, type CartSplitRecord } from '../shell/shop/ledger'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
-import { BOOK, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
+import { BOOK, creatorOrder, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
 import { itemAsset, type AssetId } from '@shop/model/asset'
 import { CHAIN } from '@shop/model/chain'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
@@ -355,6 +355,60 @@ describe('a cart paid with Credits and MANA together', () => {
       const [plan] = plansOf(w)
       expect(plan.parts.map((part) => part.kind)).toEqual(['credits', 'mana'])
       expect(ledgerOf(w).view(plan).map((v) => v.state)).toEqual(['bought', 'bought'])
+    })
+
+    describe('when the listing of its second part ends', () => {
+      /** Item 8 from the store, item 7 from its creator's listing, item 9 for MANA: three sales, in that order. */
+      const LISTED = [BOTH_B, BOTH_A, MANA_ONLY]
+      const listed = (w: World) =>
+        page(w, {
+          creditsCents: 230,
+          services: {
+            offers: () => async (queries, session) =>
+              Object.fromEntries(queries.map((q) => [q.key, q.asset.token.kind === 'item' && BigInt(q.asset.token.itemId) === BOTH_A ? creatorOrder(session) : offerFor(q.asset, session)])),
+            resolvers: () => ({ trade: async () => creatorTrade(), store: async () => ({ priceWei: w.price.wei, available: 10 }) })
+          }
+        })
+      const end = (w: World) => void w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      const released = (w: World) => w.shop.log.filter((q) => q.name === 'cancelCreditAuthorizations').map((q) => (q.body as { salts: string[] }).salts)
+
+      it.each([
+        ['before its Credits are held', 1, '', []],
+        ['once its Credits are held', 2, ' The Credits it held come back on their own.', [[`0x${'02'.repeat(32)}`]]]
+      ] as const)('%s: the first stays bought, nothing after it is paid, and the reason is said', async (_when, at, held, gaveBack) => {
+        const w: World = world({ authorize: (_b, n) => (n === at ? end(w) : undefined) })
+        const p = listed(w)
+        await p.open(LISTED)
+        ;(await p.until('method')).handlers.onPay?.('split')
+        const failed = await p.until('failed')
+        expect(failed.view).toMatchObject({
+          retry: false,
+          message: `Part of your purchase went through. One of the items is no longer available, so it wasn’t bought.${held} What wasn’t bought is still in your cart.`
+        })
+        expect(authorizations(w)).toHaveLength(at)
+        expect(relayedTo(w)).toEqual([MANAGER])
+        expect(released(w)).toEqual(gaveBack)
+        expect(plansOf(w)[0].parts.map((part) => part.state)).toEqual(['bought', 'failed', 'cancelled'])
+        expect(lastEvents(p.events).filter((e) => e.state === 'succeeded').map((e) => e.items.map((i) => i.itemId))).toEqual([[String(BOTH_B)]])
+      })
+
+      it('before its unanswered credit request goes again: it doesn’t, and the part stays unknown', async () => {
+        const w: World = world({
+          authorize: (_b, n) => {
+            if (n < 2) return undefined
+            end(w)
+            return { status: 503, body: { ok: false, error: 'unavailable' } }
+          }
+        })
+        const p = listed(w)
+        await p.open(LISTED)
+        ;(await p.until('method')).handlers.onPay?.('split')
+        await p.until('failed')
+        expect(authorizations(w)).toHaveLength(2)
+        expect(relayedTo(w)).toEqual([MANAGER])
+        expect(released(w)).toEqual([])
+        expect(plansOf(w)[0].parts.map((part) => part.state)).toEqual(['bought', 'authUnknown', 'cancelled'])
+      })
     })
 
     it('keeps an unknown credit request unknown: no next part, nothing sent after a reload, and a new plan only after closing it', async () => {

@@ -126,25 +126,25 @@ describe('createPendingEdits', () => {
 
     it('should drop the edit once a build has it', async () => {
       expect(edits.size).toBe(1);
-      expect(await edits.takeBuilt()).toBe(false);
+      expect(await edits.takeBuilt(true)).toBe(false);
       expect(edits.size).toBe(1);
 
       await scene.build();
-      expect(await edits.takeBuilt()).toBe(true);
+      expect(await edits.takeBuilt(true)).toBe(true);
       expect(edits.size).toBe(0);
-      expect(await edits.takeBuilt()).toBe(false);
+      expect(await edits.takeBuilt(true)).toBe(false);
     });
 
     // An item without a name is a deleted one, which goes live.
     it.skipIf(name === 'Name')('should drop its removal once a build has it', async () => {
       await scene.build();
-      await edits.takeBuilt();
+      await edits.takeBuilt(true);
       component().deleteFrom(scene.box);
       await scene.commit();
-      expect(await edits.takeBuilt()).toBe(false);
+      expect(await edits.takeBuilt(true)).toBe(false);
 
       await scene.build();
-      expect(await edits.takeBuilt()).toBe(true);
+      expect(await edits.takeBuilt(true)).toBe(true);
       expect(edits.size).toBe(0);
     });
   });
@@ -157,10 +157,10 @@ describe('createPendingEdits', () => {
       await scene.build();
       Counter.createOrReplace(scene.box, { id: 1, value: 2 });
       await scene.commit();
-      expect(await edits.takeBuilt()).toBe(false);
+      expect(await edits.takeBuilt(true)).toBe(false);
 
       await scene.build();
-      expect(await edits.takeBuilt()).toBe(true);
+      expect(await edits.takeBuilt(true)).toBe(true);
     });
   });
 
@@ -171,7 +171,52 @@ describe('createPendingEdits', () => {
       await scene.build();
       scene.components.Counter.createOrReplace(scene.box, { id: 1, value: 1 });
       await scene.commit();
-      expect(await edits.takeBuilt()).toBe(true);
+      expect(await edits.takeBuilt(true)).toBe(true);
+      expect(edits.size).toBe(1);
+    });
+  });
+
+  describe('when an edit never matches what a build writes', () => {
+    beforeEach(async () => {
+      // As when the scene's SDK writes the component in another way.
+      const { Counter } = scene.components;
+      const toBuilt = (value: number) => ({ id: 1, value });
+      Counter.createOrReplace(scene.box, toBuilt(1));
+      await scene.commit();
+      await scene.build();
+      const built = await scene.loadAsset('main.crdt');
+      scene.loadAsset.mockResolvedValue(built);
+      Counter.createOrReplace(scene.box, toBuilt(2));
+      await scene.commit();
+    });
+
+    it('should count it as built with the second save that lacks it', async () => {
+      expect(await edits.takeBuilt(true)).toBe(false);
+      expect(edits.size).toBe(1);
+      expect(await edits.takeBuilt(true)).toBe(true);
+      expect(edits.size).toBe(0);
+    });
+
+    it('should not count the builds that no save started', async () => {
+      await edits.takeBuilt(true);
+      expect(await edits.takeBuilt(false)).toBe(false);
+      expect(edits.size).toBe(1);
+    });
+
+    it('should start again when it is edited again', async () => {
+      await edits.takeBuilt(true);
+      scene.components.Counter.createOrReplace(scene.box, { id: 1, value: 3 });
+      await scene.commit();
+      expect(await edits.takeBuilt(true)).toBe(false);
+      expect(edits.size).toBe(1);
+    });
+
+    it('should not count a build whose scene was being read when it was made', async () => {
+      await edits.takeBuilt(true);
+      const reading = edits.takeBuilt(true);
+      edits.add(scene.box, scene.components.Counter as ComponentDefinition<unknown>);
+      expect(await reading).toBe(false);
+      expect(await edits.takeBuilt(true)).toBe(false);
       expect(edits.size).toBe(1);
     });
   });
@@ -184,7 +229,7 @@ describe('createPendingEdits', () => {
       scene.components.Tags.createOrReplace(scene.box, { tags: ['A'] });
       await scene.commit();
       scene.loadAsset.mockImplementation(load);
-      expect(await edits.takeBuilt()).toBe(true);
+      expect(await edits.takeBuilt(true)).toBe(true);
       expect(edits.size).toBe(0);
     });
   });

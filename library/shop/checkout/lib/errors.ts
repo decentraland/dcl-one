@@ -86,9 +86,13 @@ export function reportedText(e: unknown): string | null {
   return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown, ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown].find((line) => said.includes(line)) ?? null;
 }
 
-/** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
+/**
+ * The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. Never a relay's failure,
+ * whose words are the relay's own (a listing "cancelled"): a decline there comes as its own type.
+ */
 export function isRejection(e: unknown): boolean {
   const err = (e ?? {}) as ErrLike;
+  if (err.name === "GaslessUnavailableError") return false;
   return err.code === 4001 || err.code === "ACTION_REJECTED" || err.name === "AbortError" || /reject|denied|cancel/i.test(err.message ?? "");
 }
 

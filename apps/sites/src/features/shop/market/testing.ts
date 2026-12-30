@@ -10,6 +10,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
+import { MULTICALL3, MULTICALL_ABI } from "@shop/model/multicall";
 import type { Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { RpcError, setRpcTransport } from "./lib/rpc";
@@ -196,6 +197,19 @@ export function fakeChain(opts: {
     opts.calls?.push({ chainId, method, params });
     if (method === "eth_call") {
       const [{ to, data }] = params as [{ to: string; data: Hex }];
+      if (to === MULTICALL3) {
+        // One request answers them all: a read nobody answers is one that failed in it.
+        const result = decodeFunctionData({ abi: MULTICALL_ABI, data }).args![1]!.map(({ target, callData }) => {
+          try {
+            const stub = target === MULTICALL3 ? { abi: MULTICALL_ABI, answer: () => (opts.time === undefined ? STALL : BigInt(opts.time)) } : contracts[target.toLowerCase()]!;
+            const { functionName, args } = decodeFunctionData({ abi: stub.abi as Abi, data: callData });
+            return { success: true, returnData: encodeFunctionResult({ abi: stub.abi, functionName, result: stub.answer(functionName, args ?? [], null) } as never) };
+          } catch {
+            return { success: false, returnData: "0x" as Hex };
+          }
+        });
+        return encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", result });
+      }
       const stub = contracts[to.toLowerCase()];
       if (!stub) throw new Error(`no stub for ${to}`);
       // The nonce a relayed call signs: 0 at a contract whose stub doesn't say it.
