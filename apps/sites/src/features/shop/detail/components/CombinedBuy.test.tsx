@@ -398,6 +398,9 @@ describe("buying with Credits and MANA", () => {
     expect(demo.relay.posts).toHaveLength(relayed);
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4")).toHaveLength(relayed);
     expect(demo.wallet.sent).toEqual([]);
+    // A credit that was issued is given back, and no record of the purchase stays to be recovered.
+    await waitFor(() => expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(credits));
+    expect(Object.keys(localStorage).filter((key) => key.startsWith("dcl-shop-buynow-split"))).toEqual([]);
   });
 
   it("through a wallet that signs only what was confirmed: its sale is held to this item and to the MANA shown, and signs", async () => {

@@ -2413,7 +2413,7 @@ describe("a listing that ended while its purchase with Credits was open", () => 
   it.each(WHO)("holds none of the Credits of %s, and asks for nothing", async (_who, session) => {
     const h = await harness({ session });
     end(h);
-    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "failed", failure: { kind: "refused", message: GONE, final: true }, released: [] });
+    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "failed", failure: { kind: "refused", message: GONE, final: true, gone: true }, released: [] });
     expect(authorizations(h.shop)).toBe(0);
     expect(asked(h)).toEqual([]);
     expect(h.relay.posts).toEqual([]);
@@ -2429,7 +2429,7 @@ describe("a listing that ended while its purchase with Credits was open", () => 
         },
       },
     });
-    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true }, released: [CREDIT] });
+    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true, gone: true, creditsHeld: true }, released: [CREDIT] });
     expect(asked(h)).toEqual([]);
     expect(h.relay.posts).toEqual([]);
   });
@@ -2441,9 +2441,66 @@ describe("a listing that ended while its purchase with Credits was open", () => 
     await vi.waitFor(() => expect(asked(h)).toHaveLength(1));
     end(h);
     h.wallet.release();
-    expect(await run).toEqual({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true }, released: [CREDIT] });
+    expect(await run).toEqual({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true, gone: true, creditsHeld: true }, released: [CREDIT] });
     expect(asked(h)).toHaveLength(1);
     expect(h.relay.posts).toEqual([]);
+  });
+
+  /** The first request for the credit gets no answer, and the listing ends before it would go again. */
+  const unanswered = async () => {
+    const h: Harness = await harness({
+      handlers: {
+        authorizeCreditBatch: () => {
+          end(h);
+          throw new Error("the connection dropped");
+        },
+      },
+    });
+    return h;
+  };
+  const nothingAfter = (h: Harness) => {
+    expect(authorizations(h.shop)).toBe(1);
+    expect(asked(h)).toEqual([]);
+    expect(h.relay.posts).toEqual([]);
+    expect(h.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
+  };
+
+  it("ended before an unanswered request for the credit goes again: it doesn't, and its id is kept", async () => {
+    const h = await unanswered();
+    expect(await runGroup({ ...h.deps, keepCreditRequests: true }, h.group, h.resolved)).toEqual({
+      status: "failed",
+      failure: { kind: "refused", message: `${GONE} Any Credits it held come back on their own.`, final: true, gone: true },
+      released: [],
+    });
+    nothingAfter(h);
+    expect(h.store.creditsAsked([h.group])).toBeGreaterThan(0);
+  });
+
+  it("ended before an unanswered request under its caller's id goes again: it stays unknown", async () => {
+    const h = await unanswered();
+    const operationId = "0b5c2f4e-8a1d-4c3b-9e7f-1a2b3c4d5e6f";
+    const dispatched: number[] = [];
+    expect(await runGroup({ ...h.deps, operationId, onAuthorizeDispatch: ({ attempt }) => void dispatched.push(attempt) }, h.group, h.resolved)).toEqual({ status: "authUnknown", operationId });
+    expect(dispatched).toEqual([1]);
+    nothingAfter(h);
+  });
+
+  it("asks for the credit again while the chain doesn't say", async () => {
+    let n = 0;
+    const h: Harness = await harness({
+      handlers: {
+        authorizeCreditBatch: ({ body }) => {
+          if (++n === 1) {
+            end(h);
+            h.deps.ctx.reader = { ...h.chain, call: (chainId, to, data, signal) => (to === MULTICALL3 ? Promise.reject(new Error("the RPC is down")) : h.chain.call(chainId, to, data, signal)) };
+            throw new Error("the connection dropped");
+          }
+          return batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+        },
+      },
+    });
+    expect(await runGroup({ ...h.deps, keepCreditRequests: true }, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(n).toBe(2);
   });
 
   it("ended as the relay refuses the purchase: the wallet isn't asked to send it instead", async () => {

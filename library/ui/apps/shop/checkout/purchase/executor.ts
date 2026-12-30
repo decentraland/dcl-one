@@ -50,7 +50,7 @@ import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasles
 import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
-import { listingCheck, sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent } from "./sellerCheck";
+import { listingCheck, sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent, type CreditsHeld } from "./sellerCheck";
 import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
@@ -255,7 +255,7 @@ function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): Gr
   // The purchase stopped being its caller's (`RailContext.review` ended) before anything of it was sent.
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
   // The seller's token can't be sold, or that couldn't be read: nothing was signed for or sent.
-  if (e instanceof SellerStoppedError) return { kind: "refused", message: e.message, ...(e.stop === "unread" ? {} : { final: true }) };
+  if (e instanceof SellerStoppedError) return { kind: "refused", message: e.message, ...(e.stop === "unread" ? {} : { final: true }), ...(e.stop === "moved" ? { gone: true } : {}), ...(e.creditsHeld === true ? { creditsHeld: true } : {}) };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
   if (isNoSender(e)) return { kind: "refused", message: e.message };
   // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.
@@ -292,7 +292,7 @@ type Asked =
   | { kind: "authorized"; auth: CreditBatchAuthorization }
   | { kind: "refused"; error: unknown }
   | { kind: "unkept" }
-  /** `error`: the node did answer the last post, saying that it can't serve it now. */
+  /** `error`: the node did answer the last post, saying that it can't serve it now, or the listing ended before the request went once more. */
   | { kind: "unknown"; error?: unknown };
 
 /** An answer that doesn't name a credit as the node issues one; it is read as no answer. */
@@ -409,7 +409,8 @@ async function postWithin(
  * post. A refusal in the node's own words, or a stop before anything was posted, is a refusal. Anything else (no answer, a
  * timeout, an abort, an answer that isn't the node's) may have reserved: the same request goes once more while the caller
  * lets it, and a credit then is the one the node keys by this id; anything else leaves it unknown, a refusal included,
- * because it speaks of the retry and the first post may still have reserved.
+ * because it speaks of the retry and the first post may still have reserved. `check` runs before that second post: when it
+ * throws, the listing has ended, and the request doesn't go again.
  */
 async function authorizeNamed(
   deps: CheckoutDeps,
@@ -417,6 +418,7 @@ async function authorizeNamed(
   request: Omit<CreditBatchRequest, "operationId">,
   session: SignedSession | undefined,
   post: (named: NamedAuthorization) => Promise<CreditBatchAuthorization>,
+  check: (() => Promise<void>) | undefined,
 ): Promise<Asked> {
   const body: CreditBatchRequest = { ...request, operationId };
   const ms = deps.authorizeTimeoutMs ?? AUTHORIZE_MS;
@@ -426,6 +428,12 @@ async function authorizeNamed(
     return { kind: "authorized", auth: await postWithin(post, operationId, deps.ctx.review, ms) };
   } catch (error) {
     if (beforePost(error) || nodeRefusal(error)) return { kind: "refused", error };
+  }
+  if (!deps.ctx.review.live()) return { kind: "unknown" };
+  try {
+    await check?.();
+  } catch (error) {
+    return { kind: "unknown", error };
   }
   if (!deps.ctx.review.live() || !dispatch(2)) return { kind: "unknown" };
   try {
@@ -470,7 +478,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     return { status: "failed", failure, released: [] };
   }
   // A listing that ended holds no credit: read before one is asked for, and again before each request of the sale.
-  let creditHeld = false;
+  let creditHeld: CreditsHeld = false;
   const { trades, coupons } = signedUnits(lines);
   const standing = listingCheck(ctx, group.key.chainId, trades, coupons);
   const check = standing && ((sent?: AlreadySent) => standing(sent ?? (split?.authorized ? "authorized" : undefined), creditHeld));
@@ -499,7 +507,14 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const request = !named(deps) && deps.keepCreditRequests ? store.creditRequest(group, JSON.stringify(items), chargedCents(group, split), () => crypto.randomUUID()) : undefined;
   const operationId = deps.operationId ?? request?.id;
-  const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
+  // The first request may have reserved, with no answer read.
+  const checkAgain =
+    check &&
+    (() => {
+      creditHeld = "maybe";
+      return check();
+    });
+  const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post, checkAgain) : await authorizeOnce(post);
   if (asked.kind === "unknown") {
     if (named(deps)) return { status: "authUnknown", operationId: deps.operationId! };
     const failure: GroupFailure = asked.error ? failureFor(asked.error, isManagedWallet(ctx)) : { kind: "error", message: NO_CREDIT_ANSWER };

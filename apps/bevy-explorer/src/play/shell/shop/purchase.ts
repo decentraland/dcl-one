@@ -96,7 +96,7 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { authorizeFailure, createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { authorizeFailure, createManaFlow, GONE_PART, GONE_PART_HELD, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
 import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { listingCheck, SellerStoppedError, type ListingCheck } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
@@ -2951,7 +2951,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             else fail(op, ran.message, ran.retry === 'cancelled' ? again : ran.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
             return
           }
-          co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : noManaSpent(ran.message))
+          co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : manaPart(ran))
           move(run, ran.kind === 'cancelled' ? 'cancelled' : 'failed')
           break
         }
@@ -3053,7 +3053,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
 
   /** A checkout's failure after part of it went out: what went stands, the rest didn't. */
-  const partly = (why: string, cart: boolean): string => `Part of this purchase went through, but not all of it: ${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
+  const partly = (why: string, cart: boolean): string => `${why.startsWith(GONE_PART) ? 'Part of your purchase went through. ' : 'Part of this purchase went through, but not all of it: '}${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
 
   /**
    * Credits and MANA together, before anything is reserved: the item's sale read again, its MANA price `P` (a mint's, or a
@@ -3610,7 +3610,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           return refused(feeFree ? (note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE) : NOT_SENT_LATER, NEVER_WENT, 'failed')
         }
         // A failed group handed nothing off, or its transaction reverted: either way this attempt is over.
-        const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.final ? 'one of its items is no longer available.' : result.failure.message
+        const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.gone ? (result.failure.creditsHeld ? GONE_PART_HELD : GONE_PART) : result.failure.message
         return refused(result.failure.message, why, result.failure.kind !== 'refused' ? 'failed' : null)
       }
       case 'skipped':

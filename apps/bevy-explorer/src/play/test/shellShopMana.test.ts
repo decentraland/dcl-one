@@ -4090,6 +4090,18 @@ describe('the in-world purchase with MANA', () => {
       expect(w.relay.posts).toHaveLength(0)
     })
 
+    it('says an item is no longer available when its listing ended after another part was bought', async () => {
+      const w = world({ advancing: true })
+      allowed(w, STORE, MARKET)
+      w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      const p = cartPage(w)
+      await p.payMana()
+      expect((await p.until('failed')).view).toMatchObject({
+        message: 'Part of your purchase went through. One of the items is no longer available, so it wasn’t bought. What wasn’t bought is still in your cart.'
+      })
+      expect(relayedTo(w)).toEqual([STORE])
+    })
+
     it('refuses all of it as one purchase when its first sale is refused, with TRY AGAIN', async () => {
       const w = world({ advancing: true })
       allowed(w, STORE, MARKET)

@@ -26,8 +26,12 @@ const AFTER: Record<AlreadySent, string> = {
   cleared: "Your earlier MANA authorization was turned off, but ",
 };
 
-function said(stop: Stop, sent?: AlreadySent, creditsHeld = false): string {
-  const why = `${WHY[stop]}, so nothing was bought.${stop === "unread" ? " Try again in a moment." : ""}${creditsHeld ? " The Credits it held come back on their own." : ""}`;
+/** Credits held for the purchase before it stopped: by a credit that was issued, or `maybe`, by a request whose answer was never read. */
+export type CreditsHeld = boolean | "maybe";
+const held = (credits: CreditsHeld): string => (credits === "maybe" ? " Any Credits it held come back on their own." : credits ? " The Credits it held come back on their own." : "");
+
+function said(stop: Stop, sent?: AlreadySent, creditsHeld: CreditsHeld = false): string {
+  const why = `${WHY[stop]}, so nothing was bought.${stop === "unread" ? " Try again in a moment." : ""}${held(creditsHeld)}`;
   return sent ? `${AFTER[sent]}${why}` : why[0]!.toUpperCase() + why.slice(1);
 }
 
@@ -37,7 +41,7 @@ export class SellerStoppedError extends Error {
   constructor(
     readonly stop: Stop,
     sent?: AlreadySent,
-    creditsHeld?: boolean,
+    readonly creditsHeld?: CreditsHeld,
   ) {
     super(said(stop, sent, creditsHeld));
   }
@@ -72,8 +76,8 @@ const saleOf = (ctx: CheckContext, trades: readonly SignedTrade[], coupons: read
   coupons: coupons.map((coupon) => getOnChainCoupon(coupon)),
 });
 
-/** A check of a purchase's listings: throws `SellerStoppedError` once one ended. `creditsHeld`: a credit was issued for it. */
-export type ListingCheck = (sent?: AlreadySent, creditsHeld?: boolean) => Promise<void>;
+/** A check of a purchase's listings: throws `SellerStoppedError` once one ended. `creditsHeld`: whether a credit was issued for it. */
+export type ListingCheck = (sent?: AlreadySent, creditsHeld?: CreditsHeld) => Promise<void>;
 
 /**
  * The check a purchase that Credits pay, in whole or in part, makes before its credit is issued and before each request
