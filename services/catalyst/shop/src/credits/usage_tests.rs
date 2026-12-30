@@ -506,7 +506,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     assert_eq!(
         usages().await,
         6,
-        "every log once: the resumed window re-read nothing, the other manager's log is not ours"
+        "every log once: the blocks read again add nothing, the other manager's log is not ours"
     );
     for (salt, want) in [
         (&s1, "consumed"),
@@ -1698,6 +1698,48 @@ async fn a_first_use_into_the_headroom_debits_it_beside_the_purchase() {
         assert!(balance_is(&pool, &wallet.address, &(100 - debit).to_string()).await);
         db.drop().await;
     }
+}
+
+/// The index can find a credit's first use after a later one settled as the
+/// purchase. The two cost what they cost in the order of the chain.
+#[tokio::test]
+async fn a_first_use_found_late_costs_no_more_than_in_order() {
+    let Some(db) = OwnDatabase::create("usage_first_use_late").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let credits = Credits::new(pool.clone());
+    let mut block = 0;
+    // Tenths of a MANA of the first and the later use, and what is left of
+    // 200 credits.
+    for (first, later, left) in [(204, 102, "109"), (102, 204, "78"), (250, 56, "109")] {
+        for late in [false, true] {
+            let wallet = scratch_wallet();
+            let manager = scratch_wallet().address;
+            seed_wallet(&pool, &wallet.address, "0", "200").await;
+            let pledge = pledge_with_headroom(&pool, &wallet.address, Some(BUFFERED_SHARE)).await;
+            let mut uses = [(block + 1, first), (block + 2, later)];
+            block += 2;
+            if late {
+                uses.reverse();
+            }
+            for (at, tenths) in uses {
+                let wei = tenths * 10u128.pow(17);
+                used_at(&pool, &manager, at, &wallet.address, &pledge, wei).await;
+                let diffs = super::settlement::settle(&credits, 137, &manager, -1, 100)
+                    .await
+                    .unwrap();
+                assert!(diffs.iter().all(|d| d.consumed), "{diffs:?}");
+            }
+            let rows = settled_rows(&pool, &pledge).await;
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(
+                balance_is(&pool, &wallet.address, left).await,
+                "{first} then {later}, late {late}: {rows:?}"
+            );
+        }
+    }
+    db.drop().await;
 }
 
 /// The purchase's hold covers its charge alone. A wallet holding exactly the

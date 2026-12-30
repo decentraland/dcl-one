@@ -39,7 +39,8 @@
 //!   expiry is not proof a signed credit went unused), a later log debits
 //!   the remainder it spent at the credit's oracle rate. A replay finds the
 //!   settlement row and moves nothing; a debit the balance cannot cover
-//!   rolls back and is reported; the reconciler's full pass retries it.
+//!   rolls back and is reported; the passes whose fold still covers its block
+//!   and the reconciler's full pass retry it.
 //! - the publish: `folded_block = last_block = target` with the target's
 //!   chain time, only when the finalized head moved at most
 //!   [`HEAD_LAG_BLOCKS`] during the pass and no stop block holds the index
@@ -970,7 +971,8 @@ impl UsageIndex {
 
     /// Reads the [`REREAD_BLOCKS`] up to the cursor again and adds what the
     /// earlier read missed. The cursor stays where it is. The pass's budget
-    /// does not count these requests, so a small one still advances.
+    /// does not count these requests, so a small one still advances. A window
+    /// is no wider than the endpoint was seen to take.
     async fn reread(
         &self,
         rpc: &Rpc<'_>,
@@ -987,8 +989,10 @@ impl UsageIndex {
             if ctx.is_some_and(|c| c.is_cancelled()) {
                 return Ok(());
             }
+            let span = self.span.load(Ordering::Relaxed).max(1);
+            let upper = next.saturating_add(span - 1).min(to);
             let (usages, executions, reached, _) =
-                self.read_window(rpc, contract, next, to).await?;
+                self.read_window(rpc, contract, next, upper).await?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, self.settings.chain_id, &usages).await?;
             insert_executions(&mut tx, self.settings.chain_id, contract, &executions).await?;
