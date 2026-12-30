@@ -35,6 +35,31 @@ export function toPlatformMove(
   };
 }
 
+type PlatformConfig = NonNullable<ReturnType<typeof getPlatformConfig>>;
+
+/** The Tween of a platform once that stands at `position`. */
+export function movePlatformTween<T extends Pick<PBTween, 'mode'>>(
+  { componentName }: PlatformConfig,
+  tween: T,
+  position: Vector3Type,
+): T {
+  if (tween.mode?.$case !== 'move') return tween;
+  const isHorizontal = componentName === 'Horizontal Platform';
+  // The numbers of one place differ in their last digits from those of another.
+  const distance = Number(getPlatformDistance(tween.mode.move, isHorizontal).toFixed(4));
+  const move = toPlatformMove(position, distance, isHorizontal);
+  return { ...tween, mode: { $case: 'move', move } };
+}
+
+/** The settings of a smart platform, or null for any other item. */
+export function getPlatformConfig(engine: IEngine, entity: Entity) {
+  const Config = engine.getComponentOrNull(EditorComponentNames.Config) as
+    | EditorComponents['Config']
+    | null;
+  const config = Config?.getOrNull(entity);
+  return config?.fields.some(field => field.type === CoreComponents.TWEEN) ? config : null;
+}
+
 /**
  * A smart platform, which is an item whose settings show its Tween, moves from where it stands,
  * and its Tween holds that place in absolute numbers. Call this with each edit of the position, so
@@ -42,11 +67,8 @@ export function toPlatformMove(
  * the platform is selected: a Tween edit restarts a running scene.
  */
 export function syncPlatformTween(engine: IEngine, entity: Entity): void {
-  const Config = engine.getComponentOrNull(EditorComponentNames.Config) as
-    | EditorComponents['Config']
-    | null;
-  const config = Config?.getOrNull(entity);
-  if (!config?.fields.some(field => field.type === CoreComponents.TWEEN)) return;
+  const config = getPlatformConfig(engine, entity);
+  if (!config) return;
 
   const Tween = engine.getComponent(
     CoreComponents.TWEEN,
@@ -54,12 +76,11 @@ export function syncPlatformTween(engine: IEngine, entity: Entity): void {
   const Transform = engine.getComponent(
     CoreComponents.TRANSFORM,
   ) as LastWriteWinElementSetComponentDefinition<TransformType>;
-  const mode = Tween.getOrNull(entity)?.mode;
+  const tween = Tween.getOrNull(entity);
   const position = Transform.getOrNull(entity)?.position;
-  if (mode?.$case !== 'move' || !position) return;
+  if (tween?.mode?.$case !== 'move' || !position) return;
 
-  const isHorizontal = config.componentName === 'Horizontal Platform';
-  const move = toPlatformMove(position, getPlatformDistance(mode.move, isHorizontal), isHorizontal);
-  if (isSame(mode.move.start, move.start) && mode.move.end) return;
-  Tween.getMutable(entity).mode = { $case: 'move', move };
+  const { start, end } = tween.mode.move;
+  if (isSame(start, position) && end) return;
+  Tween.getMutable(entity).mode = movePlatformTween(config, tween, position).mode;
 }

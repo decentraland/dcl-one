@@ -13,6 +13,7 @@ import { createFileSystemInterface } from '../../logic/file-system-interface';
 import { createInMemoryStorage } from '../../logic/storage/in-memory';
 import { connectCrdtToEngine } from '../../sdk/connect-stream';
 import { createInspectorEngine } from '../../sdk/inspector-engine';
+import { createLevelSession } from '../../sdk/levels';
 import { createOperations } from '../../sdk/operations';
 import { BevySceneContext } from './BevySceneContext';
 import type { PendingEdits } from './pending-edits';
@@ -78,6 +79,7 @@ async function openScene() {
   return {
     box,
     components,
+    openLevels: () => createLevelSession({ engine, operations }, dataLayer),
     edits,
     loadAsset,
     operations,
@@ -218,6 +220,38 @@ describe('createPendingEdits', () => {
       expect(await reading).toBe(false);
       expect(await edits.takeBuilt(true)).toBe(false);
       expect(edits.size).toBe(1);
+    });
+  });
+
+  describe('when a level is placed', () => {
+    it('should drop what that wrote once a build has it, also after an update', async () => {
+      const { box, components, openLevels, operations } = scene;
+      for (const [name, value] of VALUES) {
+        const component = components[name] as ComponentDefinition<unknown> & Components['Tags'];
+        component.createOrReplace(box, value as never);
+      }
+      await scene.commit();
+      const session = openLevels();
+      await session.load();
+      const top = await session.create([box], 'Crate');
+      const { level } = components.LevelInstance.get(top);
+      const other = session.place(level, { x: 0.1, y: 1 / 3, z: 7.7 });
+      await scene.commit();
+      expect(edits.size).toBeGreaterThan(VALUES.length);
+      await scene.build();
+      await edits.takeBuilt();
+      expect(edits.size).toBe(0);
+
+      components.Counter.getMutable(top).value = 7;
+      await operations.dispatch();
+      await session.applyToLevel(top);
+      await scene.commit();
+      expect(components.Counter.get(other).value).toBe(7);
+      expect(edits.size).toBeGreaterThan(0);
+      await scene.build();
+      await edits.takeBuilt();
+      expect(edits.size).toBe(0);
+      session.dispose();
     });
   });
 
