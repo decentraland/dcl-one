@@ -270,7 +270,11 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
   const footprint = useMemo(() => landFootprint(tiles, parcels, estateId), [tiles, parcels, estateId]);
   // While the Rentals contract holds the LAND the page has no proof of whose it is, so it names nobody: the owner
   // row says where it is, and the offers' empty state invites no one.
-  const { owner, heldByRentals } = useLandHolder(nft, land);
+  const { owner: holder, heldByRentals } = useLandHolder(nft, land);
+  // Nor its last owner, once the account bought it here and the reads don't say so yet.
+  const purchases = usePurchases();
+  const bought = !!account && !sameAddress(nft.owner, account) && !!boughtHere(purchases, nft, account);
+  const owner = bought ? null : holder;
   const isOwner = !!owner && !!account && sameAddress(owner, account);
   const reported = useReportedToken(nft);
 
@@ -322,7 +326,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} onSignIn={onSignIn} />
+      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals || bought ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} onSignIn={onSignIn} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
@@ -916,7 +920,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                   <div className="shop-landtoken__upper">
                     The rent of this {assetType} ended on <strong>{dateText(endDate.getTime())}</strong>.
                   </div>
-                ) : (
+                ) : justBought ? null : (
                   <div className="shop-landtoken__upper" data-testid="land-not-for-sale">
                     Currently not listed for sale
                   </div>
@@ -1025,7 +1029,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           ) : null}
         </div>
       </div>
-      {reported ? null : (
+      {reported || justBought ? null : (
         <p className="shop-landpdp__note">
           <GeneralInfoButton size={16} aria-hidden="true" />
           {noLand ? (

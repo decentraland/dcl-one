@@ -1266,7 +1266,9 @@ export default function ItemDetail() {
               <hr className="shop-detail__divider" />
 
               {justBought ? (
-                <BoughtTokenNote />
+                <div className="shop-detail__bought">
+                  <BoughtTokenNote />
+                </div>
               ) : owns ? (
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
                 // its price, edit it or take it off sale). Its offers are reviewed from the Offers tab. A NAME has a third

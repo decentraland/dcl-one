@@ -298,6 +298,8 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(await page.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can manage it here.");
     expect(page.queryByTestId("land-buy")).toBeNull();
     expect(page.queryByTestId("make-offer")).toBeNull();
+    expect(page.queryByText("Owner")).toBeNull();
+    expect(page.queryByText(/not listed for sale|can only be purchased/)).toBeNull();
   });
 
   it.each(["web2", "web3"] as const)("shows the review to nobody else once a %s account signs in, nor again on its own", async (kind) => {

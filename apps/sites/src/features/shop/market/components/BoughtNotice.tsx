@@ -3,6 +3,7 @@ import { Alert, Button } from "@dcl/one-ui";
 
 import type { Bought } from "../lib/arrivals";
 import { forgetPurchases } from "../lib/confirmed-sales";
+import styles from "./BoughtNotice.module.css";
 
 const nameOf = ({ row }: Bought) => (row ? (row.nft.category === "ens" ? `${row.nft.name}.dcl.eth` : row.nft.name) : "Your purchase");
 const namesOf = (bought: readonly Bought[]) => (bought.length === 1 ? nameOf(bought[0]!) : "What you just bought");
@@ -12,8 +13,9 @@ export function BoughtNotice({ bought, shown, onAgain }: { bought: readonly Boug
   const failed = bought.filter(({ purchase }) => purchase.standing === "failed");
   const undone = bought.filter(({ purchase }) => purchase.standing === "undone");
   const late = shown.filter(({ purchase }) => purchase.late);
+  if (failed.length + undone.length + shown.length === 0) return null;
   return (
-    <>
+    <div className={styles.notices}>
       {failed.length > 0 ? (
         <Alert
           tone="error"
@@ -49,7 +51,7 @@ export function BoughtNotice({ bought, shown, onAgain }: { bought: readonly Boug
           {namesOf(shown)} is yours. It can take a few minutes before you can manage it.
         </Alert>
       ) : null}
-    </>
+    </div>
   );
 }
 
