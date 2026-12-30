@@ -22,9 +22,14 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 async function openScene() {
   const composite = createTempEngineContext();
   const door = composite.engine.addEntity();
+  composite.components.Name.create(door, { value: 'Door' });
   composite.components.Transform.create(door);
   composite.components.Actions.create(door, { id: 1, value: [] });
   composite.components.Placeholder.create(door, { src: 'door.glb' });
+  const handle = composite.engine.addEntity();
+  composite.components.Name.create(handle, { value: 'Handle' });
+  composite.components.Transform.create(handle, { parent: door });
+  composite.components.Actions.create(handle, { id: 2, value: [] });
   const storage = createInMemoryStorage({
     'assets/scene/main.composite': Buffer.from(JSON.stringify(generateMinimalComposite(composite))),
     'scene.json': Buffer.from(
@@ -45,6 +50,7 @@ async function openScene() {
     context,
     dataLayer,
     door,
+    handle,
     components,
     operations: createOperations(engine),
     onEdit,
@@ -98,6 +104,49 @@ describe('watchUnforwardedEdits', () => {
 
   it('should tell of a component taken off', async () => {
     scene.components.Actions.deleteFrom(door);
+    await commit();
+    expect(scene.onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('should tell of a component taken off an entity without a name', async () => {
+    const { engine } = scene.context;
+    scene.components.Actions.createOrReplace(engine.RootEntity, LOG);
+    await commit();
+    scene.onEdit.mockClear();
+    scene.components.Actions.deleteFrom(engine.RootEntity);
+    await commit();
+    expect(scene.onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  describe('when an item is deleted with the items under it', () => {
+    beforeEach(async () => {
+      scene.operations.removeEntity(door);
+      await commit();
+    });
+
+    it('should not tell of it, since the loaded scene loses them at once', () => {
+      expect(scene.context.editorComponents.Actions.has(door)).toBe(false);
+      expect(scene.context.editorComponents.Actions.has(scene.handle)).toBe(false);
+      expect(scene.onEdit).not.toHaveBeenCalled();
+    });
+
+    it('should tell of the undo, and not of the redo', async () => {
+      await scene.dataLayer.undo({});
+      await settle();
+      expect(scene.context.editorComponents.Actions.has(scene.handle)).toBe(true);
+      expect(scene.onEdit).toHaveBeenCalled();
+      scene.onEdit.mockClear();
+
+      await scene.dataLayer.redo({});
+      await settle();
+      expect(scene.context.editorComponents.Actions.has(door)).toBe(false);
+      expect(scene.onEdit).not.toHaveBeenCalled();
+    });
+  });
+
+  it('should tell of a component taken off one item while another is deleted', async () => {
+    scene.components.Actions.deleteFrom(door);
+    scene.operations.removeEntity(scene.handle);
     await commit();
     expect(scene.onEdit).toHaveBeenCalledTimes(1);
   });

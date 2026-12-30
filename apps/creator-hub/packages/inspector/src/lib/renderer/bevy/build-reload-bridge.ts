@@ -1,3 +1,4 @@
+import { normalize } from '../../logic/own-writes';
 import type { SceneBuildEvent } from '../../logic/scene-build-events';
 
 /**
@@ -19,6 +20,12 @@ import type { SceneBuildEvent } from '../../logic/scene-build-events';
  * nothing such an edit does, so reloading it mid-edit only disrupts — and Play consumes it
  * (`takeDeferredReload`), the way the standalone bevy-editor reloads a stale scene on
  * Play. A Play pressed before that bundle is there waits for it (`awaitBuild`).
+ *
+ * A save made during a build gets a bundle of its own, yet the build under way takes its
+ * trigger line. And the line of an edit's save can come just before the edit does, so a
+ * bundle built from an earlier save can look like the one with the edit. Such an edit stays
+ * pending until the next bundle, or until none can follow any more (`settle`).
+ *
  * Same-origin writes the inspector makes itself (code mode splicing `src/ui/*.tsx`) are
  * excluded through `isOwnWrite`.
  *
@@ -31,13 +38,16 @@ const COMPOSITE_FILE = 'assets/scene/main.composite';
 /** Files the editor's autosave writes; a cycle triggered only by these is not a code change. */
 const EDITOR_OUTPUT_FILES = [COMPOSITE_FILE, 'assets/scene/entity-names.ts'];
 
+const isSceneSave = (file: string) => normalize(file) === COMPOSITE_FILE;
+
 /** Bundle-saved events closer together than this are one reload (a burst of autosaves). */
 const QUIET_MS = 300;
 
 /** The longest a requested reload waits for the bundle of a rebuild under way. */
 const BUILD_WAIT_MS = 5000;
 
-const normalize = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
+/** How long a build is taken to last, from its trigger, until one is measured. */
+const BUILD_MS = 1000;
 
 export function isEditorOutput(file: string): boolean {
   return EDITOR_OUTPUT_FILES.includes(normalize(file));
@@ -83,8 +93,9 @@ export interface BuildReloadBridge {
   noteEdit(): void;
   /**
    * Call on Play, before `takeDeferredReload`. True when an edit may be in no bundle yet:
-   * the caller must not run the scene, which reloads as `requestReload` says. True once per
-   * edit, so that a build that fails doesn't keep the scene from running.
+   * the caller must not run the scene, which reloads as `requestReload` says. True until that
+   * reload, and then no more for the edit, so that a build that fails doesn't keep the scene
+   * from running.
    */
   awaitBuild(): boolean;
   /**
@@ -108,8 +119,23 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
   const buildWaitMs = options.buildWaitMs ?? BUILD_WAIT_MS;
 
   let triggers: string[] = [];
-  // An edit that no bundle has yet, and whether a Play has waited for it.
+  // An edit that no bundle surely has yet, and whether a Play has waited for it.
   let edit: 'none' | 'new' | 'awaited' = 'none';
+  // Whether a save was reported since the edit, and how many bundles can come before its own.
+  let isEditSaved = false;
+  let bundlesBeforeEdit = 0;
+  // The last bundle has the edit, or is the last one without it.
+  let isEditUnsure = false;
+  // Bundles that can still come: at most one for each trigger. The two files of an autosave
+  // are written together, so they count as one.
+  let bundlesDue = 0;
+  let lastTriggerAt = 0;
+  // When the build under way was triggered: before the last trigger, if that one came during it.
+  let buildTriggeredAt = 0;
+  let buildMs = BUILD_MS;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  // A Play waits for the pending reload.
+  let isPlayWaiting = false;
   // A reload was due but a new cycle started first: reload on THAT cycle's bundle instead,
   // so a burst never loads a bundle that is about to be superseded.
   let reloadCarried = false;
@@ -123,16 +149,47 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
   let lastDecision: 'none' | 'reload' | 'deferred' = 'none';
   let lastEditOnly = false;
 
+  const reloadNow = (reason: string) => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    timerRequest = null;
+    deferredReload = false;
+    if (isPlayWaiting && edit === 'new') edit = 'awaited';
+    isPlayWaiting = false;
+    reload(reason);
+  };
+
   const scheduleReload = (reason: string, request: string | null) => {
     // An immediate reload also covers any reload that was waiting for Play.
     deferredReload = false;
     timerRequest = request;
     if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      timerRequest = null;
-      reload(reason);
-    }, quietMs);
+    timer = setTimeout(() => reloadNow(reason), quietMs);
+  };
+
+  const takeRequest = () => {
+    const requested = requestedReason;
+    requestedReason = null;
+    if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
+    buildWaitTimer = null;
+    return requested;
+  };
+
+  /** After `delayMs` with no build event, no bundle is due any more. */
+  const settle = (delayMs: number) => {
+    if (settleTimer !== null) clearTimeout(settleTimer);
+    settleTimer = setTimeout(
+      () => {
+        settleTimer = null;
+        bundlesDue = 0;
+        if (!isEditUnsure) return;
+        isEditUnsure = false;
+        edit = 'none';
+        const requested = takeRequest();
+        if (requested !== null) reloadNow(requested);
+      },
+      Math.min(delayMs, buildWaitMs),
+    );
   };
 
   const decide = (editOnly: boolean, reason: string) => {
@@ -147,25 +204,31 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
   };
 
   const awaitBundle = (reason: string) => {
+    takeRequest();
     requestedReason = reason;
-    if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
     buildWaitTimer = setTimeout(() => {
-      buildWaitTimer = null;
-      requestedReason = null;
+      takeRequest();
       if (timer === null) scheduleReload(reason, reason);
     }, buildWaitMs);
   };
 
   const requestReload = (reason: string) => {
-    if (timer !== null || requestedReason !== null) return;
-    if (triggers.length > 0) awaitBundle(reason);
+    if (requestedReason !== null) return;
+    if (timer !== null) timerRequest ??= reason;
+    else if (triggers.length > 0 || isEditUnsure) awaitBundle(reason);
     else scheduleReload(reason, reason);
   };
 
-  const onBundleSaved = () => {
-    // The save that triggered this cycle can be the one before the edit's: the two reach us in
-    // any order. The edit's own then starts another cycle, on whose bundle the reload lands.
-    const hasEdit = edit !== 'none' && triggers.some($ => normalize($) === COMPOSITE_FILE);
+  /** Whether the bundle that landed can have the edit, which then stays pending if it is unsure. */
+  const takeEdit = (): boolean => {
+    if (edit === 'none' || !(isEditSaved || triggers.some(isSceneSave))) return false;
+    isEditUnsure = !isEditSaved || bundlesBeforeEdit > 0;
+    if (isEditUnsure) bundlesBeforeEdit--;
+    else edit = 'none';
+    return true;
+  };
+
+  const onBundleSaved = (hasEdit: boolean) => {
     if (triggers.length === 0 && !reloadCarried) {
       // A bundle with no trigger of its own is a rebuild that was already queued when
       // the previous bundle landed — the bundler serialises overlapping rebuilds, and
@@ -191,14 +254,25 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       : reloadCarried
         ? 'carried over from an interrupted reload'
         : 'a script or smart item was edited';
-    if (hasEdit) edit = 'none';
     reloadCarried = false;
     decide(editOnly, reason);
   };
 
   const unsubscribe = subscribe(event => {
     if (event.kind === 'rebuild') {
+      if (isSceneSave(event.file)) {
+        if (!isEditSaved) bundlesBeforeEdit = bundlesDue;
+        isEditSaved = true;
+        isEditUnsure = false;
+      }
+      if (isSceneSave(event.file) || !isEditorOutput(event.file)) {
+        const now = performance.now();
+        buildTriggeredAt = bundlesDue > 0 ? lastTriggerAt : now;
+        lastTriggerAt = now;
+        bundlesDue++;
+      }
       triggers.push(event.file);
+      settle(buildWaitMs);
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -208,21 +282,43 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       }
       return;
     }
-    const requested = requestedReason;
-    requestedReason = null;
-    if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
-    buildWaitTimer = null;
-    onBundleSaved();
-    if (requested !== null && timer === null) scheduleReload(requested, requested);
+    bundlesDue = Math.max(0, bundlesDue - 1);
+    if (triggers.length > 0) {
+      const tookMs = performance.now() - buildTriggeredAt;
+      // Of three triggers or more, the build can be that of an earlier one, and longer.
+      buildMs = triggers.length < 3 ? tookMs : Math.max(buildMs, tookMs);
+    }
+    settle(bundlesDue > 0 ? buildMs + quietMs : quietMs);
+    const hasEdit = takeEdit();
+    if (isEditUnsure && requestedReason !== null) {
+      // The reload waits on, and covers whatever else this bundle brought.
+      triggers = [];
+      reloadCarried = false;
+      lastDecision = 'reload';
+      lastEditOnly = true;
+      return;
+    }
+    const requested = takeRequest();
+    onBundleSaved(hasEdit);
+    if (requested === null) return;
+    if (timer === null) scheduleReload(requested, requested);
+    else timerRequest = requested;
   });
 
   return {
     noteEdit: () => {
       edit = 'new';
+      isEditSaved = false;
+      isEditUnsure = false;
+      if (triggers.length > 0) return;
+      // With no build under way, a reload that waits is due unless one starts now.
+      const requested = takeRequest();
+      if (requested !== null) scheduleReload(requested, requested);
     },
     awaitBuild: () => {
-      if (edit !== 'new' && !(deferredReload && triggers.length > 0)) return false;
-      if (edit === 'new') edit = 'awaited';
+      const isBuilding = deferredReload && triggers.length > 0;
+      if (edit !== 'new' && !isPlayWaiting && !isBuilding) return false;
+      isPlayWaiting = true;
       requestReload('Play waited for the last edit');
       return true;
     },
@@ -236,8 +332,9 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       unsubscribe();
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
-      buildWaitTimer = null;
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = null;
+      takeRequest();
     },
   };
 }

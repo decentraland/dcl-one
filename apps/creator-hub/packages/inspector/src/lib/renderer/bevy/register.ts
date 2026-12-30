@@ -27,7 +27,7 @@ import { createCameraBridge } from './camera-bridge';
 import { createDropPointBridge } from './drop-point-bridge';
 import { createBevyToolSurface } from './tool-surface-bridge';
 import { createForwardEditBridge } from './forward-edits';
-import { createBuildReloadBridge } from './build-reload-bridge';
+import { connectSceneReload } from './scene-reload';
 import { createInputFocusBridge } from './input-focus-bridge';
 import { createLayoutReloadBridge } from './layout-reload-bridge';
 import { createFlyInputBridge } from './fly-input-bridge';
@@ -45,7 +45,6 @@ import { createPreviewBridge } from './preview-bridge';
 import { createSceneBaseBridge } from './scene-base-bridge';
 import { createSceneConsole } from './scene-console';
 import { createSceneRunBridge } from './scene-run-bridge';
-import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge, createSelectionHighlights } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
@@ -611,43 +610,20 @@ export function registerBevyRenderer(): void {
         },
       });
       const offSceneConsole = sceneRunBridge.onStoppedChange(sceneConsole.setStopped);
-      // Hot-reload on code changes (#1419) — decided from the bundler's own per-file
-      // build events the host relays, so the editor's autosave rebuilds never reload
-      // (#1391). See build-reload-bridge.ts.
-      const buildReload = createBuildReloadBridge({
+      const buildReload = connectSceneReload(bevy, {
+        iframe: engine.iframe,
         subscribe: onSceneBuildEvent,
         isOwnWrite,
-        isRunning: () => bevy.sceneRun.isRunning(),
-        reload: reason => {
-          console.info(`[bevy] hot-reloading the scene (${reason})`);
-          // Preserve the RUN state across a hot-reload: reset() always lands frozen
-          // (the Stop default), but a code edit while the user is running the scene
-          // should keep running with the new code (like the preview window). Capture
-          // whether it was playing BEFORE reset flips it, then re-request Play —
-          // reset() defers it (#resetting guard) and applies it on reset-complete.
-          const wasRunning = bevy.sceneRun.isRunning();
-          void bevy.sceneRun.reload({ paused: !wasRunning && !sceneRunBridge.isStopped() });
-          if (wasRunning) bevy.sceneRun.setRunning(true);
+        isStopped: () => sceneRunBridge.isStopped(),
+        takeStage: () => forwardBridge?.takeStage() ?? false,
+        postRunning: running => sceneRunBridge.setRunning(running),
+        setSceneFrozen: frozen => {
+          forwardBridge?.setSceneFrozen(frozen);
+          // NPC hitboxes exist only while the scene is frozen
+          avatarHitboxes?.refresh();
         },
       });
       const offUnforwardedEdits = watchUnforwardedEdits(bevy.context, buildReload.noteEdit);
-
-      bevy.setSceneRunPoster(
-        createSceneRunPoster({
-          iframe: engine.iframe,
-          awaitBuild: () => buildReload.awaitBuild(),
-          takeDeferredReload: () => buildReload.takeDeferredReload(),
-          takeStage: () => forwardBridge?.takeStage() ?? false,
-          reset: () => void bevy.sceneRun.reload(),
-          requestRunning: running => bevy.sceneRun.setRunning(running),
-          postRunning: running => sceneRunBridge.setRunning(running),
-          setSceneFrozen: frozen => {
-            forwardBridge?.setSceneFrozen(frozen);
-            // NPC hitboxes exist only while the scene is frozen
-            avatarHitboxes?.refresh();
-          },
-        }),
-      );
 
       // Wire the engine-window bindings for the initial boot. Re-run on reboot.
       rewireEngineBindings(engine.engineWindow);

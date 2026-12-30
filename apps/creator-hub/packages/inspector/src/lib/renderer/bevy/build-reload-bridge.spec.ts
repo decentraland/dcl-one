@@ -369,6 +369,140 @@ describe('createBuildReloadBridge', () => {
       expect(reload).toHaveBeenCalledTimes(2);
     });
 
+    describe('and the bundle of an earlier save took the lines of both saves', () => {
+      const BUILD_MS = 2500;
+
+      beforeEach(() => {
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        vi.advanceTimersByTime(BUILD_MS - 50);
+        bridge.noteEdit();
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        vi.advanceTimersByTime(50);
+        emit({ kind: 'bundle-saved' });
+      });
+
+      it('should wait for the bundle of the edit, then reload once', () => {
+        expect(play()).toBe(true);
+        vi.advanceTimersByTime(BUILD_MS);
+        expect(reload).not.toHaveBeenCalled();
+
+        emit({ kind: 'bundle-saved' });
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(BUILD_WAIT_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(bridge.awaitBuild()).toBe(false);
+      });
+
+      it('should wait no longer than another build takes when both saves were in one bundle', () => {
+        expect(play()).toBe(true);
+        vi.advanceTimersByTime(BUILD_MS + QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(bridge.awaitBuild()).toBe(false);
+      });
+
+      it('should not wait once the bundle of the edit is there', () => {
+        emit({ kind: 'bundle-saved' });
+        expect(play()).toBe(false);
+        expect(bridge.takeDeferredReload()).toBe(true);
+      });
+    });
+
+    it('should not wait long for an edit made after an item was dragged for a while', () => {
+      cycle(COMPOSITE);
+      for (let i = 0; i < 100; i++) {
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        vi.advanceTimersByTime(90);
+      }
+      emit({ kind: 'bundle-saved' });
+      bridge.noteEdit();
+      cycle(COMPOSITE);
+      expect(play()).toBe(true);
+      vi.advanceTimersByTime(QUIET_MS * 2);
+
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    describe('and the bundle of an earlier save lands before the save of the edit is reported', () => {
+      beforeEach(() => {
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        bridge.noteEdit();
+        emit({ kind: 'bundle-saved' });
+      });
+
+      it('should wait for the bundle of the edit, then reload once', () => {
+        expect(play()).toBe(true);
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        vi.advanceTimersByTime(QUIET_MS * 3);
+        expect(reload).not.toHaveBeenCalled();
+
+        emit({ kind: 'bundle-saved' });
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+      });
+
+      it('should take the bundle for that of the edit when no other save is reported', () => {
+        expect(play()).toBe(true);
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+
+        cycle(COMPOSITE);
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('should wait past the bundle of a source file saved just before the scene', () => {
+      bridge.noteEdit();
+      emit({ kind: 'rebuild', file: CODE });
+      emit({ kind: 'rebuild', file: COMPOSITE });
+      vi.advanceTimersByTime(QUIET_MS * 2);
+      expect(play()).toBe(true);
+      emit({ kind: 'bundle-saved' });
+      vi.advanceTimersByTime(QUIET_MS);
+      expect(reload).not.toHaveBeenCalled();
+
+      emit({ kind: 'bundle-saved' });
+      vi.advanceTimersByTime(QUIET_MS);
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not wait for a build when an edit is noted only after its bundle', () => {
+      emit({ kind: 'rebuild', file: COMPOSITE });
+      bridge.noteEdit();
+      expect(play()).toBe(true);
+      emit({ kind: 'bundle-saved' });
+      bridge.noteEdit();
+      vi.advanceTimersByTime(QUIET_MS);
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(bridge.awaitBuild()).toBe(false);
+    });
+
+    it('should keep waiting when Play is pressed again, until the reload', () => {
+      bridge.noteEdit();
+      expect(play()).toBe(true);
+      emit({ kind: 'rebuild', file: COMPOSITE });
+      expect(bridge.awaitBuild()).toBe(true);
+      emit({ kind: 'bundle-saved' });
+      expect(bridge.awaitBuild()).toBe(true);
+      vi.advanceTimersByTime(QUIET_MS);
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(bridge.awaitBuild()).toBe(false);
+    });
+
+    it('should reload when a build that fails starts just before the reload', () => {
+      bridge.noteEdit();
+      play();
+      cycle(COMPOSITE);
+      emit({ kind: 'rebuild', file: CODE });
+      vi.advanceTimersByTime(BUILD_WAIT_MS + QUIET_MS);
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(bridge.awaitBuild()).toBe(false);
+    });
+
     it('should not wait once a bundle has the edit', () => {
       bridge.noteEdit();
       cycle(COMPOSITE);
