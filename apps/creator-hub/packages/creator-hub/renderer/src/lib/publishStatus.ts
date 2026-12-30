@@ -26,9 +26,12 @@ type LiveScene = {
 /** The scene live at a target, `null` for none, or `undefined` when it could not be read. */
 type Lookup = LiveScene | null | undefined;
 
-// A content server that just took a publish can answer with what was there before for a while.
+// A content server that just took a publish can go without listing it for a while.
 const SETTLE_TIME = minutes(10);
-const MAX_WORLD_REQUESTS = 6;
+
+// Shared by every check, so that one started while another ends adds no work beside it.
+const limitWorldRequests = createLimit(6);
+const limitComparisons = createLimit(2);
 
 const toCoords = (parcel: string) => parcel.split(',').map(Number) as Coords;
 
@@ -95,39 +98,41 @@ async function getStatus(
   project: Project,
   { parcel, worldName, record }: Target,
   live: Lookup,
+  signal: AbortSignal,
 ): Promise<PublishStatus | null> {
   const place = worldName ?? parcel;
   const recorded = record && { place, publishedAt: record.publishedAt };
   if (live === undefined) return recorded ? { kind: 'unverified', ...recorded } : null;
 
   const isRecorded = !!record && live?.id === record.deploymentHash;
-  if (record && recorded && !isRecorded && (!live || live.publishedAt < record.publishedAt)) {
-    if (isTimeAgo(record.publishedAt, SETTLE_TIME)) return { kind: 'published', ...recorded };
-    // A scene older than the last publish can't have replaced it: the server is behind, or it is
+  if (record && recorded && !isRecorded) {
+    // An empty answer soon after a publish is a server that lags, or a scene taken down since. And
+    // a scene older than the last publish can't have replaced it: the server is behind, or it is
     // the one of another environment, which records don't tell apart.
-    if (live) return { kind: 'unverified', ...recorded };
+    const isUncertain = live
+      ? live.publishedAt < record.publishedAt
+      : isTimeAgo(record.publishedAt, SETTLE_TIME);
+    if (isUncertain) return { kind: 'unverified', ...recorded };
   }
   if (!live || (!record && !isSameScene(project, live))) return null;
 
-  const replacedRecorded = !!record && !isRecorded;
   const publishedAt = isRecorded ? record.publishedAt : live.publishedAt;
   const status = { place, publishedAt };
-  let differs: boolean;
-  try {
-    differs = await editor.differsFromPublished(project.path, {
-      content: live.content,
-      contentsUrl: worldName
-        ? `${config.get('WORLDS_CONTENT_SERVER_URL')}/contents`
-        : `${config.get('PEER_URL')}/content/contents`,
-      publishedAt,
-      code: record?.code,
-      replacedRecorded,
-    });
-  } catch (error) {
-    console.warn(`[PublishStatus] Could not compare ${project.path} with what is live`, error);
-    return { kind: 'unverified', ...status };
-  }
-  if (!differs) return { kind: 'published', ...status };
+  const comparison = await limitComparisons(async () =>
+    signal.aborted
+      ? 'unknown'
+      : editor.compareWithPublished(project.path, {
+          content: live.content,
+          contentsUrl: worldName
+            ? `${config.get('WORLDS_CONTENT_SERVER_URL')}/contents`
+            : `${config.get('PEER_URL')}/content/contents`,
+          publishedAt,
+          code: record?.code,
+          isRecorded,
+        }),
+  );
+  if (comparison === 'unknown') return { kind: 'unverified', ...status, isLive: true };
+  if (comparison === 'same') return { kind: 'published', ...status };
   if (isRecorded) return { kind: 'changed', ...status };
   if (!record) return { kind: 'different', ...status };
   const deployer =
@@ -138,26 +143,30 @@ async function getStatus(
 
 /**
  * Compares each scene with what is live where it was last published, and reports it as soon as
- * it is known. A scene that is not live reports `null`.
+ * it is known. A scene that is not live reports `null`. Aborting `signal` stops the work that is
+ * left and the reports.
  */
 export async function checkPublishStatuses(
   projects: Project[],
   onStatus: (path: string, status: PublishStatus | null) => void,
+  signal: AbortSignal,
 ): Promise<void> {
   const targets = projects.map(project => ({ project, target: getTarget(project) }));
   const landParcels = targets
     .filter(({ target }) => !target.worldName)
     .map(({ target }) => target.parcel);
   const land = landParcels.length ? lookUpLand([...new Set(landParcels)]) : undefined;
-  const limit = createLimit(MAX_WORLD_REQUESTS);
 
   await Promise.all(
     targets.map(async ({ project, target }) => {
       const { worldName, parcel } = target;
       const live = worldName
-        ? await limit(() => lookUpWorld(worldName, parcel))
+        ? await limitWorldRequests(() =>
+            signal.aborted ? undefined : lookUpWorld(worldName, parcel),
+          )
         : (await land)?.(parcel);
-      onStatus(project.path, await getStatus(project, target, live));
+      const status = await getStatus(project, target, live, signal);
+      if (!signal.aborted) onStatus(project.path, status);
     }),
   );
 }

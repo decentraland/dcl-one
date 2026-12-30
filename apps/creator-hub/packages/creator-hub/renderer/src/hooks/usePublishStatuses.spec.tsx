@@ -62,15 +62,14 @@ describe('usePublishStatuses', () => {
     expect(checkPublishStatuses).toHaveBeenCalledTimes(1);
   });
 
-  it('should check again after a publish, and drop what the older check still answers', async () => {
+  it('should check again after a publish, and abort the older check', async () => {
     const { rerender } = render([project('/a')]);
     await waitFor(() => expect(report).toHaveLength(1));
 
     rerender({ list: [project('/a', { 'land:0,0': { publishedAt: 2 } })] });
     await waitFor(() => expect(report).toHaveLength(2));
-    report[1]('/a', STATUS);
-    report[0]('/a', null);
+    const signals = vi.mocked(checkPublishStatuses).mock.calls.map(([, , signal]) => signal);
 
-    expect(store.getState().publishStatus.byPath['/a']).toEqual(STATUS);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true, false]);
   });
 });

@@ -322,8 +322,8 @@
         "details": "Esta escena es diferente de la que está en vivo en {place}, publicada el {date}."
       },
       "unverified": {
-        "label": "Publicado",
-        "details": "Publicado en {place} el {date}. No se pudo comprobar qué está en vivo ahora."
+        "label": "Sin verificar",
+        "details": "{live, select, true {En vivo en {place} desde el {date}, pero no pudimos saber si esta escena es igual.} other {Publicado en {place} el {date}. No se pudo comprobar qué está en vivo ahora.}}"
       }
     }
   },

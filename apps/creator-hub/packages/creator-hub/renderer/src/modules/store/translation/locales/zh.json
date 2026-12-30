@@ -322,8 +322,8 @@
         "details": "此场景与 {place} 上于 {date} 发布的线上版本不同。"
       },
       "unverified": {
-        "label": "已发布",
-        "details": "已于 {date} 发布到 {place}。无法检查当前的线上版本。"
+        "label": "未验证",
+        "details": "{live, select, true {自 {date} 起在 {place} 上线，但无法判断它与此场景是否相同。} other {已于 {date} 发布到 {place}。无法检查当前的线上版本。}}"
       }
     }
   },

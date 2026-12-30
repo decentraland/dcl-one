@@ -16,4 +16,10 @@ describe('contentHash', () => {
       'bafybeicp64het67shnhxiyl3sg5mylxqop6pnqsqpfecb6pmni2ghoxzom',
     );
   });
+
+  it('should give the same id as @dcl/hashing to content whose parts are linked in two levels', () => {
+    expect(contentHash(new Uint8Array(262_144 * 175).fill(7))).toBe(
+      'bafybeib42jo7grxbmpcdlslkt3nu3wbequ2jys6oqa7j4phop46htzc56m',
+    );
+  });
 });

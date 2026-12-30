@@ -7,9 +7,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import log from 'electron-log/main';
 
-import type { CodeFingerprint, PublishedVersion } from '/shared/types/publish-status';
+import type {
+  CodeFingerprint,
+  PublishComparison,
+  PublishedVersion,
+} from '/shared/types/publish-status';
 import { deepEqual } from '/shared/deep-equal';
-import { createLimit } from '/shared/limit';
 
 import { isBlocksFile, sceneFiles } from './blocks-files';
 import { contentHash } from './content-hash';
@@ -66,19 +69,27 @@ async function getMain(dir: string): Promise<string> {
 const fingerprints = new Map<string, CodeFingerprint>();
 
 /**
- * Keeps the fingerprint of the code in `dir`, which was just built for a publish. Taken now and
- * not once the publish ends, since the creator can go on editing while it uploads.
+ * Starts the fingerprint of a publish of `dir`. Call it before the build, and what it gives once
+ * the scene is built: code saved in between then counts as changed after the publish, and never as
+ * published.
  */
-export async function takeCodeFingerprint(dir: string): Promise<void> {
+export async function startCodeFingerprint(dir: string): Promise<() => Promise<void>> {
   fingerprints.delete(dir);
-  try {
-    const [source, bundle] = await Promise.all([
-      hashCode(dir, listFiles(dir)),
-      getMain(dir).then(main => hashFile(path.join(dir, main))),
-    ]);
-    fingerprints.set(dir, { source, bundle });
-  } catch (error) {
+  const warn = (error: unknown) =>
     log.warn('[PublishDiff] Could not take the fingerprint of the published code', { dir, error });
+  try {
+    const source = await hashCode(dir, listFiles(dir));
+    return async () => {
+      try {
+        const bundle = await hashFile(path.join(dir, await getMain(dir)));
+        fingerprints.set(dir, { source, bundle });
+      } catch (error) {
+        warn(error);
+      }
+    };
+  } catch (error) {
+    warn(error);
+    return async () => {};
   }
 }
 
@@ -151,29 +162,40 @@ async function hasOtherFiles(dir: string, files: string[], version: PublishedVer
   return false;
 }
 
-async function hasOtherCode(dir: string, files: string[], version: PublishedVersion) {
-  const { code, replacedRecorded, publishedAt } = version;
+async function compareCode(
+  dir: string,
+  files: string[],
+  { code, isRecorded, publishedAt, content }: PublishedVersion,
+): Promise<PublishComparison> {
   if (!code) {
-    if (replacedRecorded) return true;
-    // No fingerprint was kept of this publish: go by when the code was last saved.
+    // Published elsewhere: only its bundle is known, and a preview writes another one here.
+    if (!isRecorded) return 'unknown';
+    // Published from here with no fingerprint kept: go by when the code was last saved.
     const saved = await Promise.all(
       files.filter(isCode).map(async file => (await fs.stat(path.join(dir, file))).mtimeMs),
     );
-    return saved.some(mtime => mtime > publishedAt);
+    return saved.some(mtime => mtime > publishedAt) ? 'different' : 'same';
   }
-  if ((await hashCode(dir, files)) !== code.source) return true;
-  if (!replacedRecorded) return false;
+  if ((await hashCode(dir, files)) !== code.source) return 'different';
+  if (isRecorded) return 'same';
   // Someone else's publish: its code is this scene's when it compiled to the same bundle.
   const main = toKey(await getMain(dir));
-  return version.content.find(({ file }) => toKey(file) === main)?.hash !== code.bundle;
+  const bundle = content.find(({ file }) => toKey(file) === main)?.hash;
+  return bundle === code.bundle ? 'same' : 'different';
 }
 
-const limit = createLimit(2);
-
-/** Whether the scene in `dir` differs from a published version of it. */
-export function differsFromPublished(dir: string, version: PublishedVersion): Promise<boolean> {
-  return limit(async () => {
+/** Compares the scene in `dir` with a published version of it. */
+export async function compareWithPublished(
+  dir: string,
+  version: PublishedVersion,
+): Promise<PublishComparison> {
+  try {
     const files = listFiles(dir);
-    return (await hasOtherCode(dir, files, version)) || (await hasOtherFiles(dir, files, version));
-  });
+    const code = await compareCode(dir, files, version);
+    if (code === 'different') return code;
+    return (await hasOtherFiles(dir, files, version)) ? 'different' : code;
+  } catch (error) {
+    log.warn('[PublishDiff] Could not compare the scene with what is live', { dir, error });
+    return 'unknown';
+  }
 }

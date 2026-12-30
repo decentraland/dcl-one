@@ -175,8 +175,9 @@ export async function getCodeFingerprint(path: string) {
   return invoke('publishDiff.getCodeFingerprint', path);
 }
 
-export async function differsFromPublished(path: string, version: PublishedVersion) {
-  return invoke('publishDiff.differs', path, version);
+/** Whether the scene is the same as a published version of it. */
+export async function compareWithPublished(path: string, version: PublishedVersion) {
+  return invoke('publishDiff.compare', path, version);
 }
 
 export async function openPreview(port: number) {

@@ -322,8 +322,8 @@
         "details": "This scene is different from the one live at {place}, published on {date}."
       },
       "unverified": {
-        "label": "Published",
-        "details": "Published to {place} on {date}. Couldn't check what's live now."
+        "label": "Unverified",
+        "details": "{live, select, true {Live at {place} since {date}, but we couldn't tell whether this scene is the same.} other {Published to {place} on {date}. Couldn't check what's live now.}}"
       }
     }
   },

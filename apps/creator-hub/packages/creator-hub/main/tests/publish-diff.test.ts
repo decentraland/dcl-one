@@ -7,9 +7,9 @@ import type { PublishedVersion } from '/shared/types/publish-status';
 
 import { contentHash } from '../src/modules/content-hash';
 import {
-  differsFromPublished,
+  compareWithPublished,
   getCodeFingerprint,
-  takeCodeFingerprint,
+  startCodeFingerprint,
 } from '../src/modules/publish-diff';
 
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn() } }));
@@ -37,7 +37,9 @@ const write = (file: string, content: string) => {
 
 /** What a publish of the folder as it is now uploads. */
 async function publish(files: string[]) {
-  await takeCodeFingerprint(dir);
+  await (
+    await startCodeFingerprint(dir)
+  )();
   const content = files.map(file => {
     const bytes = fs.readFileSync(path.join(dir, file));
     const hash = contentHash(bytes);
@@ -49,7 +51,7 @@ async function publish(files: string[]) {
     contentsUrl: CONTENTS_URL,
     publishedAt: Date.now() + 1000,
     code: getCodeFingerprint(dir),
-    replacedRecorded: false,
+    isRecorded: true,
   };
 }
 
@@ -87,7 +89,7 @@ afterEach(() => {
 
 describe('when the scene is as it was published', () => {
   it('should not differ, without reading any file from the content server', async () => {
-    expect(await differsFromPublished(dir, version)).toBe(false);
+    expect(await compareWithPublished(dir, version)).toBe('same');
     expect(fetch).not.toHaveBeenCalled();
   });
 });
@@ -101,7 +103,7 @@ describe('when only files that builds, previews and tools write changed', () => 
     write('assets/scene/entity-names.ts', 'export enum EntityNames {}');
     write('assets/blocks/wall-0123456789abcdef.glb', 'unused block');
 
-    expect(await differsFromPublished(dir, version)).toBe(false);
+    expect(await compareWithPublished(dir, version)).toBe('same');
   });
 });
 
@@ -112,14 +114,13 @@ describe('when opening the editor wrote the composite again', () => {
       JSON.stringify(JSON.parse(composite(1, { 0: { json: { gizmo: 1 } } })), null, 2),
     );
 
-    expect(await differsFromPublished(dir, version)).toBe(false);
+    expect(await compareWithPublished(dir, version)).toBe('same');
   });
 
-  it('should reject when the published composite can not be read', async () => {
-    served.clear();
+  it('should be unknown when the published composite can not be read', async () => {
     write(COMPOSITE, composite(7));
 
-    await expect(differsFromPublished(dir, { ...version, contentsUrl: 'down' })).rejects.toThrow();
+    expect(await compareWithPublished(dir, { ...version, contentsUrl: 'down' })).toBe('unknown');
   });
 });
 
@@ -135,7 +136,7 @@ describe('when the scene changed after it was published', () => {
   ])('should differ when %s', async (_, change) => {
     change();
 
-    expect(await differsFromPublished(dir, version)).toBe(true);
+    expect(await compareWithPublished(dir, version)).toBe('different');
   });
 });
 
@@ -143,7 +144,7 @@ describe('when an ignore rule now covers a file that was published', () => {
   it('should not count it as deleted', async () => {
     const content = [...version.content, { file: 'cursor.config', hash: 'bafy-config' }];
 
-    expect(await differsFromPublished(dir, { ...version, content })).toBe(false);
+    expect(await compareWithPublished(dir, { ...version, content })).toBe('same');
   });
 });
 
@@ -153,24 +154,24 @@ describe('when the publish has no fingerprint of its code', () => {
   });
 
   it('should not differ while the code was saved before the publish', async () => {
-    expect(await differsFromPublished(dir, version)).toBe(false);
+    expect(await compareWithPublished(dir, version)).toBe('same');
   });
 
   it('should differ when code was saved after the publish', async () => {
     const later = new Date(version.publishedAt + 60_000);
     fs.utimesSync(path.join(dir, 'src/index.ts'), later, later);
 
-    expect(await differsFromPublished(dir, version)).toBe(true);
+    expect(await compareWithPublished(dir, version)).toBe('different');
   });
 });
 
 describe('when another publish replaced the recorded one', () => {
   beforeEach(() => {
-    version = { ...version, replacedRecorded: true };
+    version = { ...version, isRecorded: false };
   });
 
   it('should not differ when it has the same files and bundle', async () => {
-    expect(await differsFromPublished(dir, version)).toBe(false);
+    expect(await compareWithPublished(dir, version)).toBe('same');
   });
 
   it('should differ when only its bundle is another', async () => {
@@ -178,10 +179,42 @@ describe('when another publish replaced the recorded one', () => {
       entry.file === 'bin/index.js' ? { ...entry, hash: 'bafy-other' } : entry,
     );
 
-    expect(await differsFromPublished(dir, { ...version, content })).toBe(true);
+    expect(await compareWithPublished(dir, { ...version, content })).toBe('different');
   });
 
-  it('should differ when no fingerprint can tell whether the code is the same', async () => {
-    expect(await differsFromPublished(dir, { ...version, code: undefined })).toBe(true);
+  it('should be unknown when only the code, with no fingerprint, may differ', async () => {
+    expect(await compareWithPublished(dir, { ...version, code: undefined })).toBe('unknown');
+  });
+
+  it('should differ with no fingerprint when another file does', async () => {
+    write('assets/Models/door.glb', 'gate');
+
+    expect(await compareWithPublished(dir, { ...version, code: undefined })).toBe('different');
+  });
+});
+
+describe('when code is saved while the publish builds', () => {
+  it('should differ, since that code may not be in the bundle', async () => {
+    const finish = await startCodeFingerprint(dir);
+    write('src/index.ts', 'saved during the build()');
+    await finish();
+
+    expect(await compareWithPublished(dir, { ...version, code: getCodeFingerprint(dir) })).toBe(
+      'different',
+    );
+  });
+});
+
+describe('when the scene has files that the deploy leaves out', () => {
+  it.each([
+    ['an extension in capitals', 'assets/Door.FBX', ''],
+    ['a name in capitals', 'README.MD', ''],
+    ['a folder in capitals', 'assets/Thumbnails/a.png', ''],
+    ['a rule for a folder at any depth', 'assets/raw/a.png', '**/raw/*.png'],
+  ])('should not differ for %s', async (_, file, rule) => {
+    write('.dclignore', rule);
+    write(file, 'left out');
+
+    expect(await compareWithPublished(dir, version)).toBe('same');
   });
 });

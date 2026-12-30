@@ -115,11 +115,29 @@ describe('ProjectCard', () => {
       ['changed', 'Unpublished changes'],
       ['replaced', 'Newer version live'],
       ['different', 'Differs from live'],
-      ['unverified', 'Published'],
+      ['unverified', 'Unverified'],
     ] as const)('should name the %s status', (kind, label) => {
       renderCard({ publishStatus: { kind, ...status } });
 
       expect(screen.getByTestId('publish-badge').textContent).toBe(label);
+    });
+
+    it('should be reached with the keyboard', () => {
+      renderCard({ publishStatus: { kind: 'published', ...status } });
+
+      expect(screen.getByTestId('publish-badge').tabIndex).toBe(0);
+    });
+
+    it.each([
+      [true, 'Live at plaza.dcl.eth'],
+      [false, 'Published to plaza.dcl.eth'],
+    ])('should say what could not be verified when isLive is %s', (isLive, text) => {
+      renderCard({ publishStatus: { kind: 'unverified', ...status, isLive } });
+
+      fireEvent.pointerEnter(screen.getByTestId('publish-badge'));
+      fireEvent.mouseEnter(screen.getByTestId('publish-badge'));
+
+      expect(screen.getByRole('tooltip').textContent).toContain(text);
     });
 
     it('should tell who replaced the scene, where and when, in its tooltip', async () => {

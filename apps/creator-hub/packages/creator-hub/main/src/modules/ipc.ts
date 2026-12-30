@@ -117,8 +117,8 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('publishDiff.getCodeFingerprint', async (_event, path) =>
     publishDiff.getCodeFingerprint(path),
   );
-  handle('publishDiff.differs', (_event, path, version) =>
-    publishDiff.differsFromPublished(path, version),
+  handle('publishDiff.compare', (_event, path, version) =>
+    publishDiff.compareWithPublished(path, version),
   );
 
   // mobile debug session

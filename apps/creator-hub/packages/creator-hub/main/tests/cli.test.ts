@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   stat: vi.fn(),
   openExternal: vi.fn(),
   startMobileDebugServer: vi.fn(),
-  takeCodeFingerprint: vi.fn(),
+  startCodeFingerprint: vi.fn(),
+  finishCodeFingerprint: vi.fn(),
   ensureWorkerPackage: vi.fn(async () => undefined),
   realmProvidesServer: vi.fn(),
   ensureEditorFilesNotDeployed: vi.fn(),
@@ -49,8 +50,9 @@ vi.mock('../src/modules/downloaded-tools', () => ({
   ensureWorkerPackage: mocks.ensureWorkerPackage,
 }));
 vi.mock('../src/modules/publish-diff', () => ({
-  takeCodeFingerprint: mocks.takeCodeFingerprint,
+  startCodeFingerprint: mocks.startCodeFingerprint,
 }));
+mocks.startCodeFingerprint.mockResolvedValue(mocks.finishCodeFingerprint);
 vi.mock('../src/modules/project-config-files', () => ({
   ensureEditorFilesNotDeployed: mocks.ensureEditorFilesNotDeployed,
   addDependencyOverrides: mocks.addDependencyOverrides,
@@ -1355,11 +1357,15 @@ describe('deploy', () => {
       );
     });
 
-    it('should keep the fingerprint of the code once the scene is built', () => {
-      expect(mocks.takeCodeFingerprint).toHaveBeenCalledWith(path);
-      expect(mocks.takeCodeFingerprint.mock.invocationCallOrder[0]).toBeGreaterThan(
-        mocks.run.mock.invocationCallOrder[0],
-      );
+    it('should take the fingerprint of the code before the build and finish it after', () => {
+      expect(mocks.startCodeFingerprint).toHaveBeenCalledWith(path);
+      const [started, built, finished] = [
+        mocks.startCodeFingerprint,
+        mocks.run,
+        mocks.finishCodeFingerprint,
+      ].map(({ mock }) => mock.invocationCallOrder[0]);
+      expect(started).toBeLessThan(built);
+      expect(finished).toBeGreaterThan(built);
     });
 
     it('should run the CLI in programmatic mode', () => {

@@ -56,9 +56,13 @@ const NOTHING: WorldScenes = { total: 0, scenes: [] };
 
 async function check(...projects: Project[]) {
   const statuses: Record<string, PublishStatus | null> = {};
-  await checkPublishStatuses(projects, (path, status) => {
-    statuses[path] = status;
-  });
+  await checkPublishStatuses(
+    projects,
+    (path, status) => {
+      statuses[path] = status;
+    },
+    new AbortController().signal,
+  );
   return statuses['/plaza'];
 }
 
@@ -69,7 +73,7 @@ describe('checkPublishStatuses', () => {
     vi.spyOn(Worlds.prototype, 'fetchWorldScenes').mockResolvedValue(live('bafy-mine'));
     vi.spyOn(Lands.prototype, 'fetchLandPublishedScenes').mockResolvedValue([]);
     vi.spyOn(Lands.prototype, 'fetchDeployers').mockResolvedValue({ 'bafy-land': '0xland' });
-    vi.mocked(editor.differsFromPublished).mockResolvedValue(false);
+    vi.mocked(editor.compareWithPublished).mockResolvedValue('same');
   });
 
   afterEach(() => {
@@ -87,7 +91,7 @@ describe('checkPublishStatuses', () => {
     });
 
     it('should be changed once the scene differs', async () => {
-      vi.mocked(editor.differsFromPublished).mockResolvedValue(true);
+      vi.mocked(editor.compareWithPublished).mockResolvedValue('different');
 
       expect((await check(project([record()])))?.kind).toBe('changed');
     });
@@ -97,9 +101,9 @@ describe('checkPublishStatuses', () => {
 
       await check(project([record({ code })]));
 
-      expect(editor.differsFromPublished).toHaveBeenCalledWith(
+      expect(editor.compareWithPublished).toHaveBeenCalledWith(
         '/plaza',
-        expect.objectContaining({ code, replacedRecorded: false, publishedAt: PUBLISHED }),
+        expect.objectContaining({ code, isRecorded: true, publishedAt: PUBLISHED }),
       );
     });
   });
@@ -112,7 +116,7 @@ describe('checkPublishStatuses', () => {
     });
 
     it('should tell what, when and by whom, if it differs', async () => {
-      vi.mocked(editor.differsFromPublished).mockResolvedValue(true);
+      vi.mocked(editor.compareWithPublished).mockResolvedValue('different');
 
       expect(await check(project([record()]))).toEqual({
         kind: 'replaced',
@@ -133,7 +137,7 @@ describe('checkPublishStatuses', () => {
       vi.mocked(Worlds.prototype.fetchWorldScenes).mockResolvedValue(
         live('bafy-before', { at: PUBLISHED - HOUR }),
       );
-      vi.mocked(editor.differsFromPublished).mockResolvedValue(true);
+      vi.mocked(editor.compareWithPublished).mockResolvedValue('different');
     });
 
     it('should be unverified, since an older scene can not have replaced it', async () => {
@@ -154,9 +158,9 @@ describe('checkPublishStatuses', () => {
       expect(await check(project([record()]))).toBeNull();
     });
 
-    it('should trust a publish of minutes ago, which the server may not list yet', async () => {
+    it('should be unverified minutes after a publish, which the server may not list yet', async () => {
       expect((await check(project([record({ publishedAt: NOW - 60_000 })])))?.kind).toBe(
-        'published',
+        'unverified',
       );
     });
   });
@@ -181,9 +185,14 @@ describe('checkPublishStatuses', () => {
 
   describe('when the scene can not be compared', () => {
     it('should be unverified', async () => {
-      vi.mocked(editor.differsFromPublished).mockRejectedValue(new Error('down'));
+      vi.mocked(editor.compareWithPublished).mockResolvedValue('unknown');
 
-      expect((await check(project([record()])))?.kind).toBe('unverified');
+      expect(await check(project([record()]))).toEqual({
+        kind: 'unverified',
+        place: WORLD,
+        publishedAt: PUBLISHED,
+        isLive: true,
+      });
     });
   });
 
@@ -193,7 +202,7 @@ describe('checkPublishStatuses', () => {
     });
 
     it('should not tell which side changed when they differ', async () => {
-      vi.mocked(editor.differsFromPublished).mockResolvedValue(true);
+      vi.mocked(editor.compareWithPublished).mockResolvedValue('different');
 
       expect((await check(project([])))?.kind).toBe('different');
     });
@@ -205,7 +214,7 @@ describe('checkPublishStatuses', () => {
       vi.mocked(Worlds.prototype.fetchWorldScenes).mockResolvedValue(live('bafy-x', other));
 
       expect(await check(project([]))).toBeNull();
-      expect(editor.differsFromPublished).not.toHaveBeenCalled();
+      expect(editor.compareWithPublished).not.toHaveBeenCalled();
     });
   });
 
@@ -233,13 +242,63 @@ describe('checkPublishStatuses', () => {
     });
 
     it('should tell who replaced a scene', async () => {
-      vi.mocked(editor.differsFromPublished).mockResolvedValue(true);
+      vi.mocked(editor.compareWithPublished).mockResolvedValue('different');
 
       expect(await check(landProject([record({ worldName: undefined })]))).toMatchObject({
         kind: 'replaced',
         place: '0,0',
         deployer: '0xland',
       });
+    });
+  });
+
+  describe('when the check is aborted', () => {
+    const scenes = Array.from({ length: 8 }, (_, index) =>
+      project([record()], { path: `/scene-${index}` }),
+    );
+
+    it('should ask for no more Worlds, compare nothing and report nothing', async () => {
+      const abort = new AbortController();
+      const answers: (() => void)[] = [];
+      vi.mocked(Worlds.prototype.fetchWorldScenes).mockImplementation(
+        () => new Promise(resolve => answers.push(() => resolve(live('bafy-mine')))),
+      );
+      const onStatus = vi.fn();
+
+      const checking = checkPublishStatuses(scenes, onStatus, abort.signal);
+      await vi.waitFor(() => expect(answers).toHaveLength(6));
+      abort.abort();
+      answers.forEach(answer => answer());
+      await checking;
+
+      expect(answers).toHaveLength(6);
+      expect(editor.compareWithPublished).not.toHaveBeenCalled();
+      expect(onStatus).not.toHaveBeenCalled();
+    });
+
+    it('should share the limit of World requests with the next check', async () => {
+      const abort = new AbortController();
+      const answers: (() => void)[] = [];
+      vi.mocked(Worlds.prototype.fetchWorldScenes).mockImplementation(
+        () => new Promise(resolve => answers.push(() => resolve(NOTHING))),
+      );
+
+      const first = checkPublishStatuses(scenes, vi.fn(), abort.signal);
+      await vi.waitFor(() => expect(answers).toHaveLength(6));
+      abort.abort();
+      const second = checkPublishStatuses(
+        scenes.slice(0, 2),
+        vi.fn(),
+        new AbortController().signal,
+      );
+      await new Promise(resolve => setTimeout(resolve));
+      expect(answers).toHaveLength(6);
+
+      answers.splice(0).forEach(answer => answer());
+      await first;
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      answers.forEach(answer => answer());
+      await second;
     });
   });
 

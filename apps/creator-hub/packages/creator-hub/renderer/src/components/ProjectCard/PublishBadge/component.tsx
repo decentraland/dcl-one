@@ -9,12 +9,13 @@ import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import styles from './component.module.css';
 
-function getDetails({ kind, place, publishedAt, title, deployer }: PublishStatus) {
+function getDetails({ kind, place, publishedAt, isLive, title, deployer }: PublishStatus) {
   const account = AuthServerProvider.getAccount()?.toLowerCase();
   const isOwn = !!deployer && deployer.toLowerCase() === account;
   return t(`scene_list.badges.${kind}.details`, {
     place,
     date: getCurrentLocale().formatDate(publishedAt, { dateStyle: 'medium' }),
+    live: String(!!isLive),
     title: title || t('scene_list.badges.untitled'),
     by: isOwn ? 'you' : deployer ? 'address' : 'unknown',
     address: deployer && `${deployer.slice(0, 6)}…${deployer.slice(-4)}`,
@@ -35,6 +36,7 @@ export function PublishBadge({ status }: { status: PublishStatus }) {
       <span
         className={cx(styles.badge, styles[status.kind])}
         data-testid="publish-badge"
+        tabIndex={0}
       >
         {t(`scene_list.badges.${status.kind}.label`)}
       </span>

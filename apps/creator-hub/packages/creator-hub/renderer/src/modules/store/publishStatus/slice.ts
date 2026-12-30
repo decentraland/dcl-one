@@ -13,13 +13,15 @@ export type PublishStatusState = {
 
 const initialState: PublishStatusState = { byPath: {} };
 
-/** Checks what is live of each scene. Aborting it drops the answers that come later. */
+/** Checks what is live of each scene. Aborting it stops the checks that are left. */
 export const fetchPublishStatuses = createAsyncThunk(
   'publishStatus/fetch',
   async (projects: Project[], { dispatch, signal }) => {
-    await checkPublishStatuses(projects, (path, status) => {
-      if (!signal.aborted) dispatch(actions.setStatus({ path, status }));
-    });
+    await checkPublishStatuses(
+      projects,
+      (path, status) => dispatch(actions.setStatus({ path, status })),
+      signal,
+    );
   },
 );
 
