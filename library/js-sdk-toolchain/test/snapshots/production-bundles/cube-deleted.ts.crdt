@@ -10,7 +10,7 @@ EVAL test/snapshots/production-bundles/cube-deleted.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 88k
-  MALLOC_COUNT = 18982
+  MALLOC_COUNT = 18980
   ALIVE_OBJS_DELTA ~= 4.17k
 CALL onStart()
   OPCODES ~= 1k
@@ -44,4 +44,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 9k
   MALLOC_COUNT = 1
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1324.81k bytes
+  MEMORY_USAGE_COUNT ~= 1324.87k bytes

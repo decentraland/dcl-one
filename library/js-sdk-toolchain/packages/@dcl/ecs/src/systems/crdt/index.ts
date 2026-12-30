@@ -452,7 +452,9 @@ export function crdtSceneSystem(
         if (
           (msg.type === CrdtMessageType.PUT_COMPONENT || msg.type === CrdtMessageType.PUT_COMPONENT_NETWORK) &&
           component.componentId === Transform.componentId &&
-          isOfLevel(NetworkEntity.getOrNull(entityId))
+          isOfLevel(NetworkEntity.getOrNull(entityId)) &&
+          // (without a network parent the renderer has the parent that the Transform has here)
+          (NetworkParent.has(entityId) || !isRenderer(msg.transportId))
         ) {
           msg.data = networkUtils.fixTransformParent(msg, undefined, parents.find(entityId))
         }

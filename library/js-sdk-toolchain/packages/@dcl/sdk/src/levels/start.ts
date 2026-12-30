@@ -15,6 +15,7 @@ import { ReactEcsRenderer } from '@dcl/react-ecs'
 import { readFile } from '~system/Runtime'
 import { decodeUtf8 } from '../internal/utf8'
 import { isStateSyncronized } from '../network'
+import players from '../players'
 import { setLoader } from './current'
 import type { LevelEntry, Loader, LoaderHost } from './loader'
 import { createLoader } from './loader'
@@ -63,7 +64,8 @@ export function startLevels(
       assetLoadLoadingStateSystem,
       tweenSystem,
       triggerAreaEventsSystem,
-      ReactEcsRenderer
+      ReactEcsRenderer,
+      players
     ]
   })
   const loader = createLoader(engine, {

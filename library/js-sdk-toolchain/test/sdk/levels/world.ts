@@ -11,8 +11,8 @@ const SECONDS_IN_TICK = 0.1
 const TICKS_WITHOUT_STATE = 50
 export const SHARED_SCENE_ENTITY = 600 as Entity
 
-const TRANSFORM = 1
-const HEALTH = 'test::Health'
+export const TRANSFORM = 1
+export const HEALTH = 'test::Health'
 
 type Json = Record<string, unknown>
 
@@ -36,7 +36,7 @@ export const at = (x: number, parent?: number) => ({
     ...(parent === undefined ? {} : { parent })
   }
 })
-const sync = (...componentIds: number[]) => ({ 'core-schema::Sync-Components': { componentIds } })
+export const sync = (...componentIds: number[]) => ({ 'core-schema::Sync-Components': { componentIds } })
 
 export function createLevels(health: number) {
   return {
@@ -55,7 +55,9 @@ export function createLevels(health: number) {
       513: at(10, 512),
       514: { ...at(4, 513), ...sync(TRANSFORM, health), [HEALTH]: { left: 9 } },
       515: at(0.125, 514)
-    })
+    }),
+    // Nothing that is shared by itself
+    Room: toFile({ 512: at(0), 513: at(7, 512) })
   }
 }
 
@@ -80,6 +82,8 @@ export function createWorld({
   type Player = Awaited<ReturnType<typeof createPlayer>>
   const players: Player[] = []
   let now = 0
+  let ticksToRead = 0
+  const reading: { at: number; read(): void }[] = []
 
   async function createPlayer(userId: string) {
     const client = await createClient(userId, withNativeCore)
@@ -95,7 +99,10 @@ export function createWorld({
     const room = { isConnected: false, isSynced: false, ticks: 0 }
     const loader = createLoader(engine as any, {
       levels: Object.keys(contents).map((name) => ({ id: `id-${name}`, name, path: name })),
-      readFile: async (path) => contents[path],
+      readFile: async (path) => {
+        if (ticksToRead > 0) await new Promise<void>((read) => reading.push({ at: now + ticksToRead, read }))
+        return contents[path]
+      },
       scripts: {},
       runScripts: () => {},
       parts: {
@@ -110,13 +117,18 @@ export function createWorld({
       ...host
     })
 
-    const isMarker = (entity: Entity) => Loaded.has(entity as any) || Destroyed.has(entity as any)
+    const isMarker = (entity: Entity) => {
+      const parent = client.Transform.getOrNull(entity)?.parent
+      if (parent && loader.getLoaded(parent as any).has(entity as any)) return true
+      return Loaded.has(entity as any) || Destroyed.has(entity as any)
+    }
 
     /** What the player sees: where each part is, and the health of those that have it. */
     function look(): string[] {
       const seen: string[] = []
       for (const [entity] of client.drawn) {
-        // (what a copy that only this player has hangs from is not shared, and hangs from nothing)
+        // (what a copy that only this player has hangs from is not shared)
+        if (client.isHidden(entity)) continue
         if (isMarker(entity) || !(client.NetworkEntity.has(entity) || client.parents.has(entity))) continue
         const health = Health.getOrNull(entity)
         seen.push(`${Math.round(client.seenAt(entity) * 1000) / 1000}${health ? ` health ${health.left}` : ''}`)
@@ -145,6 +157,7 @@ export function createWorld({
   async function tick(times = 1) {
     for (let i = 0; i < times; i++) {
       now++
+      for (const { at, read } of reading) if (at === now) read()
       for (const player of players) {
         for (const { from, packet } of player.mail.filter((letter) => letter.at <= now)) {
           hand([packet], from, player)
@@ -187,7 +200,10 @@ export function createWorld({
     players.splice(players.indexOf(player), 1)
   }
 
-  return { players, tick, join, connect, leave, createPlayer }
+  /** Has files take that long to read from now on. */
+  const delayFiles = (ticks: number) => void (ticksToRead = ticks)
+
+  return { players, tick, join, connect, leave, createPlayer, delayFiles }
 }
 
 export type World = ReturnType<typeof createWorld>

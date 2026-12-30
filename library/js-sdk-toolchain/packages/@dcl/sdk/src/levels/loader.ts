@@ -20,7 +20,7 @@ import {
 } from '@dcl/ecs'
 import { fromPartName, getBuiltParts, toPartName } from '../network/level-parts'
 import type { AnyComponent, LevelFile } from './level-file'
-import { copyValue, readLevelFile } from './level-file'
+import { copyValue, readLevelFile, TOP_PART } from './level-file'
 import type { Scope, Scopes } from './scope'
 
 /** A level of the scene, as the build lists it. */
@@ -122,6 +122,8 @@ type Instance = {
   removed: Entity[]
   scope: Scope
   isStarted: boolean
+  /** How many ticks its scripts and smart items have had. */
+  ticks: number
   scripts: { stop(): void; key: string }[]
 }
 
@@ -133,23 +135,33 @@ type Marker = {
   isMine: boolean
   /** A change that is written at the end of the tick. For a copy only this player has, what it is. */
   asked?: Copy
-  /** What a slot has before anyone changes it. */
+  /** Whether `asked` only counts if nobody else has changed the slot. */
+  isEarly: boolean
+  /** How many of those this player has asked for. */
+  earlyCount: number
+  /** What a slot has before anyone changes it but the code that every player runs as it starts. */
   initial?: Copy
-  /** How many changes this player made before it knew what the others have. */
-  early: number
   parent?: Entity
+  /** Where a shared slot is, once this player has what it hangs from. */
+  place?: object
   owner?: Instance
   shown?: Instance
+  /** For a level of this player's own: the network id of the shared slot that it stands in for. */
+  covers?: number
+  isCovered?: boolean
 }
 
-/** What the entity of a spawned copy is called, under a network id of its own. No part has it. */
+/** What the entity of a spawned copy is called, and that of a slot, under a network id of its own. No part has it. */
 const SPAWNED_NAME = toPartName(0)
+const SLOT_NAME = toPartName(1)
 const FIRST = Number.MAX_VALUE
 const LAST = -Number.MAX_VALUE
 /** The state of the others comes in pieces, the first of which says that it is here. */
 const SECONDS_FOR_STATE = 1
 const SECONDS_BETWEEN_SWEEPS = 1
 const SECONDS_UNCLAIMED = 10
+/** An On Spawn trigger acts in the tick after its first, and what it sets off some ticks later. */
+const TICKS_OF_START = 5
 const MAX_SECONDS_TO_RETRY = 30
 
 /** 32 bits that differ for different texts (FNV-1a, mixed), and are never 0. */
@@ -168,6 +180,9 @@ const toTransform = ({ position, rotation, scale }: LevelPlacement, parent: Enti
   scale: scale ?? { x: 1, y: 1, z: 1 },
   parent
 })
+const toSlotNet = (name: string, within: number) => hash(`${name}:${within}`)
+const UNKNOWN_PARENT =
+  'Other players do not know the parent of this level. Share the parent with syncEntity, or use `shared: false`.'
 const isSame = (a: Copy, b: Copy) => a.level === b.level && a.load === b.load && a.within === b.within
 
 /** Defines the components of the loader, which has to be done before the scene starts. */
@@ -180,14 +195,24 @@ export function defineLevelComponents(engine: IEngine) {
     }),
     // Not a part of the copy's value, so that a player who destroys one can't undo an unload.
     Destroyed: engine.defineComponent('level::Destroyed', {
-      load: Schemas.Int64,
+      /** The network id of the copy that they are parts of. */
+      copy: Schemas.Int64,
       parts: Schemas.Array(Schemas.Int)
+    }),
+    // Where a slot is that hangs from something. Its Transform can't be shared, as that has the
+    // number of the parent, which is another one for each player.
+    Place: engine.defineComponent('level::Place', {
+      /** A name that every player has for the parent: see `getSharedName`. */
+      parent: Schemas.String,
+      position: Schemas.Vector3,
+      rotation: Schemas.Quaternion,
+      scale: Schemas.Vector3
     })
   }
 }
 
 export function createLoader(engine: IEngine, host: LoaderHost) {
-  const { Loaded, Destroyed } = defineLevelComponents(engine)
+  const { Loaded, Destroyed, Place } = defineLevelComponents(engine)
   const Transform = engine.getComponent(_Transform.componentId) as TransformComponent
   const NetworkEntity = engine.getComponent(_NetworkEntity.componentId) as INetowrkEntity
   const NetworkParent = engine.getComponent(_NetworkParent.componentId) as INetowrkParent
@@ -323,6 +348,73 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     return undefined
   }
 
+  /** What every player calls the entity, or undefined for one that only this player has. */
+  function getSharedName(entity: Entity, owner: Instance | undefined): string | undefined {
+    if (owner) {
+      for (const [part, its] of owner.entities) if (its === entity) return `part:${part}`
+    }
+    const name = NetworkEntity.getOrNull(entity)
+    if (name) return `network:${toKey(name)}`
+    const [number, version] = EntityUtils.fromEntityId(entity)
+    return version === 0 && number <= host.maxSceneEntity ? `scene:${number}` : undefined
+  }
+
+  /** The entity that `getSharedName` gave the name of, if this player has it. A part is one of the copy `within`. */
+  function findShared(sharedName: string, within: number): Entity | undefined {
+    const [kind, ...ids] = sharedName.split(':')
+    const [id, entityId] = ids.map(Number)
+    if (kind === 'part') return instances.get(within)?.entities.get(id)
+    return kind === 'scene' ? (id as Entity) : findNamed(id, entityId as Entity)
+  }
+
+  /** Puts a shared slot that hangs from something where it is, as soon as that is here. */
+  function putInPlace(marker: Marker) {
+    const { entity } = marker
+    const place = Place.getOrNull(entity)
+    if (!place || place === marker.place) return
+    // The others have it from `Place`
+    builtParts.set(entity, new Set([Transform.componentId]))
+    const parent = findShared(place.parent, Loaded.getOrNull(entity)?.within ?? 0)
+    if (parent === undefined) return
+    marker.place = place
+    marker.parent = parent
+    Transform.createOrReplace(entity, toTransform(copyValue(place) as LevelPlacement, parent))
+    marker.isCovered = false
+  }
+
+  /** The copies that a marker goes away with: the one whose code made it, and the one with its parent. */
+  function getHomes(marker: Marker): number[] {
+    const homes = [getWanted(marker)?.within ?? 0]
+    const [kind, ...ids] = Place.getOrNull(marker.entity)?.parent.split(':') ?? []
+    const [networkId, entityId] = ids.map(Number)
+    const part = kind === 'network' ? fromPartName({ networkId, entityId: entityId as Entity }) : undefined
+    if (part !== undefined && part >= TOP_PART) homes.push(networkId)
+    return homes.filter((net) => net !== 0)
+  }
+
+  /** Whether it hangs from a part that was destroyed before this player had the slot. */
+  function isPartGone(marker: Marker, homes: number[]): boolean {
+    const parent = marker.place ? undefined : Place.getOrNull(marker.entity)?.parent
+    if (!parent || !homes.every((net) => instances.has(net))) return false
+    const [kind, id] = parent.split(':')
+    return (kind === 'part' || (kind === 'network' && homes.includes(Number(id)))) && !findShared(parent, homes[0])
+  }
+
+  /** Hides what is in the slots that a level of this player's own stands in for, and shows it again. */
+  function updateCovered() {
+    const covered = new Set<number>()
+    for (const { covers, shown } of markers.values()) if (covers !== undefined && shown) covered.add(covers)
+    for (const marker of markers.values()) {
+      if (!marker.place) continue
+      // It goes on out of sight, as this player has its part in what everyone shares.
+      const isCovered = covered.has(NetworkEntity.getOrNull(marker.entity)?.networkId ?? 0)
+      if (isCovered === !!marker.isCovered) continue
+      marker.isCovered = isCovered
+      const transform = Transform.getMutableOrNull(marker.entity)
+      if (transform) transform.scale = isCovered ? { x: 0, y: 0, z: 0 } : { ...Place.get(marker.entity).scale }
+    }
+  }
+
   const getWanted = (marker: Marker): Copy | undefined => marker.asked ?? Loaded.getOrNull(marker.entity) ?? undefined
 
   const isWithinLoaded = ({ within }: Copy) => within === 0 || instances.has(within)
@@ -357,7 +449,6 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
 
   let isReady = false
   let secondsSynced = 0
-  let isStarting = false
 
   /** Whether somebody loaded or unloaded something in the slot, as far as this player knows. */
   function isChanged({ entity, initial }: Marker): boolean {
@@ -367,10 +458,12 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
 
   /** Forgets what this player changed before it knew that somebody else had. */
   function dropEarly(marker: Marker) {
-    if (marker.early === 0 || !isChanged(marker)) return
-    marker.early = 0
+    if (!marker.isEarly || !isChanged(marker)) return
+    marker.isEarly = false
     marker.asked = undefined
   }
+
+  const isStarting = (instance: Instance | undefined) => !!instance && instance.ticks < TICKS_OF_START
 
   function ask(marker: Marker, level: string) {
     if (!markers.has(marker.entity) || isRemoved(marker.entity)) {
@@ -384,52 +477,63 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     // What a script does as the scene or its level starts, every player's does. It can't undo what
     // somebody has done since, so it is numbered for all of them to ask for the same.
     const isUnknown = !isReady && !isChanged(marker)
-    const isEarly = marker.isShared && !marker.isSpawned && (isUnknown || isStarting)
-    marker.early = isEarly ? marker.early + 1 : 0
-    marker.asked = { level, load: isEarly ? marker.early : randomLoad(), within }
+    const isStart = isStarting(marker.owner) || isStarting(getCurrentOwner())
+    marker.isEarly = marker.isShared && !marker.isSpawned && (isUnknown || isStart)
+    marker.asked = { level, load: marker.isEarly ? ++marker.earlyCount : randomLoad(), within }
   }
+
+  const toSlotId = (isShared: boolean, owner: Instance | undefined, name: string) =>
+    `${isShared}:${owner?.net ?? 0}:${name}`
 
   function createSlot(
     name: string,
     { initial, shared = true, parent, ...place }: SlotOptions,
-    owner: Instance | undefined
+    owner: Instance | undefined,
+    covers?: number
   ): LevelSlot {
     const isShared = shared && (!owner || owner.isShared)
     const within = isShared && owner ? owner.net : 0
-    const id = `${isShared}:${owner?.net ?? 0}:${name}`
+    const id = toSlotId(isShared, owner, name)
     const existing = slots.get(id)
     if (existing) return existing.slot
 
+    const parentName = isShared && parent !== undefined ? getSharedName(parent, owner) : undefined
+    if (isShared && parent !== undefined && !parentName) throw new Error(UNKNOWN_PARENT)
     const level = initial === undefined ? '' : findLevel(initial)
     const first: Copy = { level, load: 0, within }
     let entity: Entity | undefined
     if (isShared) {
-      // High numbers, as scenes count theirs from 1
-      const networkName = (hash(`${name}:${within}`) | 0x80000000) >>> 0
-      entity = findNamed(0, networkName as Entity)
+      const networkId = toSlotNet(name, within)
+      entity = findNamed(networkId, SLOT_NAME)
       if (entity === undefined) {
         entity = addMarkerEntity()
-        NetworkEntity.create(entity, { networkId: 0, entityId: networkName as Entity })
+        NetworkEntity.create(entity, { networkId, entityId: SLOT_NAME })
       }
-      const shares = [Loaded.componentId, Destroyed.componentId]
-      // Players can have different numbers for the parent, and each of them has the slot.
-      if (parent === undefined) shares.push(Transform.componentId)
-      SyncComponents.createOrReplace(entity, { componentIds: shares })
+      const where = parentName ? Place : Transform
+      SyncComponents.createOrReplace(entity, {
+        componentIds: [Loaded.componentId, Destroyed.componentId, where.componentId]
+      })
       if (!Loaded.has(entity)) Loaded.create(entity, first)
+      if (parentName && !Place.has(entity)) {
+        const { position, rotation, scale } = toTransform(place, undefined)
+        Place.create(entity, { parent: parentName, position, rotation, scale })
+      }
     } else {
       entity = addMarkerEntity()
     }
-    if (!Transform.has(entity)) Transform.create(entity, toTransform(place, parent))
+    if (!parentName && !Transform.has(entity)) Transform.create(entity, toTransform(place, parent))
 
     const marker: Marker = {
       entity,
       isShared,
       isSpawned: false,
       isMine: true,
-      early: 0,
+      isEarly: false,
+      earlyCount: 0,
       initial: first,
       parent,
-      owner
+      owner,
+      covers
     }
     if (!isShared) marker.asked = first
     // (peers may have told of this one before)
@@ -439,6 +543,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       known.shown.marker = marker
     }
     markers.set(entity, marker)
+    putInPlace(marker)
     const slot: LevelSlot = {
       entity,
       load: (levelName) => ask(marker, findLevel(levelName)),
@@ -463,16 +568,12 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     const owner = getCurrentOwner()
     const within = shared && owner?.isShared ? owner.net : 0
     const networkParent = parent === undefined ? null : NetworkEntity.getOrNull(parent)
-    if (shared && parent !== undefined && !networkParent) {
-      throw new Error(
-        'Other players do not know the parent of this level. Share the parent with syncEntity, or use `shared: false`.'
-      )
-    }
+    if (shared && parent !== undefined && !networkParent) throw new Error(UNKNOWN_PARENT)
 
     let marker = shared ? findEmpty(within) : undefined
     const entity = marker?.entity ?? addMarkerEntity()
     if (!marker) {
-      marker = { entity, isShared: shared, isSpawned: true, isMine: true, early: 0 }
+      marker = { entity, isShared: shared, isSpawned: true, isMine: true, isEarly: false, earlyCount: 0 }
       markers.set(entity, marker)
       if (shared) {
         // A name of its own, and not the entity's: a player who comes back starts counting again.
@@ -519,14 +620,15 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     return answer !== undefined && answer !== ProcessMessageResultType.StateUpdatedTimestamp
   }
 
-  function getNet(marker: Marker, load: number): number {
+  function getNet(marker: Marker, { level, load }: Copy): number {
     const name = marker.isShared ? NetworkEntity.getOrNull(marker.entity) : null
-    return hash(`${name ? toKey(name) : `own:${marker.entity}`}:${load}`)
+    // (players can start with different levels, whose loads have the same number)
+    return hash(`${name ? toKey(name) : `own:${marker.entity}`}:${load}:${level}`)
   }
 
   function place(marker: Marker, copy: Copy, file: OpenFile) {
     const { isShared } = marker
-    const net = getNet(marker, copy.load)
+    const net = getNet(marker, copy)
     retired.delete(net)
 
     // Parts that a peer changed before this player had them. Their values stay.
@@ -539,7 +641,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       }
     }
     const listed = isShared ? Destroyed.getOrNull(marker.entity) : null
-    const destroyed = new Set(listed?.load === copy.load ? listed.parts : [])
+    const destroyed = new Set(listed?.copy === net ? listed.parts : [])
 
     const instance: Instance = {
       net,
@@ -553,6 +655,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       removed: [],
       scope: host.scopes.createScope(),
       isStarted: false,
+      ticks: 0,
       scripts: []
     }
     const { entities } = instance
@@ -630,7 +733,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       }
       globalThis.__DCL_SCRIPT_INSTANCES__?.delete(script.key)
     }
-    scope.end()
+    scope.end((entity) => owners.get(entity) === instance)
     instanceOfScope.delete(scope)
 
     for (const inner of [...markers.values()]) {
@@ -671,7 +774,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
 
   /** Takes off a spawned copy's entity what the scene put on it, as another copy may use it. */
   function clearMarker(entity: Entity) {
-    const own = [NetworkEntity, NetworkParent, SyncComponents, Transform, Loaded, Destroyed].map(
+    const own = [NetworkEntity, NetworkParent, SyncComponents, Transform, Loaded, Destroyed, Place].map(
       ({ componentId }) => componentId
     )
     for (const component of engine.componentsIter()) {
@@ -690,9 +793,9 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
 
   /** Finds the parts that a player destroyed, here or elsewhere, and lists them for who comes later. */
   function updateDestroyed(instance: Instance) {
-    const { marker, copy, entities, sharedParts, destroyed } = instance
+    const { net, marker, entities, sharedParts, destroyed } = instance
     const value = Destroyed.getOrNull(marker.entity)
-    const listed = new Set(value?.load === copy.load ? value.parts : [])
+    const listed = new Set(value?.copy === net ? value.parts : [])
     const gone = [...sharedParts].filter((part) => listed.has(part) || isRemoved(entities.get(part)!))
 
     if (gone.length > 0) {
@@ -717,7 +820,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     for (const part of listed) destroyed.add(part)
     // A list that another player wrote at the same time can have taken this one's place.
     if (isReady && [...destroyed].some((part) => !listed.has(part))) {
-      Destroyed.createOrReplace(marker.entity, { load: copy.load, parts: [...destroyed].sort((a, b) => a - b) })
+      Destroyed.createOrReplace(marker.entity, { copy: net, parts: [...destroyed].sort((a, b) => a - b) })
     }
   }
 
@@ -772,12 +875,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     for (const instance of [...instances.values()]) {
       if (instance.isStarted) continue
       instance.isStarted = true
-      isStarting = true
-      try {
-        startScripts(instance)
-      } finally {
-        isStarting = false
-      }
+      startScripts(instance)
     }
   }
 
@@ -785,9 +883,11 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     if (!marker.isShared || isRemoved(marker.entity)) return
     dropEarly(marker)
     // Until this player has what the others shared, it is the only one who sees an early change.
-    if (!marker.asked || (marker.early > 0 && !isReady)) return
+    if (!marker.asked || (marker.isEarly && !isReady)) return
     Loaded.createOrReplace(marker.entity, marker.asked)
-    marker.early = 0
+    // What it asks for next as it starts goes on from here.
+    if (marker.isEarly) marker.initial = marker.asked
+    marker.isEarly = false
     marker.asked = undefined
   }
 
@@ -801,17 +901,20 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     for (const [entity] of engine.getEntitiesWith(Loaded, NetworkEntity)) {
       if (markers.has(entity)) continue
       const isSpawned = NetworkEntity.get(entity).entityId === SPAWNED_NAME
-      markers.set(entity, { entity, isShared: true, isSpawned, isMine: false, early: 0 })
+      markers.set(entity, { entity, isShared: true, isSpawned, isMine: false, isEarly: false, earlyCount: 0 })
     }
 
     for (const marker of [...markers.values()]) {
       if (!markers.has(marker.entity)) continue
       writeAsked(marker)
+      putInPlace(marker)
       const wanted = getWanted(marker)
+      const homes = getHomes(marker)
       const isLeft =
         isRemoved(marker.entity) ||
         (marker.parent !== undefined && isRemoved(marker.parent)) ||
-        (wanted && retired.has(wanted.within)) ||
+        homes.some((net) => retired.has(net)) ||
+        isPartGone(marker, homes) ||
         (marker.isSpawned && !marker.isShared && !wanted?.level)
       if (isLeft) {
         drop(marker)
@@ -824,11 +927,14 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
 
     for (const marker of markers.values()) {
       const wanted = getWanted(marker)
-      if (marker.shown || !wanted?.level || !isWithinLoaded(wanted)) continue
+      // (what a marker is and where it is can arrive one after the other)
+      if (marker.shown || !wanted?.level || !isWithinLoaded(wanted) || !Transform.has(marker.entity)) continue
       const file = getFile(wanted.level)
       if (file) place(marker, wanted, file)
     }
 
+    updateCovered()
+    for (const instance of instances.values()) if (instance.isStarted) instance.ticks++
     sweep(dt)
   }
 
@@ -845,10 +951,19 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     const expected = new Set<number>()
     for (const marker of markers.values()) {
       const wanted = getWanted(marker)
-      if (wanted?.level && !marker.shown) expected.add(getNet(marker, wanted.load))
+      if (wanted?.level && !marker.shown) expected.add(getNet(marker, wanted))
+    }
+    /** Whether it is of the loader, and belongs to nothing that is here. */
+    const isAstray = (entity: Entity, name: { networkId: number; entityId: Entity }): boolean => {
+      const marker = markers.get(entity)
+      if (!marker) return fromPartName(name) !== undefined && !owners.has(entity)
+      // (as above, with some of what it had)
+      if (!Transform.has(entity) && !Place.has(entity)) return true
+      // A slot can be in a copy that lost to another before it was here.
+      return getHomes(marker).some((net) => !instances.has(net) && !expected.has(net))
     }
     for (const [entity, name] of [...engine.getEntitiesWith(NetworkEntity)]) {
-      if (fromPartName(name) === undefined || isRemoved(entity) || owners.has(entity) || markers.has(entity)) {
+      if (isRemoved(entity) || !isAstray(entity, name)) {
         unclaimed.delete(entity)
         continue
       }
@@ -859,7 +974,9 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
         removeQuietly(entity)
       } else if (!expected.has(networkId) && seconds > SECONDS_UNCLAIMED) {
         unclaimed.delete(entity)
-        removeQuietly(entity)
+        const marker = markers.get(entity)
+        if (marker) drop(marker)
+        else removeQuietly(entity)
       } else {
         unclaimed.set(entity, seconds)
       }
@@ -876,36 +993,38 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
 
   // ---- For actions
 
-  /** What every player calls the entity, or undefined for one that only this player has. */
-  function getSharedName(entity: Entity, owner: Instance | undefined): string | undefined {
-    if (owner) {
-      for (const [part, its] of owner.entities) if (its === entity) return `part:${part}`
-    }
-    const name = NetworkEntity.getOrNull(entity)
-    if (name) return `network:${toKey(name)}`
-    const [number, version] = EntityUtils.fromEntityId(entity)
-    return version === 0 && number <= host.maxSceneEntity ? `scene:${number}` : undefined
-  }
-
-  /** The slot of an entity. The level that is loaded there stands where the entity does. */
+  /** The slot of an entity, of everyone or this player's own. The level stands where the entity does. */
   function at(entity: Entity, shared: boolean): LevelSlot {
     const owner = getOwner(entity)
-    const name = shared ? getSharedName(entity, owner) : undefined
-    return createSlot(name ?? `entity:${entity}`, { parent: entity, shared: name !== undefined }, owner)
+    const name = !owner || owner.isShared ? getSharedName(entity, owner) : undefined
+    if (shared && name) return createSlot(name, { parent: entity }, owner)
+    const covers = name && toSlotNet(name, owner?.net ?? 0)
+    return createSlot(`entity:${entity}`, { parent: entity, shared: false }, owner, covers || undefined)
+  }
+
+  function getOwnLevel(entity: Entity): string | undefined {
+    const own = slots.get(toSlotId(false, getOwner(entity), `entity:${entity}`))
+    return own && getWanted(own.marker)?.level
   }
 
   return {
     slot: (name: string, options: SlotOptions = {}): LevelSlot =>
       createSlot(`slot:${name}`, options, getCurrentOwner()),
     spawn,
+    /** A level of the player's own is seen instead of the one that everyone has there, which stays. */
     loadAt(entity: Entity, level: string, shared: boolean) {
-      // One entity, one level: that of everyone or the player's own.
-      at(entity, !shared).unload()
+      try {
+        findLevel(level)
+      } catch (error) {
+        // An action of a level that was deleted is no reason to stop the scene.
+        console.error((error as Error).message)
+        return
+      }
       at(entity, shared).load(level)
     },
+    /** Unloads what the player sees there: first a level of their own, and then that of everyone. */
     unloadAt(entity: Entity) {
-      at(entity, true).unload()
-      at(entity, false).unload()
+      at(entity, !getOwnLevel(entity)).unload()
     },
     /** The entities of what is loaded at the entity or below it. */
     getLoaded(entity: Entity): Set<Entity> {

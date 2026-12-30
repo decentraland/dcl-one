@@ -186,7 +186,11 @@ export function definePlayerHelper(engine: IEngine) {
 }
 
 const players = definePlayerHelper(engine)
-const { getPlayer, onEnterScene, onLeaveScene } = players
+const { getPlayer } = players
+
+// (through `players`, whose functions `@dcl/sdk/levels` watches for the handlers of a level's scripts)
+const onEnterScene: typeof players.onEnterScene = (cb) => players.onEnterScene(cb)
+const onLeaveScene: typeof players.onLeaveScene = (cb) => players.onLeaveScene(cb)
 
 export { getPlayer, onEnterScene, onLeaveScene }
 export default players

@@ -30,17 +30,21 @@ async function play(seed: number, withNativeCore: boolean) {
   const world = createWorld({ random, maxDelay: 1 + Math.floor(random() * 15), withNativeCore })
   const log: string[] = []
   const slots = new Map<Player, ReturnType<Player['loader']['slot']>>()
+  /** Where a player loaded a level of their own, to take them all away in the end. */
+  const own = new Map<Player, Set<Entity>>()
   const spawned: { player: Player; copy: ReturnType<Player['loader']['spawn']> }[] = []
 
   let count = 0
   async function join() {
-    const loadsFirst = random() < 0.3
+    const first = random() < 0.4 ? pick(['Cave', 'Room']) : undefined
     const player = await world.join(`P${count++}`, (joined) => {
       const slot = joined.loader.slot('level', { initial: 'Tower' })
-      if (loadsFirst) slot.load('Cave')
+      if (first) slot.load(first)
       slots.set(joined, slot)
+      // Its numbers are its own
+      for (let i = Math.floor(random() * 9); i > 0; i--) joined.engine.addEntity()
     })
-    log.push(`${player.userId} joins${loadsFirst ? ', and loads Cave' : ''}`)
+    log.push(`${player.userId} joins${first ? `, and loads ${first}` : ''}`)
   }
 
   await join()
@@ -48,7 +52,7 @@ async function play(seed: number, withNativeCore: boolean) {
   for (let i = 0; i < MOVES; i++) {
     const player = pick(world.players)!
     const { loader, engine, Transform, Health, userId } = player
-    const level = pick(['Tower', 'Cave'])!
+    const level = pick(['Tower', 'Cave', 'Room'])!
     const x = Math.floor(random() * 90)
     // What players are not told of, each of them has for itself: see syncEntity
     const parts = [...player.engine.getEntitiesWith(player.NetworkEntity, Transform)]
@@ -57,12 +61,25 @@ async function play(seed: number, withNativeCore: boolean) {
     const isShared = (entity: Entity, componentId: number) =>
       player.SyncComponents.getOrNull(entity)?.componentIds.includes(componentId)
     const part = pick(parts) as Entity | undefined
+    const anyPart = pick(player.getParts()) as Entity | undefined
     const chance = random()
     const say = (what: string) => log.push(`${userId} ${what}`)
 
     const move = () => {
       if (chance < 0.08) {
         return
+      } else if (i % 3 === 0 && anyPart !== undefined) {
+        // (one of those that are not shared by themselves too, and that hang from another level's)
+        if (engine.getEntityState(anyPart) === EntityState.Removed || !Transform.has(anyPart)) return
+        const isOwn = chance < 0.4
+        if (chance < 0.8) {
+          say(`loads ${level} at ${anyPart}${isOwn ? ' for itself' : ''}`)
+          loader.loadAt(anyPart as any, level, !isOwn)
+          if (isOwn) own.set(player, (own.get(player) ?? new Set()).add(anyPart))
+        } else {
+          say(`unloads what is at ${anyPart}`)
+          loader.unloadAt(anyPart as any)
+        }
       } else if (chance < 0.18) {
         say(`loads ${level}`)
         slots.get(player)!.load(level)
@@ -83,6 +100,11 @@ async function play(seed: number, withNativeCore: boolean) {
         own?.copy.unload()
       } else if (part === undefined || !Transform.has(part)) {
         return
+      } else if (chance < 0.6 && player.drawn.has(part)) {
+        // (where a part is that is not shared is each player's own, so it stays for the comparison)
+        const to = isShared(part, Transform.componentId) ? x : Transform.get(part).position.x
+        say(`has its renderer move ${part} to ${to}`)
+        player.rendererMoves(part, to)
       } else if (chance < 0.7 && isShared(part, Transform.componentId)) {
         say(`moves ${part} to ${x}`)
         Transform.getMutable(part).position.x = x
@@ -96,7 +118,7 @@ async function play(seed: number, withNativeCore: boolean) {
       } else {
         // A copy goes with unload(). Removing what it hangs from is like removing any other shared entity,
         // which comes back if a message of it is still on its way: see removed-entity.spec.ts
-        if (!fromPartName(player.NetworkEntity.get(part) as any)) return
+        if ((fromPartName(player.NetworkEntity.get(part) as any) ?? 0) < 512) return
         say(`destroys ${part}`)
         engine.removeEntity(part)
       }
@@ -119,6 +141,15 @@ async function play(seed: number, withNativeCore: boolean) {
   }
   await join()
   await world.tick(TICKS_TO_SETTLE)
+  for (const [player, entities] of own) {
+    for (const entity of entities) {
+      if (player.engine.getEntityState(entity) === EntityState.Removed) continue
+      // (so that it is not everyone's that goes, if the player unloaded their own already)
+      player.loader.loadAt(entity as any, 'Room', false)
+      player.loader.unloadAt(entity as any)
+    }
+  }
+  await world.tick(TICKS_TO_SETTLE)
   return { world, log }
 }
 
@@ -136,6 +167,11 @@ function getProblem({ world }: Awaited<ReturnType<typeof play>>): string | undef
       // Scripts find where a part is in the world by its parent
       const { parent } = Transform.get(entity)
       if (parent !== names.get(toKey(name))) return `${player.userId} has ${entity} in ${parent}, not ${toKey(name)}`
+    }
+    for (const entity of player.getParts()) {
+      const { parent = 0 } = Transform.get(entity)
+      const drawnIn = player.parents.get(entity) ?? 0
+      if (parent !== drawnIn) return `${player.userId} has ${entity} in ${parent}, and its renderer in ${drawnIn}`
     }
     for (const [entity] of engine.getEntitiesWith(NetworkEntity)) {
       const isGone = engine.getEntityState(entity) === EntityState.Removed

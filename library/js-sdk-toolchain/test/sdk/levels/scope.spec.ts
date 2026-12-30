@@ -7,7 +7,12 @@ describe('when code runs in a scope', () => {
   let pending: Map<number, () => void>
   let timers: Record<string, (...args: any[]) => any>
   let clicks: (() => void)[]
-  let listeners: { onClick(entity: number, callback: () => void): void }
+  let removed: number[]
+  let listeners: {
+    onClick(entity: number | { entity: number }, callback: () => void): void
+    removeOnClick(entity: number): void
+    onEnter(callback: () => void): void
+  }
   let scopes: Scopes
   let scope: Scope
   let calls: string[]
@@ -23,7 +28,12 @@ describe('when code runs in a scope', () => {
     const stop = (timer: number) => pending.delete(timer)
     timers = { setTimeout: start, clearTimeout: stop, setInterval: start, clearInterval: stop }
     clicks = []
-    listeners = { onClick: (_entity, callback) => void clicks.push(callback) }
+    removed = []
+    listeners = {
+      onClick: (_entity, callback) => void clicks.push(callback),
+      removeOnClick: (entity) => void removed.push(entity),
+      onEnter: (callback) => void clicks.push(callback)
+    }
     scopes = createScopes({ engine: engine as any, timers: [timers], listeners: [listeners] })
     scope = scopes.createScope()
     calls = []
@@ -88,6 +98,60 @@ describe('when code runs in a scope', () => {
     scope.end()
     for (const click of clicks) click()
     expect(calls).toEqual(['of the scope', 'not of the scope', 'not of the scope'])
+  })
+
+  it('should take its handlers off what stays', () => {
+    const [stays, goes, own] = [600, 601, scope.run(() => engine.addEntity())]
+    scope.run(() => {
+      for (const entity of [stays, { entity: goes }, own]) listeners.onClick(entity, () => {})
+      listeners.onEnter(() => calls.push('enter'))
+    })
+    scope.end((entity) => entity === goes)
+    expect(removed).toEqual([stays])
+    for (const click of clicks) click()
+    expect(calls).toEqual([])
+  })
+
+  it('should reach who asks for the players by importing the functions', () => {
+    const { default: players, onEnterScene, onLeaveScene } = jest.requireActual('../../../packages/@dcl/sdk/players')
+    const heard: string[] = []
+    players.onEnterScene = () => heard.push('enter')
+    players.onLeaveScene = () => heard.push('leave')
+    onEnterScene(() => {})
+    onLeaveScene(() => {})
+    expect(heard).toEqual(['enter', 'leave'])
+  })
+
+  it('should leave a handler that took the place of its own, or that it removed itself', () => {
+    scope.run(() => {
+      for (const entity of [600, 601, 602]) listeners.onClick(entity, () => {})
+      listeners.removeOnClick(602)
+    })
+    listeners.onClick(600, () => {})
+    scopes.createScope().run(() => listeners.onClick(601, () => {}))
+    removed = []
+    scope.end()
+    expect(removed).toEqual([])
+  })
+
+  it('should hear no more of the changes of a component once it is over', async () => {
+    const Early = engine.getComponent(1) as any
+    const Late = engine.defineComponent('test::Late', {})
+    const entity = engine.addEntity()
+    for (const [name, component] of Object.entries({ Early, Late })) {
+      scope.run(() => component.onChange(entity, () => calls.push(name)))
+      component.onChange(entity, () => calls.push(`${name} of the scene`))
+    }
+    const change = async () => {
+      calls = []
+      Early.createOrReplace(entity)
+      Late.createOrReplace(entity)
+      await engine.update(1)
+      return calls.sort()
+    }
+    expect(await change()).toEqual(['Early', 'Early of the scene', 'Late', 'Late of the scene'])
+    scope.end()
+    expect(await change()).toEqual(['Early of the scene', 'Late of the scene'])
   })
 
   it('should not have what is made outside of it', () => {
