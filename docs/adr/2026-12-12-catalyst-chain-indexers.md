@@ -242,9 +242,9 @@ See the [release checks](../../services/catalyst/docs/indexer-release-checks.md#
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
 strict cap. Neither policy changes the configured scan width. Shared Shop
-walks commit in order. Only idle groups share a post-fold head observation.
+walks commit in order. Their closes share a post-fold head observation.
 Participants must finish recording their folds before the request starts.
-They wait for peers on one shared one-millisecond timer. All ready peers can
+They wait for peers on one shared 50 ms timer. All ready peers can
 proceed sooner. Late arrivals issue a fresh read.
 A failed observation fails the participating closes without a second wave
 of requests. Each projection still validates its own lag and ownership.

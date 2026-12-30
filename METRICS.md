@@ -254,6 +254,24 @@ share a response. Each Shop follower increments
 `catalyst_index_shared_heads_total{indexer,network}` once per reused head
 observation. On Polygon this observation includes the finalized height.
 
+The closes of a shared walk read the heads once if their folds end within 50 ms
+of the first (`POST_FOLD_WAIT`). A slower fold reads them for itself. Five
+projections on a test chain that keeps moving, 30 walks and 150 closes per
+cell, with a loopback RPC and a local PostgreSQL
+(`benchmark_shared_advancing_heads`, 2026-12-30):
+
+| Wait | Closing reads, no logs | Closing reads, 22 logs a walk |
+| ---: | ---: | ---: |
+| 1 ms | 120 | 119 |
+| 5 ms | 90 | 82 |
+| 10 ms | 35 | 62 |
+| 25 ms | 30 | 30 |
+| 50 ms | 30 | 30 |
+
+The folds of one walk ended up to 32 ms apart. Folds over a full catalogue can
+be further apart. `rate(catalyst_index_shared_heads_total[1h])` against the
+shared walks tells how many closes still read alone.
+
 With timestamp sharing enabled,
 `catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
 one decision per batch. A `leader` starts a new read, a `shared` follower

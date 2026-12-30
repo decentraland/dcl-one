@@ -102,7 +102,7 @@ limit applies independently to each workload that produces it.
 
 Use successive paired rounds for confirmation. Ten direct samples make
 the direct p95 the maximum sample. Shared head timing depends on scheduling
-and the one-millisecond wait. Background SQL activity and statistics eviction
+and the post-fold wait. Background SQL activity and statistics eviction
 can skew the database counters. Review these measurements alongside the
 leased supervisor results before changing a production setting.
 

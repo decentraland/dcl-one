@@ -384,7 +384,7 @@ and undo dependent state before extending the history. Follow the domain's
 rebuild or quarantine policy if no trusted prefix remains.
 
 The [post-fold coordinator](../../services/catalyst/shop/src/market/chain_walk/post_fold.rs)
-shares a head observation only for an idle group. Each participating
+shares a head observation among the closes of one shared walk. Each participating
 writer must finish recording its fold before dispatch. A late
 fold needs a fresh read. Each projection applies its own lag and publication
 checks. Sharing a response therefore creates neither a group transaction

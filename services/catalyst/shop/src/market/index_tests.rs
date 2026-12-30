@@ -12714,6 +12714,8 @@ mod supervisor {
     struct Hooked {
         /// Interleave successful folds and publications with physical RPCs.
         fold_trace: Option<Arc<FakeChain>>,
+        /// When each fold ended.
+        fold_ends: Option<Arc<Mutex<Vec<std::time::Instant>>>>,
         // Synchronize publication of the pair before their next scheduled pass.
         published_pair: Option<Arc<tokio::sync::Barrier>>,
         pending_repair: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -12854,6 +12856,9 @@ mod supervisor {
                     .lock()
                     .push(format!("folded {}", self.indexer()));
             }
+            if let Some(ends) = &self.fold_ends {
+                ends.lock().push(std::time::Instant::now());
+            }
             Ok(result)
         }
         async fn publish(
@@ -12954,7 +12959,7 @@ mod supervisor {
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),
-            post_fold_wait: Duration::from_millis(1),
+            post_fold_wait: chain_jobs::POST_FOLD_WAIT,
             shadow: None,
             portal: test_portal(),
         }
@@ -13199,7 +13204,7 @@ mod supervisor {
         let mut sup = network_config(&st, net, projections);
         if check_repair_and_failure {
             // Give the database time to schedule both owner checks even on busy CI.
-            // The benchmark keeps the production one-millisecond window.
+            // The benchmark keeps the production window.
             sup.post_fold_wait = Duration::from_secs(5);
         }
         let jobs = Jobs::new().with_first_pass_now(true);
@@ -14437,6 +14442,136 @@ mod supervisor {
                 ..Hooked::default()
             }) as Arc<dyn ChainIndex>
         })
+    }
+
+    /// The closing head reads of five projections whose chain keeps moving,
+    /// for a range of waits. The spread is the time from the first fold of a
+    /// walk to its last.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measures the closing head reads of advancing walks on scratch PostgreSQL"]
+    async fn benchmark_shared_advancing_heads() {
+        for busy in [false, true] {
+            for wait in [0, 1, 2, 5, 10, 25, 50] {
+                measure_advancing_heads(Duration::from_millis(wait), busy).await;
+            }
+        }
+    }
+
+    /// Five projections walking together from 0 over `chain`, a pass every
+    /// 150 ms, with the end of each fold.
+    async fn five(
+        db: &ScratchDb,
+        chain: &Arc<FakeChain>,
+        wait: Duration,
+    ) -> (Jobs, Arc<Mutex<Vec<std::time::Instant>>>) {
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        let urn = "urn:decentraland:matic:collections-v2:0xc1";
+        seed_collection(&db.pool, "matic", c1, 10, urn, "Pirates").await;
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let net = ChainNet::Matic;
+        let makes: [(&str, MakeIndex); 3] = [
+            ("mana-transfers-index", mana(net)),
+            (
+                "trade-events-index",
+                Arc::new(move || Arc::new(TradeEventsIndex { net, chain_id: 137 })),
+            ),
+            (
+                "committee-index",
+                Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
+            ),
+        ];
+        let mut projections = nft_and_sales(&url);
+        projections.extend(makes.map(|(job, make)| projection(job, net, &url, make)));
+        let folds = Arc::new(Mutex::new(Vec::new()));
+        for p in &mut projections {
+            let (make, trace, folds) = (p.make.clone(), chain.clone(), folds.clone());
+            p.cfg = PeriodicCfg::every(Duration::from_millis(150))
+                .with_error_backoff(Duration::from_millis(400));
+            p.make = Arc::new(move || {
+                Arc::new(Hooked {
+                    inner: Some(make()),
+                    fold_trace: Some(trace.clone()),
+                    fold_ends: Some(folds.clone()),
+                    ..Hooked::default()
+                })
+            });
+        }
+        let mut sup = network_config(&st, net, projections);
+        sup.post_fold_wait = wait;
+        let jobs = Jobs::new().with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, sup);
+        // Each has published several times, so they walk together.
+        eventually("the five walk together", || async {
+            tagged(chain, "published ") >= 20
+        })
+        .await;
+        (jobs, folds)
+    }
+
+    fn tagged(chain: &FakeChain, tag: &str) -> usize {
+        let calls = chain.calls.lock();
+        calls.iter().filter(|t| t.starts_with(tag)).count()
+    }
+
+    async fn measure_advancing_heads(wait: Duration, busy: bool) {
+        let db = ScratchDb::create()
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        let chain = FakeChain::new(1_000, vec![], 1_000_000, 10_000);
+        let (jobs, folds) = five(&db, &chain, wait).await;
+        let members = 5;
+        let mut passes = 0;
+        let (mut closing, mut spreads) = (Vec::new(), Vec::new());
+        let started = std::time::Instant::now();
+        for step in 0..30u64 {
+            let block = 1_003 + 3 * step;
+            if busy {
+                let token = v2_token(0, step + 1);
+                let mut logs = vec![
+                    sales_index::tests::issue_log(c1, CARL, token, 0, CARL, block, 0),
+                    transfer(c1, ZERO, CARL, token, block, 1),
+                ];
+                logs.extend((2..22).map(|i| {
+                    let mut log = mana_at(block, i);
+                    log.log_index = format!("0x{i:x}");
+                    log
+                }));
+                chain.logs.lock().extend(logs.iter().map(log_json));
+            }
+            chain.calls.lock().clear();
+            folds.lock().clear();
+            *chain.head.lock() = block + 2;
+            eventually("the five published", || async {
+                tagged(&chain, "logs") > 0 && tagged(&chain, "published ") >= members
+            })
+            .await;
+            let calls = std::mem::take(&mut *chain.calls.lock());
+            let count = |tag: &str| calls.iter().filter(|t| *t == tag).count();
+            let folds = std::mem::take(&mut *folds.lock());
+            // Count the steps that one shared walk served whole.
+            if count("chain id") == 1 && folds.len() == members {
+                passes += 1;
+                closing.push(count("head") - 1);
+                let (first, last) = (folds.iter().min(), folds.iter().max());
+                spreads.push(*last.unwrap() - *first.unwrap());
+            }
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+        spreads.sort_unstable();
+        let reads: usize = closing.iter().sum();
+        println!(
+            "busy={busy} wait={wait:?} shared_walks={passes} closes={} closing_head_reads={reads} alone_would_be={} spread_p50={:?} spread_p95={:?} spread_max={:?} elapsed={:?}",
+            passes * members,
+            passes * members,
+            spreads.get(spreads.len() / 2),
+            spreads.get(spreads.len() * 95 / 100),
+            spreads.last(),
+            started.elapsed(),
+        );
     }
 
     /// The supervisor counts each walk once per projection as it starts
@@ -17107,6 +17242,8 @@ mod supervisor {
             ],
         );
         sup.member_deadline = deadline;
+        // Long enough for both closes to share their read on a busy machine.
+        sup.post_fold_wait = deadline / 10;
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         for indexer in [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA] {
@@ -17223,6 +17360,33 @@ mod supervisor {
         for indexer in PAIR {
             assert_eq!(counts.passes(indexer, "failed"), 1);
             assert_eq!(counts.passes(indexer, "fell_back"), 0);
+        }
+    }
+
+    /// The closes of a shared walk that advanced use one head read, sent
+    /// after both folds.
+    #[tokio::test]
+    async fn an_advancing_group_reads_the_heads_once_after_its_folds() {
+        let Some((calls, _)) = recovery("nothing", 0, 0).await else {
+            return;
+        };
+        let count = |tag: &str| calls.iter().filter(|t| *t == tag).count();
+        assert_eq!(walks(&calls), 1, "{calls:?}");
+        assert_eq!((count("head"), count("finalized")), (2, 2), "{calls:?}");
+    }
+
+    /// The same when the endpoint fails their closes: the folds are kept.
+    #[tokio::test]
+    async fn closes_that_met_a_failed_endpoint_are_retried_by_the_group() {
+        let Some((calls, counts)) = recovery("head", 1, 1).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 2, "{calls:?}");
+        let retry = calls.iter().rposition(|t| t == "chain id").unwrap();
+        let read = calls[retry..].iter().any(|t| t.starts_with("logs"));
+        assert!(!read, "the window was folded already: {calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "failed"), 1);
         }
     }
 

@@ -186,7 +186,7 @@ pub struct NetworkConfig {
     /// Maximum idle time for a solo gate (five times this for the whole
     /// gate) and fixed limit per shared step (gate, opening, filters, commit).
     pub member_deadline: Duration,
-    /// Maximum wait across all idle closes of a shared walk.
+    /// Longest wait for the other closes of a shared walk ([`POST_FOLD_WAIT`]).
     pub post_fold_wait: Duration,
     /// Where accepted windows are compared (`CHAIN_LOGS_SOURCE=shadow`).
     pub shadow: Option<Arc<Shadow>>,
@@ -194,6 +194,11 @@ pub struct NetworkConfig {
     /// (`CHAIN_LOGS_SOURCE=portal`).
     pub portal: Option<Arc<Admission>>,
 }
+
+/// Twice the shortest wait at which every walk of five projections sent one
+/// closing read (`benchmark_shared_advancing_heads`). Used up only when a
+/// peer's fold takes longer.
+pub const POST_FOLD_WAIT: Duration = Duration::from_millis(50);
 
 /// The job name of `net`'s supervisor.
 pub fn job_name(net: ChainNet) -> String {
@@ -899,20 +904,9 @@ async fn settle(
             }
             // Companions use one network and endpoint. Only closes of
             // this walk may share a fresh post-fold read.
-            let mut count = 0;
-            let mut idle = true;
-            for (_, end) in &ends {
-                if let MemberEnd::Walked {
-                    close: Some(_),
-                    out,
-                    ..
-                } = end
-                {
-                    count += 1;
-                    idle &= out.blocks() == 0 && !out.rebuilt && out.reorg_rewound_to.is_none();
-                }
-            }
-            let batch = (idle && count > 1).then(|| {
+            let closing = |end: &MemberEnd| matches!(end, MemberEnd::Walked { close: Some(_), .. });
+            let count = ends.iter().filter(|(_, end)| closing(end)).count();
+            let batch = (count > 1).then(|| {
                 Arc::new(chain_walk::PostFoldBatch::new(
                     count,
                     network_config.post_fold_wait,
@@ -1921,7 +1915,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
-                post_fold_wait: Duration::from_millis(1),
+                post_fold_wait: POST_FOLD_WAIT,
                 shadow,
                 portal: portal_source,
             },
@@ -2446,7 +2440,7 @@ mod tests {
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),
-            post_fold_wait: Duration::from_millis(1),
+            post_fold_wait: POST_FOLD_WAIT,
             shadow: None,
             portal: None,
         }
