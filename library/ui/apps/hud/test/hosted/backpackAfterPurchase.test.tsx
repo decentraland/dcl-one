@@ -25,12 +25,12 @@ const page = (h: Harness, urns: string[], failed = false): void =>
   act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: urns.map(wearable), total: urns.length, failed, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
 const emotes = (h: Harness, urns: string[]): void => act(() => h.driver.emit({ kind: 'emotes', emotes: urns.map(emote) }))
 
-function bought(operation: string, items: Array<{ contract: string; itemId: string }>, over: Record<string, unknown> = {}): void {
+function bought(operation: string, items: Array<{ contract: string; itemId: string; quantity?: number }>, over: Record<string, unknown> = {}): void {
   act(() => {
     window.dispatchEvent(new MessageEvent('message', {
       source: window.parent,
       origin: location.origin,
-      data: { type: SHOP_EVENT, v: SHOP_PROTOCOL, operation, buyer: ME, state: 'succeeded', items: items.map((i) => ({ ...i, quantity: 1 })), ...over }
+      data: { type: SHOP_EVENT, v: SHOP_PROTOCOL, operation, buyer: ME, state: 'succeeded', items: items.map((i) => ({ quantity: 1, ...i })), ...over }
     }))
   })
 }
@@ -150,6 +150,47 @@ describe('the Backpack after a purchase in this page', () => {
     expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
   })
 
+  describe('bought while the Backpack is closed, its count then unknown', () => {
+    const hat = `urn:decentraland:matic:collections-v2:${HAT}:7`
+    const copies = (h: Harness, amount: number): void =>
+      act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [{ ...wearable(hat), amount }], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
+    const openOn = (h: Harness, amount: number): void => {
+      act(() => h.session().backpack.toggle())
+      h.driver.emit({ kind: 'wearables', equipped: [] })
+      act(() => h.session().backpack.query(QUERY))
+      copies(h, amount)
+      emotes(h, [])
+    }
+
+    it.each([
+      ['two copies in one purchase', [[{ contract: HAT, itemId: '7', quantity: 2 }]]],
+      ['one copy in each of two purchases', [[{ contract: HAT, itemId: '7' }], [{ contract: HAT, itemId: '7' }]]]
+    ])('%s: reads until the Backpack holds at least as many as were bought', async (_name, purchases) => {
+      const h = await signedIn()
+      purchases.forEach((items, i) => bought(`op-${i}`, items))
+      h.driver.clearSent()
+      openOn(h, 1)
+      wait(3_000)
+      expect(reads(h).pages).toBe(2)
+      copies(h, 1)
+      wait(6_000)
+      expect(reads(h).pages).toBe(3)
+      copies(h, 2)
+      wait(10 * 60_000)
+      expect(reads(h).pages).toBe(3)
+    })
+
+    it('a purchase heard twice counts once', async () => {
+      const h = await signedIn()
+      bought('op-1', [{ contract: HAT, itemId: '7' }])
+      bought('op-1', [{ contract: HAT, itemId: '7' }], { next: 'backpack' })
+      h.driver.clearSent()
+      openOn(h, 1)
+      wait(10 * 60_000)
+      expect(reads(h).pages).toBe(1)
+    })
+  })
+
   it('for another copy of an item it shows, reads until the count holds the copy bought', async () => {
     const h = await signedIn()
     const hat = `urn:decentraland:matic:collections-v2:${HAT}:7`
@@ -253,6 +294,18 @@ describe('the Backpack when the player comes back to this tab', () => {
     page(h, [])
     wait(10 * 60_000)
     expect(reads(h).pages).toBe(5)
+  })
+
+  it("another account signing in doesn't inherit the minute of reads", async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    comeBack()
+    expect(reads(h).pages).toBe(1)
+    act(() => h.driver.emit({ kind: 'profile', profile: { address: OTHER, name: 'Other', hasClaimedName: false, isGuest: true } }))
+    page(h, [])
+    wait(60_000)
+    expect(reads(h).pages).toBe(1)
   })
 
   it('reads nothing with the Backpack closed', async () => {

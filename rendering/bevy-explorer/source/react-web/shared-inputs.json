@@ -14287,7 +14287,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "b888edba9db5171063514025f9d4a9996e50a9b106f5bac160289be2d192b5e9"
+      "sha256": "6a694b45883983e80338b0c58b0a1a38a38ff97194839d2baaecdd255278086b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14611,7 +14611,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
-      "sha256": "12050af337cb85b2bc6d1c91d4aee3a24a9f79bf4fbe070d80e36512cf967a89"
+      "sha256": "a3e4c2f096dc35755872889bff816243a953446277664410d307d31230357edb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
@@ -17858,7 +17858,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "197755a17b64e41b6ae60649bb09e775829badbceb765cd20251f745b01b7371"
+      "sha256": "d36779751b04ead4683d97a1283fbb0dcf7a9570d90747c18d43c2044d99e7f1"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
@@ -19570,7 +19570,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "sha256": "b7f3acf5e059674550c023ae6282e74afd6cb5eb74d4d7dc624982900e2ed82c"
+      "sha256": "de0bb99e2822741a6bb71cef673b74c97a504d362d0b14ff8f017d003aaaf12b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",

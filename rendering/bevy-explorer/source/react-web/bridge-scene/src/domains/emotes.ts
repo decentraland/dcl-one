@@ -178,14 +178,19 @@ export function registerEmotes(ctx: Ctx): void {
   })
 
   ctx.on('getEmotes', async (msg) => {
+    // The account this answer is for: an account change while it is read (a sign-out, another sign-in, the same address
+    // signing in again) drops it whole, a failure too, so the next account's list is never replaced by the last one's.
+    const askedFor = account
     const player = getPlayer()
     const base = await catalystBase()
+    if (askedFor !== account) return
 
     // Owned custom emotes from the catalog (cached per address; read again when `fresh`).
     const owned = player != null ? await getOwned(base, player.userId, msg.fresh === true).catch((e: unknown) => {
-      console.error('[emotes] read failed', e)
+      if (askedFor === account) console.error('[emotes] read failed', e)
       return null
     }) : null
+    if (askedFor !== account) return
 
     // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).

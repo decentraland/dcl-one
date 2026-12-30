@@ -12,7 +12,9 @@ vi.mock('../../bridge-scene/src/http', () => http)
 const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+// Each account change (a sign-out, another sign-in, the same address signing in again) told to every listener.
+const accounts = vi.hoisted(() => ({ listeners: [] as Array<() => void>, change: (): void => accounts.listeners.forEach((fn) => fn()) }))
+vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: (fn: () => void) => accounts.listeners.push(fn) } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player.current }))
 
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => ({}) }))
@@ -173,6 +175,69 @@ describe('bridge emotes list', () => {
     second(down)
     await opening
     expect(ownedOf(sent)).toEqual([{ owned: [OWNED], failed: undefined }, { owned: [OWNED], failed: undefined }])
+  })
+
+  describe('after an account change', () => {
+    const A = '0x00000000000000000000000000000000000000aa'
+    const B = '0x00000000000000000000000000000000000000bb'
+    const OWNED_B = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000002:0'
+    const element = (urn: string) => ({ urn, name: urn, rarity: 'rare', individualData: [{ tokenId: '7' }] })
+
+    it.each([
+      ['answers', (release: (v: unknown) => void, _fail: (e: unknown) => void) => release({ elements: [element(OWNED)], totalAmount: 1 })],
+      ['fails', (_release: (v: unknown) => void, fail: (e: unknown) => void) => fail(new Error('503'))]
+    ])("a read for the previous account that %s after the new one loaded sends nothing, and the new account's list stands", async (_name, end) => {
+      player.current = { userId: A }
+      let release = (_v: unknown): void => {}
+      let fail = (_e: unknown): void => {}
+      http.getJson
+        .mockReturnValueOnce(new Promise((resolve, reject) => ((release = resolve), (fail = reject))))
+        .mockResolvedValueOnce({ elements: [element(OWNED_B)], totalAmount: 1 })
+      const { sent, ask } = start()
+      const stale = ask({ kind: 'getEmotes', fresh: true })
+      await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
+      accounts.change()
+      player.current = { userId: B }
+      await ask({ kind: 'getEmotes' })
+      end(release, fail)
+      await stale
+      // The cached list is B's: asking again reads nothing and answers it.
+      await ask({ kind: 'getEmotes' })
+      expect(http.getJson).toHaveBeenCalledTimes(2)
+      expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }, { owned: [OWNED_B], failed: undefined }])
+    })
+
+    it('a request asked before an account change that resolves its server after it reads and sends nothing', async () => {
+      player.current = { userId: A }
+      let base = (_v: string): void => {}
+      http.catalystBase.mockReturnValueOnce(new Promise((resolve) => (base = resolve)))
+      const { sent, ask } = start()
+      const stale = ask({ kind: 'getEmotes', fresh: true })
+      accounts.change()
+      player.current = { userId: B }
+      base('https://peer.test')
+      await stale
+      expect(http.getJson).not.toHaveBeenCalled()
+      expect(sent.filter((m) => m.kind === 'emotes')).toEqual([])
+    })
+
+    it('the same address signing in again drops the read it had running before', async () => {
+      player.current = { userId: A }
+      let release = (_v: unknown): void => {}
+      http.getJson
+        .mockReturnValueOnce(new Promise((resolve) => (release = resolve)))
+        .mockResolvedValueOnce({ elements: [element(OWNED_B)], totalAmount: 1 })
+      const { sent, ask } = start()
+      const stale = ask({ kind: 'getEmotes', fresh: true })
+      await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
+      // signed out, then the same address signed in again
+      accounts.change()
+      accounts.change()
+      await ask({ kind: 'getEmotes', fresh: true })
+      release({ elements: [element(OWNED)], totalAmount: 1 })
+      await stale
+      expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }])
+    })
   })
 
   it('a fresh read with nothing read before that fails answers the base emotes marked as failed', async () => {

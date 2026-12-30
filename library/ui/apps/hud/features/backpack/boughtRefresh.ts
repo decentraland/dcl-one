@@ -60,9 +60,10 @@ export interface BoughtRefresh {
 }
 
 export function useBoughtRefresh({ account, open, wearables, emotes, reread }: BoughtRefresh): void {
-  // Each item bought and not shown yet, by its key: when its purchase was heard and, for an item the Backpack showed then,
-  // the copies it must show with the ones bought.
-  const bought = useRef(new Map<string, { at: number; atLeast: number | null }>())
+  // Each item bought and not shown yet, by its key: when its purchase was heard and the copies the Backpack must show for
+  // it. That is the copies it showed then plus those bought, or, for an item it wasn't showing, those bought: a count
+  // alone can't tell a new copy from one held before that already reaches it.
+  const bought = useRef(new Map<string, { at: number; atLeast: number }>())
   // Each purchase is heard once: its Go to backpack, or a repeat, says it again.
   const heard = useRef(new Set<string>())
   // Until when coming back to the tab keeps the Backpack reading.
@@ -77,6 +78,7 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread }: B
   useEffect(() => {
     bought.current.clear()
     heard.current.clear()
+    returnedUntil.current = 0
     if (!inShell || account == null) return
     return onShellMessage(SHOP_EVENT, (message) => {
       const purchase = boughtBy(message)
@@ -85,10 +87,10 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread }: B
       const now = Date.now()
       const shown = [...shownRef.current.wearables, ...shownRef.current.emotes]
       for (const { key, quantity } of purchase.lines) {
-        // Another copy of an item it shows, or of one still awaited: shown once it holds them all.
+        // The copies it must hold: those it shows, or still awaits, plus those bought (see `bought`).
         const showing = shown.find((item) => boughtKey(item.urn) === key)
-        const held = bought.current.get(key)?.atLeast ?? (showing != null ? (showing.amount ?? 1) : null)
-        bought.current.set(key, { at: now, atLeast: held == null ? null : held + quantity })
+        const before = bought.current.get(key)?.atLeast ?? (showing != null ? (showing.amount ?? 1) : 0)
+        bought.current.set(key, { at: now, atLeast: before + quantity })
       }
       setRestarts((n) => n + 1)
     })
@@ -99,7 +101,7 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread }: B
     for (const item of [...wearables, ...emotes]) {
       const key = boughtKey(item.urn)
       const awaited = key == null ? undefined : bought.current.get(key)
-      if (key != null && awaited != null && (awaited.atLeast == null || (item.amount ?? 1) >= awaited.atLeast)) bought.current.delete(key)
+      if (key != null && awaited != null && (item.amount ?? 1) >= awaited.atLeast) bought.current.delete(key)
     }
   }, [wearables, emotes])
 
