@@ -167,7 +167,104 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                         self.assertRegex(lines[number - 1], r'^if \[ "\$(\{avail:-0\}|available)" -l[te] \S.* \]; then$')
         self.assertGreaterEqual(seen, 12)
 
-    def test_rust_caches_dependencies_only_and_smoke_keeps_a_snapshot_on_both_platforms(self):
+    def test_rust_test_snapshot_is_scoped_to_main_and_installed_before_cargo(self):
+        rust = jobs()['rust']
+
+        def step(name):
+            return rust.split('      - name: ' + name + '\n')[1].split('      - name:', 1)[0]
+
+        key = step('Select a Linux Rust test snapshot')
+        fetch = step('Look up the Rust test snapshot')
+        use = step('Install the exact Rust test snapshot')
+        stage = step('Stage the successful Rust test build')
+        save = step('Save the Rust test snapshot')
+        for guard in ("runner.os == 'Linux'", "runner.arch == 'X64'", "runner.environment == 'github-hosted'",
+                      "github.event_name == 'pull_request'", "github.event.action != 'ready_for_review'",
+                      "github.event.pull_request.head.repo.full_name == github.repository",
+                      "github.event_name == 'push'", "github.ref == 'refs/heads/main'", "github.run_attempt == '1'"):
+            self.assertIn(guard, key)
+        self.assertIn("if: steps.test-key.outputs.key != ''", fetch)
+        self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
+        self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'", use)
+        self.assertIn("if: >-\n          github.event_name == 'push' && github.ref == 'refs/heads/main'", stage)
+        self.assertIn("steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'", stage)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'", save)
+        for action, part in [('restore', fetch), ('save', save)]:
+            self.assertIn('actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', part)
+            self.assertIn('key: ${{ steps.test-key.outputs.key }}', part)
+            self.assertIn('path: ${{ runner.temp }}/catalyst-tests', part)
+            self.assertNotIn('restore-keys:', part)
+        self.assertLess(rust.index('Swatinem/rust-cache@'), rust.index('Install the exact Rust test snapshot'))
+        self.assertLess(rust.index('Install the exact Rust test snapshot'), rust.index('bash tooling/dev-test.sh rust'))
+        self.assertLess(rust.index('Run provisioned auth stress'), rust.index('Stage the successful Rust test build'))
+        self.assertLess(rust.index('Stage the successful Rust test build'), rust.index('Save the Rust test snapshot'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / 'services/catalyst'
+            (root / 'tooling').mkdir()
+            (root / 'tooling/cargo-mtimes.py').write_bytes((WORKFLOW.parents[2] / 'tooling/cargo-mtimes.py').read_bytes())
+            source = project / 'builder/src/tests/cells.rs'
+            source.parent.mkdir(parents=True)
+            source.write_text('one')
+            lock = project / 'Cargo.lock'
+            lock.write_text('one')
+            env = dict(os.environ, RUNNER_TEMP=str(root / 'tmp'), GITHUB_OUTPUT=str(root / 'output'),
+                       GITHUB_REPOSITORY='decentraland/dcl-one', SHARD='1', GITHUB_WORKSPACE=tmp)
+            (root / 'tmp').mkdir()
+
+            def run(*command):
+                subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
+
+            def commit():
+                run('git', 'add', 'services/catalyst/builder', 'services/catalyst/Cargo.lock')
+                run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    '-c', 'commit.gpgsign=false', 'commit', '-m', 'input')
+
+            def execute(part, preamble=''):
+                command = textwrap.dedent(part.split('        run: |\n', 1)[1])
+                run('bash', '-euo', 'pipefail', '-c', preamble + command)
+
+            def identity(time=14400):
+                execute(key, f'date() {{ echo {time}; }}\n')
+                return (root / 'output').read_text().splitlines()[-1]
+
+            run('git', 'init', '-q')
+            commit()
+            first = identity()
+            self.assertRegex(first, r'^key=catalyst-tests-v1-decentraland/dcl-one-Linux-X64-1-1-[0-9a-f]{64}$')
+            self.assertEqual(first, identity(28799))
+            self.assertNotEqual(first, identity(28800))
+            for name in ['SHARD', 'GITHUB_WORKSPACE']:
+                with patch.dict(env, {name: env[name] + '2'}):
+                    self.assertNotEqual(first, identity())
+            debug = project / 'target/debug'
+            (debug / 'deps').mkdir(parents=True)
+            (debug / 'deps/tests').write_text('built')
+            execute(stage)
+            source.write_text('two')
+            commit()
+            self.assertEqual(first, identity())
+            (debug / 'deps/cold').touch()
+            changed = source.stat().st_mtime_ns
+            manifest = root / 'tmp/catalyst-tests/cargo-mtimes.json'
+            times = manifest.read_bytes()
+            manifest.write_bytes(b'')
+            execute(use)
+            self.assertTrue((debug / 'deps/cold').exists())
+            manifest.write_bytes(b'incomplete')
+            execute(use)
+            self.assertTrue((debug / 'deps/cold').exists())
+            manifest.write_bytes(times)
+            execute(use)
+            self.assertEqual(source.stat().st_mtime_ns, changed)
+            self.assertEqual((debug / 'deps/tests').read_text(), 'built')
+            self.assertFalse((debug / 'deps/cold').exists())
+            lock.write_text('two')
+            commit()
+            self.assertNotEqual(first, identity())
+
+    def test_rust_keeps_dependency_caching_and_smoke_snapshots_on_both_platforms(self):
         rust, smoke = jobs()['rust'], jobs()['smoke']
         for job in (rust, smoke):
             # Both platforms on main; PRs add macOS with the ci:macos label.
@@ -182,7 +279,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn("      CATALYST_TEST_DOC_SHARD: '2'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_DOC_SHARD:'), 1)
         # The dependency cache: the action prunes workspace output before saving, main writes, PRs read.
-        self.assertNotIn('actions/cache', rust)
+        self.assertEqual(rust.count('actions/cache'), 2)
         cache = re.search(r'(?ms)^      - name: Restore the Rust dependency cache\n(.*?)(?=^      - |\Z)', rust).group(1)
         self.assertIn('uses: Swatinem/rust-cache@', cache)
         self.assertIn('workspaces: services/catalyst', cache)
@@ -605,6 +702,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
              'created_at': '2026-01-04T00:00:00Z'},
             {'id': 37, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-v2-' + 'e' * 64,
              'created_at': '2026-01-03T00:00:00Z'},
+            *[
+                {'id': i, 'ref': 'refs/heads/main',
+                 'key': f'catalyst-tests-v1-decentraland/dcl-one-Linux-X64-{shard}-{i}-' + 'a' * 64}
+                for i, shard in [(38, 1), (39, 2), (40, 3), (41, 1)]
+            ],
         ]
         with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule', 'PR_NUMBER': '',
                                      'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
@@ -627,6 +729,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             'repos/decentraland/dcl-one/actions/caches/30',
             'repos/decentraland/dcl-one/actions/caches/33',
             'repos/decentraland/dcl-one/actions/caches/37',
+            'repos/decentraland/dcl-one/actions/caches/38',
         ])
         self.assertEqual(sum('graphql' in call.args[0] for call in cli.call_args_list), 1)
 

@@ -240,6 +240,53 @@ jobs:
           if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
             rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
           fi
+      - name: Select a Linux Rust test snapshot
+        id: test-key
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64' && runner.environment == 'github-hosted'
+          && ((github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
+          && github.event.pull_request.head.repo.full_name == github.repository)
+          || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1'))
+        continue-on-error: true
+        env:
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          # These inputs invalidate large parts of the workspace. Within one four-hour window
+          # Cargo can rebuild individual crates from the remaining source changes.
+          hash=$({
+            printf '%s\n' "$GITHUB_WORKSPACE" "$(command -v rustc)"
+            git ls-tree HEAD -- .cargo flake.nix flake.lock schemas library/dcl-auth library/dcl-http \
+              services/catalyst/Cargo.lock services/catalyst/Cargo.toml services/catalyst/db \
+              services/catalyst/shared tooling/cargo-mtimes.py
+          } | sha256sum | cut -d' ' -f1)
+          slot=$(( $(date +%s) / 14400 ))
+          echo "key=catalyst-tests-v1-$GITHUB_REPOSITORY-Linux-X64-$SHARD-$slot-$hash" >> "$GITHUB_OUTPUT"
+      - name: Look up the Rust test snapshot
+        id: test-cache
+        if: steps.test-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/catalyst-tests
+          key: ${{ steps.test-key.outputs.key }}
+          lookup-only: ${{ github.event_name == 'push' }}
+      - name: Install the exact Rust test snapshot
+        if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          # A partial download never overlays the dependency cache. Only unchanged tracked
+          # sources recover their build-time timestamps. All test binaries still run.
+          snapshot="$RUNNER_TEMP/catalyst-tests"
+          target=services/catalyst/target
+          test -d "$snapshot/debug/deps" && test -s "$snapshot/cargo-mtimes.json" || exit 0
+          if ! python3 tooling/cargo-mtimes.py restore "$snapshot"; then
+            echo "::warning::Skipping Rust test snapshot with unreadable file times"
+            exit 0
+          fi
+          mkdir -p "$target"
+          if [ -d "$target/debug" ]; then mv "$target/debug" "$RUNNER_TEMP/catalyst-deps"; fi
+          mv "$snapshot/debug" "$target/debug"
       # Optional: without the tool, or without its server, the tests compile as before.
       - name: Install the optional compiler cache
         id: compiler-cache
@@ -312,6 +359,26 @@ jobs:
           prepare_catalyst_test_resources
           python3 tooling/dev-regressions.py --auth-stress
           '
+      - name: Stage the successful Rust test build
+        id: test-stage
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          # Hard links keep the dependency cache's post step intact without a second disk copy.
+          snapshot="$RUNNER_TEMP/catalyst-tests"
+          mkdir "$snapshot"
+          cp -al services/catalyst/target/debug "$snapshot/debug"
+          python3 tooling/cargo-mtimes.py record "$snapshot"
+      - name: Save the Rust test snapshot
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/catalyst-tests
+          key: ${{ steps.test-key.outputs.key }}
       - name: Preserve database logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
