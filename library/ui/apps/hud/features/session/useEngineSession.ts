@@ -47,7 +47,7 @@ import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { shopInWorld } from '../shop/whereShopOpens'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { offerPerformanceIssueReport, PERFORMANCE_ISSUE_TOAST_KEY } from '../performance/performanceIssueToast'
-import { bootMode, IN_WORLD_SHOP, isNativeHud, unattendedRun } from '@hud-host'
+import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
 import { openBugReport } from '../../lib/openBugReport'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
@@ -1077,6 +1077,9 @@ export interface SessionHost {
   /** Opens the same confirmation for an item a HUD surface sells (the passport's BUY). Absent where the host cannot
    *  buy there. */
   openItemPurchase?: OpenItemPurchase
+  /** The host's page is never hidden, so it can't tell that the player came back to it (the desktop HUD): an open
+   *  Backpack reads again on its own (../backpack/boughtRefresh). */
+  pageAlwaysVisible?: boolean
 }
 
 export interface PortablesState {
@@ -2117,9 +2120,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A page asked for and not answered yet (queryCatalog), and the request of a quiet read again (refreshCatalog).
   const catalogAsked = useRef(false)
   const quietCatalogReqId = useRef(0)
-  // The Backpack's quiet read again (rereadBackpack), one at a time: its page's request until answered, whether its
-  // emotes are, when it started, and how many quiet reads in a row failed.
-  const quietRead = useRef({ page: 0, emotes: false, at: 0, failures: 0 })
+  // The Backpack's quiet read again (rereadBackpack), one at a time: whether one is running, its page's and its emotes'
+  // requests until each is answered (0 once it is, or when it asked none), whether a part failed, when it started, and how
+  // many reads in a row failed, each read counted once.
+  const quietRead = useRef({ running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 })
+  const quietEmotesReqId = useRef(0)
+  // A quiet read whose parts are all answered counts once: failed if any part failed.
+  const settleQuietRead = (): void => {
+    const read = quietRead.current
+    if (!read.running || read.page !== 0 || read.emotes !== 0) return
+    read.running = false
+    read.failures = read.failed ? read.failures + 1 : 0
+  }
   // Equip and unequip send the entire look. Keep both the grid and category slots waiting
   // for the equipped set on open and after Revert, even when the catalog page arrived first.
   const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
@@ -2928,9 +2940,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'emotes':
-          if (quietRead.current.emotes) {
-            quietRead.current.emotes = false
-            if (msg.failed) quietRead.current.failures += 1
+          // Only this quiet read's own answer ends its emotes part; one from the list read before (`stale`) is a failure.
+          if (msg.requestId !== undefined && msg.requestId === quietRead.current.emotes) {
+            quietRead.current.emotes = 0
+            if (msg.failed === true || msg.stale === true) quietRead.current.failed = true
+            settleQuietRead()
           }
           // The same list again changes nothing on screen.
           setEmotes((shown) => (sameJson(shown, msg.emotes) ? shown : msg.emotes))
@@ -3008,7 +3022,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
           if (msg.catalog === 'wearables' && msg.requestId === quietRead.current.page) {
             quietRead.current.page = 0
-            quietRead.current.failures = msg.failed ? quietRead.current.failures + 1 : 0
+            if (msg.failed) quietRead.current.failed = true
+            settleQuietRead()
           }
           // A quiet read again that failed keeps the page shown, and one that brings nothing new changes nothing on screen.
           if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current && !(msg.failed && msg.requestId === quietCatalogReqId.current)) {
@@ -5370,12 +5385,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const rereadBackpack = useCallback((): boolean => {
     const read = quietRead.current
     const now = Date.now()
-    if (read.page !== 0 || read.emotes) {
+    let failures = read.failures
+    if (read.running) {
       if (now - read.at < BRIDGE_CALL_TIMEOUT_MS) return false
-      read.failures += 1
+      failures += 1
     }
-    quietRead.current = { page: refreshCatalog(), emotes: true, at: now, failures: read.failures }
-    driverRef.current?.send({ kind: 'getEmotes', fresh: true })
+    quietEmotesReqId.current += 1
+    quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures }
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: quietEmotesReqId.current })
     return true
   }, [refreshCatalog])
   const quietReadFailures = useCallback(() => quietRead.current.failures, [])
@@ -5387,7 +5404,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     reread: rereadBackpack,
     failures: quietReadFailures,
     // The desktop HUD's window can't tell the page that the player came back (/play's tab can).
-    poll: isNativeHud()
+    poll: host.pageAlwaysVisible === true
   })
   const retryCatalog = useCallback(() => {
     if (lookRequest === 'failed') {
@@ -5946,7 +5963,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogReqId.current += 1
     lastCatalogQuery.current = null
     catalogAsked.current = false
-    quietRead.current = { page: 0, emotes: false, at: 0, failures: 0 }
+    quietRead.current = { running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 }
     setCatalogLoading(false)
     setCatalogFailed(false)
     setCatalogItems([])

@@ -40,7 +40,7 @@ import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDia
 import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
+import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
 import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
@@ -285,7 +285,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase })
+  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase, pageAlwaysVisible: isNativeHud() })
   // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
   useGiftTransfers(session.profile.data?.address, session.playSound)

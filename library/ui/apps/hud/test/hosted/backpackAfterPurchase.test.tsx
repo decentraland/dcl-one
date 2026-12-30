@@ -23,7 +23,8 @@ const wearable = (urn: string): Wearable => ({ urn, name: urn, rarity: 'rare', c
 const emote = (urn: string): Emote => ({ urn, name: urn, rarity: 'rare' })
 const page = (h: Harness, urns: string[], failed = false): void =>
   act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: urns.map(wearable), total: urns.length, failed, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
-const emotes = (h: Harness, urns: string[]): void => act(() => h.driver.emit({ kind: 'emotes', emotes: urns.map(emote) }))
+/** The emotes' answer, saying back the number of the last read, as the bridge does. */
+const emotes = (h: Harness, urns: string[]): void => act(() => h.driver.emit({ kind: 'emotes', emotes: urns.map(emote), requestId: h.driver.last('getEmotes')?.requestId }))
 /** Answers a quiet read whole, as the bridge does: its page and its emotes (the session reads one at a time). */
 const answered = (h: Harness, urns: string[] = []): void => {
   page(h, urns)
@@ -81,7 +82,7 @@ describe('the Backpack after a purchase in this page', () => {
     // Quietly: the page shown stays, with no loading state, until the new one comes.
     expect(h.session().backpack.loading).toBe(false)
     expect(h.session().emotes.loading).toBe(false)
-    expect(h.driver.last('getEmotes')).toEqual({ kind: 'getEmotes', fresh: true })
+    expect(h.driver.last('getEmotes')).toEqual({ kind: 'getEmotes', fresh: true, requestId: expect.any(Number) })
     expect(h.driver.last('catalogQuery')).toMatchObject({ catalog: 'wearables', ...QUERY })
     answered(h)
     wait(6_000)

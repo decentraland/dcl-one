@@ -5,7 +5,7 @@ import { enterAsGuest, renderSession, type Harness } from '../harness'
 
 // The desktop HUD: its window can't tell the page that the player came back (from buying on the web Shop, say), so an
 // open Backpack reads again on its own, quietly, every 10 s, for five minutes from opening it or from the last touch.
-vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@hud-host')>()), isNativeHud: () => true }))
+// The host says so (`pageAlwaysVisible`), whatever host module another test file loaded.
 
 const QUERY = { page: 0, pageSize: 16 }
 const HAT = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c3:7'
@@ -13,21 +13,27 @@ const wearable = (urn: string): Wearable => ({ urn, name: urn, rarity: 'rare', c
 const emote = (urn: string): Emote => ({ urn, name: urn, rarity: 'rare' })
 const page = (h: Harness, urns: string[], failed = false): void =>
   act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: urns.map(wearable), total: urns.length, failed, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
-const emotes = (h: Harness, urns: string[], failed?: true): void => act(() => h.driver.emit({ kind: 'emotes', emotes: urns.map(emote), ...(failed ? { failed } : {}) }))
+/** The emotes' answer, saying back the number of the last read, as the bridge does. */
+const emotes = (h: Harness, urns: string[], extra: { failed?: true; stale?: true; requestId?: number } = {}): void =>
+  act(() => h.driver.emit({ kind: 'emotes', emotes: urns.map(emote), requestId: h.driver.last('getEmotes')?.requestId, ...extra }))
 /** Answers the reads it just made, as nothing changed. */
 const answered = (h: Harness): void => {
   page(h, [HAT])
   emotes(h, [])
 }
 
-async function opened(): Promise<Harness> {
-  const h = renderSession()
+/** The Backpack open on the desktop HUD, its first page and emotes answered; `withPage: false` leaves it no page asked. */
+async function opened({ withPage = true }: { withPage?: boolean } = {}): Promise<Harness> {
+  const h = renderSession(undefined, undefined, { pageAlwaysVisible: true })
   await enterAsGuest(h)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   act(() => h.session().backpack.toggle())
   h.driver.emit({ kind: 'wearables', equipped: [] })
-  act(() => h.session().backpack.query(QUERY))
-  answered(h)
+  if (withPage) {
+    act(() => h.session().backpack.query(QUERY))
+    page(h, [HAT])
+  }
+  emotes(h, [])
   h.driver.clearSent()
   return h
 }
@@ -57,7 +63,7 @@ describe('the open Backpack on the desktop HUD', () => {
     expect(reads(h)).toEqual({ pages: 0, emotes: 0 })
     wait(1)
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
-    expect(h.driver.last('getEmotes')).toEqual({ kind: 'getEmotes', fresh: true })
+    expect(h.driver.last('getEmotes')).toEqual({ kind: 'getEmotes', fresh: true, requestId: expect.any(Number) })
     expect(h.session().backpack.loading).toBe(false)
     answered(h)
     readOn(h, 5 * 60_000)
@@ -111,6 +117,45 @@ describe('the open Backpack on the desktop HUD', () => {
     answered(h)
     wait(10_000)
     expect(reads(h).pages).toBe(3)
+  })
+
+  it.each([
+    ['its emotes fail and its page answers', (h: Harness) => (emotes(h, [], { failed: true }), page(h, [HAT]))],
+    ['its page fails and its emotes answer', (h: Harness) => (page(h, [], true), emotes(h, []))],
+    ['both fail', (h: Harness) => (page(h, [], true), emotes(h, [], { failed: true }))],
+    ['its emotes come from the list read before', (h: Harness) => (page(h, [HAT]), emotes(h, [], { stale: true }))]
+  ])('counts a read where %s as one failure: the next one waits 20 s', async (_name, answer) => {
+    const h = await opened()
+    wait(10_000)
+    answer(h)
+    wait(10_000)
+    expect(reads(h).pages).toBe(1)
+    wait(10_000)
+    expect(reads(h).pages).toBe(2)
+    answered(h)
+    wait(10_000)
+    expect(reads(h).pages).toBe(3)
+  })
+
+  it('with no page asked, an emotes read that answers ends the longer waits', async () => {
+    const h = await opened({ withPage: false })
+    wait(10_000)
+    expect(reads(h)).toEqual({ pages: 0, emotes: 1 })
+    emotes(h, [], { failed: true })
+    wait(20_000)
+    expect(reads(h).emotes).toBe(2)
+    emotes(h, [])
+    wait(10_000)
+    expect(reads(h).emotes).toBe(3)
+  })
+
+  it("an emotes answer that isn't this read's own doesn't end it", async () => {
+    const h = await opened()
+    wait(10_000)
+    page(h, [HAT])
+    emotes(h, [], { requestId: undefined })
+    wait(10_000)
+    expect(reads(h).pages).toBe(1)
   })
 
   it('changes nothing on screen when a read brings nothing new', async () => {

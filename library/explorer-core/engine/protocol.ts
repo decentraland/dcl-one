@@ -995,6 +995,10 @@ export interface EmotesMessage {
   emotes: Emote[]
   /** The owned emotes could not be read, so `emotes` has the base ones only. */
   failed?: boolean
+  /** A fresh read that failed: `emotes` holds the owned emotes as read before, not as they are now. */
+  stale?: true
+  /** The request's own number, when it gave one. */
+  requestId?: number
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -2970,8 +2974,10 @@ export interface OutfitHistoryMessage {
 export interface GetEmotesRequest {
   kind: 'getEmotes'
   /** Read the owned emotes again rather than answer the list read before: an emote bought, received or sent away
-   *  since then shows. A read that fails answers the list read before, when there is one. */
+   *  since then shows. A read that fails answers the list read before, when there is one (`stale` on the answer). */
   fresh?: true
+  /** Said back on the answer, so the page tells its own read apart from any other answer. */
+  requestId?: number
 }
 
 export interface TriggerEmoteRequest {

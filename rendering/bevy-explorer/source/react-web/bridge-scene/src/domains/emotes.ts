@@ -89,11 +89,12 @@ const playerSession = (): (() => boolean) => identity.session(() => getPlayer()?
 // caches nothing and answers the newer list.
 let reads = 0
 let newestAnswered = 0
-// A read whose account is gone (`current`) caches nothing and keeps no token.
-async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<CatalogElement[]> {
+// A read whose account is gone (`current`) caches nothing and keeps no token. `stale`: a fresh read that failed, which
+// answers the list read before.
+async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<{ elements: CatalogElement[]; stale: boolean }> {
   const cached = (): CatalogElement[] | null => (ownedCache?.address === address ? ownedCache.elements : null)
   const before = cached()
-  if (before != null && !fresh) return before
+  if (before != null && !fresh) return { elements: before, stale: false }
   const read = ++reads
   let elements: CatalogElement[]
   try {
@@ -103,10 +104,10 @@ async function getOwned(base: string, address: string, current: () => boolean, f
     const stands = current() ? cached() : null
     if (stands == null) throw e
     console.error('[emotes] read again failed, the list read before stands', e)
-    return stands
+    return { elements: stands, stale: true }
   }
-  if (!current()) return elements
-  if (read < newestAnswered) return cached() ?? elements
+  if (!current()) return { elements, stale: false }
+  if (read < newestAnswered) return { elements: cached() ?? elements, stale: false }
   newestAnswered = read
   ownedCache = { address, elements }
   tokenUrnByItem.clear()
@@ -114,7 +115,7 @@ async function getOwned(base: string, address: string, current: () => boolean, f
     const full = tokenUrnOf(el)
     if (full !== el.urn) tokenUrnByItem.set(el.urn, full)
   }
-  return elements
+  return { elements, stale: false }
 }
 
 // Resolve a slot value for equip: clear → '', base emote → as-is, collection emote → token form.
@@ -167,7 +168,14 @@ export function registerEmotes(ctx: Ctx): void {
     const current = playerSession()
     const me = getPlayer()
     if (me == null) return
-    if (!isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId, current).catch(() => [])
+    // A collection emote needs its token, read once; a cleared slot or a base emote needs none. An account change while it
+    // is read (the player whose look it was for is gone) edits nothing.
+    if (msg.urn !== '' && !isBase(msg.urn) && tokenUrnByItem.size === 0) {
+      const base = await catalystBase()
+      if (!current()) return
+      await getOwned(base, me.userId, current).catch(() => null)
+      if (!current()) return
+    }
     const look = currentLook()
     if (look == null) return
     // Seed from the effective slots (base defaults for a fresh profile's empty wheel) so equipping
@@ -187,11 +195,12 @@ export function registerEmotes(ctx: Ctx): void {
     if (!current()) return
 
     // Owned custom emotes from the catalog (cached per address; read again when `fresh`).
-    const owned = player != null ? await getOwned(base, player.userId, current, msg.fresh === true).catch((e: unknown) => {
+    const read = player != null ? await getOwned(base, player.userId, current, msg.fresh === true).catch((e: unknown) => {
       if (current()) console.error('[emotes] read failed', e)
       return null
     }) : null
     if (!current()) return
+    const owned = read?.elements ?? null
 
     // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
@@ -230,6 +239,6 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    ctx.send({ kind: 'emotes', emotes, ...(owned == null ? { failed: true } : {}) })
+    ctx.send({ kind: 'emotes', emotes, ...(owned == null ? { failed: true } : {}), ...(read?.stale ? { stale: true as const } : {}), ...(msg.requestId !== undefined ? { requestId: msg.requestId } : {}) })
   })
 }

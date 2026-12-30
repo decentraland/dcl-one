@@ -9,8 +9,8 @@ const http = vi.hoisted(() => ({
 }))
 const player = vi.hoisted(() => ({ current: { userId: '0xme' } as { userId: string } | null }))
 vi.mock('../../bridge-scene/src/http', () => http)
-const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
-vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
+const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null, edits: [] as Array<{ emotes?: string[] }> }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: (change: { emotes?: string[] }) => look.edits.push(change) }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 // The real identity hub: an account change is what it observes (another player, a sign-out), as the scene feeds it.
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player.current }))
@@ -43,6 +43,7 @@ beforeEach(() => {
   http.catalystBase.mockImplementation(async () => 'https://peer.test')
   player.current = { userId: '0xme' }
   look.current = null
+  look.edits.length = 0
 })
 
 describe('bridge catalog page', () => {
@@ -132,7 +133,16 @@ describe('bridge emotes list', () => {
     expect(ownedOf(sent)).toEqual([{ owned: [], failed: undefined }, { owned: [], failed: undefined }, { owned: [OWNED], failed: undefined }])
   })
 
-  it('a fresh read that fails answers the list read before, not marked as failed', async () => {
+  it('says back the number a read was asked with', async () => {
+    player.current = { userId: '0xnumbered' }
+    http.getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+    const { sent, ask } = start()
+    await ask({ kind: 'getEmotes', fresh: true, requestId: 7 })
+    await ask({ kind: 'getEmotes' })
+    expect(sent.filter((m) => m.kind === 'emotes').map((m) => (m as { requestId?: number }).requestId)).toEqual([7, undefined])
+  })
+
+  it('a fresh read that fails answers the list read before, not marked as failed but as not read now', async () => {
     player.current = { userId: '0xkept' }
     const down = new Error('503')
     expectConsoleOutput('error', [['[emotes] read again failed, the list read before stands', down]])
@@ -141,6 +151,7 @@ describe('bridge emotes list', () => {
     await ask({ kind: 'getEmotes' })
     await ask({ kind: 'getEmotes', fresh: true })
     expect(ownedOf(sent)).toEqual([{ owned: [OWNED], failed: undefined }, { owned: [OWNED], failed: undefined }])
+    expect(sent.filter((m) => m.kind === 'emotes').map((m) => (m as { stale?: true }).stale)).toEqual([undefined, true])
   })
 
   it('a read that answers after a newer one caches nothing and answers the newer list', async () => {
@@ -248,6 +259,62 @@ describe('bridge emotes list', () => {
       await ask({ kind: 'getEmotes' })
       expect(http.getJson).toHaveBeenCalledTimes(2)
       expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }, { owned: [OWNED_B], failed: undefined }])
+    })
+
+    describe('an emote put in a wheel slot', () => {
+      const ownedElement = (urn: string) => ({ urn, name: urn, rarity: 'rare', individualData: [{ tokenId: '7' }] })
+      const NEW_OWNED = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000003:0'
+      const wheel = (): { emotes: string[] } => ({ emotes: ['wave', ...Array<string>(9).fill('')] })
+
+      it.each(ends)('asked before an account change, with its owned read that %s afterwards, edits no look', async (_end, end) => {
+        playing(A)
+        look.current = wheel()
+        let release = (_v: unknown): void => {}
+        let fail = (_e: unknown): void => {}
+        http.getJson.mockReturnValueOnce(new Promise((resolve, reject) => ((release = resolve), (fail = reject))))
+        const { ask } = start()
+        const equip = ask({ kind: 'equipEmote', slot: 1, urn: NEW_OWNED })
+        await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
+        identity.logout()
+        playing(B)
+        end(release, fail)
+        await equip
+        expect(look.edits).toEqual([])
+      })
+
+      it('asked before an account change that resolves its server after it, reads and edits nothing', async () => {
+        playing(A)
+        look.current = wheel()
+        let base = (_v: string): void => {}
+        http.catalystBase.mockReturnValueOnce(new Promise((resolve) => (base = resolve)))
+        const { ask } = start()
+        const equip = ask({ kind: 'equipEmote', slot: 1, urn: NEW_OWNED })
+        playing(B)
+        base('https://peer.test')
+        await equip
+        expect(http.getJson).not.toHaveBeenCalled()
+        expect(look.edits).toEqual([])
+      })
+
+      it("in the same session, goes in with its token", async () => {
+        playing(A)
+        look.current = wheel()
+        http.getJson.mockResolvedValueOnce({ elements: [ownedElement(NEW_OWNED)], totalAmount: 1 })
+        const { ask } = start()
+        await ask({ kind: 'equipEmote', slot: 1, urn: NEW_OWNED })
+        expect(look.edits).toHaveLength(1)
+        expect(look.edits[0].emotes?.[1]).toBe(`${NEW_OWNED}:7`)
+      })
+
+      it('a slot cleared needs no read', async () => {
+        playing(A)
+        look.current = wheel()
+        const { ask } = start()
+        await ask({ kind: 'equipEmote', slot: 0, urn: '' })
+        expect(http.getJson).not.toHaveBeenCalled()
+        expect(look.edits).toHaveLength(1)
+        expect(look.edits[0].emotes?.[0]).toBe('')
+      })
     })
 
     it('a request asked before an account change that resolves its server after it reads and sends nothing', async () => {
