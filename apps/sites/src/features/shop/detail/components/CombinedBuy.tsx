@@ -94,7 +94,8 @@ type CombinedPhase =
   | { kind: "working"; sent?: boolean }
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
-  | { kind: "error"; message: string; held?: HeldItem };
+  /** `final`: trying again now meets the same (the listing ended), so only closing is offered. */
+  | { kind: "error"; message: string; held?: HeldItem; final?: boolean };
 
 /** Another item whose purchase holds this one back, as its record names it, and its page, where it can be checked again. */
 export type HeldItem = { name: string; href: string };
@@ -188,6 +189,9 @@ function nothingBought(message: string): string {
   const retry = /^(.*?)\s*(Try again[^.]*\.)$/.exec(message);
   return retry ? `${retry[1]} Nothing was bought. ${retry[2]}` : `${message} Nothing was bought.`;
 }
+
+/** Whether what stopped it can't change by trying again now: not a listing that only couldn't be read. */
+const overFor = (e: unknown): boolean => e instanceof SellerStoppedError && e.stop !== "unread";
 
 /** The split could not be recorded before leaving, so it was not sent. */
 class SplitNotRecorded extends Error {}
@@ -537,7 +541,7 @@ export function useCombinedBuy({
       }
       await pay(ctx, agreedTerms, target);
     } catch (e) {
-      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? e.message : friendlyError(e, FALLBACK, { sale: true }) });
+      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? e.message : friendlyError(e, FALLBACK, { sale: true }), final: overFor(e) });
     }
   }
 
@@ -806,7 +810,7 @@ export function useCombinedBuy({
         setPhase({ kind: "pending" });
         return;
       }
-      setPhase({ kind: "error", message });
+      setPhase({ kind: "error", message, final: overFor(e) });
     }
   }
 
@@ -931,7 +935,7 @@ export function useCombinedBuy({
       } catch (e) {
         release?.();
         // There is nothing left to approve for: the purchase ends with that reason.
-        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: e.message });
+        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: e.message, final: overFor(e) });
         throw e instanceof ReviewEndedError && heldBack ? new GrantCancelledError(heldBack) : e;
       }
       if (release) handedGrant.current = heldGrant(release, grantName, agreedTerms);

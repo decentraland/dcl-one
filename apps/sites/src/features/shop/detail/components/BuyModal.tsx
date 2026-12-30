@@ -509,7 +509,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
   // What stopped it can't be tried again now: only closing is offered.
-  const ended = run.kind !== "error" && !outage && !gone && result?.status === "failed" && !!result.failure.final;
+  const ended = run.kind === "error" ? !!run.final : !outage && !gone && result?.status === "failed" && !!result.failure.final;
   const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);

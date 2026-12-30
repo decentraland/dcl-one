@@ -16,7 +16,8 @@ import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { stashCartTopUp, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "../../credits/returns";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
-import { batchAuthorization, relayedApproval, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, creatorTrade, relayedApproval, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { ASSET_TYPE } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { evmAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { usdCents } from "@shop/model/money";
@@ -2073,6 +2074,31 @@ describe("the record of a split still confirming", () => {
     // A clock set back after the split was sent does not stretch the hold.
     expect(readSplitHold(BOOK.buyer, "line-7", 999)).toBeNull();
   });
+});
+
+it.each([
+  ["a listing that ended", (d: ReturnType<typeof createDemo>): void => { d.chain.signatures.push({ functionName: "cancelledSignatures", contract: BOOK.marketplace.contract, result: true }); }, "This item is no longer available, so nothing was bought.", false],
+  ["a sale that failed otherwise", (d: ReturnType<typeof createDemo>): void => { d.services.resolvers!.trade = () => Promise.reject(new Error("offline")); }, "We couldn't complete your purchase this time.", true],
+] as const)("Credits and MANA together, %s: whether it can be tried again", async (_what, stop, text, again) => {
+  // Priced in MANA, as the only listings the two may pay together.
+  const manaPriced = creatorTrade({ received: creatorTrade().received.map((asset) => ({ ...asset, assetType: ASSET_TYPE.ERC20, amount: "2000000000000000000" })) });
+  const offer = (x: Parameters<DemoLine["offer"]>[0]): PurchaseOffer => ({ ...creatorOrder(x), quotes: [{ method: "credits", quoted: usdCents(100) }, { method: "mana", amount: (2n * 10n ** 18n) as never }], splittable: true });
+  const tweak = (d: ReturnType<typeof createDemo>): void => {
+    holdMana(19n * 10n ** 17n)(d);
+    d.services.resolvers!.trade = async () => manaPriced;
+  };
+  const { demo } = renderBuy({ session: "web3", balanceCents: 20 }, { item: { offer, listing: { tradeId: "trade-creator-1" }, name: "Rainbow Hat", rarity: "epic", category: "wearable" }, tweak });
+  const dialog = await settledDialog();
+  const step = await within(dialog).findByTestId("payment-method-step");
+  // Neither pays it alone, so both are ticked.
+  const buy = within(step).getByRole("button", { name: "Buy" });
+  await waitFor(() => expect(buy).toBeEnabled());
+  stop(demo);
+  await act(async () => fireEvent.click(buy));
+  expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(text);
+  expect(!!within(dialog).queryByRole("button", { name: "Try again" })).toBe(again);
+  expect(within(dialog).getAllByRole("button", { name: "Close" }).length).toBe(again ? 1 : 2);
+  expect(authorizations(demo)).toHaveLength(0);
 });
 
 describe("after a try the wallet may have sent", () => {
