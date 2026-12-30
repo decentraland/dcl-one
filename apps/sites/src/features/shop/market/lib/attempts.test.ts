@@ -8,7 +8,7 @@ import { setRpcTransport } from "./rpc";
 
 const HASH = `0x${"a1".repeat(32)}`;
 const OWNER = `0x${"b".repeat(40)}`;
-const own = { transactionHash: HASH, status: "0x1", blockNumber: "0x10" };
+const own = { transactionHash: HASH, status: "0x1", blockNumber: "0x10", blockHash: `0x${"b".repeat(64)}`, transactionIndex: "0x0", logs: [] };
 let restore = () => {};
 afterEach(() => restore());
 
@@ -25,6 +25,7 @@ describe("a wallet's transaction", () => {
     ["another transaction's receipt", { ...own, transactionHash: `0x${"2".repeat(64)}` }],
     ["a receipt without its block", { ...own, blockNumber: null }],
     ["a receipt with no result", { ...own, status: null }],
+    ["a receipt whose logs can't be read", { ...own, logs: null }],
   ])("isn't over with %s", async (_, receipt) => expect(await over(receipt)).toBe(false));
 
   it.each<[string, unknown, string?]>([

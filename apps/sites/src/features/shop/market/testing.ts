@@ -243,7 +243,7 @@ export function fakeChain(opts: {
       const [hash] = params as [string];
       if (opts.stalled?.has(hash)) return new Promise(() => {});
       if (opts.pending?.has(hash)) return null;
-      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, logs: opts.logs?.(hash) ?? [], ...(opts.minedIn === null ? {} : { blockNumber: `0x${(opts.minedIn ?? 0).toString(16)}` }) };
+      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, blockHash: `0x${"b".repeat(64)}`, transactionIndex: "0x0", logs: opts.logs?.(hash) ?? [], ...(opts.minedIn === null ? {} : { blockNumber: `0x${(opts.minedIn ?? 0).toString(16)}` }) };
     }
     if (method === "eth_getTransactionByHash" && opts.nonces) {
       const [hash] = params as [string];
