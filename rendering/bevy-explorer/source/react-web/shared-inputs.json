@@ -20453,7 +20453,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "c8c04ea9a72597fabb5bcb92086a4956c5cd48548b725764ae4edb4ee3ebdb4c"
+      "sha256": "a9b7c5db5c8a7cd2e8ef43aefdb75011a98d9782b81afee443eea37f877d95b0"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -20613,7 +20613,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
-      "sha256": "432db5eb44aa68779df80423a9870b260703ce23aac8b0926aac6b694946feb5"
+      "sha256": "2f2c298a6ce1fff3d97f859d1bc964169f5f214a8f8a400f1b3dccc07770251d"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
@@ -71803,6 +71803,21 @@
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/ui/foundations/icons/editor.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
