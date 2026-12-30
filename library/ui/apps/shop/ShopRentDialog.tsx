@@ -7,7 +7,7 @@
 // (such as why the rent was refused, or what an email account needs to pay), Change beside the operator and an email
 // account's network fee. The caller owns the rent, its reads and its writes; this only draws them.
 
-import { useEffect, useId, useRef, type MouseEventHandler, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type MouseEventHandler, type ReactNode } from 'react'
 
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
@@ -83,6 +83,7 @@ export type ShopRentStep =
       kind: 'confirm'
       details: ShopRentDetails
       typed: string
+      /** What is typed, and "" when Confirm opens or stops waiting: the total is typed for each press of Continue. */
       onTyped: (value: string) => void
       typedError?: string
       /** What Continue sends by itself, for an account no wallet asks: the line under Confirm says it. */
@@ -251,6 +252,11 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
     shown.current = now
     content.current?.focus()
   }, [now])
+  // As Confirm opens or stops waiting, never while it is typed. Before the paint, so the second click of a double click on
+  // Review's Continue finds Confirm's off.
+  useLayoutEffect(() => {
+    if (step.kind === 'confirm' && now === 'confirm' && step.typed !== '') step.onTyped('')
+  }, [now])
   const subject = item.kind === 'Estate' ? 'Estate' : 'LAND'
   if (step.kind === 'rented')
     return (
@@ -268,7 +274,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
           </Button>
         ]}
       >
-        <div className={styles.outcome} role="status">
+        <div ref={content} tabIndex={-1} className={styles.outcome} role="status">
           <img className={styles.illustration} src={illustrationSuccess} alt="" width={64} height={64} />
           <p className={styles.text}>
             {item.name} is yours to build on until {step.until}.
@@ -293,7 +299,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
           </Button>
         }
       >
-        <div className={styles.outcome} role="alert">
+        <div ref={content} tabIndex={-1} className={styles.outcome} role="alert">
           <img className={styles.illustration} src={illustrationAlert} alt="" width={64} height={64} />
           <p className={styles.text}>{step.reason}</p>
         </div>
