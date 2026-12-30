@@ -227,6 +227,15 @@ describe('createBevyToolSurface', () => {
         expect(done).toEqual(['cancel', 'close']);
       });
 
+      it('should only end the camera’s turn while the right button is held, then close the tool', () => {
+        drawing = false;
+        engineWindow.dispatchEvent(Object.assign(new Event('pointerdown'), { button: 2 }));
+        tap('Escape', 27);
+        expect(done).toEqual([]);
+        tap('Escape', 27);
+        expect(done).toEqual(['close']);
+      });
+
       it('should leave the editor’s other shortcuts working once the tool is closed', () => {
         drawing = false;
         tap('Escape', 27);

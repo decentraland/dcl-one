@@ -44,8 +44,9 @@ const BARE_SHORTCUT_KEYS = new Set([
   'Backspace',
 ]);
 
-// The numeric-transform grammar (#1087): axis letters, digits and Enter, forwarded
-// ONLY while that entry is armed. They are ordinary scene input the rest of the
+// The numeric-transform grammar (#1087): axis letters, digits, Enter and Escape, forwarded
+// while that entry is armed (Escape also while a tool is open, Enter also while it opens the
+// selection). They are ordinary scene input the rest of the
 // time — a bare `2` must keep reaching a running scene — so unlike the set above
 // they can't be allowlisted outright. `x` is in both: it opens the entry as the
 // scale tool, then means the X axis once armed.
@@ -111,7 +112,7 @@ export interface InputFocusBridgeOptions {
    * options. Defaults to never-armed. */
   isTransformInputArmed?: () => boolean;
   /** True while an editor tool (Blocks, Terrain) is open: Escape is then forwarded, unless
-   * the tool used the press itself. Defaults to no tool. */
+   * the tool used the press itself or editing is off. Defaults to no tool. */
   isToolActive?: () => boolean;
   /** True while Enter opens what is selected. Defaults to never. */
   isEnterShortcut?: () => boolean;

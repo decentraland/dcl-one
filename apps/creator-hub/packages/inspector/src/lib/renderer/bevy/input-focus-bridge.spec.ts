@@ -230,14 +230,16 @@ describe('createInputFocusBridge', () => {
     let interactHost: ReturnType<typeof fakeWindow>;
     let interactEngine: ReturnType<typeof fakeWindow>;
     let disconnectInteract: () => void;
+    let isEditing: boolean;
 
     beforeEach(() => {
+      isEditing = false;
       interactEngine = fakeWindow();
       interactHost = fakeWindow(true);
       disconnectInteract = createInputFocusBridge({
         engineWindow: interactEngine as unknown as Window,
         hostWindow: interactHost as unknown as Window,
-        isEditingEnabled: () => false,
+        isEditingEnabled: () => isEditing,
         isToolActive: () => true,
       });
     });
@@ -253,6 +255,17 @@ describe('createInputFocusBridge', () => {
       interactEngine.emit('keydown', keyEvent('f'));
       interactEngine.emit('keydown', keyEvent('Escape'));
       expect(interactHost.document!.body.dispatched).toHaveLength(0);
+    });
+
+    it('should still forward the release of a key pressed before editing went off', () => {
+      isEditing = true;
+      interactEngine.emit('keydown', keyEvent('f'));
+      isEditing = false;
+      interactEngine.emit('keyup', keyEvent('f', { type: 'keyup' }));
+      expect(interactHost.document!.body.dispatched.map((e: any) => e.type)).toEqual([
+        'keydown',
+        'keyup',
+      ]);
     });
   });
 
