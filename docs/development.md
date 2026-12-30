@@ -478,8 +478,14 @@ Marking a draft ready still runs Development and Explorer. On the first
 ready event, Development can reuse the previous draft's Web checks for the
 same PR and merge commit. The previous Development run, its gate and every
 expected Web job and test step must have passed on the first attempt. CI gate
-links to that run when Web is skipped. A new merge commit, missing evidence,
-a fork or the `ci:macos` label keeps normal scheduling. Choose **Re-run all
+links to that run when Web is skipped. If the same draft also passed all
+three Linux backend shards and their provisioned checks, the ready run can
+reuse the backend step. Both Clippy passes can be reused only when the
+same draft also passed the Clippy job with each expected step present once
+and successful. The ready run still checks formatting, unused dependencies,
+the ENet pin and provisioned auth stress. CI gate links to the original run.
+A new merge commit, missing evidence, a fork or the `ci:macos` label keeps
+normal scheduling. Choose **Re-run all
 jobs** to run the checks again. Smoke and the other jobs keep their usual
 selection.
 
