@@ -235,9 +235,9 @@ function RentOf(props: RentOfProps) {
   );
 }
 
-/** What an account's draft holds once what it sent ended. */
 const ALLOWANCE_SHORT: Partial<RentDraft> = { phase: { kind: "confirm", note: RENT_ALLOWANCE_SHORT }, typed: "", approved: false };
 
+/** What an account's draft holds once what it sent ended. */
 function endOfSent({ rented, txHash, chainId, clears, short, days, since }: Extract<Phase, { kind: "pending" }>, end: TxEnd): Partial<RentDraft> {
   const at = rented ? "rent" : "confirm";
   if (end === "dropped") return { phase: { kind: "outcome", at, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : clears ? RENT_CLEARING_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null } };
@@ -507,8 +507,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       operator,
       parcels,
     };
-    // A total typed for the same rent stays, as after Back.
-    change(me, (draft) => ({ phase: { kind: "confirm" }, terms: next, typed: draft.terms && sameTerms(draft.terms, next) ? draft.typed : "" }));
+    change(me, () => ({ phase: { kind: "confirm" }, terms: next, typed: "" }));
   };
 
   // A wallet's rent, on the terms confirmed: Confirm's Continue reads everything and sends the MANA approval when one is
@@ -977,9 +976,6 @@ const listingKey = (r: RentalListing) =>
 const sameListing = (a: RentalListing, b: RentalListing) => a === b || listingKey(a) === listingKey(b);
 const parcelsKey = (parcels: RentTerms["parcels"]) => (parcels ? parcels.map((p) => `${p.x},${p.y}`).sort().join(" ") : "");
 const sameParcels = (a: RentTerms["parcels"], b: RentTerms["parcels"]) => a === b || parcelsKey(a) === parcelsKey(b);
-/** Whether two reviews confirm the same rent. */
-const sameTerms = (a: RentTerms, b: RentTerms) =>
-  sameAddress(a.account, b.account) && a.provider === b.provider && sameListing(a.rental, b.rental) && a.periodIndex === b.periodIndex && sameAddress(a.operator, b.operator) && sameParcels(a.parcels, b.parcels);
 
 /** Whether `rental` lists the LAND or Estate this page shows. */
 function listsThisLand(rental: RentalListing, chainId: number, contractAddress: string, tokenId: string): boolean {

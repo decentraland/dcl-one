@@ -747,6 +747,29 @@ describe("an email account's rent on Ethereum", () => {
       }
     });
 
+    it("should ask for the total again after Back, and when a rent that failed is tried again", async () => {
+      const empty = async () => {
+        expect(await screen.findByLabelText("Enter 30 to confirm")).toHaveValue("");
+        expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+      };
+      const { rerender } = open();
+      await rent();
+      fireEvent.click(await enabledButton("Continue"));
+      fireEvent.change(await screen.findByLabelText("Enter 30 to confirm"), { target: { value: "30" } });
+      fireEvent.click(await enabledButton("Back"));
+      fireEvent.click(await enabledButton("Continue"));
+      await empty();
+      fireEvent.change(screen.getByLabelText("Enter 30 to confirm"), { target: { value: "30" } });
+      fireEvent.click(await enabledButton("Continue"));
+      expect(did.confirm).toHaveBeenCalledOnce();
+      show({ review: null, send: { kind: "unconfirmed" }, lost: true, tryAgain: () => {} });
+      rerender();
+      await screen.findByTestId("ethereum-send");
+      show();
+      rerender();
+      await empty();
+    });
+
     it("should ask for the total again once another operator is named", async () => {
       open();
       await rent();

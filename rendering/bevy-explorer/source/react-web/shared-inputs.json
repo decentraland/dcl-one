@@ -20785,7 +20785,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopRentDialog.tsx",
-      "sha256": "b64f437bec83b573a3d71b9fb4d45109f7a4317ca6fcff2b8ab96213a799694a"
+      "sha256": "95a572fb25614adaeb3f959c4d1a8eac52c3b5d74a1ac611b94f5606eeeb4c96"
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.module.css",
@@ -21961,7 +21961,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "ccd816076d455317796851f7f1b8141e5a70f9a7feff1deb151a14180d2dbf68"
+      "sha256": "77f0aaff584481cdec820cc9be21e3163586a66b938723e35ef91a307992ac8b"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",
