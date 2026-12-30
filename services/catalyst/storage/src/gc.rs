@@ -1450,23 +1450,19 @@ pub const UNLINK_HOLD: Duration = Duration::from_millis(250);
 pub const HOLD_GAP: Duration = Duration::from_millis(75);
 
 /// Whether the stored file `id` was last written at least `min_age` before
-/// `now`; `None` when it is not stored.
+/// `now`; `None` when it is not stored. A withheld file is stored too.
 async fn aged(
     storage: &Storage,
     id: &str,
     now: SystemTime,
     min_age: Duration,
 ) -> Result<Option<bool>, GcError> {
-    let Some(path) = storage.file_path(id).await? else {
+    let Some(meta) = storage.stored_metadata(id).await? else {
         return Ok(None);
     };
-    let modified = match tokio::fs::metadata(&path).await {
-        Ok(meta) => meta.modified().ok(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(GcError::Io(path.display().to_string(), e)),
-    };
     Ok(Some(
-        modified
+        meta.modified()
+            .ok()
             .and_then(|m| now.duration_since(m).ok())
             .is_some_and(|age| age >= min_age),
     ))
@@ -1890,6 +1886,54 @@ mod tests {
         assert!(references.contains(&hash));
         assert_eq!(storage.denylist().authority_statement_count(), 1);
         drop(conn);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    /// A deleted photo's file is on the deny list, which hides it from every
+    /// read. The collector removes it like any other file nothing names.
+    #[tokio::test]
+    async fn a_withheld_file_nothing_names_is_collected() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let directory = std::env::temp_dir().join(format!("gc-withheld-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&directory).await.unwrap();
+        storage.denylist().bind_authority(pool.clone());
+        let mut stored = Vec::new();
+        for body in ["deleted", "orphan", "young"] {
+            let body = Bytes::from_static(body.as_bytes());
+            let hash = dcl_auth::hash_bytes_v1(&body);
+            storage.store(&hash, body).await.unwrap();
+            let path = storage.file_path(&hash).await.unwrap().unwrap();
+            stored.push((hash, path));
+        }
+        for (_, path) in &stored[..2] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(7_200))
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO camera_reel.withheld_blobs (hash, image_id, reason, withheld_at) \
+             VALUES ($1, gen_random_uuid(), 'deleted', timezone('UTC', now()))",
+        )
+        .bind(&stored[0].0)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(storage.file_path(&stored[0].0).await.unwrap(), None);
+
+        let options = GcOptions {
+            dry_run: false,
+            min_age: MIN_ORPHAN_AGE,
+            allow_empty_reference_set: true,
+        };
+        let report = collect(&pool, &storage, &[], options).await.unwrap();
+        assert_eq!((report.removed, report.failed), (2, 0), "{report:?}");
+        let left: Vec<bool> = stored.iter().map(|(_, path)| path.exists()).collect();
+        assert_eq!(left, [false, false, true]);
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 
