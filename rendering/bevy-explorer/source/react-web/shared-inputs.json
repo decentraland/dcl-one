@@ -18158,7 +18158,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/UnderEngineWindow.tsx",
-      "sha256": "1e739601ae72450d31006e3c6a787b80f4e9c5bf0bb048a440a023d69a342995"
+      "sha256": "949062e90d3c131c8673763327fb46b0fd72c0418b095dbe61bfefa2d3188094"
     },
     {
       "path": "library/ui/apps/hud/features/engine/avatarTurner.ts",
@@ -19302,7 +19302,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
-      "sha256": "cb60aca6389ab60ec8996576d304722227443c9922c404f543d0e98019cac6a9"
+      "sha256": "fa475bd12a8abc2d8c0f65464f15303693197e1da9ba886073dea5b992143906"
     },
     {
       "path": "library/ui/apps/hud/lib/hudInset.ts",
@@ -20242,7 +20242,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
-      "sha256": "e8ad5c50f7eddc1f4998e0d340606669907bbe9428ce6f5938d9bc5884d9640c"
+      "sha256": "69991d78c4c924ca20fc825c324f8b7e933460359e3d56de654f1911771fe8fe"
     },
     {
       "path": "library/ui/apps/hud/test/popups.test.tsx",
