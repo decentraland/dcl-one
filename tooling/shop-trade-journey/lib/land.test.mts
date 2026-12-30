@@ -5,7 +5,7 @@ import { encodeFunctionData, erc721Abi, parseAbi, parseEther, toHex, zeroHash, t
 import { sepolia } from "viem/chains";
 import { askedToSend, askedToSign, CALLS, tokenWords, type Asked } from "./asked.mts";
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_RENTALS } from "./contracts.mts";
-import { overRentals, seesItsCount } from "./land.mts";
+import { overRentals, seesItsCount, rentalOf } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { seesAllowance, seesApproval } from "./stage.mts";
@@ -229,5 +229,21 @@ describe("overRentals", () => {
   it("fails when the Shop doesn't say", async (t) => {
     t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
     await assert.rejects(overRentals("https://shop.example", OTHER), /doesn't say/);
+  });
+});
+
+describe("rentalOf", () => {
+  it("finds a LAND's rental once it is taken too, which the Shop tells of only when it is asked", async (t) => {
+    let has: string | null = "open";
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const wanted = new URL(url).searchParams.getAll("rentalStatus");
+      return Response.json({ data: [{ rental: has && (wanted.length ? wanted : ["open"]).includes(has) ? { status: has } : null }] });
+    });
+    const now = () => rentalOf("https://testnet.example.com", { contract: SEPOLIA_LAND, tokenId: "7" });
+    assert.equal((await now())?.status, "open");
+    has = "executed";
+    assert.equal((await now())?.status, "executed");
+    has = null;
+    assert.equal(await now(), null);
   });
 });

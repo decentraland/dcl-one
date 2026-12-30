@@ -71,24 +71,22 @@ describe('when a 187px Shop card shows a status in the price’s place', () => {
     }
   )
 
+  it.each(CASES)('should keep the status beside %s on one line (%s)', async (rarity, status) => {
+    expect((await layout(statusId(rarity, status))).lines).toHaveLength(1)
+  })
+
   it.each([['uncommon'], ['legendary']])(
-    'should fold Not for sale into two lines on the tag’s row beside %s, centred on it',
+    'should take Not for sale to its own line under %s, where it cannot fit beside it, at the right',
     async (rarity) => {
-      const { tag, lines } = await layout(statusId(rarity, 'Not for sale'))
-      expect(lines).toHaveLength(2)
-      const [first, second] = lines as [
-        StatusLayout['lines'][number],
-        StatusLayout['lines'][number]
-      ]
-      // two 13.2px lines about the tag's middle, a few pixels past its edges (the card's height is checked below)
-      const middle = (tag.top + tag.bottom) / 2
-      expect(Math.abs((first.top + second.bottom) / 2 - middle)).toBeLessThan(1.5)
-      expect(first.top).toBeGreaterThan(tag.top - 4)
-      expect(second.bottom).toBeLessThan(tag.bottom + 4)
+      const { card, tag, lines } = await layout(statusId(rarity, 'Not for sale'))
+      expect(lines).toHaveLength(1)
+      const [line] = lines as [StatusLayout['lines'][number]]
+      expect(line.top).toBeGreaterThanOrEqual(tag.bottom)
+      expect(Math.abs(line.right - (card.right - INSET))).toBeLessThan(1)
     }
   )
 
-  it.each(RARITIES.map((r) => [r]))(
+  it.each([['common'], ['mythic']])(
     'should keep the card as tall as a priced one when Not for sale stays beside %s',
     async (rarity) => {
       expect(await height(statusId(rarity, 'Not for sale'))).toBe(await height('amount'))

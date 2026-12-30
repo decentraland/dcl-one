@@ -27,12 +27,10 @@ The lists lead to those pages. Such an account browses LAND, as everyone does.
 An item on Ethereum, which the catalogue's search finds for everyone, shows it
 the copies on sale. Resales on Polygon stay for who holds MANA there.
 
-Used NAMEs stay with web3 wallets for now, offers on them included. Their
-buyer has to reclaim the NAME's ENS record in another transaction. The Shop
-doesn't send that reclaim after a purchase yet, and an email account sends only
-what the Shop's screens confirm. A transfer is not that case: it hands the
-record over itself, as below. Nor is taking a NAME off sale: an account that
-holds one with a listing, signed or older, removes it as it does a LAND's.
+The account sees NAME resales in the lists and buys one on its page, with its
+ENS record (below). It transfers a NAME it holds, and one it holds with a
+listing, signed or older, it takes off sale as it does a LAND's. Offers on
+NAMEs, and listing one for sale, need a web3 wallet.
 
 The account qualifies while the switch is on and this browser holds its
 sign-in:
@@ -72,6 +70,27 @@ order is bound to that fingerprint, and a trade to the one its seller signed. A
 wallet's purchase of an Estate checks the same. A price that differs from the page's has to be accepted. A listing
 that changes while the dialog is open can't be confirmed, nor can an order made
 again at the same price.
+
+## Buying a NAME
+
+A sale moves the NAME and leaves its ENS record with whoever controlled it, who
+keeps deciding where the NAME points. The registrar lets only the NAME's owner
+take the record over (`reclaim`), so that is a transaction of its own after the
+purchase.
+
+- The review lists it as the last step, unless the account controls the record
+  already, and its fee counts it. It can't be estimated before the account owns
+  the NAME, so the review counts a measured amount as likely and the action's
+  cap, 80,000 gas, as the most. A record that can't be read counts as one to
+  take over.
+- Once the NAME is bought, the step is sent by itself, with the wallet that
+  confirmed the purchase and only up to the most confirmed for it. Past that, or
+  after a reload, the dialog asks first.
+- A purchase whose record wasn't taken over is complete. The dialog says that
+  another account still decides where the NAME points, and offers to try again.
+- The NAME's page tells its owner while another account has the record, and
+  offers to take it over: from an email account's address, or from a wallet. It
+  says nothing when the record can't be read.
 
 ## Offers
 
@@ -144,7 +163,7 @@ entry per action: the contract of the book its one call goes to, what it
 refuses, the call, and the most gas it may take. The sender compares each
 transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
-carries an address or calldata of its own. It has seven:
+carries an address or calldata of its own. It has eight:
 
 - taking down a listing the account signed;
 - taking down an older listing, an order that the older marketplace keeps;
@@ -153,7 +172,8 @@ carries an address or calldata of its own. It has seven:
 - allowing the Rentals contract to move its LAND, or its Estates, when they are
   rented;
 - allowing a marketplace to move a collection's tokens when they sell;
-- accepting a signed offer on a token it holds.
+- accepting a signed offer on a token it holds;
+- taking over the ENS record of a NAME it holds, for itself.
 
 ### Taking a listing down
 
@@ -176,7 +196,7 @@ that wallets and the relay use doesn't cover it.
 
 ### Accepting an offer
 
-The last two sell, so they also need `dapps-shop-email-trading`. The sender
+Allowing a marketplace and accepting an offer sell, so they also need `dapps-shop-email-trading`. The sender
 reads that switch again before each signature. The dialog opens from the
 token's offers page.
 

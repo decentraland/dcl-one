@@ -58,7 +58,7 @@ export const holds = (c: Context, x: Person, got: (t: Token) => void, of?: { con
 /** How a person puts a token up for sale and makes an offer on one: on the pages of an item's copy, unless it is something
  * else. `of`: its contract, where it isn't the run's collection. */
 export type Pages = { at: Place; of?: string; list(c: Context, x: Person, t: Token, price: string, s: StepTools): Promise<void>; offer(c: Context, x: Person, t: Token, price: string, s: StepTools): Promise<void> };
-const COPIES: Pages = {
+export const COPIES: Pages = {
   at: AMOY,
   async list(c, x, t, price, s) {
     await ownerAction(x.page, c.sites, t, "owner-resell", s);

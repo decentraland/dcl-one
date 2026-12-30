@@ -1,13 +1,13 @@
-import type { ByteBuffer, IEngine, IEngineOptions } from '@dcl/ecs';
+import type { ByteBuffer, Entity, IEngine, IEngineOptions } from '@dcl/ecs';
 import { Engine } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import { createComponents, createEditorComponents } from '../../../sdk/components';
 
-export function serializeEngine(engine: IEngine): Uint8Array {
+export function serializeEngine(engine: IEngine, filter?: (entity: Entity) => boolean): Uint8Array {
   const messages: ByteBuffer = new ReadWriteByteBuffer();
 
   for (const component of engine.componentsIter()) {
-    component.dumpCrdtStateToBuffer(messages);
+    component.dumpCrdtStateToBuffer(messages, filter);
   }
   return messages.toBinary();
 }

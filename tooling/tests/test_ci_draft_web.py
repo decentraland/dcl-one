@@ -1,4 +1,4 @@
-"""Only a complete draft run of this exact merge can replace a second Web run."""
+"""Only complete draft checks on this exact merge can replace repeated PR checks."""
 import json
 import os
 from pathlib import Path
@@ -71,6 +71,68 @@ esac
             job['steps'].append(dict(name='Run provisioned auth stress',
                                      conclusion='success' if index == 1 else 'skipped'))
         return jobs
+
+    def test_reusing_clippy_requires_every_pass_on_the_exact_green_draft(self):
+        steps = ['Rustfmt over the workspace', 'Clippy over every workspace target',
+                 'Clippy with the TypeScript export types', 'No unused dependencies']
+        self.env['RUST_PLAN'] = 'true'
+        clippy = passed('Rust clippy', *steps)
+        position = len(self.jobs)
+        self.jobs.append(clippy)
+        self.assertEqual(self.invoke(), 'run=90\n')
+        self.jobs.extend(self.rust_jobs())
+        self.assertEqual(self.invoke(), 'run=90\nrust=90\nclippy=90\n')
+        self.env['GITHUB_SHA'] = 'd' * 40
+        self.assertEqual(self.invoke(), '')
+        self.env['GITHUB_SHA'] = 'a' * 40
+        self.previous['run_attempt'] = 2
+        self.assertEqual(self.invoke(), '')
+        self.previous['run_attempt'] = 1
+        no_clippy = 'run=90\nrust=90\n'
+        for result in ['skipped', 'cancelled', 'failure']:
+            clippy['conclusion'] = result
+            self.assertEqual(self.invoke(), no_clippy)
+        clippy['conclusion'] = 'success'
+        for index, name in enumerate(steps):
+            with self.subTest(step=name):
+                for result in ['skipped', 'failure', 'cancelled']:
+                    clippy['steps'][index]['conclusion'] = result
+                    self.assertEqual(self.invoke(), no_clippy)
+                clippy['steps'][index]['conclusion'] = 'success'
+                self.jobs[position] = passed('Rust clippy', *(s for s in steps if s != name))
+                self.assertEqual(self.invoke(), no_clippy)
+                self.jobs[position] = passed('Rust clippy', *steps, name)
+                self.assertEqual(self.invoke(), no_clippy)
+                self.jobs[position] = clippy
+        self.jobs.append(clippy)
+        self.assertEqual(self.invoke(), no_clippy)
+
+    def test_clippy_job_still_checks_format_and_unused_dependencies_and_propagates_failures(self):
+        workflow = (ROOT / '.github/workflows/development.yml').read_text()
+        self.assertIn('draft-clippy: ${{ steps.draft-web.outputs.clippy }}', workflow)
+        job = workflow.split('\n  clippy:\n')[1].split('\n  smoke:\n')[0]
+        guard = "if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''"
+        for step in ['Restore the Rust dependency cache', 'Clippy over every workspace target',
+                     'Clippy with the TypeScript export types']:
+            self.assertIn(f'      - name: {step}\n        {guard}\n', job)
+        self.assertEqual(job.count(guard), 3)
+        for step in ['Rustfmt over the workspace', 'No unused dependencies']:
+            self.assertNotIn('        if:', job.split('      - name: ' + step + '\n')[1].split('\n      - ')[0])
+        gate = workflow.split('\n  gate:\n')[1]
+        self.assertIn('DRAFT_CLIPPY: ${{ needs.changes.outputs.draft-clippy }}', gate)
+        script = textwrap.dedent(gate.split('        run: |\n')[1])
+        summary = self.root / 'summary'
+        env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', CHANGES='success', WEB='skipped',
+                   RUST='success', TOOLING='success', SMOKE='success', INDEX_REQUIRED='false',
+                   INDEX_RESULT='skipped', GITHUB_STEP_SUMMARY=str(summary), DRAFT_CLIPPY='90',
+                   GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='org/project',
+                   DRAFT_RUST='', DRAFT_WEB='')
+        for result, attempt in [('success', '1'), ('success', '2'), ('failure', '1'), ('cancelled', '1')]:
+            summary.write_text('')
+            p = subprocess.run(['bash', '-eo', 'pipefail', '-c', script],
+                               env=dict(env, CLIPPY=result, GITHUB_RUN_ATTEMPT=attempt), capture_output=True)
+            self.assertEqual(p.returncode == 0, result == 'success')
+            self.assertEqual('/actions/runs/90' in summary.read_text(), result == 'success' and attempt == '1')
 
     def test_rust_needs_the_same_merge_and_exact_successful_shards(self):
         self.jobs += self.rust_jobs()

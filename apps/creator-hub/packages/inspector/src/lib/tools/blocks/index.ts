@@ -26,6 +26,7 @@ export const blocksTool: EditorTool<BlocksState, BlocksAction> = {
   label: 'Blocks',
   icon: TbBox,
   experimental: true,
+  worksInLevels: true,
   activate: startBlocksSession,
   editModel: {
     label: 'Edit shape',

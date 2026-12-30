@@ -3,6 +3,7 @@ import { Engine } from '@dcl/ecs';
 import { vi } from 'vitest';
 
 import { createComponents, createEditorComponents } from '../sdk/components';
+import { guardParts } from '../sdk/levels/switch';
 import { addChild } from '../sdk/operations/add-child';
 import { removeEntity } from '../sdk/operations/remove-entity';
 import { updateSelectedEntities } from '../sdk/operations/update-selected-entities';
@@ -417,6 +418,27 @@ describe('createToolContext', () => {
     );
     await ctx.commit({ ecs: [{ op: 'removeEntity', entity: mine }] });
     expect(core.Name.getOrNull(mine)).toBeNull();
+  });
+
+  it('should leave the parts of a copy of a level as they are', async () => {
+    const ctx = build();
+    const top = addChild(engine)(engine.RootEntity, 'Door');
+    const part = addChild(engine)(top, 'Handle');
+    editor.LevelInstance.create(top, {
+      level: 'door',
+      revision: '1',
+      parts: [],
+      overrides: [],
+    });
+    const letGo = guardParts(engine);
+
+    await expect(ctx.commit({ ecs: [{ op: 'removeEntity', entity: part }] })).rejects.toThrow(
+      'part of a copy of a level',
+    );
+    await expect(
+      ctx.commit({ ecs: [{ op: 'createEntity', ref: 'a', name: 'A', parent: top }] }),
+    ).rejects.toThrow('takes no new parts');
+    letGo();
   });
 
   it('removes its entity after the creator selected or hid it in the editor', async () => {

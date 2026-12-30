@@ -201,7 +201,7 @@ export const finishListing = (page: Page, tools: StepTools) =>
   });
 
 /** Opens one of the owner's actions from the token's own page. */
-export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove", tools: StepTools): Promise<void> {
+export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove" | "owner-transfer", tools: StepTools): Promise<void> {
   await page.goto(tokenUrl(sites, token));
   await page.getByTestId(action).waitFor({ timeout: PAGE_MS });
   await tools.shot("the token's page, as its owner sees it");
@@ -357,8 +357,21 @@ async function answer<T>(url: string): Promise<T | undefined> {
   return undefined;
 }
 export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/shop-api/v1/${path}`);
-/** The last block whose LAND and Estate owners the site shows, or undefined while it doesn't say. */
-export const landReadTo = async (sites: string) => (await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`))?.cursor?.foldedBlock ?? undefined;
+/** A field that the site always gives, null included: an answer without it says nothing, not even that there is none. */
+function fieldOf(x: unknown, name: string): unknown {
+  if (typeof x !== "object" || x === null || !(name in x)) throw new Error(`the site's answer has no “${name}”`);
+  return (x as Record<string, unknown>)[name];
+}
+/** The last block whose LAND and Estate owners the site shows: null when it says that it shows none yet, and undefined while it
+ * doesn't answer. */
+export const landReadTo = async (sites: string): Promise<number | null | undefined> => {
+  const status = await answer<unknown>(`${sites}/lambdas/land-authz/status`);
+  if (status === undefined) return undefined;
+  const cursor = fieldOf(status, "cursor");
+  const read = cursor === null ? null : fieldOf(cursor, "foldedBlock");
+  if (read !== null && !(Number.isSafeInteger(read) && (read as number) >= 0)) throw new Error(`the site says that it has read who owns each LAND up to “${String(read)}”, which is no block`);
+  return read as number | null;
+};
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
 type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"]; rental?: { status?: string } | null };

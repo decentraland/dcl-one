@@ -2,6 +2,7 @@ import { vi } from 'vitest';
 
 import { dataLayerFor, hasSceneFile } from './active';
 
+const shown = vi.hoisted(() => ({ document: null as object | null }));
 const host = vi.hoisted(() => ({
   importAsset: vi.fn(async () => ({})),
   removeFiles: vi.fn(async () => ({})),
@@ -10,8 +11,22 @@ const host = vi.hoisted(() => ({
 
 vi.mock('../../redux/data-layer', async original => ({
   ...(await original<object>()),
-  getDataLayerInterface: () => host,
+  getActiveDataLayer: () => shown.document ?? host,
 }));
+
+describe('when a tool opens in a level', () => {
+  afterEach(() => (shown.document = null));
+
+  it('should save to the undo history of that one, also after the scene is back', async () => {
+    const importAsset = vi.fn(async () => ({}));
+    shown.document = { ...host, importAsset };
+    const dataLayer = dataLayerFor();
+    shown.document = null;
+    await dataLayer.importAsset({ content: new Map(), basePath: '', assetPackageName: '' });
+    expect(importAsset).toHaveBeenCalledOnce();
+    expect(host.importAsset).not.toHaveBeenCalled();
+  });
+});
 
 describe('when a tool saves a file the list of assets does not have yet', () => {
   const path = 'assets/blocks/block-1.glb';

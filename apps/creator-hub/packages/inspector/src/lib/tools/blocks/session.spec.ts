@@ -253,6 +253,19 @@ describe('the Blocks session', () => {
     expect(volumeOf(models()[0].src)).toBeCloseTo(5);
   });
 
+  it('should draw anywhere in a level, which has no parcels and no budget of its own', async () => {
+    for (const component of engine.componentsIter()) {
+      if (component.componentName.startsWith('inspector::SceneMetadata')) {
+        (component as any).deleteFrom(engine.RootEntity);
+      }
+    }
+    await session.dispose();
+    session = await open();
+    await drawBox(20);
+    expect(models()).toHaveLength(1);
+    expect(session.getState()).toMatchObject({ notice: null, budget: null });
+  });
+
   it('should edit a block placed from a custom item, saving outside the item', async () => {
     await drawBox();
     const [{ entity, src }] = models();
