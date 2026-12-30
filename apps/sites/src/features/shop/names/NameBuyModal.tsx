@@ -36,6 +36,7 @@ import { presentPayment } from "@shop/payment/present";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landNetwork } from "@shop/land/contracts";
 import { erc20Abi, readContract, rpcReader, txHref, TxPendingError, TxRevertedError, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { confirmBought } from "../market/lib/confirmed-sales";
 import { useAssignName } from "./AssignName";
 import { useLandWallet } from "../land/useLandWallet";
 import { useResource } from "../land/useResource";
@@ -898,6 +899,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     </div>
   );
 
+  useEffect(() => {
+    if (phase === "success" && buyer) confirmBought({ kind: "name", name }, buyer, ethChain);
+  }, [phase, buyer, name, ethChain]);
   const assign = useAssignName(phase === "success" ? { name, account: buyer } : null, onClose);
   const myItems = (
     <Button size="lg" viewport="responsive" variant={phase === "success" && !assign.action ? undefined : "secondary"} onClick={() => navigate("/shop/my-items")}>

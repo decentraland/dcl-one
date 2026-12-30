@@ -11,10 +11,10 @@ import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
 import { isMyLand, myLandKey } from "@shop/land/my-land";
 import type { ListingPrice, MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 
-import { confirmGone, confirmListed, forgetConfirmed } from "../../market/lib/confirmed-sales";
+import { confirmGone, confirmListed, forgetBought, forgetConfirmed } from "../../market/lib/confirmed-sales";
 
 /** `category`: the token's, which tells which list it joins when no list read so far holds it. */
-export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string; category?: string };
+export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string; category?: string; chainId?: number };
 
 /** listed: on sale at `price` (a fresh listing or a new price); removed: delisted; gone: transferred away. */
 export type ManagePatch = { kind: "listed"; price: ListingPrice; tradeId?: string } | { kind: "removed" } | { kind: "gone" };
@@ -132,9 +132,10 @@ export function invalidateManageCaches(qc: QueryClient, { address, contractAddre
  * token's page has a cache of its own: it shows the change from what `confirmed-sales` holds.
  */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
-  const { address, contractAddress, tokenId, category } = target;
+  const { address, contractAddress, tokenId, category, chainId } = target;
   if (!contractAddress || !tokenId) return;
   const token = { contractAddress, tokenId };
+  forgetBought({ ...token, chainId }, address);
   if (patch.kind === "gone" && address) confirmGone(token, address);
   else if (patch.kind === "listed" && patch.price.kind === "mana" && patch.tradeId && address) confirmListed(token, address, patch.price.wei, patch.tradeId);
   else forgetConfirmed(token);
