@@ -793,7 +793,9 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
 async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[], keep?: (call: SignedCall) => void): Promise<GroupResult> {
   const { store } = deps;
   let authorized = false;
-  const sellable = sellerCheck(deps.ctx, group.key.chainId, lines.flatMap((l) => (l.acquisition === "trade" ? [l.trade] : [])));
+  // Unit by unit, as the sale takes them: a listing bought twice needs two of its uses left.
+  const listed = toUnits(lines).flatMap((u) => (u.acquisition === "trade" ? [u] : []));
+  const sellable = sellerCheck(deps.ctx, group.key.chainId, listed.map((u) => u.trade), listed.flatMap((u) => u.coupon ?? []));
   const check = sellable && ((sent?: AlreadySent) => sellable(sent ?? (authorized ? "authorized" : undefined)));
   const ctx: RailContext = check ? { ...deps.ctx, check } : deps.ctx;
   const keyId = group.keyId;

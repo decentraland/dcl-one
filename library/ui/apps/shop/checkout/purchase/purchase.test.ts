@@ -11,6 +11,7 @@ import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
 import { ERROR_COPY, wrongNetworkText } from "@shop/checkout/lib/errors";
 import { CHAIN } from "@shop/model/chain";
+import { MULTICALL3 } from "@shop/model/multicall";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
@@ -535,7 +536,7 @@ async function harness(
       },
     },
   };
-  const part = partitionCart([{ line: lines[0]!, offer }], session, { report: noop });
+  const part = partitionCart([{ line: lines[0]!, offer }], session, { report: noop, everyMethod: opts.lineMethod === "mana" });
   const review = await reviewCart([{ line: lines[0]!, offer }], session, BOOK.buyer, resolvers(opts.resolvers));
   store.startCheckout(part.groups);
   return {
@@ -2235,6 +2236,93 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
     cover(h);
     expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
     expect(h.chain.calls.filter((c) => PERMISSION_READS.includes(c.data.slice(0, 10)))).toEqual([]);
+  });
+});
+
+describe("a listing that ended while its purchase was open", () => {
+  const COVERED = `137:${BOOK.buyer}:${BOOK.marketplace.contract}`;
+  const GONE = "This item is no longer available, so nothing was bought.";
+  const AUTHORIZED_THEN_GONE = "Your MANA is authorized, but this item is no longer available, so nothing was bought.";
+  const cover = (h: Harness) => h.chain.allowances.set(COVERED, 10n ** 20n);
+  const end = (h: Harness, contract: string = BOOK.marketplace.contract) => h.chain.signatures.push({ functionName: "cancelledSignatures", contract, result: true });
+  const asked = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction");
+  const nothingSent = (h: Harness) => {
+    expect(h.relay.posts).toEqual([]);
+    expect(h.wallet.sent).toEqual([]);
+  };
+  const WHAT = [
+    ["a resale", { method: "mana" }],
+    ["a creator's item", { lineMethod: "mana" }],
+  ] as const;
+  const CASES = WHAT.flatMap(([what, line]) => ([["an email account", web2()], ["a web3 wallet", web3()]] as const).map(([who, session]) => [what, who, { ...line, session }] as const));
+
+  it.each(CASES)("%s: asks %s for nothing, authorized or not", async (_what, _who, opts) => {
+    for (const authorized of [true, false]) {
+      const h = await harness(opts);
+      if (authorized) cover(h);
+      end(h);
+      const requestApproval = vi.fn(async () => true);
+      expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE, final: true } });
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(asked(h)).toEqual([]);
+      nothingSent(h);
+    }
+  });
+
+  it.each(CASES)("%s: ended while %s authorizes its MANA, the grant's own check stops it, and one given buys nothing", async (_what, _who, opts) => {
+    const h = await harness(opts);
+    const requestApproval = vi.fn(async ({ check }: ApprovalRequest) => {
+      end(h);
+      await expect(check!()).rejects.toThrow(GONE);
+      cover(h);
+      return true;
+    });
+    expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: AUTHORIZED_THEN_GONE, final: true } });
+    expect(asked(h)).toEqual([]);
+    nothingSent(h);
+  });
+
+  it.each(CASES)("%s: ended while %s signs the purchase, the signature goes nowhere", async (_what, _who, opts) => {
+    const h = await harness(opts);
+    cover(h);
+    h.wallet.next = "hold";
+    const run = runGroup(h.deps, h.group, h.resolved);
+    await vi.waitFor(() => expect(asked(h)).toHaveLength(1));
+    end(h);
+    h.wallet.release();
+    expect(await run).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE, final: true } });
+    expect(asked(h)).toHaveLength(1);
+    nothingSent(h);
+  });
+
+  it("asks a wallet that pays its own network fee for nothing", async () => {
+    const h = await harness({ lineMethod: "mana" });
+    cover(h);
+    end(h);
+    expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, gasless: false } }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE } });
+    expect(asked(h)).toEqual([]);
+    nothingSent(h);
+  });
+
+  it("stops a discounted item whose discount ended", async () => {
+    const h = await harness({ lineMethod: "mana" });
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    for (const line of h.resolved.values()) {
+      if (line.acquisition === "trade") line.coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: "0x", signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    }
+    cover(h);
+    end(h, manager);
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE } });
+    expect(asked(h)).toEqual([]);
+    nothingSent(h);
+  });
+
+  it.each(CASES)("%s: goes on for %s while the chain doesn't say", async (_what, _who, opts) => {
+    const h = await harness(opts);
+    cover(h);
+    end(h);
+    h.deps.ctx.reader = { ...h.chain, call: (chainId, to, data, signal) => (to === MULTICALL3 ? Promise.reject(new Error("the RPC is down")) : h.chain.call(chainId, to, data, signal)) };
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
   });
 });
 

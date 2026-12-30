@@ -1,0 +1,125 @@
+import { SIGNATURES_ABI, couponSignatureKeys, tradeSignatureKeys } from "@shop/market/lib/signatureKeys";
+import { CHAIN } from "@shop/model/chain";
+import { MULTICALL3, MULTICALL_ABI } from "@shop/model/multicall";
+import { BOOK, CREATOR_COUPON_ADDRESS } from "@shop/payment/fixtures";
+import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFakeChain, creatorTrade, resaleTrade, type FakeChain } from "../fakes";
+import { getOnChainCoupon, getOnChainTrade, type ListingCoupon, type SignedTrade } from "../purchase/encoding";
+import { signedSaleEnded, type SignedSale } from "./listingEnded";
+import { getCouponManagerForTrade } from "./marketplace";
+
+const MARKET = BOOK.marketplace.contract;
+const MANAGER = getCouponManagerForTrade({ contract: MARKET, chainId: CHAIN.POLYGON })!;
+const DAY = 86_400_000;
+const checks = (over: Partial<SignedTrade["checks"]> = {}) => ({ ...creatorTrade().checks, ...over });
+const coupon = (over: Partial<ListingCoupon["checks"]> = {}) =>
+  getOnChainCoupon({
+    id: "sale-1",
+    signer: BOOK.creator,
+    couponManager: MANAGER,
+    couponAddress: CREATOR_COUPON_ADDRESS,
+    checks: checks(over),
+    discountType: 1,
+    discount: 100_000,
+    root: `0x${"00".repeat(32)}`,
+    signature: `0x${"bb".repeat(65)}`,
+    proof: [],
+  } as unknown as ListingCoupon);
+const saleOf = (trades: SignedTrade[], coupons?: SignedSale["coupons"]): SignedSale => ({ marketplace: MARKET, trades: trades.map((t) => getOnChainTrade(t, BOOK.buyer)), ...(coupons ? { coupons } : {}) });
+const ended = (chain: Pick<FakeChain, "call">, sale: SignedSale, ms?: number) => signedSaleEnded(CHAIN.POLYGON, sale, chain, ms);
+
+afterEach(() => void vi.useRealTimers());
+
+describe("signedSaleEnded", () => {
+  it.each([
+    ["a resale", saleOf([resaleTrade()])],
+    ["a creator's item", saleOf([creatorTrade()])],
+    ["a bundle", saleOf([creatorTrade({ sent: [...creatorTrade().sent, ...creatorTrade().sent] })])],
+    ["several listings", saleOf([creatorTrade(), resaleTrade()])],
+    ["a discounted item", saleOf([creatorTrade()], [coupon()])],
+  ])("reads %s in one request, and lets it go on while it stands", async (_what, sale) => {
+    const chain = createFakeChain();
+    expect(await ended(chain, sale)).toBe(false);
+    expect(chain.calls.map((c) => c.to)).toEqual([MULTICALL3]);
+  });
+
+  it.each([0, 1, 2])("ends a listing cancelled or used up under its key %i", async (key) => {
+    const sale = saleOf([creatorTrade(), resaleTrade()]);
+    const arg = tradeSignatureKeys(sale.trades[1]!, MARKET, CHAIN.POLYGON)[key]!;
+    for (const [functionName, result] of [["cancelledSignatures", true], ["signatureUses", 10n]] as const) {
+      const chain = createFakeChain();
+      chain.signatures.push({ functionName, contract: MARKET, arg, result });
+      expect(await ended(chain, sale)).toBe(true);
+    }
+  });
+
+  it.each([0, 1, 2])("ends a discount cancelled or used up under its key %i, by its own contract", async (key) => {
+    const sale = saleOf([creatorTrade()], [coupon()]);
+    const arg = couponSignatureKeys(sale.coupons![0]!, BOOK.creator, { address: MANAGER, name: "CouponManager", version: "1.0.0", chainId: CHAIN.POLYGON })[key]!;
+    for (const [functionName, result] of [["cancelledSignatures", true], ["signatureUses", 10n]] as const) {
+      for (const [contract, over] of [[MANAGER, true], [MARKET, false]] as const) {
+        const chain = createFakeChain();
+        chain.signatures.push({ functionName, contract, arg, result });
+        expect(await ended(chain, sale)).toBe(over);
+      }
+    }
+  });
+
+  it("ends one whose seller, or its contract, cancelled all that was signed before", async () => {
+    for (const contract of [MARKET, MANAGER]) {
+      for (const functionName of ["contractSignatureIndex", "signerSignatureIndex"]) {
+        const chain = createFakeChain();
+        chain.signatures.push({ functionName, contract, result: 1n });
+        expect(await ended(chain, saleOf([creatorTrade()], [coupon()]))).toBe(true);
+        // Signed after it, or read from a node that doesn't know of it yet.
+        for (const index of [1, 2]) expect(await ended(chain, saleOf([creatorTrade({ checks: checks({ contractSignatureIndex: index, signerSignatureIndex: index }) })], [coupon({ contractSignatureIndex: index, signerSignatureIndex: index })]))).toBe(false);
+      }
+    }
+  });
+
+  it("ends one that ran out by the chain's clock, whatever this device's says", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const chain = createFakeChain();
+    const at = Date.now();
+    const expiration = at + DAY;
+    const sales = [saleOf([creatorTrade({ checks: checks({ expiration }) })]), saleOf([creatorTrade({ checks: checks({ expiration: at + 9 * DAY }) })], [coupon({ expiration })])];
+    for (const sale of sales) expect(await ended(chain, sale)).toBe(false);
+    vi.setSystemTime(expiration);
+    for (const sale of sales) expect(await ended(chain, sale)).toBe(true);
+  });
+
+  it("needs a use left for each unit the sale takes", async () => {
+    const two = checks({ uses: 2 });
+    const [one, both] = [saleOf([creatorTrade({ checks: two })]), saleOf([creatorTrade({ checks: two }), creatorTrade({ checks: two })])];
+    const chain = createFakeChain();
+    expect(await ended(chain, both)).toBe(false);
+    chain.signatures.push({ functionName: "signatureUses", contract: MARKET, result: 1n });
+    expect(await ended(chain, one)).toBe(false);
+    expect(await ended(chain, both)).toBe(true);
+  });
+
+  it("goes on when the chain fails, answers something else or doesn't answer in time", async () => {
+    const sale = saleOf([resaleTrade()]);
+    expect(await ended({ call: () => Promise.reject(new Error("the RPC is down")) }, sale)).toBe(false);
+    expect(await ended({ call: async () => "0x" }, sale)).toBe(false);
+    let signal: AbortSignal | undefined;
+    expect(await ended({ call: (_chain, _to, _data, s) => ((signal = s), new Promise(() => {})) }, sale, 5)).toBe(false);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("takes what one read proves when the others fail", async () => {
+    const answer = (proves: string | null): Pick<FakeChain, "call"> => ({
+      call: async (_chain, _to, data) => {
+        const calls = decodeFunctionData({ abi: MULTICALL_ABI, data }).args![1]!;
+        const result = calls.map(({ target, callData }) => {
+          const name = target === MULTICALL3 ? null : decodeFunctionData({ abi: SIGNATURES_ABI, data: callData }).functionName;
+          return name !== null && name === proves ? { success: true, returnData: encodeFunctionResult({ abi: SIGNATURES_ABI, functionName: name, result: name === "cancelledSignatures" ? true : 99n } as never) } : { success: false, returnData: "0x" as Hex };
+        });
+        return encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", result });
+      },
+    });
+    for (const name of ["contractSignatureIndex", "signerSignatureIndex", "cancelledSignatures", "signatureUses"]) expect(await ended(answer(name), saleOf([resaleTrade()]))).toBe(true);
+    expect(await ended(answer(null), saleOf([resaleTrade()]))).toBe(false);
+  });
+});
