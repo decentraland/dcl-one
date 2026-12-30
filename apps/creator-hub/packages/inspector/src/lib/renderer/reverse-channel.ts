@@ -4,13 +4,16 @@ import { Quaternion, Vector3 } from '@dcl/ecs-math';
 
 import type { createOperations } from '../sdk/operations';
 import type { EditorComponents, SdkComponents } from '../sdk/components';
+import { findCopy } from '../sdk/blueprints/copies';
+import { areBlueprintsEnabled } from '../sdk/blueprints/switch';
+import { isTop } from '../sdk/stage';
 import { getAncestors, getNodes, isAncestor, mapNodes } from '../sdk/nodes';
 import {
   snapPositionValue,
   snapRotationValue,
   snapScaleValue,
 } from '../babylon/decentraland/snap-manager';
-import type { PickTarget, RendererEvents } from './types';
+import type { PickModifiers, PickTarget, RendererEvents, Stage } from './types';
 
 /**
  * The minimal surface the reverse-channel handler needs from a renderer's scene
@@ -80,6 +83,34 @@ export interface ReverseChannelOptions {
   onPickUnauthored?: (entity: number) => void;
 }
 
+/**
+ * The handler of the scene, which gives way to one for the open blueprint while that is shown: its
+ * edits and its selection are its own.
+ */
+export function connectStagedReverseChannel(
+  scene: ReverseChannelTarget,
+  options: ReverseChannelOptions = {},
+): { disconnect: () => void; showStage: (stage: Stage | null) => void } {
+  let disconnect = connectReverseChannel(scene, options);
+  return {
+    disconnect: () => disconnect(),
+    showStage(stage) {
+      disconnect();
+      const target = stage && {
+        engine: stage.sdk.engine,
+        operations: stage.sdk.operations,
+        editorComponents: stage.sdk.components,
+        Transform: stage.sdk.components.Transform,
+        rendererEvents: scene.rendererEvents,
+      };
+      disconnect = connectReverseChannel(target ?? scene, options);
+    },
+  };
+}
+
+/** How far apart a double click and what it hit can be told. */
+const DOUBLE_CLICK_MS = 600;
+
 export function connectReverseChannel(
   context: ReverseChannelTarget,
   options: ReverseChannelOptions = {},
@@ -109,7 +140,21 @@ export function connectReverseChannel(
     void operations.dispatch();
   }
 
-  function applyPick(target: PickTarget, modifiers: { multi: boolean }) {
+  // A renderer can tell of the second click before what it hit, or after.
+  let lastCopy: { entity: Entity; at: number } | null = null;
+  let doubleClickedAt = -Infinity;
+
+  function openDoubleClicked() {
+    const now = performance.now();
+    if (!lastCopy || Math.max(now - lastCopy.at, now - doubleClickedAt) > DOUBLE_CLICK_MS) return;
+    const { entity } = lastCopy;
+    lastCopy = null;
+    doubleClickedAt = -Infinity;
+    context.rendererEvents.emit('openCopy', { entity });
+  }
+
+  function applyPick(target: PickTarget, modifiers: PickModifiers) {
+    lastCopy = null;
     switch (target.kind) {
       case 'entity': {
         // Entities the running scene created in CODE (they appear only on Play)
@@ -121,17 +166,23 @@ export function connectReverseChannel(
           options.onPickUnauthored?.(target.entity);
           break;
         }
-        if (!isSelectable(target.entity)) {
+        const copy = areBlueprintsEnabled() ? findCopy(engine, target.entity) : null;
+        const entity = copy && !modifiers.alt ? copy.top : target.entity;
+        if (!isSelectable(target.entity) || !isSelectable(entity)) {
           // It counts as empty space, except to a multi-select click: that one meant to
           // add an item, so it must not cost the items already selected.
           if (!modifiers.multi) clearSelection();
           break;
         }
-        expandAncestors([target.entity]);
-        operations.updateSelectedEntity(target.entity, modifiers.multi);
+        expandAncestors([entity]);
+        operations.updateSelectedEntity(entity, modifiers.multi);
         // Selecting an entity clears any spawn-point selection (renderer-side
         // spawn state is already cleared by the renderer before emitting).
         void operations.dispatch();
+        if (copy && !modifiers.alt && !modifiers.multi) {
+          lastCopy = { entity, at: performance.now() };
+          openDoubleClicked();
+        }
         break;
       }
       case 'spawnPoint': {
@@ -152,7 +203,10 @@ export function connectReverseChannel(
   function applyAreaSelect({ entities, mode }: RendererEvents['areaSelect']) {
     const authored = new Set(getNodes(engine).map(node => node.entity));
     // One selected from the tree, or locked since, can still be taken out of the selection.
-    const affected = entities.filter(
+    const whole = areBlueprintsEnabled()
+      ? new Set(entities.map(entity => findCopy(engine, entity)?.top ?? entity))
+      : entities;
+    const affected = [...whole].filter(
       entity => authored.has(entity) && (mode === 'remove' || isSelectable(entity)),
     );
     if (mode !== 'remove' && affected.length > 0) expandAncestors(affected);
@@ -175,6 +229,23 @@ export function connectReverseChannel(
     void operations.dispatch();
   }
 
+  /** The local rotation after a turn about axes of the world, whatever the parents' own turn. */
+  function rotateInWorld({ parent, rotation }: TransformType, delta: Quaternion): Quaternion {
+    let above = Quaternion.Identity();
+    const seen = new Set<Entity>();
+    for (let at = parent; at && !seen.has(at); ) {
+      seen.add(at);
+      const transform: TransformType | null = context.Transform.getOrNull(at);
+      if (!transform) break;
+      above = Quaternion.multiply(transform.rotation, above);
+      at = transform.parent;
+    }
+    const { x, y, z, w } = above;
+    const inverse = Quaternion.create(-x, -y, -z, w);
+    const local = Quaternion.multiply(Quaternion.multiply(inverse, delta), above);
+    return Quaternion.multiply(local, rotation);
+  }
+
   // Merge a renderer's gizmo commit onto an entity's current Transform. Position
   // is always ABSOLUTE (the anchor is known up front). Rotation + scale depend on
   // `gizmoDeltas`:
@@ -186,6 +257,7 @@ export function connectReverseChannel(
   // Values are snapped AUTHORITATIVELY here when the editor's snap is enabled —
   // the renderer only quantizes its feedback; the merge quantizes where it lands.
   function mergeTransform(
+    entity: Entity,
     current: TransformType,
     t: {
       position?: { x: number; y: number; z: number };
@@ -193,12 +265,13 @@ export function connectReverseChannel(
       scale?: { x: number; y: number; z: number };
     },
   ): TransformType {
-    const position = t.position ? snapPositionValue(t.position) : undefined;
-    const rotation = t.rotation
-      ? snapRotationValue(
-          gizmoDeltas ? Quaternion.multiply(t.rotation, current.rotation) : t.rotation,
-        )
-      : undefined;
+    // Where the top of an open blueprint stands is each copy's own.
+    const isPlaced = !isTop(engine, entity);
+    const position = isPlaced && t.position ? snapPositionValue(t.position) : undefined;
+    const rotation =
+      isPlaced && t.rotation
+        ? snapRotationValue(gizmoDeltas ? rotateInWorld(current, t.rotation) : t.rotation)
+        : undefined;
     // Scale: clamp away from 0 first (so a zeroed entity is recoverable). In delta
     // mode multiply onto the current scale; in absolute mode use the value as-is.
     // Snap, then clamp again (snapping can round a small result back to 0).
@@ -237,7 +310,7 @@ export function connectReverseChannel(
       const current = context.Transform.getOrNull(t.entity);
       if (!current) continue;
       pendingCommit = true;
-      const m = mergeTransform(current, t);
+      const m = mergeTransform(t.entity, current, t);
       operations.updateValue(context.Transform, t.entity, m);
       merged.push(toPreview(t.entity, m));
     }
@@ -255,7 +328,7 @@ export function connectReverseChannel(
     for (const t of transforms) {
       const current = context.Transform.getOrNull(t.entity);
       if (!current) continue;
-      merged.push(toPreview(t.entity, mergeTransform(current, t)));
+      merged.push(toPreview(t.entity, mergeTransform(t.entity, current, t)));
     }
     emitPreview(merged);
   }
@@ -265,6 +338,10 @@ export function connectReverseChannel(
   const onPick = ({ target, modifiers }: RendererEvents['pick']) => {
     flushPending();
     applyPick(target, modifiers);
+  };
+  const onDoubleClick = () => {
+    doubleClickedAt = performance.now();
+    openDoubleClicked();
   };
   const onAreaSelect = (event: RendererEvents['areaSelect']) => {
     flushPending();
@@ -277,12 +354,14 @@ export function connectReverseChannel(
   const onGizmoCommitEnd = () => flushPending();
 
   context.rendererEvents.on('pick', onPick);
+  context.rendererEvents.on('doubleClick', onDoubleClick);
   context.rendererEvents.on('areaSelect', onAreaSelect);
   context.rendererEvents.on('gizmoCommit', onGizmoCommit);
   context.rendererEvents.on('gizmoDrag', onGizmoPreview);
   context.rendererEvents.on('gizmoCommitEnd', onGizmoCommitEnd);
 
   return () => {
+    context.rendererEvents.off('doubleClick', onDoubleClick);
     // Flush any drag still in flight at teardown rather than stranding the write.
     flushPending();
     context.rendererEvents.off('pick', onPick);

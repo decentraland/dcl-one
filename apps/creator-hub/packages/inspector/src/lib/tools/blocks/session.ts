@@ -168,7 +168,8 @@ export type BlocksState = {
     smooth: number | null;
   } | null;
   usage: Budget;
-  budget: Budget;
+  /** What the scene may hold, or null in a blueprint, which has no parcels of its own. */
+  budget: Budget | null;
   sceneImages: string[];
   /** The colours the scene's blocks have, the most used first. */
   colors: string[];
@@ -460,7 +461,7 @@ export async function startBlocksSession(
     usage.files += models.size + images.size;
     setState({
       usage,
-      budget: sceneBudget(layout?.parcels.length ?? 0),
+      budget: layout && sceneBudget(layout.parcels.length),
       colors: [...colors].sort((a, b) => b[1] - a[1]).map(([color]) => color),
     });
   };

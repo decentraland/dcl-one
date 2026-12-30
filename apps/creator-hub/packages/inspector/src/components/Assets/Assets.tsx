@@ -4,6 +4,7 @@ import {
   MdKeyboardArrowUp,
   MdOutlineSpeed as OptimizeIcon,
 } from 'react-icons/md';
+import { EditorNodeTypePrefab } from '@dcl/one-ui';
 import { HiOutlinePlus } from 'react-icons/hi';
 import { HiOutlineRefresh as RefreshIcon } from 'react-icons/hi';
 import { IoIosFolderOpen, IoIosUndo } from 'react-icons/io';
@@ -49,6 +50,7 @@ import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
 import ImportAsset from '../ImportAsset';
+import { BlueprintPreview, BlueprintsTab, useBlueprints } from '../Blueprints';
 import { CustomAssets } from '../CustomAssets';
 import { RenameAsset } from '../RenameAsset';
 import { CreateCustomAsset } from '../CreateCustomAsset';
@@ -82,6 +84,7 @@ type Props = {
 
 function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
   const dispatch = useAppDispatch();
+  const blueprints = useBlueprints();
   const { select, selection } = useAssetSelection();
   const selectionHasPreview = !(selection?.source === 'local' && selection.previewless);
   const [tileSize, setTileSize] = useState(DEFAULT_TILE_SIZE);
@@ -296,6 +299,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
 
   const isBrowsing =
     tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets || tab === AssetsTab.AssetsPack;
+  const hasPreviewPane = isBrowsing || tab === AssetsTab.Blueprints;
 
   return (
     <div className="Assets">
@@ -419,6 +423,22 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               <span>ASSET PACKS</span>
             </div>
           </div>
+          {blueprints && (
+            <div
+              className="tab"
+              onClick={handleTabSelect(AssetsTab.Blueprints)}
+              data-test-id={AssetsTab.Blueprints}
+            >
+              <div className={cx({ underlined: tab === AssetsTab.Blueprints })}>
+                <EditorNodeTypePrefab
+                  className="blueprints-icon"
+                  size={24}
+                  aria-hidden
+                />
+                <span>BLUEPRINTS</span>
+              </div>
+            </div>
+          )}
           {debugConsoleEnabled && (
             <div
               className="tab"
@@ -445,7 +465,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
           )}
         </div>
         <div className="Assets-buttons-right">
-          {isBrowsing && !isAssetsPanelCollapsed && (
+          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <label className="Assets-size">
               <span className="visually-hidden">Thumbnail size</span>
               <input
@@ -460,7 +480,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               />
             </label>
           )}
-          {isBrowsing && !isAssetsPanelCollapsed && (
+          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <InfoTooltip
               text={showPreview ? 'Hide preview' : 'Show preview'}
               trigger={
@@ -549,6 +569,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 {tab === AssetsTab.CustomAssets && (
                   <CustomAssets onAddToFilesystem={importCustomAssetToFilesystem} />
                 )}
+                {tab === AssetsTab.Blueprints && <BlueprintsTab />}
                 {tab === AssetsTab.RenameAsset && assetToRename && (
                   <RenameAsset
                     assetId={assetToRename.id}
@@ -562,6 +583,9 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 avatar frame running out of sight. The selection lives above, so it comes back. */}
             {isBrowsing && showPreview && selectionHasPreview && !isAssetsPanelCollapsed && (
               <PreviewPane />
+            )}
+            {tab === AssetsTab.Blueprints && showPreview && !isAssetsPanelCollapsed && (
+              <BlueprintPreview />
             )}
           </div>
         </ImportAsset>

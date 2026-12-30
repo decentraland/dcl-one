@@ -114,3 +114,34 @@
     flex-basis: 100%;
   }
 }
+
+/* A value that is changed on this copy of a blueprint only: a line at the edge of the panel, a bold
+   label, and a button beside it that takes the change back. */
+.Block.changed {
+  position: relative;
+}
+
+.Block.changed > .Block-label-row > .Label,
+.Block.changed > .content > .Label,
+.Block.changed > .content > .Block > .content > .Label,
+.Field:has([data-changed]) > .Label,
+.Field:has([data-changed]) > .InputContainer > .Label {
+  color: var(--white);
+  font-weight: 600;
+}
+
+.Block.changed::before,
+.Container > .content > .Field:has([data-changed])::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -10px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background-color: var(--blueprint);
+}
+
+.Container > .content > .Field:has([data-changed]) {
+  position: relative;
+}

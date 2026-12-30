@@ -1,4 +1,5 @@
 import type * as BABYLON from '@babylonjs/core';
+import { TransformNode } from '@babylonjs/core';
 import { future } from '../../utils/future';
 import { createEmitter } from '../../utils/emitter';
 import type { Emitter } from '../../utils/emitter';
@@ -13,6 +14,7 @@ import { createEditorComponents } from '../../sdk/components';
 import { createOperations } from '../../sdk/operations';
 import { ParticleSystemSchema } from '../../sdk/components/ParticleSystem';
 import { getDataLayerInterface } from '../../../redux/data-layer';
+import { isStaged } from '../../sdk/stage';
 import { ROOT } from '../../sdk/tree';
 import type { ComponentOperation } from './component-operations';
 import { EcsEntity } from './EcsEntity';
@@ -153,6 +155,7 @@ export class SceneContext {
     assetLoader?: (src: string) => Promise<Uint8Array | null>,
   ) {
     this.#assetLoader = assetLoader;
+    this.stageNode = new TransformNode('stage', scene);
     this.rootNode = this.getOrCreateEntity(ROOT);
     Object.assign(globalThis, { babylon: this.engine });
   }
@@ -203,6 +206,26 @@ export class SceneContext {
 
   getAllEntities(): Iterable<EcsEntity> {
     return this.#entities.values();
+  }
+
+  /** What open blueprints are under, apart from the scene. See `lib/sdk/stage.ts`. */
+  readonly stageNode: TransformNode;
+  #stageRoot: Entity | null = null;
+
+  /** Parents an entity that is under no other. */
+  putAtTop(entity: EcsEntity) {
+    const isOnStage = isStaged(entity.entityId);
+    entity.parent = isOnStage ? this.stageNode : this.rootNode;
+    if (isOnStage) entity.setEnabled(entity.entityId === this.#stageRoot);
+  }
+
+  /** Shows what is under this entity of the stage and nothing else, or the scene for null. */
+  showStage(root: Entity | null) {
+    this.#stageRoot = root;
+    this.rootNode.setEnabled(root === null);
+    for (const node of this.stageNode.getChildren()) {
+      node.setEnabled((node as EcsEntity).entityId === root);
+    }
   }
 
   resolveFile(src: string): string | null {
@@ -256,6 +279,7 @@ export class SceneContext {
     }
     this.rootNode.parent = null;
     this.rootNode.dispose();
+    this.stageNode.dispose();
   }
 }
 

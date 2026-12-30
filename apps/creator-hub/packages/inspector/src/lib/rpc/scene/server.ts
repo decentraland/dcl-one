@@ -1,6 +1,6 @@
 import { ScreenshotTools, Vector3 } from '@babylonjs/core';
 import type { Entity, IEngine } from '@dcl/ecs';
-import { Name as NameEngine } from '@dcl/ecs';
+import { Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 
@@ -19,6 +19,11 @@ import * as debugLogStore from '../../logic/debug-log-store';
 import * as mobileDebugStore from '../../logic/mobile-debug-store';
 import { publishSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
 import { requestSmartItemUpdate } from '../../logic/smart-item-update-requests';
+import {
+  askToSaveBlueprint,
+  hasUnsavedBlueprint,
+  isBlueprintShown,
+} from '../../logic/unsaved-blueprint';
 import { setFeatureFlags } from '../../../redux/feature-flags';
 import { type EnumEntity } from '../../sdk/enum-entity';
 import {
@@ -58,14 +63,21 @@ import {
   type SceneJsonSpawnPoint,
 } from '../../data-layer/host/utils/component';
 import { clearRollbackMark, markNextUpdateAsRollback } from '../../sdk/connect-stream';
-import { requireEntity, requireEntityName, resolveComponent } from './entity-args';
+import {
+  requireEntity,
+  requireEntityName,
+  requireRearrangeable,
+  requireRoomForChildren,
+  requireTransformParent,
+  resolveComponent,
+} from './entity-args';
 import {
   applyCreateEntities,
   type CreateEntitiesEntry,
   type CreatedEntity,
   planCreateEntities,
 } from './create-entities';
-import { notifyHistoryApplied } from '../../tools/history';
+import { notifyHistoryApplied, settlePendingWork } from '../../tools/history';
 
 enum Method {
   TOGGLE_COMPONENT = 'toggle_component',
@@ -114,6 +126,9 @@ enum Method {
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
   UPDATE_SMART_ITEMS = 'update_smart_items',
+  IS_BLUEPRINT_SHOWN = 'is_blueprint_shown',
+  HAS_UNSAVED_BLUEPRINT = 'has_unsaved_blueprint',
+  ASK_TO_SAVE_BLUEPRINT = 'ask_to_save_blueprint',
   SET_RECORDING = 'set_recording',
 }
 
@@ -181,6 +196,9 @@ type Params = {
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
   [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
+  [Method.IS_BLUEPRINT_SHOWN]: Record<string, never>;
+  [Method.HAS_UNSAVED_BLUEPRINT]: Record<string, never>;
+  [Method.ASK_TO_SAVE_BLUEPRINT]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -227,6 +245,9 @@ type Result = {
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
   [Method.UPDATE_SMART_ITEMS]: void;
+  [Method.IS_BLUEPRINT_SHOWN]: boolean;
+  [Method.HAS_UNSAVED_BLUEPRINT]: boolean;
+  [Method.ASK_TO_SAVE_BLUEPRINT]: boolean;
   [Method.SET_RECORDING]: { ok: true };
 };
 
@@ -417,6 +438,11 @@ export class SceneServer extends RPC<Method, Params, Result> {
     // request timeout, so how it goes is told with `notify_smart_items`.
     this.handle('update_smart_items', async () => requestSmartItemUpdate());
 
+    // Two calls, as the second one is answered only once the creator does.
+    this.handle('is_blueprint_shown', async () => isBlueprintShown());
+    this.handle('has_unsaved_blueprint', async () => hasUnsavedBlueprint());
+    this.handle('ask_to_save_blueprint', async () => askToSaveBlueprint());
+
     // The 3D viewport's screen rect (inspector-window coords), so the host can crop a
     // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
     // DOM-only, so it's available for both renderers regardless of the operations layer.
@@ -437,7 +463,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
     if (operations && engine) {
       this.handle('create_entity', async ({ name, parent }) => {
         const parentEntity =
-          parent === undefined ? engine.RootEntity : requireEntity(engine, parent);
+          parent === undefined
+            ? engine.RootEntity
+            : requireRoomForChildren(engine, requireEntity(engine, parent));
         const entity = operations.addChild(parentEntity, requireEntityName(name ?? 'Entity'));
         await operations.dispatch();
         return { entity: entity as number };
@@ -460,13 +488,16 @@ export class SceneServer extends RPC<Method, Params, Result> {
       });
 
       this.handle('remove_entity', async ({ entity }) => {
-        operations.removeEntity(requireEntity(engine, entity));
+        operations.removeEntity(requireRearrangeable(engine, requireEntity(engine, entity)));
         await operations.dispatch();
         return { entity };
       });
 
       this.handle('set_parent', async ({ entity, parent }) => {
-        operations.setParent(requireEntity(engine, entity), requireEntity(engine, parent));
+        operations.setParent(
+          requireRearrangeable(engine, requireEntity(engine, entity)),
+          requireRoomForChildren(engine, requireEntity(engine, parent)),
+        );
         await operations.dispatch();
         return { entity, parent };
       });
@@ -481,6 +512,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
           }
           requireEntityName(value.value);
         }
+        if (comp.componentName === TransformEngine.componentName) {
+          requireTransformParent(engine, target, value.parent);
+        }
         if (comp.has(target)) {
           operations.updateValue(comp as never, target, value);
         } else {
@@ -494,6 +528,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
         const target = requireEntity(engine, entity);
         const comp = resolveComponent(engine, component);
         if (comp === null) throw new Error(`Unknown component "${component}".`);
+        if (comp.componentName === TransformEngine.componentName) {
+          requireRearrangeable(engine, target);
+        }
         operations.removeComponent(target, comp as never);
         await operations.dispatch();
         return { entity, component: comp.componentName };
@@ -629,6 +666,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       // (called N times for the N undo entries a turn produced). Awaits the host so the
       // caller can serialize repeated undos.
       this.handle('undo', async () => {
+        await settlePendingWork();
         await getDataLayerInterface()?.undo({});
         notifyHistoryApplied();
         store.dispatch(refreshUndoRedoState());

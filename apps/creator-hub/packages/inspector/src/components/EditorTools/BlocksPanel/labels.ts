@@ -73,7 +73,7 @@ const COUNTS: Array<{ key: keyof Budget; label: string; what: string }> = [
 const levelOf = (share: number) => (share > 1 ? 'over' : share >= 0.8 ? 'near' : 'ok');
 
 /** Each count of the scene budget, and the one nearest its limit. */
-export const budgetOf = ({ usage, budget }: Pick<BlocksState, 'usage' | 'budget'>) => {
+export const budgetOf = (usage: Budget, budget: Budget) => {
   const counts = COUNTS.map(count => {
     const [used, limit] = [usage[count.key], budget[count.key]];
     const share = used / Math.max(1, limit);
