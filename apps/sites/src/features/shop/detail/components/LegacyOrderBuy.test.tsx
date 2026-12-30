@@ -446,6 +446,17 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect(paid()).toEqual([undefined, "approval"]);
   });
 
+  it("says that the authorization can't be completed when it would fail, and offers no fee to pay", async () => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onPhase?.("approving");
+      throw refusal("invalid_transaction", 400);
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByRole("alert")).toHaveTextContent("It can't be completed right now. Nothing was bought.");
+    expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+  });
+
   it("sends nothing when the wallet refuses to change network, and says there is no POL when there isn't", async () => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal("high_congestion")).mockRejectedValueOnce(Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }));
     open({ walletChainId: 1 });

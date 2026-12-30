@@ -39,7 +39,7 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     open("high_congestion", {}, kind);
     expect(screen.getByRole("button", { name: "Pay the fee yourself" })).toBeDisabled();
     await waitFor(() => expect(screen.getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled());
-    expect(screen.getByTestId("pays-fee")).toHaveTextContent("About 0.01 POL · you have 1");
+    expect(screen.getByTestId("pays-fee")).toHaveTextContent(kind === "body" ? "About 0.01 POL · you have 1" : "Network fee: about 0.01 POL · you have 1");
     expect(screen.getByText(/One step only\./)).toBeInTheDocument();
     expect(names()).toEqual(["Try again later", "Pay the fee yourself"]);
     expect(screen.queryByRole("link")).toBeNull();
@@ -53,7 +53,7 @@ describe.each(["body", "alert"] as const)("the choice to pay the fee, in a %s", 
     open(code, { balance: 5n * 10n ** 15n }, kind);
     await waitFor(() => expect(names()).toEqual(["Close"]));
     expect(screen.getByRole("alert")).toHaveTextContent(says);
-    expect(screen.getByTestId("pays-fee")).toHaveTextContent("About 0.01 POL · you have 0.005");
+    expect(screen.getByTestId("pays-fee")).toHaveTextContent(/about 0\.01 POL · you have 0\.005/i);
     expect(screen.queryByText(/One step only\./)).toBeNull();
     const fees = screen.queryByRole("link", { name: /See current network fees/ });
     if (link) expect(fees).toHaveAttribute("href", FEES);

@@ -5,7 +5,7 @@
 
 import { payInstead } from "@shop/checkout/lib/relay-refusal";
 import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
-import { MetaTransactionError } from "../lib/metaTx";
+import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
@@ -228,7 +228,8 @@ const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxP
 const NOT_COVERED = "This can't be done right now, and nothing was sent. Try again later.";
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
-export function writeFailureText(error: unknown): string {
+/** `relaysOnly`: for an email account, which reads the relay's refusals in words of its own. */
+export function writeFailureText(error: unknown, relaysOnly = false): string {
   if (unanswered(error)) {
     return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error)].filter(Boolean).join(" ");
   }
@@ -236,6 +237,7 @@ export function writeFailureText(error: unknown): string {
   if (limit) return limit;
   // The relay's own words are for operators. Where its owner may pay instead, the dialog offers that before this is read.
   if (error instanceof MetaTransactionError && payInstead(error)) return NOT_COVERED;
+  if (!relaysOnly && error instanceof MetaTransactionError && relayRejectsCall(error)) return `${CANT_COMPLETE} Nothing was sent.`;
   if (declined(error)) return "The request was declined. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
@@ -249,6 +251,7 @@ export const SIGN_IN_CHANGED = "Your sign-in changed before this was sent, so it
 
 export function WriteStatus({ state }: { state: WriteState }) {
   const inApp = useSignsInApp();
+  const relaysOnly = useRelaysOnly();
   if (state.kind === "idle") return null;
   if (state.kind === "working")
     return (
@@ -259,7 +262,7 @@ export function WriteStatus({ state }: { state: WriteState }) {
   if (state.kind === "done") return <Alert className="mk-write" tone="success">{state.label}</Alert>;
   return (
     <Alert className="mk-write" tone={mayStillComplete(state.error) ? "warning" : "error"} role="alert">
-      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
+      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error, relaysOnly)}
     </Alert>
   );
 }

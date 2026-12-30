@@ -791,7 +791,7 @@ describe("AcceptOfferDialog", () => {
 
     it.each<[string, () => void, string]>([
       ["the network rejects it", () => { relay = took; setChain({ reverted: all }); }, "The network rejected the authorization."],
-      ["the relay says that it would fail", () => void (relay = () => new Response(JSON.stringify({ ok: false, message: "reverted", code: "invalid_transaction", not_sent: true }), { status: 400 })), "Authorizing the Marketplace with no network fee isn't available right now."],
+      ["the relay says that it would fail", () => void (relay = () => new Response(JSON.stringify({ ok: false, message: "reverted", code: "invalid_transaction", not_sent: true }), { status: 400 })), "It can't be completed right now. Nothing was sent."],
     ])("should say why it wasn't authorized when %s", async (_what, fails, why) => {
       fails();
       const { wallet } = await review();

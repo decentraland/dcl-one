@@ -61,6 +61,9 @@ export function relayRejectsCall(error: MetaTransactionError): boolean {
   return error.code === "invalid_transaction" && error.reason !== "stale_meta_transaction_nonce";
 }
 
+/** What a wallet's owner reads of a call that would fail, where the action has no likelier cause to name: paying for it wouldn't help. */
+export const CANT_COMPLETE = "It can't be completed right now.";
+
 /** The chain rejected the call, or the relay says it would: for a cancellation, most often of a listing already sold or removed. */
 export function callRejected(error: unknown): boolean {
   return isTxReverted(error) || (error instanceof MetaTransactionError && relayRejectsCall(error));

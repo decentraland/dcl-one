@@ -49,7 +49,7 @@ import {
 import { useShopServices } from "../../checkout/services";
 import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { DialogHint } from "../../market/components/tokenDialog";
-import { MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
+import { CANT_COMPLETE, MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -99,6 +99,7 @@ type Step = "approval" | "sale";
 function relayFailure(e: MetaTransactionError, step: Step): string {
   const limit = relayLimitText(e);
   if (limit) return `${limit} Nothing was bought.`;
+  if (step === "approval" && relayRejectsCall(e)) return `${CANT_COMPLETE} Nothing was bought.`;
   if (step === "approval") return "Authorizing the Marketplace with no network fee isn't available right now, so nothing was bought.";
   if (relayRejectsCall(e)) return "The purchase can't go through now: the listing may have been sold or removed. Nothing was bought.";
   return "Buying with no network fee isn't available right now. Nothing was bought.";

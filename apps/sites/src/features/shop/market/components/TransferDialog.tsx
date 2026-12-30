@@ -40,7 +40,7 @@ import { useEthereumByEmail } from "../ethereum/capability";
 import { useEthereumAfterSignIn } from "../signerAway";
 import { keptTransfer } from "../ethereum/persisted";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
-import { MetaTransactionError } from "../lib/metaTx";
+import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { otherChain, readRecipient } from "../purchase/recipient";
@@ -117,6 +117,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
   if (throttle) return { kind: "error", message: throttle };
   const offer = web3 ? payOffer(error) : null;
   if (offer) return { kind: "pays", offer };
+  if (web3 && error instanceof MetaTransactionError && relayRejectsCall(error)) return { kind: "error", message: `${CANT_COMPLETE} Nothing was sent.` };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "The request was cancelled. Nothing was sent." };
   if (noFundsForFee(error)) return { kind: "error", message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee. Nothing was sent.` };

@@ -236,7 +236,7 @@ describe("TransferDialog", () => {
       const { wallet } = await ready({ item: true, network: { ...network, fee: { fails: true } } });
       await confirm(FREE);
       await screen.findByTestId("shop-transfer-pays");
-      expect(await screen.findByText(/A transfer with no network fee isn't available right now\. Nothing was sent\./, undefined, { timeout: 4_500 })).toBeInTheDocument();
+      expect(await screen.findByText(/It can't be completed right now\. Nothing was sent\./, undefined, { timeout: 4_500 })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
       expect(wallet.sent).toHaveLength(0);
     });
@@ -271,9 +271,16 @@ describe("TransferDialog", () => {
       relay(() => new Response(JSON.stringify({ ok: false, message: "reverted", code: "invalid_transaction", not_sent: true }), { status: 400 }));
       const { wallet } = await ready({ item: true, network });
       await confirm(FREE);
-      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through. It can't be completed right now. Nothing was sent.");
       expect(screen.queryByTestId("shop-transfer-pays")).toBeNull();
       expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should keep an email account's own words for a transfer that the relay says would fail", async () => {
+      relay(() => new Response(JSON.stringify({ ok: false, message: "reverted", code: "invalid_transaction", not_sent: true }), { status: 400 }));
+      await ready({ item: true, network, managed: true });
+      await confirm("There is no network fee.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through. A transfer with no network fee isn't available right now. Nothing was sent.");
     });
 
     it("should never ask an email account to pay, nor send it to a wallet it doesn't have", async () => {

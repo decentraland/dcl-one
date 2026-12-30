@@ -1302,7 +1302,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await sell("3");
       await authorize();
       const alert = await dialog().findByRole("alert");
-      expect(alert.textContent).toBe("We couldn't change its price. The step with no network fee isn't available right now. Its current listing wasn't taken down.");
+      expect(alert.textContent).toBe("We couldn't change its price. It can't be completed right now. Its current listing wasn't taken down.");
       // Only the approval went to the relay: the listing wasn't cancelled.
       const inner = relayed.map((call) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: call }).args![1] as Hex);
       expect(inner.map((data) => decodeFunctionData({ abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], data }).functionName)).toEqual(["setApprovalForAll"]);

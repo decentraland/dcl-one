@@ -35,6 +35,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { CardLink } from "../discovery/components/CardLink";
 import { useRelaysOnly } from "../market/components/kit";
 import { PayFeeAlert, type PayOffer, payOffer } from "../market/components/payFee";
+import { CANT_COMPLETE } from "../market/lib/metaTx";
 import { noFundsForFee, walletRefused } from "../market/lib/tx";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import accessibility from "../ShopAccessibility.module.css";
@@ -397,7 +398,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
             offer={error.pays}
             unavailable="Turning this off with no network fee isn't available right now, and nothing was sent."
             onLater={() => setError(null)}
-            onFails={() => setError({ text: NOT_SENT })}
+            onFails={() => setError({ text: `That didn't go through. ${CANT_COMPLETE} Nothing was sent.` })}
             send={() => void turnOff(true)}
           />
         ) : error && !(error.switchTo && wallet.chainId === error.switchTo) ? (

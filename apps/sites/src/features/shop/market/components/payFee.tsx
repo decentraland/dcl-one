@@ -13,7 +13,7 @@ import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { DialogBody, DialogButton, DialogCtas, DialogWarning, PHONE } from "../../checkout/components/CheckoutDialog";
 import { usePolUsd } from "../ethereum/usd";
 import { type CallFee, useCallFee } from "../lib/callFee";
-import { MetaTransactionError } from "../lib/metaTx";
+import { CANT_COMPLETE, MetaTransactionError } from "../lib/metaTx";
 import { useShopProvider } from "./kit";
 import styles from "./payFee.module.css";
 import { NewTabLink } from "./tokenDialog";
@@ -39,7 +39,7 @@ export function payOffer(error: unknown): PayOffer | null {
 }
 
 /** What `onFails` is handed: read as the relay's own word that the network would reject the call. */
-const wouldFail = () => new MetaTransactionError("This can't go through right now, and nothing was sent. Try again later.", "invalid_transaction", undefined, true, {}, true);
+const wouldFail = () => new MetaTransactionError(`${CANT_COMPLETE} Nothing was sent.`, "invalid_transaction", undefined, true, {}, true);
 
 /** `payFee`: the wallet moves to `chainId` if it isn't there, and `send` runs once it is, for the account that chose it. */
 export function usePayFee(chainId: ChainId, readTimeoutMs?: number) {
@@ -201,7 +201,7 @@ export function PayFeeAlert({ testId, chainId, offer, unavailable, before, after
       {after && !fee.short ? ` ${after}` : ""}
       {fee.short && offer.kind === "high-fees" ? <FeesLink /> : null}
       <span className={styles.cost} data-testid={`${testId}-fee`}>
-        {fee.reading || fee.funds === null || fee.funds.balance === null ? cost : `Network fee: ${cost}`}
+        {fee.reading || fee.funds === null || fee.funds.balance === null ? cost : `Network fee: ${cost.replace(/^About/, "about")}`}
       </span>
     </Alert>
   );

@@ -505,6 +505,16 @@ describe("what the relay sent", () => {
     expect(demo.relay.posts).toHaveLength(1);
   });
 
+  it("says that it can't be completed once the network would reject it, and offers no fee to pay", async () => {
+    restoreChain();
+    restoreChain = fakeChain({ fee: { fails: true } });
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("That didn't go through. It can't be completed right now. Nothing was sent."), { timeout: 4_500 });
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
   it("sends nothing when its owner tries again later, or the wallet doesn't move to Polygon", async () => {
     const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
     const answer = demo.wallet.request.bind(demo.wallet);

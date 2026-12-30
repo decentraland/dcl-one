@@ -1841,7 +1841,7 @@ describe("Discounts, issuance and the listing import", () => {
       ["its answer was lost", async () => Promise.reject(new TypeError("Failed to fetch")), /We couldn't confirm whether the transaction went through/],
       ["it doesn't say that it sent nothing", refuse({ code: "high_congestion" }), /We couldn't confirm whether the transaction went through/],
       ["it only asks to wait", refuse({ code: "rate_limited", not_sent: true }, 429), /Too many fee-free requests/],
-      ["the call itself would fail", refuse({ code: "invalid_transaction", not_sent: true }, 400), /./],
+      ["the call itself would fail", refuse({ code: "invalid_transaction", not_sent: true }, 400), /It can't be completed right now\. Nothing was sent\./],
     ])("never offers to pay for the copies when %s", async (_, answer, says) => {
       const { wallet } = await open(<IssueModal item={publishable} onClose={() => {}} />, answer);
       await issue();

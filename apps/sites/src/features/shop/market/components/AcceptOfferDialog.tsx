@@ -30,7 +30,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Er
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
 import { REPORTED_LINE } from "../../detail/reportedToken";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../emailTrading";
-import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
+import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
@@ -158,6 +158,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
     const limit = relayLimitText(error);
     if (limit) return failed(limit);
     if (step === "accept" && relayRejectsCall(error)) return failed("The offer can't go through now: it may have been cancelled, or its MANA spent. You still have your item.");
+    if (relayRejectsCall(error)) return failed(`${CANT_COMPLETE} Nothing was sent.`);
     return failed(step === "approve" ? "Authorizing the Marketplace with no network fee isn't available right now." : "Accepting an offer with no network fee isn't available right now.");
   }
   if (declined(error)) return failed("The request was cancelled.");

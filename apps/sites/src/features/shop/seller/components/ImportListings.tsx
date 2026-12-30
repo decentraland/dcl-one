@@ -87,7 +87,7 @@ function rowFailureText(e: unknown, inApp: boolean, mayBeSent: boolean): string 
   if (inApp && mayBeSent) return UNSURE_ROW;
   if (cause instanceof ReviewEndedError || (inApp && cause instanceof WalletAccountChangedError)) return ENDED_ROW;
   if (inApp && relayRefused(cause)) return relayLimitText(cause) ?? UNSENT_ROW;
-  return writeFailureText(cause);
+  return writeFailureText(cause, inApp);
 }
 
 /**

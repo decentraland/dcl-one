@@ -61,7 +61,7 @@ import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, T
 import { emailTradingStopped, inAppFailureText, useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
-import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
+import { callRejected, CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
@@ -202,6 +202,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     const offer = (step === "cancel" || step === "approve") && !relaysOnly ? payOffer(error) : null;
     if (offer) return { kind: "pays", step, offer };
     const limit = relayLimitText(error);
+    if (!relaysOnly && relayRejectsCall(error)) return stopped(CANT_COMPLETE);
     return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
   if (declined(error)) return stopped("The request was cancelled.");
