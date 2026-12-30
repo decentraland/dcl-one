@@ -590,7 +590,7 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
 const Notice = createContext<ReactNode>(null);
 
 /** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked buttons follow. */
-const PHONE = "(max-width: 767px)";
+export const PHONE = "(max-width: 767px)";
 
 /**
  * The screen's buttons (Figma `shop-purchase-modal`'s Buttons), the main one last: side by side at the same width, 12px

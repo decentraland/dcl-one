@@ -3,16 +3,17 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Alert, Button } from "@dcl/one-ui";
+import { Alert, Button, useMediaQuery } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
 import { switchChain } from "@shop/checkout/chain/wallet-network";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { HIGH_FEES_TEXT, payInstead, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
-import { DialogBody, DialogButton, DialogCtas, DialogWarning } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogWarning, PHONE } from "../../checkout/components/CheckoutDialog";
 import { MetaTransactionError } from "../lib/metaTx";
 import { useShopProvider } from "./kit";
+import styles from "./payFee.module.css";
 import { FeeRow } from "./tokenDialog";
 
 /** Why the relay didn't cover it, when its answer says; without one, the action's own words do. */
@@ -100,27 +101,28 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
   );
 }
 
-/** The same choice where the action has no dialog of its own to put it in: a row of a list, or a step's message. */
+/** The same choice where the action has no dialog of its own to put it in: a row of a list. Its buttons take the dialogs' order. */
 export function PayFeeAlert({ testId, chainId, offer, unavailable, before, className, onLater, send }: { testId: string; chainId: ChainId; offer: PayOffer; unavailable: string; /** What already happened, said first. */ before?: string; className?: string; onLater: () => void; send: () => void }) {
   const { state, payFee } = usePayFee(chainId);
+  const phone = useMediaQuery(PHONE, false);
   const network = chainLabel(chainId);
   const why = state === "refused" || state === "unavailable" ? NETWORK_FAILURE[state](network) : choiceText(offer, unavailable, ` in ${gasTokenSymbol(chainId)}`);
+  // Each button keeps its key in either order, so a resize moves it with its focus.
+  const buttons = [
+    <Button key="later" className={styles.choice} size="sm" variant="secondary" onClick={onLater}>
+      {laterText(offer)}
+    </Button>,
+    <Button key="pay" className={styles.choice} size="sm" disabled={state === "switching"} onClick={() => void payFee(send)}>
+      {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}
+    </Button>,
+  ];
   return (
     <Alert
       tone="warning"
       role="alert"
       className={className}
       data-testid={testId}
-      actions={
-        <>
-          <Button size="sm" variant="secondary" onClick={onLater}>
-            {laterText(offer)}
-          </Button>
-          <Button size="sm" disabled={state === "switching"} onClick={() => void payFee(send)}>
-            {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}
-          </Button>
-        </>
-      }
+      actions={phone ? buttons.reverse() : buttons}
     >
       {before ? `${before} ` : ""}
       {why}

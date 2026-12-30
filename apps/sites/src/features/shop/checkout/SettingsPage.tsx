@@ -155,6 +155,18 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     };
   }, [hadFocus]);
 
+  /** Its owner is asked whether to pay for it: that choice takes the button's place. */
+  const choosing = !!error?.pays && !onItsWay && !busy;
+  const chose = useRef(choosing);
+  const turnOffButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (chose.current === choosing) return;
+    chose.current = choosing;
+    // The focus went with the button it was on: it stays in the row, never on a button that wasn't chosen.
+    const at = document.activeElement;
+    if (at === document.body || at === li.current) (choosing ? li.current : turnOffButton.current)?.focus({ preventScroll: true });
+  }, [choosing]);
+
   const settings = () => ({
     auth: permission,
     active: false,
@@ -355,7 +367,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
 
   const txUrl = onItsWay ? explorerTxUrl(permission.chainId, onItsWay) : null;
   return (
-    <li ref={li} className={styles.permission} data-testid="authorization">
+    <li ref={li} tabIndex={choosing ? -1 : undefined} className={styles.permission} data-testid="authorization">
       <div className={styles.about}>
         <h3 className={styles.name}>{heading}</h3>
         {also ? <p className={styles.also}>{also}</p> : null}
@@ -377,7 +389,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
           <Alert className={styles.failed} tone="error" action={txUrl ? <ShopContractLink name="View transaction" href={txUrl} /> : undefined}>
             {UNKNOWN}
           </Alert>
-        ) : error?.pays && !busy ? (
+        ) : error?.pays && choosing ? (
           <PayFeeAlert
             testId="authorization-pays"
             className={styles.failed}
@@ -411,9 +423,9 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       <div className={styles.action}>
         {control === "none" ? (
           <p className={styles.status}>An email account can&apos;t turn this off here.</p>
-        ) : (
+        ) : choosing ? null : (
           // Busy or with one on its way, it takes no press but keeps the focus, which a disabled one would lose.
-          <Button variant="secondary" size="sm" loading={busy} aria-disabled={onItsWay !== null || undefined} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
+          <Button ref={turnOffButton} variant="secondary" size="sm" loading={busy} aria-disabled={onItsWay !== null || undefined} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
             Turn off
           </Button>
         )}

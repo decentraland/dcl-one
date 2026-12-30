@@ -1,0 +1,6 @@
+/* On a phone the notice's two buttons go one over the other at any label length, as a dialog's stacked buttons do. */
+@media (max-width: 767px) {
+  .choice {
+    flex-basis: 100%;
+  }
+}

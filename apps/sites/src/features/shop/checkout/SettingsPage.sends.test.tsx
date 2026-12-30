@@ -513,6 +513,31 @@ describe("what the relay sent", () => {
     expect(demo.wallet.sent).toHaveLength(0);
   });
 
+  it("puts the choice in the button's place, and gives it back with the focus once it closes", async () => {
+    open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    const turnOff = await button(V3);
+    turnOff.focus();
+    await press(turnOff);
+    const later = await button(/^Try again later$/);
+    expect(screen.queryByRole("button", { name: V3 })).toBeNull();
+    // Never on a button of the choice: a second Enter would pick it.
+    expect(document.activeElement).toBe(later.closest("li"));
+    later.focus();
+    await press(later);
+    expect(await button(V3)).toHaveFocus();
+  });
+
+  it.each([
+    ["a phone", true, ["Pay the fee yourself", "Try again later"]],
+    ["a wider screen", false, ["Try again later", "Pay the fee yourself"]],
+  ])("orders the two buttons on %s as the dialogs do", async (_, phone, order) => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ media, matches: phone && media === "(max-width: 767px)", addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false, onchange: null }));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    expect(within(await screen.findByRole("alert")).getAllByRole("button").map((b) => b.textContent)).toEqual(order);
+  });
+
   it("never offers an email account to pay the fee", async () => {
     const demo = open({ session: "web2", relay: "refuse" }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
     await press(await button(V3));
