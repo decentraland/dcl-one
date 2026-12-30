@@ -124,6 +124,21 @@ describe('the section of My levels', () => {
     ]);
   });
 
+  it('should have the room of the other one while the scene has none, which can still get one', () => {
+    const state = { ...EMPTY_STATE, isLoaded: true };
+    const panel = createPanel({ levels: new Map([shared('gate', 'Gate')]) });
+    const { startCreating } = show(<LevelsTab />, panel, { state });
+    expect(screen.getAllByRole('region')).toHaveLength(1);
+    expect(getSection().getByRole('button', { name: /^Gate/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Drop entities here to create one' })).toBeTruthy();
+    mocks.targets[0].drop({ items: [512] });
+    expect(startCreating).toHaveBeenCalledWith([512]);
+
+    cleanup();
+    show(<LevelsTab />, createPanel(), { state });
+    expect(screen.getAllByRole('region')).toHaveLength(2);
+  });
+
   it('should say on the card what got lost', () => {
     const notes = new Map([['door', 'It lost a reference']]);
     show(<LevelsTab />, createPanel({ levels: new Map([shared('door', 'Door')]), notes }));

@@ -25,8 +25,11 @@ import styles from './Panel.module.css';
 const TREE_DND_TYPE = 'tree';
 type TreeItem = { items?: readonly Entity[] };
 
-/** Makes a level of the entities that are dropped on it, or of the selected ones on a click. */
-function DropTile() {
+/**
+ * Makes a level of the entities that are dropped on it, or of the selected ones on a click.
+ * `isSmall`: as high as the toolbar.
+ */
+function DropTile({ isSmall }: { isSmall?: boolean }) {
   const sdk = useSdk();
   const levels = useLevels();
   const selection = useCreateSelection();
@@ -44,27 +47,25 @@ function DropTile() {
     [sdk, levels],
   );
   return (
-    <li className={styles.dropItem}>
-      <button
-        type="button"
-        ref={drop}
-        className={cx(styles.drop, { [styles.over]: isOver })}
-        onClick={() => {
-          if (selection) return levels?.startCreating(selection);
-          void pushNotification(
-            'info',
-            'Select entities in the scene first',
-            'Then drop them here, or right-click them',
-          );
-        }}
-      >
-        <GeneralAdd
-          size={20}
-          aria-hidden
-        />
-        Drop entities here to create one
-      </button>
-    </li>
+    <button
+      type="button"
+      ref={drop}
+      className={cx(styles.drop, { [styles.over]: isOver, [styles.small]: isSmall })}
+      onClick={() => {
+        if (selection) return levels?.startCreating(selection);
+        void pushNotification(
+          'info',
+          'Select entities in the scene first',
+          'Then drop them here, or right-click them',
+        );
+      }}
+    >
+      <GeneralAdd
+        size={isSmall ? 12 : 20}
+        aria-hidden
+      />
+      Drop entities here to create one
+    </button>
   );
 }
 
@@ -92,6 +93,8 @@ export function LevelsTab() {
   const visible = sorted.filter(isMatch);
   const shared = mine ? [...mine.levels.values(), ...mine.failed] : [];
   const hasMatch = visible.length > 0 || shared.some(isMatch);
+  // The panel is low at first, and an empty section would leave no room for what there is.
+  const hasOnlyShared = sorted.length === 0 && shared.length > 0;
 
   if (!state?.isLoaded) return null;
 
@@ -127,7 +130,11 @@ export function LevelsTab() {
           />
         );
       })}
-      {!term && <DropTile />}
+      {!term && (
+        <li className={styles.dropItem}>
+          <DropTile />
+        </li>
+      )}
       {sorted.length === 0 && !term && (
         <li className={styles.intro}>
           Group a gate, an enemy or a whole room once and place it many times. Edit the original,
@@ -156,6 +163,7 @@ export function LevelsTab() {
           />
           New from selection
         </SmallButton>
+        {hasOnlyShared && <DropTile isSmall />}
       </div>
       {problems.map(problem => (
         <Alert
@@ -178,14 +186,16 @@ export function LevelsTab() {
         >
           {levels && mine ? (
             <>
-              <Section
-                title="This scene"
-                count={visible.length}
-                isFolded={levels.card.isSceneFolded}
-                onFold={isSceneFolded => levels.setCard({ isSceneFolded })}
-              >
-                {cards}
-              </Section>
+              {!hasOnlyShared && (
+                <Section
+                  title="This scene"
+                  count={visible.length}
+                  isFolded={levels.card.isSceneFolded}
+                  onFold={isSceneFolded => levels.setCard({ isSceneFolded })}
+                >
+                  {cards}
+                </Section>
+              )}
               <MySection term={term} />
             </>
           ) : (

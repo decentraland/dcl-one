@@ -6,7 +6,7 @@ import styles from './Panel.module.css';
 type Props = {
   title: string;
   count: number;
-  /** What the title doesn't say. */
+  /** What the title doesn't say. It makes room for the note. */
   hint?: string;
   isFolded: boolean;
   onFold: (isFolded: boolean) => void;
@@ -56,7 +56,7 @@ export function Section(props: Props) {
           />
           {title}
           <span className={styles.sectionFact}>{count}</span>
-          {hint && <span className={styles.sectionFact}>{hint}</span>}
+          {hint && !note && <span className={styles.sectionFact}>{hint}</span>}
         </button>
         {note}
       </div>

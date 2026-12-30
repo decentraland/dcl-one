@@ -286,6 +286,15 @@
     background-color 150ms;
 }
 
+.drop.small {
+  width: auto;
+  min-height: 26px;
+  flex-direction: row;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+
 .drop:hover,
 .drop.over {
   border-color: var(--level);
