@@ -1651,19 +1651,6 @@ fn visit_projections(
     if settings.collections_enabled && net == ChainNet::Matic {
         let factories = super::collections_index::Factories::for_chain(chain_id)
             .expect("validated Polygon index chain");
-        if super::curation_attestation::source_warning_due(
-            settings.collections_owned.contains(&ChainNet::Matic),
-            state.settings.matic_collections_subgraph_url.as_deref(),
-        ) {
-            static WARNED: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
-            if !WARNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                let pool = state.pool.clone();
-                tokio::spawn(async move {
-                    super::curation_attestation::warn_without_source(&pool).await
-                });
-            }
-        }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
             // Keep retry policy local to this registration and RPC endpoint.
@@ -1680,27 +1667,16 @@ fn visit_projections(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .schedule(mainnet, async move {
-                            if let Err(error) =
-                                super::curation_attestation::publish_debt(&pool).await
-                            {
+                            if let Err(error) = super::curation_status::publish_debt(&pool).await {
                                 tracing::warn!(%error, "curation repair projection refresh failed");
                             }
                         });
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
-                    let graph = state
-                        .settings
-                        .matic_collections_subgraph_url
-                        .as_deref()
-                        .map(|url| super::curation_attestation::Graph {
-                            index: &state.index,
-                            url,
-                        });
                     super::collections_index::gate_with_retry(
                         factories,
                         &state.pool,
                         &rpc,
-                        graph,
                         &single_first,
                     )
                     .await

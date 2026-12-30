@@ -163,34 +163,8 @@ pub async fn graph_query(
     query: &str,
     variables: Value,
 ) -> Result<Value, String> {
-    graph_query_classified(state, url, query, variables)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum GraphQueryError {
-    #[error("{0}")]
-    Transient(String),
-    #[error("{0}")]
-    Invalid(String),
-    /// The subgraph answered, with GraphQL `errors`: it refused the query
-    /// (a block it does not serve, say), as opposed to not answering.
-    #[error("{0}")]
-    Refused(String),
-}
-
-/// Retains the transport/response distinction for durable retry queues.
-pub async fn graph_query_classified(
-    state: &ChainIndex,
-    url: &str,
-    query: &str,
-    variables: Value,
-) -> Result<Value, GraphQueryError> {
     if !state.upstream_allowed(url) {
-        return Err(GraphQueryError::Invalid(
-            "subgraph URL is not a publicly routable http(s) endpoint".into(),
-        ));
+        return Err("subgraph URL is not a publicly routable http(s) endpoint".into());
     }
     let client = &state.http;
     let body = json!({ "query": query, "variables": variables });
@@ -209,16 +183,8 @@ pub async fn graph_query_classified(
         }
     })
     .await
-    .map_err(|e| {
-        if e.downcast_ref::<reqwest::Error>().is_some() {
-            // Interrupted response bodies are retryable after headers were received.
-            GraphQueryError::Transient(e.to_string())
-        } else {
-            GraphQueryError::Invalid(e.to_string())
-        }
-    })?;
-    let body = outcome
-        .ok_or_else(|| GraphQueryError::Transient("subgraph unavailable after retries".into()))?;
+    .map_err(|e| e.to_string())?;
+    let body = outcome.ok_or("subgraph unavailable after retries")?;
     // As `@dcl/thegraph-component` 0.1.2: any `errors` key, even `[]`, fails
     // the answer.
     if let Some(errors) = body.get("errors") {
@@ -231,9 +197,7 @@ pub async fn graph_query_classified(
             "unknown"
         };
         subgraph_error(label, kind);
-        return Err(GraphQueryError::Refused(format!(
-            "subgraph errors: {errors}"
-        )));
+        return Err(format!("subgraph errors: {errors}"));
     }
     let data = body.get("data").filter(|d| has_data(d)).cloned();
     match &data {
@@ -242,7 +206,7 @@ pub async fn graph_query_classified(
             .increment(1),
         None => subgraph_error(label, "unknown"),
     }
-    data.ok_or_else(|| GraphQueryError::Invalid(format!("subgraph response without data: {body}")))
+    data.ok_or_else(|| format!("subgraph response without data: {body}"))
 }
 
 /// The subgraph series lamb2 and the content server exported

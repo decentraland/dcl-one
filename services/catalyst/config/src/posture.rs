@@ -473,7 +473,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and historical curation repair",
+            "collections subgraph of the served matic chain, for its mirror and the lambdas catalogue's fallback",
             matic_collections_source,
         ),
         Is(""),

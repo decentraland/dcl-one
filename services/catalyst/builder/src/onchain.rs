@@ -144,9 +144,9 @@ impl From<&crate::committee::Member> for CommitteeMemberOut {
 /// curation, as one never curated is, and one warning per request names
 /// how many.
 ///
-/// The index's curation history is repaired collection by collection, so a
-/// collection the repair has not finished reads unknown and is listed
-/// without a curation rather than with a wrong one
+/// The index's curation history is settled collection by collection, so a
+/// collection with an unsettled event reads unknown and is listed without a
+/// curation rather than with a wrong one
 /// ([`curations::RepairCounts`]).
 pub async fn collections_under_review(
     pool: &PgPool,

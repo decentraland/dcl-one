@@ -188,7 +188,7 @@ and fold bound their respective reads across page and split boundaries. Five
 serial replies taking 10 seconds each can span pages and still commit
 within the 60-second idle window. Partial answers never renew that window.
 
-Creation reads and curation repair run concurrently inside the gate task.
+Creation reads and curator resolution run concurrently inside the gate task.
 Cancellation drops both futures. They can borrow two connections at once
 from the same pool. With one available connection, the queries serialize.
 

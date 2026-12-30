@@ -22,8 +22,9 @@
 //! transaction ([`committee_call`]): an event is settled once its transaction
 //! names a curator, or is proven to call no committee function (`strict`). A
 //! committee call the rule names no curator for, or an answer that proves
-//! nothing, leaves it unsettled; so does a NULL curator resolved before the
-//! strict rule, until the gate checks it again. A read answers each
+//! nothing, leaves it unsettled. So does a NULL curator resolved before the
+//! strict rule, or an event stored with no transaction, until an operator
+//! rebuilds the collections index. A read answers each
 //! collection on its own: its curations once every such event of it is
 //! settled, unknown until then ([`curations`], [`latest_curations`]).
 
@@ -138,8 +139,8 @@ pub struct Curation {
 /// `candidates`, each with what it carries: `start` is the placeholder of
 /// [`rescue_start`], `through` that of the highest block, and `filter`
 /// narrows them (for example to a list of collections). The read
-/// ([`curations`]) and the repair ([`rowless_candidates`],
-/// [`repair_counts`]) take them from here alone.
+/// ([`curations`]) and the counts ([`repair_counts`]) take them from here
+/// alone.
 fn candidates_cte(start: &str, through: &str, filter: &str) -> String {
     format!(
         "candidates AS ( \
@@ -168,21 +169,6 @@ fn candidates_cte(start: &str, through: &str, filter: &str) -> String {
                        AND r.previous_hash IS DISTINCT FROM r.content_hash)) \
         )"
     )
-}
-
-/// A candidate event with no `collection_event_tx` row: what the repair of
-/// pre-upgrade history confirms. Its fields are the stored event's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub block_number: i64,
-    pub log_index: i32,
-    pub collection: String,
-    pub block_time: i64,
-    pub kind: String,
-    pub item_id: Option<String>,
-    pub flag: Option<bool>,
-    pub content_hash: Option<String>,
-    pub metadata: Option<String>,
 }
 
 // A rescue only depends on earlier events of its own item. Replaying a whole
@@ -306,53 +292,11 @@ pub async fn refresh_repair_debt(
     Ok(())
 }
 
-static ROWLESS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!("WITH {}, page AS MATERIALIZED (
-        SELECT block_number, log_index FROM debt WHERE reason = 'rowless'
-        ORDER BY block_number, log_index LIMIT $3)
-        SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.kind, e.item_id::text,
-               e.flag, e.content_hash, e.metadata
-        FROM page CROSS JOIN LATERAL (
-            SELECT e.* FROM shop.collection_event e WHERE e.network = 'matic'
-              AND (e.block_number, e.log_index) = (page.block_number, page.log_index) LIMIT 1
-        ) e ORDER BY page.block_number, page.log_index", DEBT_CTE.as_str())
-});
-
-/// The candidates of chain `chain_id`'s Polygon catalogue at or below block
-/// `through` that have no row yet, oldest first, at most `limit`.
-pub async fn rowless_candidates(
-    conn: &mut PgConnection,
-    chain_id: i64,
-    through: i64,
-    limit: i64,
-) -> sqlx::Result<Vec<Candidate>> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(ROWLESS_SQL.as_str()))
-        .bind(rescue_start(chain_id))
-        .bind(through)
-        .bind(limit)
-        .fetch_all(&mut *conn)
-        .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(Candidate {
-                block_number: r.try_get("block_number")?,
-                log_index: r.try_get("log_index")?,
-                collection: r.try_get("contract_address")?,
-                block_time: r.try_get("block_time")?,
-                kind: r.try_get("kind")?,
-                item_id: r.try_get("item_id")?,
-                flag: r.try_get("flag")?,
-                content_hash: r.try_get("content_hash")?,
-                metadata: r.try_get("metadata")?,
-            })
-        })
-        .collect()
-}
-
 /// How far the curation history is from complete, at or below a block: the
 /// candidates with no row, those with a row not resolved yet, those resolved
-/// with a NULL curator before the strict rule and not checked again yet, and
-/// the collections any of them leaves unknown.
+/// with a NULL curator before the strict rule, and the collections any of them
+/// leaves unknown. The gate settles only the unresolved ones; a rebuild of the
+/// collections index settles the others.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepairCounts {
@@ -364,15 +308,8 @@ pub struct RepairCounts {
 
 impl RepairCounts {
     /// Whether every candidate is settled: none row-less, unresolved or
-    /// unchecked. The posture that drops the collections subgraph URLs must
-    /// refuse while it is false; the Builder's queue needs no such bound,
-    /// because [`latest_curations`] answers each collection on its own and
-    /// the queue lists an unknown one without a curation. Each of the three
-    /// leaves its collection unknown there — a row-less candidate joins to
-    /// no row, and an unresolved or unchecked one is not settled — so a
-    /// repair still running costs that collection its curation and never
-    /// names a curator the repair has not proven. Decide it on
-    /// counts read live with [`repair_counts`]. The API caches diagnostics.
+    /// unchecked. Decide on counts read live with [`repair_counts`]: the API
+    /// caches its own.
     pub fn complete(&self) -> bool {
         self.rowless == 0 && self.unresolved == 0 && self.unchecked == 0
     }
@@ -380,7 +317,7 @@ impl RepairCounts {
 
 /// A row's settlement in the read: resolved with a curator, or with a NULL
 /// curator proven under the strict rule. A row resolved NULL before it (not
-/// `strict`) is unsettled until the gate checks it again.
+/// `strict`) is unsettled.
 const SETTLED: &str = "(x.resolved AND (x.curator IS NOT NULL OR x.strict))";
 
 static COUNTS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -474,10 +411,9 @@ pub enum CurationsError {
 ///
 /// - `None` while one of its events at or below `through` that can be a
 ///   curation by the rules above has no settled transaction (the gate is
-///   still reading it, cannot read its curator, has not checked a NULL
-///   curator resolved before the strict rule, or the walk has not read it
-///   with its hash): its curator is unknown, so no list of its curations is
-///   known complete. A
+///   still reading it or cannot read its curator, its NULL curator was
+///   resolved before the strict rule, or it is stored without its hash): its
+///   curator is unknown, so no list of its curations is known complete. A
 ///   `SetApproved` past the rescue start, or a `RescueItem` that changes
 ///   nothing, never makes it unknown, and another collection's never does.
 /// - Otherwise its curations, newest first, as the subgraph orders a

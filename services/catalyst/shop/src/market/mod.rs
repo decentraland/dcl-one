@@ -87,7 +87,7 @@ pub mod committee_index;
 pub mod compare_sources;
 pub mod contracts;
 mod creator_rail;
-pub mod curation_attestation;
+pub mod curation_status;
 pub mod definitions;
 pub mod ethereum_bid_history;
 mod ethereum_bid_refold;
@@ -1274,7 +1274,7 @@ async fn get_index_status(
         "manaTransfers": mana_transfers::status(&state.pool).await,
         "sales": sales_index::status(&state.pool, &state.settings.market.indexes).await,
         "neighbours": neighbours::status(&state.pool).await,
-        "curations": curation_attestation::status(&state.pool).await,
+        "curations": curation_status::status(&state.pool).await,
     }))
 }
 
