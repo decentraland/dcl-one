@@ -418,7 +418,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
               List for rent
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 

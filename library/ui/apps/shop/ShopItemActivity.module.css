@@ -236,6 +236,10 @@
   margin-top: auto;
 }
 
+.footer nav:only-child {
+  margin-inline-start: auto;
+}
+
 /* The latest sales' table role: no box of its own, so its header and rows stay in the block's layout. */
 .table {
   display: contents;
@@ -276,6 +280,17 @@
     border-radius: 0;
   }
 
+  /* Let a long range and the page counter use separate lines. */
+  .activity .footer {
+    flex-wrap: wrap;
+    gap: var(--dcl-space-8);
+  }
+
+  .activity .footer nav {
+    flex-shrink: 0;
+    margin-inline-start: auto;
+  }
+
   .topBar {
     min-height: 0;
   }
@@ -303,6 +318,13 @@
     row-gap: var(--dcl-space-8);
     column-gap: var(--dcl-space-8);
     min-height: 0;
+  }
+
+  /* Keep the same space as the two lines and Buy button on a loaded listing. */
+  .activity[data-tab="listings"] .table[aria-busy] .row {
+    display: flex;
+    align-items: center;
+    min-height: 96px;
   }
 
   .row > .cell:first-child {

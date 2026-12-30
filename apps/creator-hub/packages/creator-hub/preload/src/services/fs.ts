@@ -5,7 +5,7 @@ import { promisify } from 'util';
 import { shell } from 'electron';
 
 import { resolveWithin } from '/shared/resolve-within';
-import { isSceneContentPath } from '/shared/writable-path';
+import { isEditorWritablePath } from '/shared/writable-path';
 
 type WriteFileData = Parameters<typeof fs.writeFile>[1];
 type WriteFileOptions = Parameters<typeof fs.writeFile>[2];
@@ -133,7 +133,7 @@ export async function resolveWritableWithin(base: string, relativePath: string) 
     await storedPath(nodePath.resolve(base)),
     await storedPath(resolved),
   );
-  if (!isSceneContentPath(relativePath) || !isSceneContentPath(stored)) {
+  if (!isEditorWritablePath(relativePath) || !isEditorWritablePath(stored)) {
     throw new Error(`The editor cannot modify "${relativePath}"`);
   }
   return resolved;

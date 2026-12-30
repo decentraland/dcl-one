@@ -1,14 +1,16 @@
 // The cart's notice of a purchase that isn't over: what became of each payment left, what Resume pays for it, and the way on.
 import { Fragment, useState } from "react";
-import { Alert, Button, ShopManaText, type AlertTone } from "@dcl/one-ui";
+import { Alert, Button, ShopContractLink, ShopManaText, type AlertTone } from "@dcl/one-ui";
 import type { GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import { groupInFlight } from "@shop/cart/machine";
-import { lineUnits, type CartGroup } from "@shop/cart/partition";
+import { lineUnits } from "@shop/cart/partition";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsFloor, formatMana } from "@shop/model/money";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
 import { unanswered, UNANSWERED_TEXT } from "../unanswered";
+import type { NotTaken, UnpaidGroup } from "../useCheckout";
+import accessibility from "../../ShopAccessibility.module.css";
 
 /**
  * What became of a payment that isn't done, null when it was never sent, and how serious that is: it failed (`error`), it
@@ -49,34 +51,54 @@ function itemsOf(payment: GroupProgress, names: Map<string, string>): string | n
 }
 
 /**
- * What Resume pays: the payment as the checkout keeps it, whatever way to pay its items have in the cart now. Without
- * `priced`, its price can't be told.
+ * What is left to pay: the payment as the checkout keeps it, whatever way to pay its items have in the cart now, and why
+ * Resume can't take it when it can't. Without `priced`, its price can't be told. Without `items`, nothing is left to pay.
  */
-function NotPaidYet({ payment, items, priced }: { payment: GroupProgress; items: string | null; priced: CartGroup | undefined }) {
+function NotPaidYet({ payment, items, priced, notTaken, canResume }: { payment: GroupProgress; items: string | null; priced: UnpaidGroup | undefined; notTaken: NotTaken | undefined; canResume: boolean }) {
   const { method, chainId } = payment.key;
   const total = priced?.total;
-  const what = items ?? "an item you removed";
+  if (items === null) return <>The {payment.lineIds.length > 1 ? "items" : "item"} you removed won't be charged.</>;
+  // Resume takes the ones priced here that nothing holds.
+  const why = notTaken === "resold"
+    ? ` ${canResume ? "Resume leaves it out" : "Resume can't pay for it"}: the way it's sold has changed.`
+    : canResume && (!priced || priced.held)
+      ? ` Resume leaves it out: it can't be paid in ${method === "credits" ? "Credits" : "MANA"} right now.`
+      : priced?.held && method === "credits"
+        ? " You need more Credits to pay for it."
+        : priced?.held || notTaken === "method"
+          ? ` It can't be paid in ${method === "credits" ? "Credits" : "MANA"} right now.`
+          : null;
   if (method === "credits") {
     const credits = total?.method === "credits" ? creditsFloor(total.charged) : null;
-    return <>Not paid yet: {credits === null ? `${what}, to be paid in Credits` : `${what} for ${credits} ${credits === 1 ? "Credit" : "Credits"}`}.</>;
+    return (
+      <>
+        Not paid yet: {credits === null ? `${items}, to be paid in Credits` : `${items} for ${credits} ${credits === 1 ? "Credit" : "Credits"}`}.
+        {why}
+      </>
+    );
   }
   const network = isPolygon(chainId) ? "polygon" : "ethereum";
   return (
     <>
-      Not paid yet: {what}
+      Not paid yet: {items}
       {total?.method === "mana" ? " for " : ", to be paid in "}
-      <ShopManaText network={network} amount={total?.method === "mana" ? formatMana(total.amount, { group: true }) : undefined} /> on {chainLabel(chainId)}.
+      <ShopManaText network={network} amount={total?.method === "mana" ? formatMana(total.amount, { group: true }) : undefined} />
+      {/* The mark names its network on hover: only a screen reader needs it here. */}
+      <span className={accessibility.visuallyHidden}> on {chainLabel(chainId)}</span>.
+      {why}
     </>
   );
 }
 
-export default function UnfinishedPurchase({ titleId, payments, unpaid, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onStartOver }: {
+export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onDismiss }: {
   /** On the title, which is also why the cart can't be paid meanwhile. */
   titleId: string;
   /** Every payment of the checkout, done or not. */
   payments: GroupProgress[];
-  /** The ones not sent yet, priced as Resume charges them. One whose price can't be told isn't here. */
-  unpaid: CartGroup[];
+  /** The ones not sent yet, priced now, with whether something holds each one. One whose price can't be told isn't here. */
+  unpaid: UnpaidGroup[];
+  /** Why Resume can't take one that isn't in `unpaid`, by `keyId`. */
+  notTaken: Record<string, NotTaken>;
   results: Record<string, GroupResult>;
   lines: CartLine[];
   /** Whether this browser may send an unanswered payment again (it has Web Locks). */
@@ -87,7 +109,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, results,
   signedIn: boolean;
   onCheckAgain(): void;
   onResume(): void;
-  onStartOver(): void;
+  onDismiss(): void;
 }) {
   const inFlight = payments.some(groupInFlight);
   const names = new Map(lines.map((l) => [l.id, lineUnits(l) > 1 ? `${l.display.name} × ${lineUnits(l)}` : l.display.name]));
@@ -107,9 +129,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, results,
     return at < 0 ? null : (
       <Fragment key={keyId}>
         {" "}
-        <a href={links[at]!.href} target="_blank" rel="noopener noreferrer">
-          {links.length > 1 ? `View transaction ${at + 1}` : "View transaction"}
-        </a>
+        <ShopContractLink name={links.length > 1 ? `View transaction ${at + 1}` : "View transaction"} href={links[at]!.href} />
       </Fragment>
     );
   };
@@ -122,7 +142,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, results,
         {inFlight ? null : (
           <>
             {state.text === null ? null : " "}
-            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} />
+            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} notTaken={notTaken[payment.keyId]} canResume={canResume} />
           </>
         )}
         {transaction(payment)}
@@ -142,8 +162,8 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, results,
             {inFlight ? "Check again" : "Resume"}
           </Button>
           {!inFlight ? (
-            <Button size="sm" variant="outline" onClick={onStartOver}>
-              Start over
+            <Button size="sm" variant="outline" onClick={onDismiss}>
+              Dismiss
             </Button>
           ) : null}
         </>

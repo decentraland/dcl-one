@@ -148,11 +148,12 @@ function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, w
   };
 }
 /** Once `moved` says so, the wallet answers as another account, though the page still shows the one signed in. */
-const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>, moved = () => true) => {
+const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>, moved = () => true, accounts: string[] = [BOOK.reseller]) => {
   const answer = wallet.request.bind(wallet);
-  wallet.request = (request) => (moved() && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve([BOOK.reseller]) : answer(request));
+  wallet.request = (request) => (moved() && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve(accounts) : answer(request));
 };
 const ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+const UNLOCK = "Your wallet did not allow this request. Unlock it, reconnect this site and try again.";
 const buttons = () => within(screen.getByRole("dialog")).getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"));
 
 describe("AcceptOfferDialog", () => {
@@ -273,7 +274,7 @@ describe("AcceptOfferDialog", () => {
   });
 
   it.each<[string, Error, string]>([
-    ["the owner declines", Object.assign(new Error("User rejected the request."), { code: 4001 }), "The offer wasn't accepted. You cancelled the request in your wallet."],
+    ["the owner declines", Object.assign(new Error("User rejected the request."), { code: 4001 }), "The offer wasn't accepted. The request was cancelled."],
     ["there is no POL for the fee", Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }), "The offer wasn't accepted. You don't have enough POL for the network fee."],
   ])("should offer another try when %s", async (_when, error, says) => {
     const { wallet, locked } = await review();
@@ -680,7 +681,7 @@ describe("AcceptOfferDialog", () => {
       wallet.failNext("eth_signTypedData_v4", cancelled());
       await accept();
       await authorize();
-      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. You cancelled the request in your wallet.");
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. The request was cancelled.");
       expect(permissionNote()).toBeNull();
       expect([posts, wallet.sent.length, locked()]).toEqual([0, 0, false]);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -691,7 +692,7 @@ describe("AcceptOfferDialog", () => {
       expect(permissionNote()).toBeNull();
       wallet.failNext("eth_sendTransaction", cancelled());
       await acceptNow();
-      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. You cancelled the request in your wallet.");
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. The request was cancelled.");
       expect(permissionNote()).toBe(STAYS);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(step()).toBe("Step 2 of 2 · Accept");
@@ -851,18 +852,20 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
     });
 
-    it.each<[string, number]>([
-      ["before the permission", 0],
-      ["once the permission went out", 1],
-    ])("should say that the wallet moved to another account %s, and accept nothing", async (_when, after) => {
+    it.each<[string, number, string, string[]]>([
+      ["that the wallet moved to another account before the permission", 0, ANOTHER_ACCOUNT, [BOOK.reseller]],
+      ["that the wallet moved to another account once the permission went out", 1, ANOTHER_ACCOUNT, [BOOK.reseller]],
+      ["to unlock a wallet that names no account before the permission", 0, UNLOCK, []],
+      ["to unlock a wallet that names no account once the permission went out", 1, UNLOCK, []],
+    ])("should say %s, and accept nothing", async (_what, after, why, accounts) => {
       const { wallet, locked } = await review();
-      answersAsAnother(wallet, () => posts >= after);
+      answersAsAnother(wallet, () => posts >= after, accounts);
       await accept();
       if (after > 0) {
         await authorize();
         await acceptNow();
       }
-      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${ANOTHER_ACCOUNT}`);
+      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${why}`);
       expect(permissionNote()).toBe(after > 0 ? STAYS : null);
       expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
       expect([posts, wallet.sent.length, locked()]).toEqual([after, 0, false]);
@@ -984,7 +987,7 @@ describe("AcceptOfferDialog", () => {
         throw Object.assign(new Error("User rejected the request."), { code: 4001 });
       };
       await acceptIt();
-      expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("The request was cancelled.");
       await userEvent.click(screen.getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(notice()).toHaveTextContent(MAY));
     });
@@ -1145,7 +1148,7 @@ describe("AcceptOfferDialog", () => {
       await screen.findByTestId("shop-accept-confirm");
       wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await accept();
-      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. You cancelled the request in your wallet.");
+      expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. The request was cancelled.");
       expect(permissionNote()).toBe(STAYS);
       expect([posts, wallet.sent.length]).toEqual([1, 0]);
     });
@@ -1503,8 +1506,8 @@ describe("CancelOfferDialog", () => {
   });
 
   it.each<[string, unknown, string]>([
-    ["its owner said no", Object.assign(new Error("User rejected the request."), { code: 4001 }), "You cancelled the request in your wallet."],
-    ["its owner said no, in ethers' words", Object.assign(new Error("Denied."), { code: "ACTION_REJECTED" }), "You cancelled the request in your wallet."],
+    ["its owner said no", Object.assign(new Error("User rejected the request."), { code: 4001 }), "The request was cancelled."],
+    ["its owner said no, in ethers' words", Object.assign(new Error("Denied."), { code: "ACTION_REJECTED" }), "The request was cancelled."],
     ["it can't pay the fee", new Error("insufficient funds for gas * price + value"), "You don't have enough POL for the network fee."],
   ])("should say that the offer wasn't cancelled, and offer another try, when the wallet sent nothing because %s", async (_why, error, says) => {
     relay = refused;
@@ -1811,6 +1814,19 @@ describe("an email account's cancellation of its own offer", () => {
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
     expect(posts).toBe(1);
+  });
+
+  it("should name no wallet to unlock when its signer turns it down", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    serve(bidder, stored);
+    open(bidder, row);
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    bidder.failNext("eth_signTypedData_v4", Object.assign(new Error("ended"), { code: 4100 }));
+    fireEvent.click(cancelButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Try again in a moment.");
+    expect(alert).not.toHaveTextContent(/wallet/i);
   });
 
   it("should read it again when pressed after a new sign-in of the same account, and cancel only on a press after that", async () => {

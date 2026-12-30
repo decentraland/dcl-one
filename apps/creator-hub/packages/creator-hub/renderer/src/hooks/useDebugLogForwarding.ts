@@ -19,7 +19,12 @@ export function useDebugLogForwarding(
   // itself is stable across an iframe reload, so without this the forwarding would keep
   // feeding the disposed RPC and the fresh inspector never learns the console is enabled.
   inspectorReadyNonce = 0,
+  // How many times the user played the scene inside the loaded editor. Its lines are already
+  // in the inspector's store, so all it takes is a console: from the first Play on, also while
+  // the scene is stopped, so what it logged stays readable.
+  editorRuns = 0,
 ) {
+  const consoleEnabled = showDebugPanel && (isPreviewRunning || editorRuns > 0);
   const logBatchRef = useRef<string[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval>>();
 
@@ -27,8 +32,8 @@ export function useDebugLogForwarding(
     if (!isPreviewRunning || !showDebugPanel || !projectPath || !iframeRef.current) return;
 
     const scene = iframeRef.current.scene;
-    // RPC call may fail if the inspector iframe is not ready or was destroyed
-    void scene.setDebugConsoleEnabled(true).catch(() => {});
+    // Attaching replays the preview's output so far; drop what an earlier one left behind.
+    void scene.clearDebugLogs().catch(() => {});
 
     const flushLogs = () => {
       if (logBatchRef.current.length > 0) {
@@ -68,22 +73,34 @@ export function useDebugLogForwarding(
       cleanupFn?.();
       if (timerRef.current) clearInterval(timerRef.current);
       flushLogs();
-      // RPC call may fail if the inspector iframe was destroyed
-      void scene.setDebugConsoleEnabled(false).catch(() => {});
     };
   }, [isPreviewRunning, showDebugPanel, projectPath, iframeRef, inspectorReadyNonce]);
+
+  useEffect(() => {
+    if (!consoleEnabled || !projectPath || !iframeRef.current) return;
+    const { scene } = iframeRef.current;
+    // RPC call may fail if the inspector iframe is not ready or was destroyed
+    void scene.setDebugConsoleEnabled(true).catch(() => {});
+    return () => {
+      void scene.setDebugConsoleEnabled(false).catch(() => {});
+    };
+  }, [consoleEnabled, projectPath, iframeRef, inspectorReadyNonce]);
+
+  // Each new preview or Play brings the console into view, also when it was already enabled.
+  // After the effect above: the tab can only show a console that is enabled.
+  const lastStartRef = useRef({ isPreviewRunning: false, editorRuns: 0 });
+  useEffect(() => {
+    const last = lastStartRef.current;
+    const started = (isPreviewRunning && !last.isPreviewRunning) || editorRuns > last.editorRuns;
+    lastStartRef.current = { isPreviewRunning, editorRuns };
+    if (!started || !consoleEnabled || consoleDetached || !iframeRef.current) return;
+    void iframeRef.current.scene.selectAssetsTab('DebugConsole').catch(() => {});
+  }, [isPreviewRunning, editorRuns, consoleEnabled, consoleDetached, iframeRef]);
 
   // Reflect the detached state into the inspector's inline tab (logs vs placeholder) without
   // tearing down the forwarding above, so toggling pop-out/dock doesn't flicker the tab.
   useEffect(() => {
-    if (!isPreviewRunning || !showDebugPanel || !projectPath || !iframeRef.current) return;
+    if (!consoleEnabled || !projectPath || !iframeRef.current) return;
     void iframeRef.current.scene.setConsoleDetached(consoleDetached).catch(() => {});
-  }, [
-    consoleDetached,
-    isPreviewRunning,
-    showDebugPanel,
-    projectPath,
-    iframeRef,
-    inspectorReadyNonce,
-  ]);
+  }, [consoleDetached, consoleEnabled, projectPath, iframeRef, inspectorReadyNonce]);
 }

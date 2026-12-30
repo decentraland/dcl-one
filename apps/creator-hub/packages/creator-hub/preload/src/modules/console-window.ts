@@ -4,8 +4,10 @@ import { ipcRenderer, type IpcRendererEvent } from 'electron';
 
 import {
   CONSOLE_MIRROR_STATE,
+  CONSOLE_SCENE_LOGS,
   CONSOLE_WINDOW_STATE,
   type ConsoleMirrorState,
+  type ConsoleSceneLogs,
   type ConsoleWindowState,
 } from '/shared/types/ipc';
 
@@ -37,6 +39,35 @@ export function onConsoleMirrorState(cb: (state: ConsoleMirrorState) => void): {
   const handler = (_: IpcRendererEvent, state: ConsoleMirrorState) => cb(state);
   ipcRenderer.on(CONSOLE_MIRROR_STATE, handler);
   return { cleanup: () => ipcRenderer.off(CONSOLE_MIRROR_STATE, handler) };
+}
+
+// Main window → detached: relay what the scene played inside the editor logs.
+export function pushConsoleSceneLogs(output: ConsoleSceneLogs): void {
+  void invoke('console.pushSceneLogs', output);
+}
+
+// Detached: receive those lines, starting with the ones of the current run so far.
+export function onConsoleSceneLogs(cb: (output: ConsoleSceneLogs) => void): {
+  cleanup: () => void;
+} {
+  let cleaned = false;
+  // Lines that arrive before main's answer were sent before it, so the answer has them.
+  let backlogRead = false;
+  const handler = (_: IpcRendererEvent, output: ConsoleSceneLogs) => {
+    if (backlogRead) cb(output);
+  };
+  ipcRenderer.on(CONSOLE_SCENE_LOGS, handler);
+  void invoke('console.getSceneLogs').then(logs => {
+    if (cleaned) return;
+    backlogRead = true;
+    cb({ logs, newRun: true });
+  });
+  return {
+    cleanup: () => {
+      cleaned = true;
+      ipcRenderer.off(CONSOLE_SCENE_LOGS, handler);
+    },
+  };
 }
 
 // Main window: learn when the detached window opens/closes (show inline tab vs placeholder).

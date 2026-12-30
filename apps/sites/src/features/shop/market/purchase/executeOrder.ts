@@ -14,13 +14,15 @@ import { chainLabel, chainName, type ChainId, isPolygon } from "@shop/model/chai
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade, orderBook } from "@shop/market/lib/contracts";
+import { orderIdOf } from "@shop/market/lib/sendIntent";
 import { ensureManaAllowance } from "../lib/mana";
 import { readNonce, sendMetaTransaction } from "../lib/metaTx";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, postingWith, TRADE_ASSET, type Trade } from "../lib/trades";
-import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, sendCall, waitForMined, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
+import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, SellerPermissionOffError, SellerPermissionUnreadError, sendCall, waitForMined, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
 import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
 import { cancelOrderCall, removedOrder } from "./ownListing";
+import { orderSellerPermission, requireSellable, tradeSellerPermission, type OrderFound } from "./sellerPermission";
 
 /**
  * `checking`: whether the marketplace may already take the MANA, with nothing asked of the wallet yet. `approving` comes only
@@ -66,6 +68,8 @@ function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
   if (e instanceof WalletAccountChangedError) return new WalletAccountChangedError({ approvalSent: true });
   if (e instanceof ReportedTokenError) return new ReportedTokenError({ approvalSent: true });
   if (e instanceof ListingEndedError) return new ListingEndedError({ approvalSent: true });
+  if (e instanceof SellerPermissionOffError) return new SellerPermissionOffError({ approvalSent: true });
+  if (e instanceof SellerPermissionUnreadError) return new SellerPermissionUnreadError({ approvalSent: true });
   if (declined(e)) {
     return Object.assign(new Error("Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings.", { cause: e }), { approvalSent: true });
   }
@@ -103,7 +107,12 @@ export async function buyTradeWithMana(opts: {
   const { token, trade } = opts;
   opts.onPhase?.("checking");
   const buyer = await buyerOf(opts);
-  const refuseEnded = () => refuseEndedTrade(trade, buyer, opts.wait?.readTimeoutMs);
+  // One that ended says so, whatever its seller's permission is.
+  const refuseEnded = async () => {
+    const sellable = tradeSellerPermission(trade, opts.wait);
+    await refuseEndedTrade(trade, buyer, opts.wait?.readTimeoutMs);
+    await requireSellable(sellable);
+  };
   const approval = await ensureManaAllowance({
     provider: opts.provider,
     review: opts.review,
@@ -116,7 +125,6 @@ export async function buyTradeWithMana(opts: {
     onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
   try {
-    await refuseEnded();
     return await acceptTrade({
       provider: opts.provider,
       review: opts.review,
@@ -124,6 +132,7 @@ export async function buyTradeWithMana(opts: {
       wait: opts.wait,
       buyer,
       tellsUnread: approval !== null,
+      check: refuseEnded,
       onAsk: () => opts.onPhase?.("confirming"),
       onSubmitted: (hash) => {
         opts.onPhase?.("pending");
@@ -147,7 +156,9 @@ export async function executeLegacyOrder(opts: {
   account: string;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
-  order: Pick<Order, "contractAddress" | "tokenId" | "price" | "chainId" | "marketplaceAddress">;
+  order: Pick<Order, "contractAddress" | "tokenId" | "price" | "chainId" | "marketplaceAddress"> & Partial<Pick<Order, "id">>;
+  /** The order the buyer's review found on chain, if it did: this purchase takes no other. */
+  found?: OrderFound;
   /** An Estate's registry fingerprint, read when the buyer reviewed it. */
   fingerprint?: `0x${string}`;
   onPhase?: (phase: OrderPhase) => void;
@@ -163,7 +174,15 @@ export async function executeLegacyOrder(opts: {
   const price = BigInt(opts.order.price);
   opts.onPhase?.("checking");
   const buyer = await buyerOf(opts);
-  const refuseEnded = () => refuseEndedOrder({ chainId, marketplace: venue, contractAddress, tokenId, price, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);
+  const reviewed = { chainId, marketplace: venue, contractAddress, tokenId, price };
+  const found = opts.found ?? {};
+  // A review that found no order says nothing of which one the buyer saw.
+  if (opts.found && !opts.found.id && orderIdOf(opts.order.id) === null) throw new SellerPermissionUnreadError();
+  const refuseEnded = async () => {
+    const sellable = orderSellerPermission({ ...reviewed, id: opts.order.id, found }, opts.wait);
+    await refuseEndedOrder({ ...reviewed, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);
+    await requireSellable(sellable);
+  };
   const approval = await ensureManaAllowance({
     provider: opts.provider,
     review: opts.review,
@@ -178,10 +197,9 @@ export async function executeLegacyOrder(opts: {
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
-  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, onAsk: () => opts.onPhase?.("confirming") };
+  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, check: refuseEnded, onAsk: () => opts.onPhase?.("confirming") };
   let hash: string;
   try {
-    await refuseEnded();
     hash = await sendCall(
       opts.provider,
       opts.fingerprint

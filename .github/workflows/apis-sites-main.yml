@@ -1,0 +1,44 @@
+name: APIs + Sites / Main
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+# A push waiting for the slot can be replaced. Compare all image inputs since the last
+# successful pair, including changes from any pushes that never got to start.
+concurrency:
+  group: apis-sites-main
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 tooling/bevy-ci.py consumer-plan
+
+  images-compile:
+    name: APIs + Sites compile
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/apis-sites-compile.yml
+
+  images:
+    name: APIs + Sites
+    needs: [changes, images-compile]
+    if: needs.changes.outputs.images == 'true'
+    uses: ./.github/workflows/apis-sites-images.yml

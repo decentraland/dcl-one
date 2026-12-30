@@ -745,6 +745,7 @@ async function sendLeg(
       data,
       what: "The authorization",
       review: opts.review,
+      check: opts.check && (() => opts.check!(cleared ? "cleared" : undefined)),
       wait: opts.wait,
       // Kept before the wallet is asked: should this page close with the prompt open, the next approval waits for it.
       onHandoff: () => {
