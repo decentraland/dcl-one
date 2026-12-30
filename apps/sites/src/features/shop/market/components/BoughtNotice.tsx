@@ -26,7 +26,7 @@ export function BoughtNotice({ bought, shown, onAgain }: { bought: readonly Boug
             </Button>
           }
         >
-          {failed.length === 1 && failed[0]!.row ? `Your purchase of ${nameOf(failed[0]!)}` : "Your purchase"} didn&apos;t go through after all, so it isn&apos;t in your items. You weren&apos;t charged its price.
+          {failed.length === 1 && failed[0]!.row ? `Your purchase of ${nameOf(failed[0]!)}` : "Your purchase"} didn&apos;t go through after all, so it isn&apos;t in your items. You weren&apos;t charged the price.
         </Alert>
       ) : null}
       {undone.length > 0 ? (
@@ -44,11 +44,11 @@ export function BoughtNotice({ bought, shown, onAgain }: { bought: readonly Boug
             </Button>
           }
         >
-          {namesOf(late)} is yours, but it&apos;s taking longer than usual to get it ready. You can manage it once that&apos;s done.
+          {namesOf(late)} is yours, but it&apos;s taking longer than usual to get ready. You can sell or transfer it once that&apos;s done.
         </Alert>
       ) : shown.length > 0 ? (
         <Alert tone="info" data-testid="bought-note">
-          {namesOf(shown)} is yours. It can take a few minutes before you can manage it.
+          {namesOf(shown)} is yours. It can take a few minutes before you can sell or transfer it.
         </Alert>
       ) : null}
     </div>
@@ -58,6 +58,6 @@ export function BoughtNotice({ bought, shown, onAgain }: { bought: readonly Boug
 /** On a token's page, in place of what others can do with it: its new owner can't do anything there yet. */
 export const BoughtTokenNote = () => (
   <Alert tone="info" data-testid="token-bought">
-    You bought this. It can take a few minutes before you can manage it here.
+    You bought this. It can take a few minutes before you can sell or transfer it.
   </Alert>
 );

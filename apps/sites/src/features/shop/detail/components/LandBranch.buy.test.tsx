@@ -284,8 +284,8 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     // The success screen (its title and the status region both say so).
     expect(await screen.findByTestId("order-complete")).toBeTruthy();
     // Not read under the success: a read empties the page until it answers, and would take the dialog with it.
-    // My items has read what a signed listing's LAND looks like, to show it at once.
-    const during = { ...before, [BOUGHT]: before[BOUGHT]! + (listing === "trade" ? 1 : 0) };
+    // My items has read what the LAND looks like, to show it at once.
+    const during = { ...before, [BOUGHT]: before[BOUGHT]! + 1 };
     expect(reads).toEqual(during);
 
     // Both dialogs, on the checkout dialogs' shell, close with Continue shopping.
@@ -293,9 +293,8 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     await waitFor(() => expect(reads[BOUGHT]).toBe(during[BOUGHT]! + 1));
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
     // The page says whose it is before its reads do, and offers nobody else's actions on it.
-    if (listing !== "trade") return;
     const page = within(screen.getByTestId("bought"));
-    expect(await page.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can manage it here.");
+    expect(await page.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can sell or transfer it.");
     expect(page.queryByTestId("land-buy")).toBeNull();
     expect(page.queryByTestId("make-offer")).toBeNull();
     expect(page.queryByText("Owner")).toBeNull();

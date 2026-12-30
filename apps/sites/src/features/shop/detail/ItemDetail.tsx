@@ -100,6 +100,7 @@ import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
 import { boughtHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
+import { useArrivals } from "../market/lib/arrivals";
 import { BoughtTokenNote } from "../market/components/BoughtNotice";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
 import "./itemdetail.css";
@@ -431,6 +432,15 @@ export default function ItemDetail() {
   const owned = ownedQ.data && token?.owner ? token : null;
   const purchases = usePurchases();
   // Bought here, and the reads don't say so yet: what others can do with it isn't offered.
+  const boughtToken = useMemo(() => ({ contractAddress, tokenId: routeTokenId ?? "" }), [contractAddress, routeTokenId]);
+  // A LAND's page asks for its own (LandBranch).
+  const landPage = isTokenRoute && (token?.category === "parcel" || token?.category === "estate");
+  useArrivals(isTokenRoute && !landPage ? account : null, boughtToken, async () => {
+    const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads());
+    if (!row) return;
+    if (ownedKey) primeShopQuery(ownedKey, sameAddress(row.owner, account) ? row : null);
+    primeShopQuery(["token", contractAddress, routeTokenId], row);
+  });
   const justBought = isTokenRoute && !owned && !!token && !token.owner && !!account && !!boughtHere(purchases, token, account);
   // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token
   // ID can be the other network's copy. So the token's own read decides: until it has settled, no resale counts, and then

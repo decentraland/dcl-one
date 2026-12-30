@@ -318,7 +318,8 @@ function OwnedMain({
         onSort={(k) => onFilters({ sort: k as SortKey })}
         sortOptions={[...SORTS]}
         // A failed read has no count: "0 Items" over an outage would read as an empty backpack.
-        total={owned.query.isError && !owned.query.data ? null : (owned.total ?? 0)}
+        // What was just bought counts as it is shown; the pages stay the server's.
+        total={owned.query.isError && !owned.query.data ? null : (owned.total ?? 0) + shown.length}
         loading={owned.query.isPending}
         query={search}
         onOpenFilters={() => setFiltersOpen(true)}

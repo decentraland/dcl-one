@@ -5,6 +5,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { encodeAbiParameters } from "viem";
+
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
 import { confirmBought, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
@@ -44,12 +46,19 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
 }));
 
 let receipt: { status: string } | null = { status: "0x1" };
+/** Who the chain says holds the token; null while it can't be read. */
+let holder: string | null = null;
 let restore = () => {};
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   Object.assign(server, { list: [old], arrived: [], down: false, asked: [] });
   receipt = { status: "0x1" };
-  restore = setRpcTransport(async (_chain, method) => (method === "eth_getTransactionReceipt" ? receipt : null));
+  holder = null;
+  restore = setRpcTransport(async (_chain, method) => {
+    if (method === "eth_getTransactionReceipt") return receipt;
+    if (method === "eth_call" && holder) return encodeAbiParameters([{ type: "address" }], [holder as `0x${string}`]);
+    throw new Error("down");
+  });
   vi.stubGlobal("fetch", vi.fn(async () => Response.json([])));
 });
 afterEach(() => {
@@ -73,13 +82,13 @@ const after = (ms: number) => act(async () => void (await vi.advanceTimersByTime
 const names = async () => within(await screen.findByTestId("grid")).getAllByTestId("shop-asset-tile").map((tile) => tile.getAttribute("aria-label"));
 
 describe("when a token was just bought here and the server's list doesn't have it", () => {
-  it("should show it first, marked, with the total as the server says", async () => {
+  it("should show it first, marked, counted in the number of items", async () => {
     bought();
     open();
     expect(await screen.findByText("Just bought")).toBeInTheDocument();
     expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
-    expect(screen.getByTestId("bought-note")).toHaveTextContent("Nacho Hat is yours. It can take a few minutes before you can manage it.");
-    expect(screen.getByText(/^1 item$/i)).toBeInTheDocument();
+    expect(screen.getByTestId("bought-note")).toHaveTextContent("Nacho Hat is yours. It can take a few minutes before you can sell or transfer it.");
+    expect(screen.getByText(/^2 items$/i)).toBeInTheDocument();
   });
 
   it("should show it in an account's empty list, and over a list that can't be read", async () => {
@@ -140,7 +149,7 @@ describe("when a token was just bought here and the server's list doesn't have i
     await after(11 * 60_000);
     expect(screen.getByText("Just bought")).toBeInTheDocument();
     const slow = screen.getByTestId("bought-late");
-    expect(slow).toHaveTextContent("Nacho Hat is yours, but it's taking longer than usual to get it ready.");
+    expect(slow).toHaveTextContent("Nacho Hat is yours, but it's taking longer than usual to get ready. You can sell or transfer it once that's done.");
     const asked = server.asked.length;
     await after(60_000);
     expect(server.asked).toHaveLength(asked);
@@ -158,7 +167,7 @@ describe("when a token was just bought here and the server's list doesn't have i
     await after(3_100);
     expect(screen.queryByText("Just bought")).toBeNull();
     const failed = screen.getByTestId("bought-failed");
-    expect(failed).toHaveTextContent("Your purchase of Nacho Hat didn't go through after all, so it isn't in your items. You weren't charged its price.");
+    expect(failed).toHaveTextContent("Your purchase of Nacho Hat didn't go through after all, so it isn't in your items. You weren't charged the price.");
     fireEvent.click(within(failed).getByRole("button", { name: "Got it" }));
     expect(screen.queryByTestId("bought-failed")).toBeNull();
   });
@@ -185,6 +194,17 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(screen.getByText("Just bought")).toBeInTheDocument();
   });
 
+  it("should stay while a node behind its block still names the seller, and leave once the token is someone else's", async () => {
+    bought();
+    holder = SELLER;
+    open();
+    await after(60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    await after(120_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-failed")).toBeNull();
+  });
+
   it("should show a LAND in My LANDs only", async () => {
     bought({ contractAddress: LAND, tokenId: "77" }, 1);
     const { unmount } = open("?section=land");
@@ -204,13 +224,50 @@ describe("when the page is opened again after a purchase", () => {
     expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([{ kind: "token", contractAddress: HAT, tokenId: "7", hash: HASH, tradeId: "trade-1", account: me, chainId: 137, at: expect.any(Number) }]);
   });
 
-  it("should show it after a reload", async () => {
-    bought();
+  const reload = () => {
     const kept = sessionStorage.getItem("dcl-shop-bought:v1")!;
     resetConfirmedForTests();
     sessionStorage.setItem("dcl-shop-bought:v1", kept);
+  };
+
+  it("should show it after a reload, once the chain says the token is still the account's", async () => {
+    bought();
+    reload();
     open();
+    await names();
+    await after(100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    holder = me;
+    await after(3_100);
     expect(await screen.findByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should not bring back a token that was sold or given away since", async () => {
+    bought();
+    await after(3 * 60_000);
+    reload();
+    holder = SELLER;
+    open();
+    await names();
+    await after(60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-failed")).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it("should ask the chain the token is on", async () => {
+    bought({ contractAddress: LAND, tokenId: "77" }, 1);
+    reload();
+    const chains: number[] = [];
+    restore();
+    restore = setRpcTransport(async (chain) => {
+      chains.push(chain);
+      throw new Error("down");
+    });
+    open("?section=land");
+    await after(3_100);
+    expect(new Set(chains)).toEqual(new Set([1]));
+    expect(screen.queryByText("Just bought")).toBeNull();
   });
 
   it("should show nothing to another account, nor once the buyer signed out", async () => {
@@ -231,7 +288,7 @@ describe("when what was bought is only told by the server", () => {
   it.each([
     ["new copies of an item", () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
     ["a NAME", () => confirmBought({ kind: "name", name: "nacho" }, me, 1), { contractAddress: HAT, tokenId: "9", owner: me, name: "nacho" }],
-    ["an older listing", () => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "9", hash: null, tradeId: null }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
+    ["a token whose transaction isn't known", () => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "9", hash: null, tradeId: null }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
   ])("should read the lists again until it has %s, with no row meanwhile", async (_what, buy, token) => {
     buy();
     open();

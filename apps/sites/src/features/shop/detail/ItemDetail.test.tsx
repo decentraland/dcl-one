@@ -1558,7 +1558,7 @@ describe("the token route (one existing copy)", () => {
     it("should say so, with nothing to buy or offer, and no owner's action", async () => {
       bought(fixtureHost("web3").identity!.signer);
       visit();
-      expect(await screen.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can manage it here.");
+      expect(await screen.findByTestId("token-bought")).toHaveTextContent("You bought this. It can take a few minutes before you can sell or transfer it.");
       for (const id of ["payment-panel", "cta-buy", "cta-make-offer", "activity-make-offer", "detail-not-for-sale", "owner-actions"]) expect(screen.queryByTestId(id)).toBeNull();
       expect(screen.queryByRole("link", { name: /transfer|sell/i })).toBeNull();
     });
@@ -3102,13 +3102,13 @@ describe("a LAND legacy order, bought from its token page", () => {
       // The success screen (its title and the status region both say so).
       expect(await within(dialog).findByTestId("order-complete")).toBeTruthy();
       // Not read under the success: the read drops the token until it answers, and would take the dialog with it.
-      // A whole task later (the page's reads answer as promises), still none.
+      // A whole task later (the page's reads answer as promises), still only what My items asked to show it at once.
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-      expect(tokenReads).toBe(before);
+      expect(tokenReads).toBe(before + 1);
       expect(screen.getByTestId("legacy-order-buy")).toBeTruthy();
 
       fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
-      await waitFor(() => expect(tokenReads).toBeGreaterThan(before));
+      await waitFor(() => expect(tokenReads).toBeGreaterThan(before + 1));
       expect(screen.queryByTestId("legacy-order-buy")).toBeNull();
     } finally {
       restore();

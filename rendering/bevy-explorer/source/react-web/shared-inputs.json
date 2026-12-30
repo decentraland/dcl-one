@@ -20466,7 +20466,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.tsx",
-      "sha256": "a682db02c56a3e2bd5202bfe174432b8664aac7c98c813ad12fa3d9647403f89"
+      "sha256": "38aa054d69d2a81ab35888a0ca9b2fc4a62f5c873adfb7aa982371661c93bd99"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
@@ -20550,7 +20550,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "60b7ac180bb918393c8bfaa7fd6baa45645129b381d1f9142a4b736be5f3d529"
+      "sha256": "11634a39507207db3479c1ff478de30cf975376779dbfd9cf4162d2e6ea48416"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20766,7 +20766,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.tsx",
-      "sha256": "b1dc72bad274ca71fb61e5e52339a0aeb8b34d4c25081bc622d88f57cd63c3d8"
+      "sha256": "f440db7413bc5874d6905126e3e0dea951074567f69baec0b50405036c1f74d1"
     },
     {
       "path": "library/ui/apps/shop/ShopPurchaseReceipt.module.css",
@@ -21062,7 +21062,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "147cecfebefa35e9dc2c08a1e56df0a048c27dd185fc9bca05af199f224efd97"
+      "sha256": "6ea8c74ef9970a5f80467e976c7c626b3621ae7eada6126a99859f94eebc4c7c"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -75949,6 +75949,21 @@
       "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopCataloguePrice.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopCataloguePrice.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopCataloguePrice.tsx",
+      "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopPropertyCards.tsx",

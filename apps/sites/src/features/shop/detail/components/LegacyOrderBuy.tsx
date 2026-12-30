@@ -45,6 +45,7 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { readBoughtToken } from "../../market/lib/arrivals";
 import { confirmBought } from "../../market/lib/confirmed-sales";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -147,8 +148,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     chainId,
   );
   const manaNetwork = manaNetworkOf(chainId);
-  // On Ethereum the index shows a purchase in My Items only minutes after it lands: say so, so an empty list doesn't read as a loss.
-  const arriving = manaNetwork === "ethereum" ? `${name} is on its way to your wallet and shows in My Items in a few minutes.` : `${name} is on its way to your wallet.`;
+  const arriving = `${name} is yours. You can find it in My Items.`;
   // Who bought it: the wallet may move to another account while the last screen waits.
   const buyer = useRef<string | null>(null);
   const close = () => {
@@ -167,7 +167,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     setPhase({ kind: "success", txHash: hash });
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
-    if (buyer.current) confirmBought({ kind: "token", contractAddress, tokenId, hash: null, tradeId: null }, buyer.current, chainId);
+    if (buyer.current) {
+      confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId);
+      readBoughtToken(qc, buyer.current, { contractAddress, tokenId });
+    }
     onDone?.(hash);
   }
 

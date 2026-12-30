@@ -6,17 +6,21 @@ import { useEffect, useMemo, useReducer, useRef } from "react";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
+import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { fetchNftResult } from "@shop/land/api";
 import { isMyLand } from "@shop/land/my-land";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { epochMs } from "../../land/format";
 import { lookAtReceipt } from "../components/useTxWatch";
+import { readContract } from "./rpc";
 import { CONFIRMED_FOR_MS, forgetPurchases, updatePurchase, usePurchases, type Purchase } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
 /** A receipt seen before that this many looks in a row don't find: nodes at different blocks can miss one. */
 const LOOKS_WITHOUT = 3;
+/** Past it, no node is still behind the block of a purchase seen done: another owner is a later one. */
+const NODES_AGREE_MS = 2 * 60_000;
 /** How long before a purchase was seen done its copies may have been made. */
 const MINTED_BEFORE_MS = 10 * 60_000;
 
@@ -36,6 +40,9 @@ async function hasArrived(p: Purchase): Promise<boolean> {
   const { data } = await nfts({ owner: p.account, contractAddress: p.contractAddress.toLowerCase(), itemId: p.itemId, sortBy: "newest", first: p.copies });
   return data.filter(({ nft }) => epochMs(nft.createdAt) >= p.at - MINTED_BEFORE_MS).length >= p.copies;
 }
+
+const ownerNow = (p: Purchase & Token) =>
+  readContract({ chainId: p.chainId as ChainId, address: p.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(p.tokenId)] }) as Promise<string>;
 
 /** Reads the account's lists again, those on screen now, and throws when one of them can't be. */
 async function readLists(qc: QueryClient, account: string): Promise<void> {
@@ -66,20 +73,25 @@ export function useArrivals(account: string | null, only: Token | null = null, o
     let timer: ReturnType<typeof setTimeout>;
     const receipts = new Map<string, { seen: boolean; without: number }>();
     const look = async (p: Purchase): Promise<boolean> => {
-      const [arrived, receipt] = await Promise.all([
+      const seenBought = p.kind === "token" && p.hash !== null;
+      const [arrived, receipt, owner] = await Promise.all([
         hasArrived(p).catch(() => false),
-        p.kind === "token" && p.hash ? lookAtReceipt(p.chainId as ChainId, p.hash).catch(() => null) : null,
+        seenBought ? lookAtReceipt(p.chainId as ChainId, p.hash!).catch(() => null) : null,
+        seenBought ? ownerNow(p).catch(() => null) : null,
       ]);
       if (!live || arrived) return arrived;
-      if (receipt === "reverted") updatePurchase(p.id, { standing: "failed" });
-      else if (receipt === "confirmed") {
-        receipts.set(p.id, { seen: true, without: 0 });
-        updatePurchase(p.id, { standing: "done" });
+      const theirs = owner !== null && sameAddress(owner, p.account);
+      if (receipt === "reverted" && !theirs) updatePurchase(p.id, { standing: "failed" });
+      else if (theirs || receipt === "confirmed") {
+        receipts.set(p.id, { seen: receipt === "confirmed" || !!receipts.get(p.id)?.seen, without: 0 });
+        // Sold or given away since, here or anywhere else: the purchase is over.
+        if (owner !== null && !theirs && Date.now() - p.at > NODES_AGREE_MS) forgetPurchases([p.id]);
+        else if (theirs || p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
       } else if (receipt === "waiting") {
         const { seen, without } = receipts.get(p.id) ?? { seen: false, without: 0 };
         receipts.set(p.id, { seen, without: without + 1 });
         // One never seen says nothing: a wallet that raised the fee sent it under another hash.
-        if (seen && without + 1 >= LOOKS_WITHOUT) updatePurchase(p.id, { standing: "undone" });
+        if (seen && without + 1 >= LOOKS_WITHOUT && p.standing === "done") updatePurchase(p.id, { standing: "undone" });
       }
       return false;
     };
@@ -101,7 +113,7 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         if (open.some((p) => Date.now() < p.until) || !read) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
       }, wait);
     };
-    next(latest.current.purchases.some((p) => Date.now() >= p.until) ? 0 : FIRST_READ_MS);
+    next(latest.current.purchases.some((p) => p.standing === "unchecked" || Date.now() >= p.until) ? 0 : FIRST_READ_MS);
     return () => {
       live = false;
       clearTimeout(timer);

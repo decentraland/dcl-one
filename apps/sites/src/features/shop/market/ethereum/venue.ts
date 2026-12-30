@@ -101,9 +101,6 @@ const keyOf = {
 /** A rent's key: one per LAND or Estate, whatever listing or period it takes. */
 export const rentKey = (chain: number, contract: string, tokenId: string): string => keyOf.rent(chain, contract, tokenId);
 
-/** Whether `purchase` buys a signed listing: one reviewed here, or one followed from its records alone after a reload. */
-export const isTrade = (purchase: EthereumPurchase): boolean => purchase.kind === "trade" || (purchase.kind === "kept" && purchase.key.split(":")[1] === "trade");
-
 /** Whether `purchase` rents a LAND or an Estate: one reviewed here, or one followed from its records alone after a reload. */
 export const isRent = (purchase: EthereumPurchase): boolean => purchase.kind === "rent" || (purchase.kind === "kept" && purchase.key.split(":")[1] === "rent");
 

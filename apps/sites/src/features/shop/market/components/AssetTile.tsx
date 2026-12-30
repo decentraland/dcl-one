@@ -7,7 +7,7 @@
 
 import type { ReactNode } from "react";
 
-import { ShopCard, ShopCardPrice, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
+import { ShopCard, ShopCardPrice, ShopCardStatus, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
 import { shopPath } from "@shop/route-pages";
 import type { MyAsset } from "@shop/market/lib/api";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -76,7 +76,7 @@ export default function AssetTile({ asset, subtitle, badges, bought = false }: {
       rarity={isName ? undefined : (asset.rarity ?? asset.category)}
       priceAlign={isName ? "start" : undefined}
       price={bought ? (
-        <ShopCardPrice kind="none" label={JUST_BOUGHT} />
+        <ShopCardStatus label={JUST_BOUGHT} />
       ) : asset.isOnSale ? (
         <span data-testid="shop-asset-price">{listingLabel(asset)}</span>
       ) : asset.openRentalId ? (

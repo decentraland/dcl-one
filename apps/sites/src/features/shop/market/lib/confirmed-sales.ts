@@ -26,8 +26,11 @@ type Goal =
   | { kind: "token"; contractAddress: string; tokenId: string; hash: string | null; tradeId: string | null }
   | { kind: "copies"; contractAddress: string; itemId: string; copies: number }
   | { kind: "name"; name: string };
-/** `undone`: the network dropped the block it was in, and may still take it again. `failed`: it says it didn't go through. */
-type Standing = "done" | "undone" | "failed";
+/**
+ * `unchecked`: kept from before a reload, and shown nowhere until the chain says the token is still the account's. `undone`:
+ * the network dropped the block it was in, and may still take it again. `failed`: it says it didn't go through.
+ */
+type Standing = "unchecked" | "done" | "undone" | "failed";
 export type Purchase = Goal & { id: string; account: string; chainId: number; at: number; until: number; standing: Standing; late: boolean };
 
 /** How long a purchase that never shows in the reads is kept, in this tab. */
@@ -89,7 +92,7 @@ function readPurchases(): readonly Purchase[] {
   const now = Date.now();
   purchases = (Array.isArray(kept) ? kept : []).flatMap((v: Record<string, unknown> | null): Purchase[] =>
     v && isGoal(v) && text(v.account) && typeof v.chainId === "number" && typeof v.at === "number" && now - v.at < KEPT_FOR_MS
-      ? [{ ...(v as unknown as Goal), id: goalId(v as unknown as Goal, v.chainId), account: v.account, chainId: v.chainId, at: v.at, until: v.at + CONFIRMED_FOR_MS, standing: "done", late: false }]
+      ? [{ ...(v as unknown as Goal), id: goalId(v as unknown as Goal, v.chainId), account: v.account, chainId: v.chainId, at: v.at, until: v.at + CONFIRMED_FOR_MS, standing: "unchecked", late: false }]
       : [],
   );
   return purchases;

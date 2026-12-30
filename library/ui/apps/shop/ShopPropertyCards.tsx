@@ -4,6 +4,7 @@ import {
   type ShopCardLinkComponent
 } from '../../components/ShopCard/ShopCard'
 import { GeneralMapPin } from '../../foundations/icons/general'
+import { ShopCardStatus } from './ShopCataloguePrice'
 import { ShopLandAerial, type ShopLandAerialShot } from './ShopLandAerial'
 import styles from './ShopPropertyCards.module.css'
 
@@ -108,7 +109,7 @@ export function ShopLandCard({
       }
       price={
         status !== undefined ? (
-          <ShopCardPrice kind="none" label={status} />
+          <ShopCardStatus label={status} />
         ) : sale === undefined ? (
           rentalPrice
         ) : (
