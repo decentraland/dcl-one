@@ -269,8 +269,11 @@ jobs:
              awk '$1 == "MemAvailable:" { ok = $2 >= 10*1024*1024 } END { exit !ok }' /proc/meminfo &&
              mkdir -p .cache/dev && scratch=$(mktemp -d /dev/shm/dcl-postgres.XXXXXXXX); then
             if ln -sT "$scratch" "$data"; then
-              # Two processes with four test threads each share one disposable cluster.
               printf '%s\n' CATALYST_TEST_BATCHES=1 CATALYST_TEST_JOBS=2 >> "$GITHUB_ENV"
+              # Keep two processes per cluster. Socket tests still use at most one thread per core.
+              if [[ "$(nproc)" == 4 && -z "${RUST_TEST_THREADS:-}" ]]; then
+                echo "RUST_TEST_THREADS=6" >> "$GITHUB_ENV"
+              fi
               echo "Disposable PostgreSQL storage is on tmpfs"
               exit 0
             fi
