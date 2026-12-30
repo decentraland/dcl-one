@@ -7394,6 +7394,74 @@ async fn transfers_indexed_without_their_parties_are_repaired_up_to_the_checkpoi
     db.drop().await;
 }
 
+/// An index that switched registries keeps the old ones' events. Their
+/// transfers without a sender or transaction, before or among the followed
+/// registries' own, neither stop the repair nor cost a later pass a request.
+#[tokio::test]
+async fn transfer_repair_ignores_registries_the_index_no_longer_follows() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let token = land_token(1, 1);
+    let chain = FakeChain::new(
+        START + 300,
+        vec![
+            transfer(START + 5, 0, LAND, ZERO_ADDR, ALICE, &token),
+            transfer(START + 7, 0, ESTATE, ALICE, BOB, "5"),
+        ],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain).await);
+    let state = state_over(pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    let pass = || async { indexer::run_pass(&state, &ctx).await.unwrap() };
+    assert!(pass().await.published);
+    let idle = pass().await.requests;
+
+    let left_behind = [START + 1, START + 6];
+    let foreign = left_behind.map(|block| AuthzEvent {
+        token_address: "0xffffffffffffffffffffffffffffffffffffffff".into(),
+        from_address: None,
+        tx_hash: None,
+        ..ev(
+            block as i64,
+            0,
+            KIND_TRANSFER,
+            Some(&token),
+            Some(ALICE),
+            None,
+            None,
+        )
+    });
+    assert_eq!(insert(pool, &foreign).await, 2);
+    sqlx::query(
+        "UPDATE land_authz.authz_event SET from_address = NULL, tx_hash = NULL \
+         WHERE token_address IN ($1, $2)",
+    )
+    .bind(LAND)
+    .bind(ESTATE)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(pass().await.requests > idle, "the repair reads the chain");
+    for (block, from) in [(START + 5, ZERO_ADDR), (START + 7, ALICE)] {
+        assert_eq!(
+            parties(pool, block).await,
+            (Some(from.to_string()), Some(tx_hash(block, 0))),
+            "block {block} is repaired"
+        );
+    }
+    for block in left_behind {
+        assert_eq!(parties(pool, block).await, (None, None));
+    }
+    assert_eq!(pass().await.requests, idle, "no transfer is due any more");
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
 /// A scene reward's LAND evidence: who holds a role now, who gave one up
 /// inside the lookback, and an index that cannot answer, which is no answer.
 #[tokio::test]
