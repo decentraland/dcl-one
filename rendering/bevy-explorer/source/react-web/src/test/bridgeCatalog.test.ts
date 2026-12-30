@@ -438,6 +438,25 @@ describe('bridge emotes list', () => {
       expect(look.edits.map((e) => e.emotes?.[5])).toEqual([''])
     })
 
+    it.each([
+      ['another account, before the scene told the hub', (_a: string, b: string) => (identity.logout(), identity.observe(null), (player.current = { userId: b }))],
+      ['the same account signing in again', (a: string) => (identity.logout(), identity.observe(null), (player.current = { userId: a }), identity.observe(a))]
+    ])('what an earlier sign-in saw leave clears nothing after %s', async (_case, next) => {
+      const [a, b] = _case.startsWith('another') ? ['0xsession1', '0xsession2'] : ['0xsession3', '0xsession4']
+      player.current = { userId: a }
+      identity.observe(a)
+      look.current = { emotes: ['wave', '', '', '', '', '', '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 }).mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      next(a, b)
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element('urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0')], totalAmount: 2 })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
     it('only an emote seen held and gone since leaves: base emotes, any spelling, and owned ones the node leaves out stay', async () => {
       player.current = { userId: '0xbases' }
       const mixed = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000Ab:0'

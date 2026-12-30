@@ -79,18 +79,25 @@ const tokenUrnByItem = new Map<string, string>()
 // Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
 // assignments stay current.
 let ownedCache: { address: string; elements: CatalogElement[] } | null = null
-// The collection emotes (item urns, lowercase) the account was seen holding and no longer holds: listed by one whole
-// listing and missing from a later one. Only these leave the wheel's draft (getEmotes). Absence alone proves nothing: the
-// listing never holds a base emote, and leaves out an owned emote whose entity this node lacks. The last whole listing is
-// kept apart from the list shown, so a read that stops short in between doesn't lose it.
-const sentAway = new Set<string>()
-let lastWhole: { address: string; keys: Set<string> } | null = null
+// What one sign-in has seen leave: `sentAway`, the collection emotes (item urns, lowercase) listed by one whole listing and
+// missing from a later one, and `lastWhole`, the last whole listing's items, kept apart from the list shown so a read that
+// stops short in between doesn't lose it. Only `sentAway` leaves the wheel's draft (getEmotes). Absence alone proves
+// nothing: the listing never holds a base emote, and leaves out an owned emote whose entity this node lacks. Each sign-in
+// starts empty (another account, a sign-out, the same address again, even before the scene tells the hub), so an earlier
+// one's evidence never clears this player's draft.
+type History = { live: () => boolean; address: string; lastWhole: Set<string> | null; sentAway: Set<string> }
+let history: History | null = null
+function historyOf(address: string): History {
+  if (history == null || history.address !== address || !history.live()) {
+    history = { live: identity.session(() => getPlayer()?.userId ?? null), address, lastWhole: null, sentAway: new Set() }
+  }
+  return history
+}
 const itemKey = (urn: string): string => itemUrn(fullEmoteUrn(urn)).toLowerCase()
 identity.onChange(() => {
   ownedCache = null
   tokenUrnByItem.clear()
-  sentAway.clear()
-  lastWhole = null
+  history = null
 })
 /** The player a request is for, as the identity hub guards a pending reply: false once that account is gone (another
  *  player, a sign-out, the same address signing in again). */
@@ -122,11 +129,12 @@ async function getOwned(base: string, address: string, current: () => boolean, f
   if (read < newestAnswered) return cached() ?? { elements, stale: false }
   newestAnswered = read
   const listed = new Set(elements.map((el) => itemKey(el.urn)))
+  const seen = historyOf(address)
   if (complete) {
-    if (lastWhole?.address === address) for (const key of lastWhole.keys) if (!listed.has(key)) sentAway.add(key)
-    lastWhole = { address, keys: listed }
+    for (const key of seen.lastWhole ?? []) if (!listed.has(key)) seen.sentAway.add(key)
+    seen.lastWhole = listed
   }
-  for (const key of listed) sentAway.delete(key)
+  for (const key of listed) seen.sentAway.delete(key)
   ownedCache = { address, elements }
   tokenUrnByItem.clear()
   for (const el of elements) {
@@ -228,7 +236,8 @@ export function registerEmotes(ctx: Ctx): void {
     const owned = read?.elements ?? null
     // An emote the account was seen holding and has sent away since (sentAway) leaves the draft, so closing the Backpack
     // never deploys it. Nothing else does: a base emote, or an owned one this node doesn't list, stays.
-    if (owned != null && read?.stale !== true && sentAway.size > 0) {
+    const sentAway = player != null ? historyOf(player.userId).sentAway : null
+    if (owned != null && read?.stale !== true && sentAway != null && sentAway.size > 0) {
       const look = currentLook()
       if (look != null) {
         const slots = lookSlots(look.emotes, player?.emotes)
