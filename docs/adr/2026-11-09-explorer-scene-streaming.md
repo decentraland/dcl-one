@@ -303,8 +303,10 @@ the same kind.
   When the far mesh was clipped to fewer parcels than the near models cover, the near models
   stay visible while both are ready. Otherwise the uncovered parcels would have no imposters.
   The clipped far mesh still costs a download, a slot and memory. It stays available as
-  a fallback for its parcels on near eviction. The clip is fixed at creation, so even
-  walking closer can leave the pair pinned to the originals until the far mesh reloads.
+  a fallback for its parcels on near eviction. A pair excludes only the originals' footprint
+  from tiles. A change to the clip rechecks the pair. Matching footprints restore the normal
+  switch, even with a stationary camera. Losing a parcel or gaining an unexpected parcel
+  restores the originals immediately, including during a fade.
 - **Handoff.** The first ready set draws alone. A second set joins with the first at full
   coverage and the shared renderer transition can then run in either direction. If both
   arrive together the camera picks the first draw. Losing either set restores the survivor
@@ -346,9 +348,35 @@ the same kind.
   far ring's parcels reach, disjoint parcels or a camera far from the player, a scene can show a
   far LOD with parcels past the scan ring; those lie outside its bounds, so the mesh is clipped
   there and the imposters draw them.
-  A far LOD's parcels are fixed when it is spawned (a near LOD refreshes its own until its
-  definition arrives). With the default distances they cannot go stale; with a raised level-2
-  distance its clip bounds can lag until the far LOD is respawned.
+  The scan supplies the desired footprint. A loading stand-in reserves no tiles. A ready
+  stand-in excludes the parcels it can cover. A near LOD gets its complete footprint from
+  its definition. A resolved ownership conflict clips the near visuals to the remaining
+  parcels. Each retained parcel keeps the height limit of its original connected region.
+  For a far mesh the realm's listing supplies both the base and the footprint for height.
+  Store the largest footprint reported for that scene hash until the realm changes.
+  A later definition can fill in a partial listing. Walking away or reassigning a parcel
+  changes the horizontal clip without cutting the tops off buildings on retained land.
+  Unresolved pointers and parcels beyond the known realm bounds do not shrink the definition
+  or invalidate a handoff.
+  The stand-in colliders cannot be clipped, so a partial replacement removes the whole
+  collider subtree until ownership is restored. This leaves the retained parcels without
+  stand-in collision during a conflict. Live scene colliders are independent.
+  On a rescan only changed footprints rebuild their bounds. The root and loaded materials
+  (including inverted copies) change together without reloading the mesh. Newly processed
+  materials use the new root bounds. Tile exclusion follows on the next layout pass.
+  While the player's scene is loading, the layout waits to avoid competing for downloads.
+  Until it resumes, a changed clip can leave a gap or overlap with a tile.
+  A deployment replacement can leave the same tiles requested. The pointer update invalidates
+  the cached checksums of tiles covering that parcel. The next layout pass replaces those
+  tiles and their active substitutes even if the focus and excluded parcels stayed the
+  same. It drops all cached revisions of each affected tile because they share texture paths.
+  Ancestors cover the same changed parcel, so none can stand in for the old tile. If
+  the new archive is missing, the whole tile stays blank while the download retries.
+  When only the realm bounds grow, a displayed edge tile stays in place until the
+  new parcels resolve. If its archive key is unchanged, the tile and its cached data
+  stay in place. The same rule applies to a borrowed tile using its own archive key.
+  A confirmed change to an existing parcel retires stale draws on the next layout
+  pass even if other parcels are unresolved.
 - **No hysteresis at the edge.** A far LOD goes as soon as the focus parcel moves one of its
   parcels' tiles above level 1, and comes back when it moves back. Holding it any longer would
   split a level-2 tile around it, the cost the edge exists to avoid, so a player stepping back
