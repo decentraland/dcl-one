@@ -10,9 +10,10 @@
 }
 
 [role="dialog"] .AlternativeServers .box {
-  border: 2px solid var(--light-gray);
-  border-radius: 8px;
+  border: 1px solid var(--palette-whiteTransparent-subtle);
+  border-radius: 16px;
   padding: 20px;
+  background-color: var(--palette-whiteTransparent-faint);
 }
 
 [role="dialog"] .AlternativeServers .box .selection {
@@ -46,22 +47,26 @@
 [role="dialog"] .AlternativeServers .box .selection .custom_input {
   display: flex;
   flex-direction: column;
-  margin: 10px 0;
-  font-size: 11px;
+  margin: 16px 0;
+  font-size: 14px;
 }
 
 [role="dialog"] .AlternativeServers .box .selection .custom_input .title {
-  margin-bottom: 5px;
+  margin-bottom: 12px;
   display: flex;
 }
 
 [role="dialog"] .AlternativeServers .box .selection .custom_input input {
-  border: none;
-  background-color: var(--dark-gray);
-  width: 230px;
-  padding: 3px 10px;
-  color: var(--white);
-  border-radius: 4px;
+  box-sizing: border-box;
+  width: 318px;
+  height: 48px;
+  padding: 0 16px;
+  border: 1px solid var(--palette-whiteTransparent-blurry);
+  border-radius: 12px;
+  background-color: var(--palette-whiteTransparent-subtle);
+  color: var(--palette-neutral-softWhite);
+  font: inherit;
+  font-size: 16px;
   margin-bottom: 5px;
 }
 

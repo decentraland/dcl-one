@@ -1,16 +1,13 @@
-import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
-
 import { OptionBox } from '/@/components/EditorPage/OptionBox';
 import { t } from '/@/modules/store/translation/utils';
 import LandPng from '/assets/images/land.png';
 import WorldsPng from '/assets/images/worlds.png';
 
 import { useAuth } from '/@/hooks/useAuth';
+import { DialogButton } from '../../../../DialogButton';
 import { PublishModal } from '../../PublishModal';
 import type { Props } from '../../types';
 
-import buttons from '../../buttons.module.css';
 import './styles.css';
 
 export function Initial(props: Props) {
@@ -28,14 +25,14 @@ export function Initial(props: Props) {
           className="Initial"
           data-testid="publish-modal-initial"
         >
-          <Button
-            className={cx(buttons.contained, buttons.primary)}
-            variant="primary"
+          <DialogButton
+            type="button"
+            tone="primary"
             data-testid="publish-modal-initial-sign-in-button"
             onClick={signIn}
           >
             {t('home.cards.sign_in.action')}
-          </Button>
+          </DialogButton>
         </div>
       </PublishModal>
     );

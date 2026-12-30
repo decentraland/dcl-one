@@ -179,7 +179,7 @@ export function ManagePage() {
               icon="wave"
               title={t('manage.sign_in.title')}
               description={t('manage.sign_in.description')}
-              action={{ label: t('manage.sign_in.action'), variant: 'tertiary', onClick: signIn }}
+              action={{ label: t('manage.sign_in.action'), variant: 'primary', onClick: signIn }}
             />
           ) : (
             <>

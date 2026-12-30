@@ -293,7 +293,8 @@
     },
     "no_scenes": {
       "title": "Create your first scene",
-      "description": "Unleash your creativity. Start building scenes for your LANDs and Worlds and share with the community. <a>Learn more about creating Scenes.</a>"
+      "description": "Unleash your creativity. Start building scenes for your LANDs and Worlds and share with the community. <a>Learn more about creating Scenes.</a>",
+      "action": "Start building"
     },
     "sort": {
       "name": "Name",
@@ -1120,8 +1121,7 @@
           "title": "LAND",
           "description": "Publish Scenes, create Estates and manage permissions of your LAND."
         }
-      },
-      "open_in_browser": "Open in Browser"
+      }
     }
   },
   "templates": {

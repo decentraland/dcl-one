@@ -74,50 +74,70 @@
 
 .custom-assets-empty {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
+  gap: 16px;
+  box-sizing: border-box;
   width: 100%;
   height: 100%;
-  padding: 24px;
+  padding: 16px 24px;
+  overflow-y: auto;
+  text-align: center;
 }
 
-.custom-assets-empty-card {
+.custom-assets-empty-icon {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 4px;
-  background: var(--background-gray);
-  max-width: 300px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
 }
 
-.custom-assets-empty-content {
-  display: flex;
-  flex-flow: row nowrap;
-  justify-content: space-between;
-  gap: 8px;
+.custom-assets-empty-icon svg {
+  width: 36px;
+  height: 36px;
 }
 
-.custom-assets-empty-content .icon-custom-assets {
-  background-image: url("../Assets/custom-asset-icon.svg");
-  background-size: 68px 68px;
-  background-repeat: no-repeat;
-  background-position: center;
-  width: 68px;
-  height: 64px;
-  flex-shrink: 0;
-}
-
-.custom-assets-empty-content p {
+.custom-assets-empty p {
+  max-width: 600px;
   margin: 0;
-  color: var(--text);
-  font-size: 12px;
-  line-height: 1.6;
+  color: var(--palette-neutral-gray3);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
-.custom-assets-empty-card a {
-  width: max-content;
-  align-self: flex-end;
+.custom-assets-empty strong {
+  color: var(--palette-neutral-softWhite);
+}
+
+.custom-assets-empty a {
+  color: var(--brand);
+  font-size: 14px;
   font-weight: 600;
-  padding: 0 8px;
+}
+
+/* The panel is short: at the height Creator Hub opens it, the icon gives its room to the text. */
+@container assets-content (height < 230px) {
+  .custom-assets-empty {
+    gap: 8px;
+  }
+
+  .custom-assets-empty-icon {
+    width: 48px;
+    height: 48px;
+  }
+
+  .custom-assets-empty-icon svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .custom-assets-empty p {
+    font-size: 14px;
+  }
 }

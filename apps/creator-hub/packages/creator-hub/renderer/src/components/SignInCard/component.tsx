@@ -1,8 +1,6 @@
-import React from 'react';
-import Button from '/@/atoms/Button';
-import Text from '/@/atoms/Text';
 import { t } from '/@/modules/store/translation/utils';
-import './styles.css';
+
+import { EmptyState } from '../ManagePage/EmptyState';
 
 type Props = {
   onClickSignIn: () => void;
@@ -10,26 +8,14 @@ type Props = {
   title: string;
 };
 
-const SignInCard: React.FC<Props> = ({ onClickSignIn, title }) => {
+export function SignInCard({ onClickSignIn, title }: Props) {
   return (
-    <div className="Card SignInCard">
-      <div className="CardContent CenteredContent">
-        <Text
-          className="CardTitle"
-          variant="h6"
-        >
-          {title}
-        </Text>
-        <Button
-          className="SignInButton"
-          variant="primary"
-          onClick={onClickSignIn}
-        >
-          {t('manage.sign_in.action')}
-        </Button>
-      </div>
+    <div className="SignInCard">
+      <EmptyState
+        icon="wave"
+        title={title}
+        action={{ label: t('manage.sign_in.action'), variant: 'primary', onClick: onClickSignIn }}
+      />
     </div>
   );
-};
-
-export { SignInCard };
+}

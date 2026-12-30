@@ -1,8 +1,8 @@
-import Button from '/@/atoms/Button';
 import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
 import logo from '/assets/images/logo-editor.png';
+import { DialogButton } from '/@/components/DialogButton';
 import { Modal } from '../index';
 
 import type { Props } from './types';
@@ -37,14 +37,13 @@ export function About({ open, version, onClose }: Props) {
             {`v${version}`}
           </Text>
         )}
-        <Button
-          className="AboutModalAction"
-          variant="primary"
-          fullWidth
+        <DialogButton
+          type="button"
+          tone="primary"
           onClick={onClose}
         >
           {t('modal.about.action')}
-        </Button>
+        </DialogButton>
       </div>
     </Modal>
   );

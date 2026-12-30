@@ -293,7 +293,8 @@
     },
     "no_scenes": {
       "title": "Crea tu primera escena",
-      "description": "Desata tu creatividad. Comienza a construir escenas para tus tierras y mundos y comparta con la comunidad.<a> Aprenda más sobre cómo crear escenas. </a>"
+      "description": "Desata tu creatividad. Comienza a construir escenas para tus tierras y mundos y comparta con la comunidad.<a> Aprenda más sobre cómo crear escenas. </a>",
+      "action": "Empieza a construir"
     },
     "sort": {
       "name": "Nombre",
@@ -1120,8 +1121,7 @@
           "title": "Tierras",
           "description": "Publica Escenas, crea Estates y gestiona los permisos de tu TIERRA."
         }
-      },
-      "open_in_browser": "Abrir en el Navegador"
+      }
     }
   },
   "templates": {

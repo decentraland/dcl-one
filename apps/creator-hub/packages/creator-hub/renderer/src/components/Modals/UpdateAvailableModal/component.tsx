@@ -1,8 +1,6 @@
 import { useCallback, useEffect } from 'react';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
-import { CloseIcon, InfoOutlinedIcon } from '/@/atoms/icons-material';
+import { InfoOutlinedIcon } from '/@/atoms/icons-material';
 import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
@@ -11,6 +9,7 @@ import InfluencePng from '/assets/images/influence.png';
 import { actions } from '/@/modules/store/settings';
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';
+import { DialogButton } from '/@/components/DialogButton';
 import { Modal } from '../index';
 import { Row } from '../../Row';
 import './styles.css';
@@ -38,17 +37,12 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
     <Modal
       size="tiny"
       open={open}
+      title={t('modal.app_settings.update.update_available')}
+      onClose={(_event, reason) => {
+        if (!reason) handleDismiss();
+      }}
     >
       <div className="UpdateAvailableModal">
-        <div className="CloseButtonContainer">
-          <IconButton
-            aria-label={t('modal.close')}
-            onClick={handleDismiss}
-          >
-            <CloseIcon fontSize="medium" />
-          </IconButton>
-        </div>
-        <Text variant="h5">{t('modal.app_settings.update.update_available')}</Text>
         <Text
           variant="body1"
           className="version"
@@ -61,28 +55,26 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
             alt="Update available"
           />
           <div className="ButtonContainer">
-            <Button
-              variant="primary"
-              className="actionButton"
+            <DialogButton
+              type="button"
+              tone="primary"
               disabled={installing}
               aria-busy={installing}
-              startIcon={
-                installing ? (
-                  <Spinner
-                    size={16}
-                    color="inherit"
-                  />
-                ) : undefined
-              }
               onClick={() => {
                 void analytics.track('Update Prompt', { action: 'install', version });
                 dispatch(actions.installUpdate());
               }}
             >
+              {installing && (
+                <Spinner
+                  size={16}
+                  color="inherit"
+                />
+              )}
               {installing
                 ? t('modal.app_settings.update.installing')
                 : t('modal.app_settings.update.install')}
-            </Button>
+            </DialogButton>
             <Row className="update-settings__message-container">
               <InfoOutlinedIcon />
               <Text variant="body2">{t('modal.app_settings.update.auto_restart')}</Text>

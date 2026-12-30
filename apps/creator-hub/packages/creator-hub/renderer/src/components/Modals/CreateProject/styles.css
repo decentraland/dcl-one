@@ -3,10 +3,18 @@
   flex-direction: column;
 }
 
-.CreateProjectModal .CreateProjectField + * {
-  margin-top: 16px;
+.CreateProjectModal .CreateProjectLabel {
+  margin-bottom: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.CreateProjectModal .CreateProjectField + .CreateProjectLabel {
+  margin-top: 24px;
 }
 
 .CreateProjectModal .error {
+  margin-top: 12px;
   color: var(--error);
 }

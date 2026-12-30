@@ -4,8 +4,8 @@ import Checkbox from '/@/atoms/Checkbox';
 
 import { t } from '/@/modules/store/translation/utils';
 
+import { DialogButton } from '/@/components/DialogButton';
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
 
 import type { Props } from './types';
 
@@ -26,20 +26,20 @@ export function DeleteProject({ open, project, onClose, onSubmit }: Props) {
       className="DeleteProjectModal"
       actions={
         <>
-          <Button
-            variant="text"
-            className="hub-button hub-button--secondary"
+          <DialogButton
+            type="button"
+            tone="secondary"
             onClick={onClose}
           >
             {t('modal.cancel')}
-          </Button>
-          <Button
-            variant="text"
-            className="hub-button hub-button--primary"
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="primary"
             onClick={handleSubmit}
           >
             {t('modal.confirm')}
-          </Button>
+          </DialogButton>
         </>
       }
     >

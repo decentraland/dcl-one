@@ -55,3 +55,13 @@
   outline: 2px solid var(--palette-info-light);
   outline-offset: 2px;
 }
+
+.actions {
+  display: flex;
+  gap: 24px;
+  margin-top: 16px;
+}
+
+.actions > button {
+  flex: 1 1 0;
+}

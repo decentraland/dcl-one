@@ -15,37 +15,37 @@ export const DeleteConfirmationModal = withSdk<DeleteConfirmationModalProps>(
       <Modal
         isOpen={open}
         onRequestClose={onClose}
-        className="DeleteConfirmationModal"
+        className="Modal--glow"
         overlayClassName="DeleteConfirmationModalOverlay"
       >
-        <div className="content">
-          <h2 className="title">Delete tag</h2>
-          <div className="description">
+        <div className="ModalBody ModalBody--message">
+          <h2 className="ModalTitle">Delete tag</h2>
+          <p className="ModalText">
             Deleting "{tag}" will remove it from the tag list and from every associated entity
             within this scene.
-          </div>
+          </p>
           {entitiesCount > 0 && (
-            <div className="warning">
+            <p className="ModalText ModalText--warning">
               This tag is currently used by {entitiesCount}{' '}
               {entitiesCount === 1 ? 'entity' : 'entities'}
-            </div>
+            </p>
           )}
-        </div>
-        <div className="actions">
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={onConfirm}
-          >
-            Remove
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
+          <div className="ModalActions">
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={onClose}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={onConfirm}
+            >
+              Remove
+            </Button>
+          </div>
         </div>
       </Modal>
     );

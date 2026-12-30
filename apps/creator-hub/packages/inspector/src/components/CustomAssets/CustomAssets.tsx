@@ -6,6 +6,7 @@ import { scrollOnWheel } from '../../lib/utils/wheel';
 import './CustomAssets.css';
 import type { CustomAsset } from '../../lib/logic/catalog';
 import CustomAssetIcon from '../Icons/CustomAsset';
+import { CustomItemsIcon } from '../Icons/AssetsTabs';
 import { useAppDispatch, useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -79,22 +80,20 @@ const CustomAssetItem: React.FC<CustomAssetItemProps> = ({
 const EmptyCustomAssets = () => {
   return (
     <div className="custom-assets-empty">
-      <div className="custom-assets-empty-card">
-        <div className="custom-assets-empty-content">
-          <i className="icon-custom-assets" />
-          <p>
-            Create custom items by selecting one or more entities, then choosing “
-            <strong>Create Custom Item</strong>” from the right-click menu.
-          </p>
-        </div>
-        <a
-          href="https://www.youtube.com/watch?v=7cGLu8P7dso"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          WATCH TUTORIAL
-        </a>
-      </div>
+      <span className="custom-assets-empty-icon">
+        <CustomItemsIcon />
+      </span>
+      <p>
+        Create custom items by selecting one or more entities, then choosing “
+        <strong>Create Custom Item</strong>” from the right-click menu.
+      </p>
+      <a
+        href="https://www.youtube.com/watch?v=7cGLu8P7dso"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        WATCH TUTORIAL
+      </a>
     </div>
   );
 };

@@ -432,7 +432,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               <div className={cx({ underlined: tab === AssetsTab.Levels })}>
                 <EditorNodeTypePrefab
                   className="levels-icon"
-                  size={24}
+                  size={20}
                   aria-hidden
                 />
                 <span>LEVELS</span>

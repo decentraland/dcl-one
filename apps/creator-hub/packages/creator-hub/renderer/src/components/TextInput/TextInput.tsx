@@ -78,7 +78,7 @@ function Field({
   );
 }
 
-/** The 46px text box of a form. */
+/** The 48px text box of a form. */
 export function FormTextInput(props: TextInputProps) {
   return (
     <Field

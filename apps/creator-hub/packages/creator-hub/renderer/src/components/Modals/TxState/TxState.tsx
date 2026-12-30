@@ -10,7 +10,6 @@ import { DialogButton } from '../../DialogButton';
 import { ExternalLink } from '../../ExternalLink';
 import { ClockIcon, WarningCircleIcon } from '../../Icons';
 import { Loader } from '../../Loader';
-import modal from '../DefaultModal/DefaultModal.module.css';
 
 import styles from './TxState.module.css';
 
@@ -138,7 +137,7 @@ export function TxState({ flow, doneText, stepLabels, onRetry, onClose }: Props)
           {t('tx.view_explorer')}
         </ExternalLink>
       )}
-      <div className={modal.actions}>
+      <div className={styles.actions}>
         {phase.secondary && (
           <DialogButton
             type="button"

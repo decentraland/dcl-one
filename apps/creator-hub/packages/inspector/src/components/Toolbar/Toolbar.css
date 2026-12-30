@@ -1,7 +1,11 @@
 .Toolbar {
   display: flex;
-  background-color: var(--tree-bg-color);
-  padding: 8px;
+  background-color: var(--panel);
+  align-items: center;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--palette-neutral-onyx);
   width: 100%;
 }
 

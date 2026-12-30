@@ -10,7 +10,7 @@ import { t } from '/@/modules/store/translation/utils';
 
 import { DialogButton } from '../../../DialogButton';
 import { InfoIcon } from '../../../Icons';
-import { TitleBarModal } from '../../../Modals/TitleBarModal';
+import { Modal } from '../../../Modals';
 import { FormTextInput } from '../../../TextInput';
 
 import styles from './PasswordModal.module.css';
@@ -98,14 +98,34 @@ export function PasswordModal({ open, mode, onCancel, onConfirm }: Props) {
   );
 
   return (
-    <TitleBarModal
+    <Modal
       open={open}
+      size="tiny"
       title={t(
         mode === 'create'
           ? 'world_detail.settings.password.create_title'
           : 'world_detail.settings.password.change_title',
       )}
-      onClose={onCancel}
+      onClose={() => onCancel()}
+      actions={
+        <>
+          <DialogButton
+            type="button"
+            tone="secondary"
+            onClick={onCancel}
+          >
+            {t('modal.cancel')}
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="primary"
+            disabled={!valid}
+            onClick={() => onConfirm(password)}
+          >
+            {t('modal.confirm')}
+          </DialogButton>
+        </>
+      }
     >
       <PasswordField
         label={t('world_detail.settings.password.type_password')}
@@ -127,29 +147,10 @@ export function PasswordModal({ open, mode, onCancel, onConfirm }: Props) {
         }
         onChange={setRepeat}
       />
-      <div className={styles.footer}>
-        <p className={styles.info}>
-          <InfoIcon />
-          {t('world_detail.settings.password.info')}
-        </p>
-        <div className={styles.actions}>
-          <DialogButton
-            type="button"
-            tone="secondary"
-            onClick={onCancel}
-          >
-            {t('modal.cancel')}
-          </DialogButton>
-          <DialogButton
-            type="button"
-            tone="primary"
-            disabled={!valid}
-            onClick={() => onConfirm(password)}
-          >
-            {t('modal.confirm')}
-          </DialogButton>
-        </div>
-      </div>
-    </TitleBarModal>
+      <p className={styles.info}>
+        <InfoIcon />
+        {t('world_detail.settings.password.info')}
+      </p>
+    </Modal>
   );
 }

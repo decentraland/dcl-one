@@ -8,8 +8,8 @@
   container: assets / inline-size;
 }
 
-/* The three browser tabs, per the Figma "3D Editor Bottom Panel" header: a 54px bar, tabs
-   20px apart with a 24px glyph and an uppercase semibold label, the current one in Snow with a
+/* The browser tabs, per the Figma "bottom-panel-header": a 40px bar, tabs
+   16px apart with a 20px glyph and a 12px uppercase semibold label, the current one in Snow with a
    2px Snow underline on the bar's edge and the rest in Silver. */
 .Assets .Assets-buttons {
   display: flex;
@@ -18,8 +18,8 @@
   align-items: center;
   justify-content: center;
   column-gap: 12px;
-  min-height: 54px;
-  border-bottom: 1px solid var(--base-17);
+  min-height: 40px;
+  border-bottom: 1px solid var(--black);
 }
 
 /* The tool groups share the space beside the tabs equally, which keeps the tabs centred; in a
@@ -35,7 +35,7 @@
   flex-wrap: wrap;
   justify-content: center;
   align-self: stretch;
-  column-gap: 20px;
+  column-gap: 16px;
 }
 
 /* Below the width every tool and tab need in one row (Creator Hub's full set), the tools share
@@ -81,8 +81,8 @@
 }
 
 .Assets .Assets-tabs > .tab svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   flex: none;
 }
 
@@ -91,7 +91,7 @@
 }
 
 .Assets .Assets-tabs > .tab span {
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 600;
   line-height: normal;
   text-transform: uppercase;
@@ -100,22 +100,25 @@
 
 .Assets .Assets-buttons .Assets-buttons-left {
   align-items: center;
-  padding: 8px 9px;
+  padding: 0 10px;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 10px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-left button {
-  margin: 3px;
   display: flex;
   align-items: center;
-  padding: 8px 9px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
   font-weight: 600;
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-left .import-button svg {
-  stroke-width: 3;
+  width: 16px;
+  height: 16px;
 }
 
 .Assets .Assets-buttons .Assets-buttons-left .icon-item {
@@ -142,15 +145,15 @@
 }
 
 .Assets .Assets-buttons .Assets-buttons-left .icon-item:hover {
-  background-color: var(--background-gray);
+  background-color: var(--palette-whiteTransparent-subtle);
 }
 
 .Assets .Assets-buttons .Assets-buttons-right {
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 4px;
-  padding: 8px 12px;
+  gap: 10px;
+  padding: 0 10px;
 }
 
 /* The 32px panel toggles (preview pane, folder tree), per the Figma PreviewToggle and
@@ -246,8 +249,8 @@
 }
 
 .Assets .Assets-buttons .Assets-buttons-right .collapse-toggle svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
 }
 
 .Assets .Assets-body {
@@ -262,6 +265,7 @@
 }
 
 .Assets .Assets-content {
+  container: assets-content / size;
   background: var(--tree-bg-color) !important;
   flex: 1;
   overflow: hidden;
@@ -438,19 +442,19 @@
 
 .Assets-search input {
   width: 100%;
-  height: 28px;
-  padding: 0 28px 0 32px;
-  border: none;
+  height: 32px;
+  padding: 0 28px 0 34px;
+  border: 1px solid var(--palette-whiteTransparent-blurry);
   border-radius: 8px;
   outline: none;
-  background-color: var(--gray-0);
-  color: var(--white-gray);
-  font-size: 12px;
-  font-weight: 500;
+  background-color: var(--palette-whiteTransparent-faint);
+  color: var(--white);
+  font-size: 14px;
+  font-weight: 400;
 }
 
 .Assets-search input::placeholder {
-  color: var(--base-08);
+  color: var(--neutral-grey-3);
 }
 
 .Assets-search input:focus {

@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import TextField from '/@/atoms/TextField';
 
 import { t } from '/@/modules/store/translation/utils';
 import { getBaseName, isValidFolderName } from '/shared/utils';
 
+import { DialogButton } from '/@/components/DialogButton';
+import { FormTextInput } from '/@/components/TextInput';
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
 
 import type { Props } from './types';
 
@@ -15,6 +15,7 @@ import './styles.css';
 
 export function RenameFolder({ open, project, onClose, onSubmit }: Props) {
   const currentName = getBaseName(project.path);
+  const nameId = useId();
   const [name, setName] = useState(currentName);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -67,16 +68,16 @@ export function RenameFolder({ open, project, onClose, onSubmit }: Props) {
       onClose={onClose}
       actions={
         <>
-          <Button
-            variant="text"
-            className="hub-button hub-button--secondary"
+          <DialogButton
+            type="button"
+            tone="secondary"
             onClick={onClose}
           >
             {t('modal.cancel')}
-          </Button>
-          <Button
-            variant="text"
-            className="hub-button hub-button--primary"
+          </DialogButton>
+          <DialogButton
+            type="button"
+            tone="primary"
             onClick={handleSubmit}
             disabled={loading || isEmpty || isUnchanged || isInvalid}
           >
@@ -89,15 +90,20 @@ export function RenameFolder({ open, project, onClose, onSubmit }: Props) {
             ) : (
               t('modal.confirm')
             )}
-          </Button>
+          </DialogButton>
         </>
       }
     >
       <div className="RenameFolderFormControl">
-        <Text variant="body1">{t('modal.rename_folder.field_label')}</Text>
-        <TextField
+        <label
+          className="RenameFolderLabel"
+          htmlFor={nameId}
+        >
+          {t('modal.rename_folder.field_label')}
+        </label>
+        <FormTextInput
+          id={nameId}
           className="RenameFolderField"
-          tone="neutral"
           fullWidth
           value={name}
           onChange={handleChange}

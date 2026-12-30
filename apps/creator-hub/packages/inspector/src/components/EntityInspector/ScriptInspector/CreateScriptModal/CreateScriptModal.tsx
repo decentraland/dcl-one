@@ -49,12 +49,12 @@ export const CreateScriptModal: React.FC<Props> = ({ isOpen, onClose, onCreate, 
     <Modal
       isOpen={isOpen}
       onRequestClose={handleClose}
-      className="CreateScriptModal"
+      className="CreateScriptModal Modal--glow"
       overlayClassName="CreateScriptModalOverlay"
     >
-      <div className="CreateScriptModalContent">
-        <h2 className="title">Create New Script</h2>
-        <p className="subtitle">A new Script will be placed inside your Scene Assets folder.</p>
+      <div className="ModalBody">
+        <h2 className="ModalTitle">Create New Script</h2>
+        <p className="ModalText">A new Script will be placed inside your Scene Assets folder.</p>
 
         <div className="script-preview">
           <label
@@ -64,7 +64,7 @@ export const CreateScriptModal: React.FC<Props> = ({ isOpen, onClose, onCreate, 
             Script File
           </label>
           <div className="icon-container">
-            <CodeIcon size={64} />
+            <CodeIcon size={48} />
           </div>
           <TextField
             id={inputId}
@@ -84,23 +84,21 @@ export const CreateScriptModal: React.FC<Props> = ({ isOpen, onClose, onCreate, 
           )}
         </div>
 
-        <div className="actions">
+        <div className="ModalActions">
           <Button
             variant="secondary"
-            size="sm"
-            className="cancel-button"
+            size="lg"
             onClick={handleClose}
           >
-            CANCEL
+            Cancel
           </Button>
           <Button
-            variant="secondary"
-            size="sm"
-            className="create-button"
+            variant="primary"
+            size="lg"
             onClick={handleCreate}
             disabled={!scriptName.trim() || !!error}
           >
-            CREATE
+            Create
           </Button>
         </div>
       </div>

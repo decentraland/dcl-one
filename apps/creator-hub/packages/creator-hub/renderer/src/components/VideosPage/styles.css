@@ -5,8 +5,8 @@
 .VideosPage .playlists {
   display: flex;
   flex-direction: column;
-  gap: 48px;
-  margin-top: 48px;
+  gap: 32px;
+  margin-top: 32px;
 }
 
 .VideosPage .playlist {

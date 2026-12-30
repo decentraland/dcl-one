@@ -12,7 +12,8 @@
   --built-in-badge-bg-color: #63b4f6;
   --built-in-badge-fg-color: #35333b;
   --panel: var(--base-20);
-  --tree-bg-color: var(--panel);
+  /* The side and bottom panels sit on Charcoal; the tab strips and the toolbar on Shadow. */
+  --tree-bg-color: var(--panel-2);
   --tree-border-color: var(--vscode-panel-border, #333333);
   --input-border-color: var(--vscode-input-border, #cdcccc);
   --button-color: var(--vscode-button-foreground, var(--black));

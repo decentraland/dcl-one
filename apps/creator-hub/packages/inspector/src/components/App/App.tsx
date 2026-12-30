@@ -89,8 +89,8 @@ const App = () => {
 
   // Collapse the panel at 75 pixels
   const collapseAt = (75 / Math.max(1, height ?? 1)) * 100;
-  // Footer's height is 48 pixels, so we need to calculate the percentage of the screen that it takes to pass as the minSize prop for the Panel
-  const footerMin = (48 / Math.max(1, height ?? 1)) * 100;
+  // The panel's header is 40 pixels high, so we need to calculate the percentage of the screen that it takes to pass as the minSize prop for the Panel
+  const footerMin = (40 / Math.max(1, height ?? 1)) * 100;
 
   return (
     <div

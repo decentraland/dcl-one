@@ -108,18 +108,18 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 10px 14px;
-  width: 88px;
-  height: 76px;
-  background-color: rgba(255, 255, 255, 0.02);
+  padding: 8px 10px;
+  width: 80px;
+  height: 70px;
+  border-color: transparent;
+  border-radius: 8px;
   transition:
     background-color 80ms linear,
     border-color 80ms linear;
 }
 
 .ui-designer-bottom-bar .ui-designer-palette-card:hover:not(.disabled) {
-  background-color: var(--ui-designer-control-accent-15);
-  border-color: var(--ui-designer-control-accent-62);
+  background-color: var(--palette-whiteTransparent-subtle);
 }
 
 .ui-designer-bottom-bar .ui-designer-palette-card:focus-visible {
@@ -377,7 +377,7 @@
 .ui-designer-rail-search {
   display: flex;
   flex-shrink: 0;
-  padding: var(--uid-space-2);
+  padding: 4px;
 }
 
 .ui-designer-rail-search .LeftIcon {

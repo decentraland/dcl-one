@@ -1,20 +1,8 @@
-/* The look of the contained and text buttons this modal had before the move to the shared atoms. */
-
-.contained.contained {
-  min-width: 64px;
-  letter-spacing: 0.4px;
-}
-
-.primary.primary {
-  background: var(--brand);
-}
-
-.primary.primary:not(:disabled):hover {
-  background: #f26276;
-}
-
+/* Figma text-button. */
 .text.text {
   min-width: 64px;
   padding: 6px 8px;
-  letter-spacing: 0.4px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
 }

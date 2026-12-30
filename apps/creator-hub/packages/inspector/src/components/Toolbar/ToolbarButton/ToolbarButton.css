@@ -5,10 +5,10 @@
   color: #fff;
   background-color: var(--gray-0);
   font-size: 16px;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   min-width: 32px;
-  height: 30px;
+  height: 26px;
 }
 
 .ToolbarButton:hover:not(:disabled) {

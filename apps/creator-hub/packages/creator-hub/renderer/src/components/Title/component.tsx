@@ -8,9 +8,12 @@ import { t } from '/@/modules/store/translation/utils';
 import type { Props } from './types';
 import styles from './component.module.css';
 
-export function Title({ id, value, onBack }: Props) {
+export function Title({ id, value, level = 'page', actions, onBack }: Props) {
   return (
-    <div className={cx('Title', styles.root)}>
+    <div
+      className={cx('Title', styles.root)}
+      data-level={level}
+    >
       {onBack && (
         <IconButton
           className={styles.back}
@@ -24,11 +27,12 @@ export function Title({ id, value, onBack }: Props) {
       <Text
         id={id}
         className={styles.heading}
-        variant="h3"
-        as="h1"
+        variant="h5"
+        as={level === 'section' ? 'h2' : 'h1'}
       >
         {value}
       </Text>
+      {actions && <div className={styles.actions}>{actions}</div>}
     </div>
   );
 }

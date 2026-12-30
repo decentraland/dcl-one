@@ -141,6 +141,10 @@
   line-height: 1.5;
 }
 
+.ModalBody .ModalText--warning {
+  color: var(--error);
+}
+
 /* A spinner over one line of status, for a modal that is only waiting */
 
 .ModalLoading {

@@ -1,119 +1,74 @@
-import React from 'react';
-import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
-import Text from '/@/atoms/Text';
+import type { ReactNode } from 'react';
+import { CalendarMonthIcon, LayersIcon, LinkIcon, LocationOnIcon } from '/@/atoms/icons-material';
 
 import { misc } from '#preload';
 
 import { t } from '/@/modules/store/translation/utils';
 import { CLAIM_NAME_URL, CREATE_EVENT_URL } from '/@/modules/utils';
 
-import CollectionsPng from '/assets/images/collections.png';
-import NamesPng from '/assets/images/names.png';
-import LandPng from '/assets/images/land.png';
-import NewEventPng from '/assets/images/new-event.png';
-
+import { Container } from '../Container';
+import { ContentCard, ContentCardGrid } from '../ContentCard';
 import { Navbar, NavbarItem } from '../Navbar';
+import { Title } from '../Title';
 
-import './styles.css';
+import styles from './component.module.css';
 
 const BUILDER_URL = 'https://decentraland.org/builder';
 const COLLECTIONS_URL = 'https://decentraland.org/create/collections';
 
-const HorizontalCardWithImage: React.FC<{
-  className?: string;
-  title: string;
-  description: string;
-  image: string;
-  action: () => void;
-}> = React.memo(({ className, title, description, image, action }) => (
-  <div className={cx('HorizontalCardWithImage', className)}>
-    <div className="CardImage">
-      <img src={image} />
-    </div>
-    <div className="CardContent">
-      <div>
-        <Text
-          variant="h6"
-          className="title"
-        >
-          {title}
-        </Text>
-        <Text variant="body2">{description}</Text>
-      </div>
-      <div className="CardActions">
-        <Button
-          className="CardAction"
-          variant="text"
-          onClick={action}
-        >
-          {t('more.cards.open_in_browser')}
-        </Button>
-      </div>
-    </div>
-  </div>
-));
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className={styles.section}>
+      <Title
+        level="section"
+        value={title}
+      />
+      <ContentCardGrid>{children}</ContentCardGrid>
+    </section>
+  );
+}
 
 export function MorePage() {
   return (
     <main className="MorePage">
       <Navbar active={NavbarItem.MORE} />
-      <div className="MoreContainer">
-        <Text
-          variant="h3"
-          className="PageTitle"
-        >
-          {t('more.header.title')}
-        </Text>
-        <Text
-          className="CardsSection"
-          variant="h6"
-        >
-          {t('more.cards.create.title')}
-        </Text>
-        <div className="CardsGrid CardsGridSpaced">
-          <div className="CardsGridItem">
-            <HorizontalCardWithImage
+      <Container>
+        <div className={styles.content}>
+          <Title value={t('more.header.title')} />
+          <Section title={t('more.cards.create.title')}>
+            <ContentCard
+              external
+              icon={<CalendarMonthIcon />}
               title={t('more.cards.create.submit_event.title')}
               description={t('more.cards.create.submit_event.description')}
-              action={() => misc.openExternal(CREATE_EVENT_URL)}
-              image={NewEventPng}
+              onClick={() => misc.openExternal(CREATE_EVENT_URL)}
             />
-          </div>
-          <div className="CardsGridItem">
-            <HorizontalCardWithImage
+            <ContentCard
+              external
+              icon={<LayersIcon />}
               title={t('more.cards.create.collections.title')}
               description={t('more.cards.create.collections.description')}
-              action={() => misc.openExternal(COLLECTIONS_URL)}
-              image={CollectionsPng}
+              onClick={() => misc.openExternal(COLLECTIONS_URL)}
             />
-          </div>
-        </div>
-        <Text
-          className="CardsSection"
-          variant="h6"
-        >
-          {t('more.cards.manage.title')}
-        </Text>
-        <div className="CardsGrid">
-          <div className="CardsGridItem">
-            <HorizontalCardWithImage
+          </Section>
+          <Section title={t('more.cards.manage.title')}>
+            <ContentCard
+              external
+              icon={<LinkIcon />}
               title={t('more.cards.manage.names.title')}
               description={t('more.cards.manage.names.description')}
-              action={() => misc.openExternal(CLAIM_NAME_URL)}
-              image={NamesPng}
+              onClick={() => misc.openExternal(CLAIM_NAME_URL)}
             />
-          </div>
-          <div className="CardsGridItem">
-            <HorizontalCardWithImage
+            <ContentCard
+              external
+              icon={<LocationOnIcon />}
               title={t('more.cards.manage.land.title')}
               description={t('more.cards.manage.land.description')}
-              action={() => misc.openExternal(`${BUILDER_URL}/land`)}
-              image={LandPng}
+              onClick={() => misc.openExternal(`${BUILDER_URL}/land`)}
             />
-          </div>
+          </Section>
         </div>
-      </div>
+      </Container>
     </main>
   );
 }
