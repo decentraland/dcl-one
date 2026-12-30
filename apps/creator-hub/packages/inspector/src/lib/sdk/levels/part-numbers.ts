@@ -1,8 +1,13 @@
 import { hash } from './format';
 
-/** Above the numbers that a level gets when it is made, and within what an entity can be. */
+/** Above the numbers that a level gets when it is made. */
 const FIRST = 2 ** 16;
-const COUNT = 2 ** 31 - FIRST;
+/**
+ * The SDK has no name between players for a part from this number on (`toPartName` in its
+ * `level-parts.ts`): who joins later would have such a part twice.
+ */
+const LIMIT = 511 * 2 ** 15;
+const COUNT = LIMIT - FIRST;
 
 /**
  * A number for a part that is added to a level. Two scenes can each add one to the same level, and
