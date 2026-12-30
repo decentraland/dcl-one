@@ -1,13 +1,14 @@
 //! What each call answers when its database call fails. The friends, the
-//! blocked users and the blocking status are a remote error, where upstream
-//! answers empty lists: a client reads them when it connects and keeps them,
-//! so it could not tell a failed read from having no friends or blocks. The
-//! others answer as upstream's `rpc-server/services` specs
-//! (`decentraland/social-service-ea` at `fb3dcb8`) assert for a rejected
-//! component: the empty page for the mutual friends, `internalServerError`
-//! for the request lists, the incoming call and a block or unblock (which
-//! tells no one). The pool points at a closed port, so every query fails
-//! without a database.
+//! mutual friends, the blocked users and the blocking status are a remote
+//! error, where upstream answers empty lists: a client could not tell a
+//! failed read from having no friends or blocks. The others answer as
+//! upstream's `rpc-server/services` specs (`decentraland/social-service-ea`
+//! at `fb3dcb8`) assert for a rejected component: `internalServerError` for
+//! the request lists, the incoming call and a block or unblock (which tells
+//! no one). The pool points at a closed port, so every query fails without a
+//! database.
+
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::rpc::drpc::rpc_protocol::RemoteError;
@@ -31,10 +32,6 @@ const PAGE: Option<Pagination> = Some(Pagination {
     offset: 0,
 });
 
-fn empty_page() -> Option<PaginatedResponse> {
-    Some(PaginatedResponse { total: 0, page: 1 })
-}
-
 /// The error a client is sent, which no list can be read from.
 fn assert_internal<T: std::fmt::Debug>(call: &str, answer: Result<T, SocialError>) {
     let error = RemoteError::from(answer.expect_err(call));
@@ -54,6 +51,17 @@ async fn a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list() 
     assert_internal(
         "GetFriends",
         svc.get_friends(friends, procedure_ctx(&ctx, &me, 72)).await,
+    );
+    let mutual = GetMutualFriendsPayload {
+        user: Some(User {
+            address: addr("fail7"),
+        }),
+        pagination: PAGE,
+    };
+    assert_internal(
+        "GetMutualFriends",
+        svc.get_mutual_friends(mutual, procedure_ctx(&ctx, &me, 77))
+            .await,
     );
     let blocked = GetBlockedUsersPayload { pagination: PAGE };
     assert_internal(
@@ -82,9 +90,12 @@ async fn unreadable_profiles_leave_the_friends_and_blocked_users_by_address() {
         Arc::new(FakeVoiceRooms::new(pool)),
     );
     let (me, friend, blocked) = (addr("fail4"), addr("fail5"), addr("fail6"));
-    db.apply_friendship_action(&me, &friend, "accept", true, None, None)
-        .await
-        .unwrap();
+    let other = addr("fail8");
+    for wallet in [&me, &other] {
+        db.apply_friendship_action(wallet, &friend, "accept", true, None, None)
+            .await
+            .unwrap();
+    }
     db.block_user_recording_action(&me, &blocked).await.unwrap();
 
     let svc = SocialServiceImpl;
@@ -104,6 +115,19 @@ async fn unreadable_profiles_leave_the_friends_and_blocked_users_by_address() {
         }]
     );
     assert_eq!(friends.pagination_data, page);
+    let mutual = svc
+        .get_mutual_friends(
+            GetMutualFriendsPayload {
+                user: Some(User {
+                    address: other.clone(),
+                }),
+                pagination: PAGE,
+            },
+            procedure_ctx(&ctx, &me, 78),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mutual, friends);
 
     let blocks = svc
         .get_blocked_users(
@@ -120,7 +144,137 @@ async fn unreadable_profiles_leave_the_friends_and_blocked_users_by_address() {
     assert_eq!(blocks.pagination_data, page);
 
     cleanup_pair(&db, &me, &friend).await;
+    cleanup_pair(&db, &other, &friend).await;
     cleanup_pair(&db, &me, &blocked).await;
+}
+
+/// Only the profiles can't be read: the streams still name the wallet of each
+/// update, in the first list and after it.
+#[tokio::test]
+async fn unreadable_profiles_leave_the_friend_updates_by_address() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let db = Db::new(pool.clone());
+    let ctx = Context::new(
+        VoiceSettings::default(),
+        db.clone(),
+        Profiles::new(Some(unreachable_pool())),
+        Arc::new(FakeVoiceRooms::new(pool)),
+    );
+    let (me, friend) = (addr("fail9"), addr("faila"));
+    db.apply_friendship_action(&me, &friend, "accept", true, None, None)
+        .await
+        .unwrap();
+    ctx.topology().set_members_for_tests([friend.as_str()]);
+    let by_address = || {
+        Some(FriendProfile {
+            address: friend.clone(),
+            ..Default::default()
+        })
+    };
+    let online = || FriendConnectivityUpdate {
+        stream_closed: None,
+        friend: by_address(),
+        status: ConnectivityStatus::Online as i32,
+    };
+
+    let svc = SocialServiceImpl;
+    let mut updates = svc
+        .subscribe_to_friend_connectivity_updates(
+            procedure_ctx(&ctx, &me, 79),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next_update(&mut updates).await, online(), "first list");
+    ctx.pubsub()
+        .publish(&me, SocialEvent::FriendConnectivity(online()));
+    assert_eq!(next_update(&mut updates).await, online(), "after it");
+
+    let mut updates = svc
+        .subscribe_to_friendship_updates(procedure_ctx(&ctx, &me, 80), CancellationToken::new())
+        .await
+        .unwrap();
+    let request = FriendshipUpdate {
+        stream_closed: None,
+        update: Some(friendship_update::Update::Request(
+            friendship_update::RequestResponse {
+                friend: by_address(),
+                ..Default::default()
+            },
+        )),
+    };
+    ctx.pubsub()
+        .publish(&me, SocialEvent::Friendship(request.clone()));
+    assert_eq!(next_update(&mut updates).await, request);
+    cleanup_pair(&db, &me, &friend).await;
+}
+
+/// The first list has two pages, and the profiles' database accepts a
+/// connection and then says nothing.
+#[tokio::test]
+async fn the_first_list_waits_once_for_profiles_that_do_not_answer() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "postgres://postgres@{}/silent",
+        silent.local_addr().unwrap()
+    );
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reads.clone();
+    let server = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            open.push(socket);
+        }
+    });
+    let profiles = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(250))
+        .connect_lazy(&url)
+        .unwrap();
+    let ctx = Context::new(
+        VoiceSettings::default(),
+        Db::new(pool.clone()),
+        Profiles::new(Some(profiles)),
+        Arc::new(FakeVoiceRooms::new(pool.clone())),
+    );
+    let me = addr("failb");
+    let mut friends: Vec<String> = (0..257).map(|n| addr(&format!("failc{n}"))).collect();
+    friends.sort();
+    sqlx::query(
+        "INSERT INTO social.friendships (id, address_requester, address_requested, is_active, last_action, last_actor) \
+         SELECT gen_random_uuid(), $1, friend, true, 'accept', $1 FROM unnest($2::text[]) AS friend",
+    )
+    .bind(&me)
+    .bind(&friends)
+    .execute(&pool)
+    .await
+    .unwrap();
+    ctx.topology()
+        .set_members_for_tests(friends.iter().map(String::as_str));
+
+    let mut updates = SocialServiceImpl
+        .subscribe_to_friend_connectivity_updates(
+            procedure_ctx(&ctx, &me, 81),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    for friend in &friends {
+        let update = next_update(&mut updates).await;
+        assert_eq!(update.friend.unwrap().address, *friend);
+    }
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    server.abort();
+    sqlx::query("DELETE FROM social.friendships WHERE address_requester = $1")
+        .bind(&me)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -129,21 +283,6 @@ async fn the_other_failed_calls_answer_as_upstream_does() {
     let me = addr("fail1");
     let other = addr("fail2");
     let svc = SocialServiceImpl;
-
-    let mutual = svc
-        .get_mutual_friends(
-            GetMutualFriendsPayload {
-                user: Some(User {
-                    address: other.clone(),
-                }),
-                pagination: PAGE,
-            },
-            procedure_ctx(&ctx, &me, 62),
-        )
-        .await
-        .unwrap();
-    assert!(mutual.friends.is_empty());
-    assert_eq!(mutual.pagination_data, empty_page());
 
     for incoming in [true, false] {
         let payload = GetFriendshipRequestsPayload { pagination: PAGE };

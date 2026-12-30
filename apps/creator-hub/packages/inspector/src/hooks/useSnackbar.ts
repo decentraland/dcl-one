@@ -19,17 +19,20 @@ export type NotificationRequest = {
  * It relies on creator-hub snackbar system via RPC.
  */
 export const useSnackbar = () => {
-  const pushNotification = React.useCallback(async (type: NotificationType, message: string) => {
-    try {
-      const sceneClient = getSceneClient();
-      if (!sceneClient) return;
+  const pushNotification = React.useCallback(
+    async (type: NotificationType, message: string, description?: string) => {
+      try {
+        const sceneClient = getSceneClient();
+        if (!sceneClient) return;
 
-      const notification: NotificationRequest = { severity: type, message };
-      await sceneClient.pushNotification(notification);
-    } catch (error) {
-      console.error('Failed to push notification:', error);
-    }
-  }, []);
+        const notification: NotificationRequest = { severity: type, message, description };
+        await sceneClient.pushNotification(notification);
+      } catch (error) {
+        console.error('Failed to push notification:', error);
+      }
+    },
+    [],
+  );
 
   return {
     pushNotification,

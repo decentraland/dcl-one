@@ -1,23 +1,37 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createCartStore, type CartStore } from "@shop/cart/store";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import type { ManaWei } from "@shop/model/money";
 import { latestOffChainMarketplace, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { landNetwork } from "@shop/land/contracts";
+import { ShopServicesProvider } from "../../checkout/services";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, type EthereumPurchase } from "../../market/ethereum/venue";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
-vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {}, record: null as Record<string, unknown> | null }));
+const PRESSED = vi.hoisted(() => ({ wallet: "of the press" }));
+vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable, ethereumWalletNow: () => PRESSED }));
+const boughtName = vi.hoisted(() => vi.fn());
+vi.mock("./BoughtName", async (original) => {
+  const { BoughtName: Real } = await original<typeof import("./BoughtName")>();
+  // The real one only where a test plays its own send too (`hook.record`).
+  return { BoughtName: (props: Parameters<typeof Real>[0]) => (boughtName(props), hook.record ? <Real {...props} /> : <div data-testid="bought-name" />) };
+});
+vi.mock("../lib/useNameRecord", () => ({ useNameRecord: () => ({ record: "open", checking: false, check: () => {}, took: () => {} }) }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: { kind: string } | null, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
+    if (purchase?.kind === "action") return hook.record;
     hook.seen.push(purchase);
+    hook.buySent = onBuySent;
     return hook.view;
   },
 }));
@@ -38,7 +52,7 @@ const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 120n * 
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 
 const LISTING: NonNullable<Props["listing"]> = { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address };
@@ -53,12 +67,14 @@ const base: Props = {
   env: { chainId: 1 } as Props["env"],
 };
 
-function mount(over: Partial<Props> = {}) {
+function mount(over: Partial<Props> = {}, cart: CartStore = createCartStore({ storage: () => null })) {
   const props = { ...base, onClose: vi.fn(), onBought: vi.fn(), ...over };
   const client = new QueryClient();
   const tree = (next: Partial<Props> = {}) => (
     <QueryClientProvider client={client}>
-      <EthereumPay {...props} {...next} />
+      <ShopServicesProvider value={{ cart }}>
+        <EthereumPay {...props} {...next} />
+      </ShopServicesProvider>
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -86,7 +102,7 @@ describe("the open offers a purchase leaves without their authorization", () => 
     await act(async () => {});
     toReview();
     await act(async () => {});
-    expect(screen.queryAllByText(/the MANA you authorized for your open offers \(180 MANA\)/)).toHaveLength(told ? 1 : 0);
+    expect(screen.queryAllByText(/the MANA you authorized for your open offers/).map((said) => said.textContent)).toEqual(told ? [expect.stringContaining("for your open offers (180 MANA)")] : []);
     expect(readOpenOffers).toHaveBeenCalledTimes(allowanceLeft === null ? 0 : 1);
   });
 
@@ -111,6 +127,65 @@ describe("EthereumPay", () => {
     show();
   });
 
+  it.each([
+    ["with what was confirmed for its ENS record, and the wallet it was confirmed with", true, 9n],
+    ["with neither, found again after a reload", false, null],
+  ])("should hand a used NAME that was bought over %s", (_how, pressed, recordMax) => {
+    boughtName.mockClear();
+    const token = { ...base.token, contractAddress: net.nameRegistrar };
+    const { update } = mount({ token, listing: { ...LISTING, contractAddress: net.nameRegistrar } });
+    if (pressed) {
+      toReview();
+      fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
+    }
+    const send = { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed" }] } as const;
+    show({ send, recordMax });
+    update();
+    expect(screen.getByTestId("bought-name")).toBeInTheDocument();
+    expect(boughtName.mock.lastCall![0]).toMatchObject({ bought: send, confirmed: recordMax, account: ACCOUNT, token });
+    expect((boughtName.mock.lastCall![0] as { pressedWith: { current: unknown } }).pressedWith.current).toBe(pressed ? PRESSED : null);
+  });
+
+  it.each([
+    ["the network refused it", { send: { kind: "failed", reason: "reverted", steps: [{ step: "take-record", state: "failed", fee: 4n }] } }],
+    ["it was taken over, and somebody else has it since", { done: { kind: "record-taken", steps: [] } }],
+  ])("should send the record of a used NAME once per purchase confirmed, though the switch goes off and on after %s", (_how, ended) => {
+    const token = { ...base.token, contractAddress: net.nameRegistrar };
+    const ready = { fee: { likely: 1n, max: 2n }, steps: ["take-record"] };
+    const confirmWith = vi.fn(async () => true);
+    const confirm = vi.fn(async () => true);
+    const record = (over: object) => {
+      hook.record = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } }, review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, waitsForAnother: null, confirmWith, confirm, refresh: vi.fn(async () => (record({ review: ready }), false)), ...over };
+    };
+    record({ review: ready });
+    const complete = () => show({ send: { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed" }] }, recordMax: 9n });
+    const { update } = mount({ token, listing: { ...LISTING, contractAddress: net.nameRegistrar } });
+    toReview();
+    fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
+    complete();
+    update();
+    expect(confirmWith.mock.calls).toEqual([[PRESSED, ready]]);
+    record(ended);
+    update();
+    hook.capable = false;
+    update();
+    expect(screen.queryByRole("button", { name: /Try again|Take over/ })).toBeNull();
+    hook.capable = true;
+    update();
+    update();
+    expect(screen.getByRole("dialog", { name: /Purchase complete!/ })).toBeInTheDocument();
+    expect(confirmWith).toHaveBeenCalledOnce();
+    // Asked for again, it is reviewed first, and sent only once that is confirmed.
+    fireEvent.click(screen.getByRole("button", { name: /Try again|Take over ENS record/ }));
+    update();
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirmWith).toHaveBeenCalledOnce();
+    expect(did.confirm).toHaveBeenCalledOnce();
+    hook.record = null;
+  });
+
   it("should check the balances, then review, and only then confirm", () => {
     mount();
     expect(screen.getByTestId("ethereum-checks")).toHaveTextContent("This LAND is sold on Ethereum.");
@@ -119,6 +194,12 @@ describe("EthereumPay", () => {
     expect(did.confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
     expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it("should show the network fee in USD too on its checks once ETH/USD is known", () => {
+    show({ usd: { mana: null, eth: { rate: 340_012_345_678n, decimals: 8 } } });
+    mount();
+    expect(screen.getByText("ETH for the network fee").closest("li")).toHaveTextContent(/About [\d.]+ ETH \(≈ \$[\d,.]+\) Up to [\d.]+ ETH · you have/);
   });
 
   it("should read the balances again after buying MANA", () => {
@@ -150,7 +231,7 @@ describe("EthereumPay", () => {
       update({ open: false, listing });
       update({ open: true, listing });
       expect(did.refresh).toHaveBeenCalledTimes(2);
-      expect(lastPurchase()).toMatchObject({ kind: "legacy", order: { price: (200n * MANA).toString() } });
+      expect(lastPurchase()).toMatchObject({ kind: "legacy", order: { id: LISTING.orderId, price: (200n * MANA).toString() } });
     });
   });
 
@@ -307,6 +388,21 @@ describe("EthereumPay", () => {
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
   });
 
+  it.each([
+    ["take the token off the cart it was saved in", ACCOUNT, 0],
+    ["leave another account's cart alone", `0x${"b2".repeat(20)}`, 1],
+  ])("should %s, once the purchase is sent, also with the page left", (_what, inCart, left) => {
+    const cart = createCartStore({ storage: () => null });
+    cart.scopeTo(inCart);
+    cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
+    show();
+    mount({}, cart);
+    expect(cart.getSnapshot().lines).toHaveLength(1);
+    cleanup();
+    hook.buySent();
+    expect(cart.getSnapshot().lines).toHaveLength(left);
+  });
+
   it("should stay open while a step has to be sent", () => {
     show({ review: null, mustStayOpen: true, send: { kind: "sending", steps: [{ step: "buy", state: "waiting" }] } });
     const { onClose } = mount();
@@ -403,19 +499,45 @@ describe("EthereumPay", () => {
       ["as it is sent", { kind: "failed", reason: "rejected", steps: [{ step: "buy", state: "waiting" }] }],
     ])("should say so %s, with nothing to confirm, and look again when asked", (_when, send) => {
       show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false } });
-      mount();
+      const page = mount();
       expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
       expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "waits");
       expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
       did.refresh.mockClear();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalledOnce();
+      // That read under way: its Check again shows so.
+      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false }, busy: true });
+      page.update();
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
     });
 
     it("should still say what a step of this one cost", () => {
       show({ review: null, waitsForAnother: { txUrl: null, earlierTransfer: false }, send: { kind: "failed", reason: "rejected", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "buy", state: "waiting" }] } });
       mount();
       expect(screen.getByTestId("ethereum-send")).toHaveTextContent("MANA authorized");
+    });
+
+    it("should say so over a failure whose turned-down step was kept, link that send and look again when asked", () => {
+      show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "buy", state: "failed", fee: 1n }] } });
+      mount();
+      expect(screen.getByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
+    });
+
+    it("should say so over a new fee a read finds behind it, with no fee to confirm, link that send and look again when asked", () => {
+      show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "buy", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+      mount();
+      expect(screen.getByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
     });
   });
 
@@ -563,6 +685,46 @@ describe("EthereumPay", () => {
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
       expect(dismiss).toHaveBeenCalledOnce();
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    });
+
+    describe("when the Dismiss ends late, once it had waited for another tab", () => {
+      /** A Dismiss that waits until `release`, as one does while another tab holds the account's lock. */
+      function waiting() {
+        let release!: () => void;
+        const dismiss = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+        return { dismiss, release: () => act(async () => release()) };
+      }
+
+      it("should leave the dialog another account opened since alone", async () => {
+        const { dismiss, release } = waiting();
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+        const { update, onClose } = mount({ listing: null, gone: true, kept });
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        hook.account = `0x${"b2".repeat(20)}`;
+        update();
+        expect(onClose).toHaveBeenCalledOnce();
+        // The page closes it, and the other account opens its own.
+        update({ open: false });
+        show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
+        update({ open: true });
+        expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "sending");
+        await release();
+        expect(onClose).toHaveBeenCalledOnce();
+      });
+
+      it("should leave alone the dialog the same account opened again since", async () => {
+        const { dismiss, release } = waiting();
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+        const { update, onClose } = mount({ listing: null, gone: true, kept });
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        fireEvent.click(screen.getByRole("button", { name: /close/i }));
+        expect(onClose).toHaveBeenCalledOnce();
+        update({ open: false });
+        update({ open: true });
+        await release();
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+      });
     });
 
     it("should stay open when it can't be put away", async () => {

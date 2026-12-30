@@ -4,6 +4,12 @@ import type { ManaWei, UsdCents } from "./money";
 
 export type PaymentMethod = "credits" | "mana";
 
+/** Why one ticked option doesn't pay, where Credits and MANA together do. */
+export const PAYS_ALONE = {
+  credits: "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
+  mana: "MANA can't pay for this on its own. Tick Credits too to pay part of it with them.",
+} as const satisfies Record<PaymentMethod, string>;
+
 export type Reason =
   | "creditsFirst"
   | "manaSecond"
@@ -23,7 +29,7 @@ export type WalletGuidance = {
   account: EvmAddress | null;
 };
 
-/** `chainEndpoint`: the node's endpoint for the line's chain. Clients accept it before a server sends it. */
+/** `chainEndpoint`: the node's endpoint for the line's chain, which has not answered. */
 export type MissingFact = "contractRegistry" | "collectionItem" | "nameRegistry" | "manaUsdRate" | "chainEndpoint";
 
 /**

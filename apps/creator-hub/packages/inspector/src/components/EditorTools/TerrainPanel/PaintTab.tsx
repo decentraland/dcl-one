@@ -12,7 +12,7 @@ import { BrushBlock, CommitRange, Segmented, useImagePicker } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint, Info, WithInfo } from './Hint';
+import { Hint, Info, WithInfo } from '../shared/Hint';
 
 /** Name, texture, border and removal of the layer the brush lays down. */
 const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {

@@ -107,6 +107,14 @@
   display: flex;
   gap: 20px;
 }
+/* With no map under it, the bar would lie over the notice shown in its place: it goes below. */
+.shop-lb-map--failed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  margin-top: 0;
+}
+.shop-lb-map--failed .shop-lb-maptop { position: static; align-self: flex-end; }
 .shop-lb-view { display: flex; flex: none; }
 /* The map's age, shown in this bar only on phones (below): elsewhere it sits in the map's own corner. */
 .shop-lb-maptop__age { display: none; }
@@ -149,7 +157,9 @@
   .shop-lb-tools { width: 100%; }
   .shop-lb-search { flex: 1 1 auto; width: auto; min-width: 0; }
   .shop-lb--map { padding: 0 0 32px; }
-  .shop-lb-map { margin-top: -16px; }
+  .shop-lb-map:not(.shop-lb-map--failed) { margin-top: -16px; }
+  .shop-lb-map--failed { padding: 0 var(--dcl-space-16); }
+  .shop-lb-map--failed .shop-lb-maptop { align-self: stretch; }
   .shop-lb-maptop { top: 12px; right: 12px; left: 12px; flex-wrap: wrap; gap: 10px; padding: 8px 12px; }
   /* The bar covers the map's status corner: its age moves into the bar, as its last row. */
   .shop-lb-map .shop-landmap__status { display: none; }

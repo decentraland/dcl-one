@@ -34,6 +34,8 @@ export async function createClient(userId: string, withNativeCore: boolean = fal
   const parents = new Map<Entity, Entity>()
   const kept = new Map<Entity, { timestamp: number; data: Uint8Array }>()
   const dead = new Set<Entity>()
+  // those it draws nothing of, as their scale is zero
+  const flat = new Set<Entity>()
   // what the renderer answers the scene's next send with, whatever that has in it
   const replies: Uint8Array[] = []
 
@@ -55,6 +57,8 @@ export async function createClient(userId: string, withNativeCore: boolean = fal
             kept.set(entityId, { timestamp, data: message.data.slice() })
             const value = TransformSchema.deserialize(new ReadWriteByteBuffer(message.data))
             drawn.set(entityId, value.position.x)
+            if (value.scale.x === 0) flat.add(entityId)
+            else flat.delete(entityId)
             if (value.parent && !dead.has(value.parent)) parents.set(entityId, value.parent)
             else parents.delete(entityId)
           } else {
@@ -109,6 +113,12 @@ export async function createClient(userId: string, withNativeCore: boolean = fal
     return (drawn.get(entity) ?? 0) + (parent === undefined ? 0 : seenAt(parent))
   }
 
+  /** Whether the entity, or anything it is attached to, has no size. */
+  function isHidden(entity: Entity): boolean {
+    const parent = parents.get(entity)
+    return flat.has(entity) || (parent !== undefined && isHidden(parent))
+  }
+
   return {
     userId,
     engine,
@@ -124,6 +134,7 @@ export async function createClient(userId: string, withNativeCore: boolean = fal
     drawn,
     parents,
     seenAt,
+    isHidden,
     rendererMoves
   }
 }

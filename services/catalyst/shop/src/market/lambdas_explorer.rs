@@ -874,8 +874,9 @@ async fn compute_explorer_items(
         if third_party_allowed {
             // With the NFT worker, lamb2's path, a holdings read that fails is
             // its 502 (decentraland/lamb2:src/adapters/elements-fetcher.ts:265-274);
-            // the chain path, which lamb2 has no twin of, leaves out the
-            // contract it could not read and serves the rest.
+            // the chain path, which lamb2 has no twin of and which reads every
+            // provider's items for every wallet, leaves out the contract or
+            // the provider it could not read and serves the rest.
             let on_failure = if state.settings.nft_worker_base_url.is_some() {
                 OnFailure::Fail
             } else {

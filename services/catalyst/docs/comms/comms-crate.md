@@ -1,7 +1,7 @@
 # catalyst-comms: as-built boundaries
 
 `services/catalyst/comms` (`catalyst-comms`, layer 8) owns comms and multiplayer.
-The ownership boundary is the [root AGENTS.md "Ownership → comms" bullet](../../../../AGENTS.md#ownership);
+The ownership boundary is [`docs/ownership/comms.md`](../../../../docs/ownership/comms.md);
 this file adds modules, interfaces and channel contracts. Decisions, findings and acceptance evidence live in the task report; use the [record workflow](README.md).
 
 The serve exporter calls `comms::metrics::ServeSample` on each metrics scrape once the connector is ready.
@@ -102,6 +102,10 @@ metadata; it does not own identity lifecycle.
 The join webhook of a player in a Genesis scene room reads the current bans and
 removes a banned wallet (`streaming::cast::refuse_on_join`), also when the room's
 metadata could not be written. World rooms are covered by the access sweep.
+In a community voice room it removes a wallet without a seat. When the seat
+moderates and the role of the token does not, or the reverse, the participant gets
+the stored role (`voice::follow_stored_role`); between owner and moderator nothing
+is compared. A late join of an earlier session changes no role.
 
 Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
@@ -565,8 +569,37 @@ and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the
 the Genesis realm's parcel counts. While the view is `Unavailable` the count is unknown and
 these shapes keep their integers: `usersCount` is 0 and `userParcels` is empty. `comms.healthy`
 stays true until the view's last update is older than 90 seconds (false before any update
-and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
+and after that age), and the `MAX_USERS` gate does not
 refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
+
+The [realm provider](../../../../docs/adr/2026-12-23-realm-discovery.md)
+describes the serving deployment. Its `/main/about`, `/main` and `/about` handlers
+return the same document. Both `healthy` and `acceptingUsers` require content in
+the `Syncing` state and a healthy Comms probe when attached. A healthy document
+returns HTTP 200. An unhealthy one returns HTTP 503 with the diagnostic fields intact.
+The accepting-users switch on the root content document is independent of
+these provider checks.
+
+Set `COMMS_ADAPTER` or `COMMS_FIXED_ADAPTER` to advertise a connection address.
+The local probe supplies health and population counts to both documents only
+when the fixed setting is active. Without that probe the provider checks
+content health and reports zero users regardless of Pulse activity.
+
+| `COMMS_ADAPTER` | `COMMS_FIXED_ADAPTER` | Realm provider | Root content `/about` |
+|---|---|---|---|
+| Unset or blank | Unset or blank | Offline | No Comms block |
+| Unset or blank | `offline:offline` | Offline, omit `fixedAdapter` | No Comms block or local probe |
+| Unset or blank | Connection address | Derive the adapter from the fixed address and include `fixedAdapter` | Comms block and local probe |
+| Connection address | Unset or blank | Advertise the primary address alone | No Comms block |
+| Connection address | `offline:offline` | Advertise the primary address and the offline fixed field | Offline adapter with a local probe |
+| `offline:offline` | Connection address | Offline, omit `fixedAdapter` | No Comms block or local probe |
+
+To restore a fixed connection after disabling multiplayer, remove the explicit
+offline setting. Keep any explicitly configured online addresses consistent.
+Avoid pairing an online primary with an offline fixed setting. Clients that
+read different fields can disagree about whether multiplayer is enabled.
+This switch controls Genesis discovery. Worlds use their own Comms settings
+and retain the SFU health check when the configured fixed address supports it.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
@@ -678,7 +711,13 @@ Both Social socket protocols read `WS_AUTH_TIMEOUT_IN_MS` and
 `WS_AUTH_SIGNATURE_EXPIRATION_IN_MS` separately using the source environment
 provider's numeric-prefix parser. The authentication timer follows Node's
 millisecond timer conversion: values outside 1..=2,147,483,647 schedule one
-millisecond, and valid fractions are truncated. Idle timeout uses the pinned
+millisecond, and valid fractions are truncated. Set, it is the one timer from
+open to verdict, as in the source. With `WS_AUTH_TIMEOUT_IN_MS` unset the
+timer is `AUTH_WINDOW_SECS`, and the first frame must arrive within 10 s of
+the socket opening (the source service waits its whole 300 s window for it): a
+socket that sends no first frame is closed with 3004 after 10 s by default. A
+frame that arrived by then is verified under the window, so a contract
+wallet's check, which may take longer than 10 s, is not cut short. Idle timeout uses the pinned
 native binding's unsigned-short conversion, accepting zero or 8..=960 seconds
 after conversion. The source-executed numeric fixtures exercise these
 conversions and native option admission; they do not measure native idle timer
@@ -1122,7 +1161,9 @@ engine refuses a credits delegation until its parser accepts the claim's `Assign
   Scenes on one node share its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
 - The controller requests 384 MiB and 250m CPU for the engine by default, limits memory to
   512 MiB and leaves CPU uncapped. Each engine runs one scene with `--scene-threads 2`
-  (`MULTIPLAYER_SCENE_THREADS`). Allow another 32 MiB and 20m CPU for the supervisor,
+  (`MULTIPLAYER_SCENE_THREADS`) and `--compute-threads 1` (`MULTIPLAYER_COMPUTE_THREADS`): with CPU
+  uncapped the engine would otherwise size its compute pool from the node's core count. Allow
+  another 32 MiB and 20m CPU for the supervisor,
   which has a 64 MiB memory limit.
 - The [hosting trial](https://github.com/decentraland/dcl-one/issues/2779#issuecomment-7866792402)
   keeps those requests and sets `MULTIPLAYER_MEMORY_LIMIT=1Gi` and `MULTIPLAYER_CPU_LIMIT=1`.

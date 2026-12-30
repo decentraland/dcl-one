@@ -880,7 +880,10 @@ fn filter_and_extract_base_wearables(
             let lc_urn = w.item.urn.to_lowercase();
             let name = w.english_name.as_deref().unwrap_or(&w.item.name);
             let haystack = name.to_lowercase();
-            last_id.as_ref().is_none_or(|lid| lc_urn > *lid)
+            // The cursor in the order of the page (below), or items between the two orders are lost.
+            last_id
+                .as_ref()
+                .is_none_or(|lid| locale_cmp(&lc_urn, lid).is_gt())
                 && filters
                     .item_ids
                     .as_ref()
@@ -1542,8 +1545,10 @@ async fn sanitize_outfits(
     let owned_third_party: HashSet<String> = if worn_third_party.is_empty() {
         HashSet::new()
     } else {
-        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party)
+        let refused = super::third_party::Unchecked::Refused;
+        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party, refused)
             .await
+            .and_then(|checked| checked.unanswered.map_or(Ok(checked.kept), Err))
             .map_err(|e| {
                 tracing::warn!(error = %e, address, "outfits: third-party items could not be checked");
                 super::lambdas_internal_error()
@@ -1923,6 +1928,48 @@ mod tests {
             .outfits
             .insert(("a".into(), publications), (page, None));
         assert!(caches.catalog.bytes() > 1_000 && caches.outfits.bytes() > 1_000);
+    }
+
+    /// Pages of any size hold each base wearable once, in the order of the whole list.
+    #[test]
+    fn base_wearables_are_paged_without_a_loss_or_a_repeat() {
+        let base: Vec<BaseWearable> = base_wearables::BASE_WEARABLES
+            .iter()
+            .map(|urn| BaseWearable {
+                english_name: None,
+                item: Arc::new(crate::market::lambdas_explorer::OwnedItem::base(
+                    urn.to_string(),
+                    String::new(),
+                    String::new(),
+                    json!({ "metadata": { "id": urn, "data": { "representations": [] } }, "content": [] }),
+                )),
+            })
+            .collect();
+        let q = wearables_query("collectionType=base-wearable", true)
+            .unwrap_or_else(|_| panic!("parse"));
+        let page = |last: &Option<String>, size: usize| {
+            filter_and_extract_base_wearables(&base, &q.filters, last, size, "http://x")
+                .iter()
+                .map(id_key)
+                .collect::<Vec<_>>()
+        };
+        let whole = page(&None, usize::MAX);
+        assert_eq!(whole.len(), base.len());
+        for size in [1, 10, 73, 100] {
+            let mut walked: Vec<String> = Vec::new();
+            loop {
+                let next = page(&walked.last().cloned(), size);
+                if next.is_empty() {
+                    break;
+                }
+                walked.extend(next);
+                assert!(
+                    walked.len() <= whole.len(),
+                    "pages of {size} repeat an item"
+                );
+            }
+            assert_eq!(walked, whole, "pages of {size}");
+        }
     }
 
     #[test]

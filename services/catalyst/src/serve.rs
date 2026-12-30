@@ -778,12 +778,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // The /about comms block (the old COMMS_WS_CONNECTOR_URL/COMMS_STATS_URL
-    // probes): archipelago's core status as a module call, advertised when
-    // COMMS_FIXED_ADAPTER is set.
+    // Worlds still use the configured SFU probe when Genesis is offline.
+    let (_, genesis_fixed) = config.explore.realm_adapters();
+    let attach_genesis = genesis_fixed.is_some();
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
-        fixed_adapter: config.explore.comms_fixed_adapter.as_deref(),
+        fixed_adapter: config.explore.configured_fixed_adapter(),
         version: config.about_comms.comms_version.as_deref(),
         commit_hash: config.about_comms.comms_commit_hash.as_deref(),
         max_users: config.about_comms.max_users,
@@ -1054,13 +1054,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
@@ -1074,6 +1067,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
+    samples
+        .relay
+        .get_or_init(|| shop::evm::metrics::GasBalances::new(&economy_state));
 
     let price = Arc::new(price::State::new(
         pool.clone(),
@@ -1401,14 +1397,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     samples.comms.get_or_init(|| {
         comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
     });
-    match about_comms {
+    if let Some(about) = &about_comms {
+        about.spawn_jobs(&jobs, http_client.raw().clone());
+    }
+    match about_comms.filter(|_| attach_genesis) {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
-            about.spawn_jobs(&jobs, http_client.raw().clone());
             tracing::info!(adapter = %about.settings.fixed_adapter, sfu_probe = %about.sfu.target(), "/about advertises comms");
             content.attach_about_comms(about);
         }
-        None => tracing::info!("COMMS_FIXED_ADAPTER unset: /about carries no comms block"),
+        None => tracing::info!("no active fixed adapter: /about carries no comms block"),
     }
 
     let outfits = shop::outfits::State::new(
@@ -1440,6 +1438,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                         .max(1),
                 ),
                 collections_chain_id: config.economy.collections_chain_id,
+                relay_minimum: alloy_primitives::U256::from_str_radix(
+                    &config.economy.min_sale_value_in_wei,
+                    10,
+                )
+                .map(shop::types::ManaWei::new)
+                .context("MIN_SALE_VALUE_IN_WEI")?,
             },
             eip1654.clone(),
         )
@@ -1537,6 +1541,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
     );
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
+    shop::market::moderation::follow(&jobs, &market.pool);
     explore
         .live
         .set_population(Arc::new(adapters::CommsPopulation::new(
@@ -1799,6 +1804,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .with_domains(ops::admin::console::Domains {
             credits: Some(stage5_ops.credits.clone()),
             price: Some(price.clone()),
+            market: Some(market.clone()),
             comms: Some(comms_stage.gatekeeper.clone()),
             social_rpc: Some(social.rpc.clone()),
             communities: Some(social.communities.clone()),

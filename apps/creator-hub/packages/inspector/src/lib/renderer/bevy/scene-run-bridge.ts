@@ -1,14 +1,20 @@
 import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
-import type { AgentToPage, BusEnvelope, PageToScene } from '@dcl/inspector-bevy-protocol';
+import type {
+  AgentToPage,
+  BusEnvelope,
+  PageToScene,
+  SceneLogEntry,
+} from '@dcl/inspector-bevy-protocol';
 
 /**
  * Scene run/freeze bridge. Posts `set-scene-frozen` to the editor-agent scene:
  * the agent runs the engine's `/freeze_scene` / `/unfreeze_scene` console command
  * on the pinned inspection scene. Frozen = the scene's SDK7 code stops ticking
  * (static subject to edit); running = it ticks live. The inspector owns the
- * intended state; the agent enacts it. One reverse message: `reset-complete`,
- * which the agent posts once a Stop/reset has re-pinned + re-frozen the reloaded
- * scene (see onResetComplete). Mirrors the camera bridge.
+ * intended state; the agent enacts it. Reverse messages: `reset-complete`, which
+ * the agent posts once a Stop/reset has re-pinned + re-frozen the reloaded scene
+ * (see onResetComplete), and what the scene logs (`scene-logs`) and throws
+ * (`scene-error`). Mirrors the camera bridge.
  */
 
 interface Channel {
@@ -69,6 +75,8 @@ export interface SceneRunBridgeOptions {
    * user and stops the scene.
    */
   onSceneError?: (message: string) => void;
+  /** Called with what the inspected scene logged (`scene-logs`), and by which instance of it. */
+  onSceneLogs?: (instance: number, entries: SceneLogEntry[]) => void;
   /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
@@ -87,7 +95,7 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
     for (const cb of [...stoppedHandlers]) cb(next);
   };
 
-  if (options.onResetComplete || options.onSceneError) {
+  if (options.onResetComplete || options.onSceneError || options.onSceneLogs) {
     channel.onmessage = ({ data }: { data: unknown }) => {
       if (!data || typeof data !== 'object') return;
       const env = data as Partial<BusEnvelope>;
@@ -97,6 +105,8 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
         options.onResetComplete?.({ ok: msg.ok, id: msg.id, reloaded: msg.reloaded !== false });
       } else if (msg.kind === 'scene-error') {
         options.onSceneError?.(msg.message);
+      } else if (msg.kind === 'scene-logs') {
+        options.onSceneLogs?.(msg.instance, msg.entries);
       }
     };
   }

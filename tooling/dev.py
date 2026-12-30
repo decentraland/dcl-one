@@ -797,11 +797,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # The catalogue's chainId for MATIC items, and the chain the Shop's coupons pair with: the pages ask the
         # node to settle on it, and the node refuses a catalogue chain that differs from COLLECTIONS_CHAIN_ID.
         'POLYGON_CHAIN_ID': '80002',
-        # A USD-priced trade settles at the MANA/USD feed of the marketplace it runs on. Amoy's off-chain
-        # marketplaces read this one (manaUsdAggregator()) and refuse a round older than 27 s
-        # (manaUsdAggregatorTolerance()), so the node checks the same age before it converts.
-        'MANA_USD_AGGREGATOR_ADDRESS': '0xdcf00f5f60b62b07e668a84c0cedaf6f453d416e',
-        'USD_PEGGED_ORACLE_MAX_AGE_SECS': '27',
         # Credits settle through dcl-one's own CreditsManagerPolygon on Amoy. The settlement gate refuses the
         # shared upstream manager (0x8052…2fb3 in contracts.decentraland.org's `amoy` list), so this one is
         # ours: not paused, primary sales on, secondary sales off, no NAME executor allowlisted, funded with

@@ -12,11 +12,19 @@ def api(path):
         ['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/{path}'], text=True, timeout=60))
 
 
-def consumer_changed(base, head, consumer):
+def bevy_ci():
     spec = importlib.util.spec_from_file_location('bevy_ci', Path(__file__).with_name('bevy-ci.py'))
     ci = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ci)
-    return ci.consumer_changed(base, head, consumer)
+    return ci
+
+
+def consumer_changed(base, head, consumer):
+    return bevy_ci().consumer_changed(base, head, consumer)
+
+
+def images_published(revision):
+    return bevy_ci().images_published(os.environ['GITHUB_REPOSITORY'], revision)
 
 
 def current():
@@ -32,8 +40,10 @@ def current():
     if (run['event'] != 'push' or run['head_branch'] != 'main'
             or run['head_sha'] != revision):
         raise ValueError('Publication run does not match this checkout')
+    workflow = ('.github/workflows/apis-sites-main.yml' if os.environ.get('SOURCE_CONSUMER') == 'images'
+                else '.github/workflows/bevy-explorer-ci.yml')
     if event == 'workflow_run' and (run.get('status') != 'completed' or run.get('conclusion') != 'success'
-            or run.get('path') != '.github/workflows/bevy-explorer-ci.yml'
+            or run.get('path') != workflow
             or run.get('head_repository', {}).get('full_name') != os.environ['GITHUB_REPOSITORY']):
         raise ValueError('Publication source is no longer a successful trusted CI run')
     if event == 'workflow_run' and run.get('run_attempt') != int(os.environ['SOURCE_ATTEMPT']):
@@ -50,7 +60,11 @@ def current():
     if event == 'workflow_run':
         # A sites-only push must not discard the last headless release merely
         # because the producer DAG now also schedules image consumers.
-        return not any(consumer_changed(revision, row['head_sha'], os.environ['SOURCE_CONSUMER'])
+        # A main image build can pass before its web producer does, and is then never published:
+        # only a newer build whose images reached the registry replaces this one.
+        consumer = os.environ['SOURCE_CONSUMER']
+        return not any(consumer_changed(revision, row['head_sha'], consumer)
+                       and (consumer != 'images' or images_published(row['head_sha']))
                        for row in newer)
     return not newer
 

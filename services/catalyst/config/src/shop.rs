@@ -570,16 +570,6 @@ pub struct EconomyConfig {
 
     #[arg(long, env = "BROKER_RECONCILE_INTERVAL_MS", default_value_t = 60_000)]
     pub broker_reconcile_interval_ms: u64,
-
-    /// The Chainlink MANA/USD aggregator; unset is the Polygon mainnet one.
-    #[arg(long, env = "MANA_USD_AGGREGATOR_ADDRESS")]
-    pub mana_usd_aggregator_address: Option<String>,
-
-    #[arg(long, env = "USD_PEGGED_ORACLE_MAX_AGE_SECS", default_value_t = 60)]
-    pub usd_pegged_oracle_max_age_secs: u64,
-
-    #[arg(long, env = "USD_PEGGED_SLIPPAGE_BPS", default_value_t = 100)]
-    pub usd_pegged_slippage_bps: u64,
 }
 
 /// Shop covers Credits (Stripe, maintenance and authorization signing), the
@@ -952,6 +942,10 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
 
+    /// First block under exclusive custody of the Polygon CreditsManager.
+    #[arg(long, env = "CREDITS_MANAGER_HANDOVER_BLOCK")]
+    pub credits_manager_handover_block: Option<u64>,
+
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
 
@@ -1067,14 +1061,6 @@ mod tests {
         assert!(
             !c.shop.credits_trial_all_buyers,
             "a trial authorizes its buyers alone unless told otherwise"
-        );
-        assert!(c.economy.mana_usd_aggregator_address.is_none());
-        assert_eq!(
-            (
-                c.economy.usd_pegged_oracle_max_age_secs,
-                c.economy.usd_pegged_slippage_bps
-            ),
-            (60, 100)
         );
         assert!(
             !c.marketplace.marketplace_nft_index_enabled

@@ -11,7 +11,8 @@ afterEach(async () => {
 describe('when the Sites footer switches between accordion and columns', () => {
   it.each([
     [990, 16, true],
-    [991, 32, false]
+    [991, 32, false],
+    [1920, 64, false]
   ] as const)('aligns the logo and switches links at %i px', async (width, left, accordion) => {
     await browser.session.send('Emulation.setDeviceMetricsOverride', {
       width,

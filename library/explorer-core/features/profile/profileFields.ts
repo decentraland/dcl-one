@@ -36,12 +36,14 @@ export function fieldText(field: ProfileField, value: string): string {
 }
 
 // Limits, matched to unity-explorer so the same profile is editable in both clients: the
-// description field's characterLimit (400), the add-link modal's title limit (15, url unlimited),
+// description field's characterLimit (400), the add-link modal's title limit (15),
 // LINKS_MAX_AMOUNT (5) and the 20 characters of the field every typed value goes into (a
 // profession, a hobby, a real name, and a choice its list does not have). A name is 15 — the
 // length the DCL account site allows.
 export const DESCRIPTION_MAX = 400
 export const LINK_TITLE_MAX = 15
+/** The longest address the content service stores. */
+export const LINK_URL_MAX = 2083
 export const MAX_LINKS = 5
 export const NAME_MAX = 15
 /** What can be typed into a field. A longer value another client stored is shown whole and kept until edited. */
@@ -62,4 +64,13 @@ export function isValidLinkUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/** A typed address in the form it is stored in (`HTTPS://Example.com` is `https://example.com/`), or
+ *  null when it is not one the content service takes. Its length is not checked (LINK_URL_MAX). */
+export function linkUrlToStore(text: string): string | null {
+  const url = text.trim() // a pasted no-break space too, which URL would keep
+  if (!isValidLinkUrl(url)) return null
+  const { href } = new URL(url)
+  return /^https?:\/\/[^\s/$.?#].\S*$/.test(href) ? href : null
 }

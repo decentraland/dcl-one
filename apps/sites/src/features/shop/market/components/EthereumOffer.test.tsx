@@ -19,7 +19,8 @@ import { SendRefusedError } from "../ethereum/sender";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
-import { dateInputValue } from "../pages/tokenActionUi";
+import { dateInputMs, dateInputValue } from "../pages/tokenActionUi";
+import { formatDate } from "./kit";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
@@ -409,9 +410,9 @@ describe("EthereumOffer", () => {
   });
 
   it.each([
-    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Check that your wallet is still available and try again."],
-    ["the wallet couldn't sign", "signer", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
-    ["the wallet isn't the offer's account", "intent", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Your sign-in changed, or offers from this account aren't available right now."],
+    ["the wallet couldn't sign", "signer", "The offer couldn't be signed, so it wasn't sent. Try again in a moment."],
+    ["the wallet isn't the offer's account", "intent", "The offer couldn't be signed, so it wasn't sent. Try again in a moment."],
   ] as const)("should say that the offer wasn't sent, never that nothing was, when %s after the approval went through", async (_what, reason, says) => {
     api.sign.mockRejectedValue(new SendRefusedError(reason));
     await mount();
@@ -477,6 +478,12 @@ describe("EthereumOffer", () => {
     fireEvent.change(date, { target: { value: dateInputValue(NOW) } });
     expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+    const last = (date as HTMLInputElement).max;
+    fireEvent.change(date, { target: { value: dateInputValue(new Date(`${last}T12:00:00`).getTime() + 86_400_000) } });
+    expect(screen.getByText(`Choose a date up to ${formatDate(dateInputMs(last))}.`)).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    fireEvent.change(date, { target: { value: last } });
+    expect(sendButton()).toBeEnabled();
     const chosen = dateInputValue(NOW + 2 * 86_400_000);
     fireEvent.change(date, { target: { value: chosen } });
     await send();
@@ -552,7 +559,7 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(450n * MANA);
     await mount();
     await type();
-    expect(await screen.findByText(/Your open offers add up to 530 MANA and you have 500/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("Your open offers add up to 530 MANA and you have 500");
     await send();
     expect(api.post).toHaveBeenCalledOnce();
   });
@@ -562,13 +569,13 @@ describe("EthereumOffer", () => {
     await mount({}, { restMs: 100 });
     const said = () => screen.queryByText("With this offer, your open offers add up to more than your MANA.");
     fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "80" } });
-    expect(await screen.findByText(/Your open offers add up to 530 MANA/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("add up to 530 MANA");
     const first = said();
     expect(first).toHaveAttribute("role", "status");
     fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "90" } });
     expect(screen.queryByText(/Your open offers add up to/)).not.toBeInTheDocument();
     expect(said()).toBe(first);
-    expect(await screen.findByText(/Your open offers add up to 540 MANA/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your open offers add up to/)).toHaveTextContent("add up to 540 MANA");
     expect(said()).toBe(first);
     // One that every offer fits in takes it back.
     fireEvent.change(screen.getByLabelText("Offer amount"), { target: { value: "10" } });
@@ -587,12 +594,15 @@ describe("EthereumOffer", () => {
     expect(await screen.findByLabelText("Offer amount")).toBeInTheDocument();
   });
 
-  it("should say what the node refused", async () => {
-    api.post.mockRejectedValue(new ShopApiError("The offer is too low.", 400, "/v1/trades"));
+  it.each<[string, string | RegExp]>([
+    ["The offer is too low.", "The offer is too low. The offer wasn't sent."],
+    ["the trade must expire within 730 days", /^That date is too far ahead\. Choose an earlier one, or check the date and time on this device\. The offer wasn't sent\.$/],
+  ])("should say why the node refused it: %s", async (message, said) => {
+    api.post.mockRejectedValue(new ShopApiError(message, 400, "/v1/trades"));
     await mount();
     await type();
     await send();
-    expect(await screen.findByText("The offer is too low. The offer wasn't sent.")).toBeInTheDocument();
+    expect(await screen.findByText(said)).toBeInTheDocument();
   });
 
   it("should wait for another purchase or offer on its way", async () => {
@@ -601,6 +611,27 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(/Another purchase or offer of yours is still on its way/)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("should say that another transaction goes first over a failed approval read again, link it and look again", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 1n }] } });
+    await mount();
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("should say that another transaction goes first over a new fee a read finds behind it, with no fee to confirm", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    await mount();
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
   });
 
   describe("on an Estate", () => {

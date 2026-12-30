@@ -17,7 +17,7 @@ import { type RentalListing } from "@shop/land/rentalTerms";
 import { useGoneSignal } from "./useGoneSignal";
 import { claimAsset, removeRental, type RentalTxStage } from "./rentals";
 import { txOutcome, type TxOutcome } from "./txText";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { useShopAccountKind } from "../market/components/kit";
 import { TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
@@ -125,9 +125,9 @@ function RentalTxDialog({ kind, asset, rental, account, provider, client, onClos
         <DialogBody>
           <TokenAsset token={asset} />
           {over ? null : (
-            <DialogNote>
+            <Alert tone="info" role="note">
               {kind === "claim" ? `Your ${assetWord.toLowerCase()} goes back to your wallet, and its rental listing ends.` : "Nobody will be able to rent it from this listing anymore."} It has a network fee.
-            </DialogNote>
+            </Alert>
           )}
           {outcome ? (
             <Alert tone={failed ? "error" : "warning"} role={failed ? "alert" : "status"}>

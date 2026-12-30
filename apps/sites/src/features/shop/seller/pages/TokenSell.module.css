@@ -53,6 +53,21 @@
   min-width: 0;
 }
 
+/* A term on a line of its own, under the others: its name at the start and what it says at the end. */
+.terms > .row {
+  display: flex;
+  flex-basis: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}
+
+.row dd {
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md);
+  text-align: end;
+}
+
 .priceValue {
   min-width: 0;
   overflow-wrap: anywhere;
