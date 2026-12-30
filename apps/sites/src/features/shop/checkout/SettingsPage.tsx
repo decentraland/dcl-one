@@ -13,7 +13,7 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { collectionNameQuery, itemPermissions, manaPermissions, permissionKeys, permissionQuery, permissionSentQuery, readPermissionNow, type Permission, type PermissionState } from "@/data/lib/shop/checkout/permissions";
-import { forgetSentPermission, inTurn, keepSentPermission, noteUnknownSend, raisePermissionBlock, sentPermission, unknownSendSince } from "@/data/lib/shop/checkout/permissionSends";
+import { inTurn, keepSentPermission, noteUnknownSend, raisePermissionBlock, sentPermission, unknownSendSince } from "@/data/lib/shop/checkout/permissionSends";
 import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { isPendingTxError, isRevertedTxError, type TxRevertedError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
@@ -24,7 +24,7 @@ import { readPages } from "@shop/api/pages";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
-import { friendlyError, isRejection, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
+import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
 import { fetchSellerSales } from "@shop/market/sales";
@@ -33,6 +33,8 @@ import { chainLabel, gasTokenSymbol, isPolygon } from "@shop/model/chain";
 import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { CardLink } from "../discovery/components/CardLink";
+import { useRelaysOnly } from "../market/components/kit";
+import { PayFeeAlert, type PayOffer, payOffer } from "../market/components/payFee";
 import { noFundsForFee, walletRefused } from "../market/lib/tx";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import accessibility from "../ShopAccessibility.module.css";
@@ -64,13 +66,6 @@ function revokeFailure(e: unknown, sent: boolean, signedIn: boolean): string {
   if (sent) return UNKNOWN;
   if (!signedIn) return SIGN_IN_AGAIN;
   return `${relayLimitText(e) ?? "We couldn't turn this off right now. Try again later."} It's still on.`;
-}
-
-/** What a wallet on another network is told. `limited`: why the relay won't pay the fee now, when that is the reason. */
-function switchText(network: string, limited: string | null): string {
-  if (!limited) return `Switch your wallet to ${network} to turn this off.`;
-  const paying = `your wallet to ${network} to turn this off now and pay the network fee.`;
-  return limited.includes("Try again") ? `${limited.slice(0, -1)}, or switch ${paying}` : `${limited} Switch ${paying}`;
 }
 
 /** `text`, which names MANA or an amount of it, after the mark of the MANA of `chainId` and never on two lines. */
@@ -132,11 +127,12 @@ type Row = { permission: Permission; named: string; heading: ReactNode; twin: bo
 function PermissionRow({ permission, account, control, named, heading, twin, sameHolder, hadFocus, all }: Row & { account: string; control: Control; hadFocus: RefObject<boolean>; all: Permission[] }) {
   const services = useShopServices();
   const wallet = useShopWallet();
+  const relaysOnly = useRelaysOnly();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   /** Its wallet is open, asking for this. */
   const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<{ text: string; switchTo?: number; /** Another sign-in is what it takes. */ signIn?: boolean; tone?: "warning" } | null>(null);
+  const [error, setError] = useState<{ text: string; switchTo?: number; /** Another sign-in is what it takes. */ signIn?: boolean; /** The relay sent nothing, and the wallet can. */ pays?: PayOffer; tone?: "warning" } | null>(null);
   // Each press is the account's confirmation (`@shop/model/review`), ended when the page goes.
   const attempts = useReviewAttempts();
   /** A press whose outcome is unknown: it may still land, so no later failure says the permission is on. */
@@ -258,12 +254,12 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     }
   }
 
-  async function turnOffByWallet(pressed: ReviewToken) {
+  /** On Polygon through the relay, and from the wallet only once its owner chose to pay the fee (`paid`). */
+  async function turnOffByWallet(pressed: ReviewToken, paid: boolean) {
     const provider = wallet.host?.provider?.() ?? null;
     if (!provider) return setError({ text: sent.current ? UNKNOWN : "Connect your wallet again to turn this off. It's still on." });
     const review = whileUnsent(pressed);
     let signed = false;
-    let relayed: string | null = null;
     try {
       await setAuthorization({
         ...settings(),
@@ -287,18 +283,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
           },
         },
         walletKind: wallet.host?.walletKind ?? null,
-        onRelayed: (hash) => keep((relayed = hash)),
-        onRelayFailed: (e) => {
-          noteRejected(e);
-          // Rejected by the network, it holds back the wallet's own no longer.
-          if (relayed && isRevertedTxError(e)) {
-            forgetSentPermission(account, permission.id, relayed);
-            qc.setQueryData(sentQuery.queryKey, null);
-          }
-          noteSent(mayHaveLanded(e, signed));
-          // What fails from here on is the wallet's own transaction, not what was signed for the relay.
-          signed = false;
-        },
+        ...(paid ? { gasless: false } : { relayOnly: permission.chainId === settlementChainId() }),
+        onRelayed: keep,
         review,
       });
     } catch (e) {
@@ -311,10 +297,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       noteRejected(e);
       if (isPendingTxError(e)) return;
       const limited = relayLimitText(e);
-      // The relay didn't take it, and the wallet can send it itself only on the permission's network. Not when the relay
-      // only asked to wait: that never becomes a transaction the wallet pays for.
-      const elsewhere = isWrongNetworkError(e) || (provedNotSent(e) && !relayThrottleText(e) && wallet.chainId !== null && wallet.chainId !== permission.chainId);
-      if (elsewhere && !sent.current) return setError({ text: switchText(network, limited), switchTo: permission.chainId });
+      if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${network} to turn this off.`, switchTo: permission.chainId });
       const now = await readNow();
       // Off already: its row goes, with nothing to say.
       if (now === false) return;
@@ -323,12 +306,13 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       const declined = !relays && isRejection(e);
       if (sent.current || (declined && now === null)) return setError({ text: UNKNOWN });
       if (declined) return setError({ text: "You declined it in your wallet. It's still on." });
-      if (relays) return setError({ text: limited ?? NOT_SENT });
+      // Never once a press before may have sent it: paying for it could be for nothing.
+      if (relays) return setError({ text: limited ?? NOT_SENT, pays: (!relaysOnly && payOffer(e)) || undefined });
       setError({ text: noFundsForFee(e) ? `You don't have enough ${gasTokenSymbol(permission.chainId)} for the network fee.` : friendlyError(e, NOT_SENT) });
     }
   }
 
-  async function turnOff() {
+  async function turnOff(paid = false) {
     const stop = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
     if (!onlineManager.isOnline()) return stop();
     // Whether it stayed up since the press. A check that waits for it goes on when it is back, and the wallet would open by itself.
@@ -357,7 +341,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
         const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
         sent.current ||= unknown;
         if (on === null || unknown || !connected) stop();
-        else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
+        else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review, paid));
         // One that ended is let go, once the permission was read after it.
         await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
       });
@@ -393,6 +377,16 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
           <Alert className={styles.failed} tone="error" action={txUrl ? <ShopContractLink name="View transaction" href={txUrl} /> : undefined}>
             {UNKNOWN}
           </Alert>
+        ) : error?.pays && !busy ? (
+          <PayFeeAlert
+            testId="authorization-pays"
+            className={styles.failed}
+            chainId={permission.chainId}
+            offer={error.pays}
+            unavailable="Turning this off with no network fee isn't available right now, and nothing was sent."
+            onLater={() => setError(null)}
+            send={() => void turnOff(true)}
+          />
         ) : error && !(error.switchTo && wallet.chainId === error.switchTo) ? (
           <Alert
             className={styles.failed}
@@ -586,8 +580,8 @@ function SettingsScreen() {
           <div ref={intro} tabIndex={-1} className={styles.intro}>
             <Alert tone="info" role="note">
               You gave these permissions when you bought, sold, rented or made an offer. If you turn one off, the Shop asks you again the next time it needs it.{" "}
-              {/* A wallet's goes through the relay, or from the wallet itself when that is down. */}
-              {showsWalletConfirmations(kind) ? "Turning one off on Polygon is usually free; if it isn't, your wallet shows the fee first." : "Turning one off on Polygon is free."}
+              {/* A wallet's goes through the relay, or from the wallet itself once its owner chooses to pay. */}
+              {showsWalletConfirmations(kind) ? "Turning one off on Polygon is usually free; if it isn't, you choose whether to pay the network fee." : "Turning one off on Polygon is free."}
             </Alert>
           </div>
           {failed ? (

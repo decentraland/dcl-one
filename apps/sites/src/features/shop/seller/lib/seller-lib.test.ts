@@ -18,8 +18,7 @@ import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { myLandKey } from "@shop/land/my-land";
 import type { MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import { WalletAccountChangedError } from "../../market/lib/tx";
-import { MetaTransactionError } from "../../market/lib/metaTx";
+import { OutcomeUnknownError, WalletAccountChangedError } from "../../market/lib/tx";
 import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
 import { fetchCreatorCollections, fetchPublishableItems, isPublishable, RARITY_MAX_SUPPLY } from "@shop/market/publishableInventory";
@@ -250,21 +249,23 @@ describe("listing import is restricted to eligible primary inventory", () => {
     };
     const no = Object.assign(new Error("User rejected"), { code: 4001 });
 
-    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean; relayOnly?: boolean; endsOnceSigned?: boolean }, string[]]>([
+    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean; relayOnly?: boolean; paid?: "cancellation"; endsOnceSigned?: boolean }, string[]]>([
       ["signs, the relay answers nothing sure and they decline to read the network", { relay: answered(null, 502), declines: "eth_chainId" }, ["may-be-sent"]],
       ["signs, and the relay fails saying what a wallet would", { relay: answered({ message: "User rejected" }, 502) }, ["may-be-sent"]],
       ["signs, and the relay's answer is lost with a revert's name", { relay: () => Promise.reject(Object.assign(new Error("lost"), { name: "TxRevertedError" })) }, ["may-be-sent"]],
       ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
       ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
-      ["signs, the relay sends nothing and they decline to send it themselves", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs, and the relay sends nothing", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503) }, ["may-be-sent", "not-sent"]],
+      ["chooses to pay the fee, and declines it in the wallet", { paid: "cancellation", declines: "eth_sendTransaction" }, ["may-be-sent", "not-sent"]],
       ["signs in-app, and the relay says it sent nothing", { relay: answered({ ok: false, error: "quota_reached", not_sent: true }, 429), relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, and the relay refuses without saying so", { relay: answered({ ok: false, error: "quota_reached" }, 429), relayOnly: true }, ["may-be-sent"]],
       ["signs in-app, and the review ends before the relay is handed it", { relay: noAnswer, relayOnly: true, endsOnceSigned: true }, ["may-be-sent", "not-sent"]],
-      ["signs, the relay sends nothing, and what the wallet then sends reverts", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), reverts: true }, ["may-be-sent", "may-be-sent"]],
+      ["chooses to pay the fee, and what the wallet sends reverts", { paid: "cancellation", reverts: true }, ["may-be-sent", "not-sent"]],
+      ["chooses to pay the fee, and it is confirmed", { paid: "cancellation" }, ["may-be-sent", "confirmed"]],
       ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, relay only, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true, relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
-    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts, relayOnly, endsOnceSigned }, expected) => {
+    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts, relayOnly, paid, endsOnceSigned }, expected) => {
       const wallet = fakeWallet();
       const market = latestOffChainMarketplace(CHAIN.POLYGON);
       restore = fakeChain({
@@ -285,7 +286,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       if (declines) wallet.failNext(declines, no);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary"), 15, { review: { live: () => !(endsOnceSigned && steps.length > 0) }, provider: wallet, relayOnly, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
+        await expect(importListing(importItem("primary"), 15, { review: { live: () => !(endsOnceSigned && steps.length > 0) }, provider: wallet, relayOnly, paid, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
       } finally {
         setShopClient(null);
       }
@@ -315,7 +316,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       };
       const cancel = async (run: () => Promise<unknown>) => {
         asked.length = 0;
-        await expect(run()).rejects.toThrow("Failed to fetch");
+        await expect(run()).rejects.toMatchObject({ name: "GaslessCancelFailedError", original: { message: expect.stringContaining("Failed to fetch") as string } });
         return asked.map(({ args, answer, self }) => ({ args, answer, own: self === provider }));
       };
       try {
@@ -357,7 +358,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       });
       try {
         const provider = intentProvider(wallet, listing, () => true);
-        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wallet: direct ? wallet : undefined, wait: noWait })).rejects.toThrow("Failed to fetch");
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wallet: direct ? wallet : undefined, wait: noWait })).rejects.toBeInstanceOf(GaslessCancelFailedError);
         expect(reports).toHaveLength(reported);
       } finally {
         setIntentMismatchReporter(null);
@@ -1203,33 +1204,31 @@ describe("capabilities and caches", () => {
 describe("an email account's in-app signer in the creator's store, which pays no fee", () => {
   const relayDown = async () => new Response(JSON.stringify(null), { status: 502 });
 
-  it("never pays from another account than the one that confirmed the copies, once the relay sends nothing", async () => {
+  it("never pays from another account than the one that confirmed the copies", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
-    let relayed = 0;
-    globalThis.fetch = async () => (relayed++, new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 }));
     const account = wallet.address;
     const answer = wallet.request.bind(wallet);
-    wallet.request = (request) => (relayed > 0 && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
-    await expect(issueTokens({ provider: wallet, review: reviewAttempt(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
-    expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await expect(issueTokens({ provider: wallet, review: reviewAttempt(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", paid: true, wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
   });
 
-  it("issues copies through the relay only: when the relay sends nothing, the wallet is never asked to send it", async () => {
+  it("issues copies through the relay: the wallet sends them only once their creator chose to pay the fee", async () => {
     const wallet = fakeWallet();
     const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
     globalThis.fetch = relayDown as typeof fetch;
-    const issue = (relayOnly: boolean) =>
-      issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", relayOnly, wait: noWait });
-    await expect(issue(true)).rejects.toBeInstanceOf(MetaTransactionError);
+    const issue = (paid = false) =>
+      issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", paid, wait: noWait });
+    // A lost answer may have minted them.
+    await expect(issue()).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(wallet.sent).toHaveLength(0);
-    await expect(issue(false)).rejects.toMatchObject({ notSent: false });
-    expect(wallet.sent).toHaveLength(0);
-    // Only a definite refusal can fall through to a paid mint.
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
-    await issue(false).catch(() => {});
+    await expect(issue()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
+    expect(wallet.sent).toHaveLength(0);
+    await issue(true).catch(() => {});
     expect(wallet.sent).toHaveLength(1);
   });
 
@@ -1242,7 +1241,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(notSent ? 1_700_000_020_000 : 1_700_000_000_000);
-      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent });
+      await expect(issue()).rejects.toMatchObject(notSent ? { code: "rate_limited", notSent } : { name: "OutcomeUnknownError", relayed: true });
       const signed = wallet.signed.length;
       await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent: true });
       expect(wallet.signed).toHaveLength(signed);

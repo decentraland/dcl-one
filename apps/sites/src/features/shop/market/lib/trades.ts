@@ -737,7 +737,8 @@ export async function ensureMinter(opts: { provider: Eip1193Provider; review: Re
   return waitForReceipt(opts.chainId, hash, "Enabling sales for this collection", opts.wait);
 }
 
-export type CancelMode = "auto" | "gasless-only" | "direct";
+/** `gasless-only`: on Polygon the relay sends it, and nothing else does. `direct`: the wallet sends it, and its owner pays the fee. */
+export type CancelMode = "gasless-only" | "direct";
 
 export class GaslessCancelFailedError extends Error {
   override name = "GaslessCancelFailedError";
@@ -762,7 +763,7 @@ export const postingWith =
 
 /** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
 export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; reserveNonce?: (nonce: bigint) => void; onSubmitted?: (hash: string) => void; onPosted?: () => void }): Promise<string> {
-  const { provider, trade, mode = "auto" } = opts;
+  const { provider, trade, mode = "gasless-only" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
   if (signer !== trade.signer.toLowerCase()) throw new WalletAccountChangedError();
@@ -780,9 +781,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
       return await waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
     } catch (e) {
       if (declined(e)) throw e;
-      if (mode === "gasless-only") throw new GaslessCancelFailedError(e);
-      // Any answer but the relay's word that it sent nothing may have sent it: the wallet is never asked for a second one.
-      if (!(e instanceof MetaTransactionError && e.notSent) || e.code === "rate_limited") throw e;
+      throw new GaslessCancelFailedError(e);
     }
   }
   // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.

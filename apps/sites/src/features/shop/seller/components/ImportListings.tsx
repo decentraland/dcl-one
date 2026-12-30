@@ -25,6 +25,7 @@ import { relayRefused } from "../../market/purchase/outcome";
 import { GaslessCancelFailedError, onChainTrade, primaryListingUses, randomSalt, usdCentsToUsdWei, type Trade } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { PayFeeAlert, payOffer, type PayOffer } from "../../market/components/payFee";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import {
@@ -59,7 +60,10 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
   indexing: "Waiting for the old listing to clear",
 };
 
-type Outcome = { state: "done" } | { state: "failed"; message: string } | { state: "working"; phase: string };
+/** The step of a row that the wallet sends, once its creator chose to pay. */
+type Paid = { step: "cancellation" | "approval" };
+
+type Outcome = { state: "done" } | { state: "failed"; message: string; /** Its creator can pay for this step: the relay sent nothing. */ pays?: Paid & { offer: PayOffer } } | { state: "working"; phase: string };
 
 /** An email account's old listing for a row, as read when the dialog opened (`prepareImportRow`). */
 type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kind: "unread" } | { kind: "changed" };
@@ -148,6 +152,8 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   // The items whose old MANA listing is known to be gone (a relist failed after its cancellation): never cancelled
   // again, and explained as unlisted whatever a later attempt fails with, until they list or the dialog closes.
   const [removed, setRemoved] = useState<Record<string, boolean>>({});
+  /** A browser wallet's rows whose old listing's cancellation may have gone out. */
+  const maybeSent = useRef(new Set<string>());
   const [running, setRunning] = useState(false);
   // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
   const attempts = useReviewAttempts();
@@ -214,7 +220,8 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     };
   }, [account, chosen]);
 
-  async function run() {
+  /** `one`: that row alone, with the step its creator chose to pay for. */
+  async function run(one?: { item: ImportItem } & Paid) {
     const attempt = attempts.begin();
     if (!provider || !account) return;
     // An email account's run takes the sign-in its rows were read under: once it ends, nothing more is signed or sent.
@@ -226,7 +233,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     const review = prepared ? liveWhile(attempt, prepared.signedIn) : attempt;
     const signer = account.toLowerCase();
     setRunning(true);
-    for (const item of chosen) {
+    for (const item of one ? [one.item] : chosen) {
       // Read again as each row's turn comes: another tab may have left its cancellation unsure, or taken it down.
       if (inApp && cancellationPending(account, item.oldTradeId)) {
         setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
@@ -281,6 +288,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
           relayOnly,
+          paid: one?.step,
           // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
           onCancellation: (step) => {
             mayBeSent = step === "may-be-sent";
@@ -296,9 +304,14 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
       } catch (e) {
         const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
         if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
-        else if (inApp && mayBeSent) setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
+        else if (mayBeSent) maybeSent.current.add(item.oldTradeId);
+        if (!gone && inApp && mayBeSent) setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
         const message = gone ? RELIST_FAILED_MESSAGE : rowFailureText(e, inApp, mayBeSent);
-        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
+        // A cancellation that may have gone out, now or before, is never paid for: it could be charged twice.
+        const step = e instanceof GaslessCancelFailedError ? "cancellation" : "approval";
+        const cause = e instanceof RelistFailedError || e instanceof GaslessCancelFailedError ? e.original : e;
+        const offer = relayOnly || (step === "cancellation" && maybeSent.current.has(item.oldTradeId)) ? null : payOffer(cause);
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: offer && step === "cancellation" ? UNSENT_ROW : message, pays: offer ? { step, offer } : undefined } }));
         void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
     }
@@ -394,6 +407,21 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             {UNREAD_ROW}
                           </Alert>
                         );
+                      if (outcome?.state === "failed" && outcome.pays && !running && !held(c) && priceOf(c) !== null) {
+                        const { step, offer } = outcome.pays;
+                        return (
+                          <PayFeeAlert
+                            testId="shop-import-pays"
+                            className={styles.importNotice}
+                            chainId={c.chainId as ChainId}
+                            offer={offer}
+                            before={removed[c.oldTradeId] ? "Its old listing was removed." : undefined}
+                            unavailable={step === "approval" ? "Enabling sales for this collection with no network fee isn't available right now, and nothing was sent." : "Removing its old listing with no network fee isn't available right now, and nothing was sent."}
+                            onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: outcome.message } }))}
+                            send={() => void run({ item: c, step })}
+                          />
+                        );
+                      }
                       if (row?.kind === "changed")
                         return (
                           <Alert tone="warning" role="alert" className={styles.importNotice}>

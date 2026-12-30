@@ -29,6 +29,7 @@ const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minute
 const ANOTHER = "Another permission is still being turned off. Wait a few minutes, then try again.";
 const RETRY = "That didn't go through. Try again.";
 const NOTHING = "Nothing is on for your MANA or the items you have.";
+const PAY = /^Pay the fee yourself$/;
 const HASH = `0x${"ab".repeat(32)}`;
 const id = (chain: number, spender: string) => `mana:${chain}:${spender.toLowerCase()}`;
 
@@ -411,10 +412,8 @@ describe("what the relay sent", () => {
   });
 
   it.each([
-    ["the relay refused it", { relay: "refuse" }, true],
     ["the relay sent it", { confirm: "none" }, undefined],
-    ["the relay didn't answer, and may still send it", { relay: "down", confirm: "none" }, undefined],
-  ] as const)("keeps it as the wallet's own only when nothing signed for the relay may still land (%s)", async (_when, scenario, fromWallet) => {
+  ] as const)("keeps what the relay sent as the relay's (%s)", async (_when, scenario, fromWallet) => {
     open({ ...scenario, handlers: HOLDS }, approve);
     await press(await button(V3));
     await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)).not.toBeNull());
@@ -430,11 +429,32 @@ describe("what the relay sent", () => {
     await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
   });
 
-  it("doesn't hold back the wallet's own transaction once the network rejected it", async () => {
+  it("keeps what the wallet sent as its own, once its owner chose to pay the fee", async () => {
+    open({ relay: "refuse", confirm: "none", handlers: HOLDS }, (d) => (approve(d), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    await press(await button(PAY));
+    await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)?.fromWallet).toBe(true));
+  });
+
+  it("never offers to pay for it once the network rejected the relay's", async () => {
     const demo = open({ confirm: "reverted", handlers: HOLDS }, approve);
     await press(await button(V3));
-    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
-    expect(sentPermission(BOOK.buyer, COLLECTION)?.hash).toBe(lastSent(demo));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect([demo.relay.posts.length, demo.wallet.sent.length]).toEqual([1, 0]);
+  });
+
+  it("never offers to pay for it when the relay's answer was lost, nor once a later press is refused", async () => {
+    const demo = open({ relay: "down", handlers: HOLDS }, approve);
+    await press(await button(V3));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    demo.relay.state.mode = "refuse";
+    demo.relay.state.refuseBody = { error: "high_congestion" };
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(2));
+    expect(await screen.findByText(UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
   });
 
   it("is said to be on its way once signed: the wallet is asked for nothing by then", async () => {
@@ -460,32 +480,45 @@ describe("what the relay sent", () => {
     expect(demo.wallet.sent).toHaveLength(0);
   });
 
-  it("offers to switch the wallet's network when the relay didn't take it and the wallet could send it there", async () => {
-    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => allow(d, 137, MARKET));
-    await checked();
-    await press(await button(V3));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Switch your wallet to Polygon to turn this off.");
-    await press(within(alert).getByRole("button", { name: "Switch to Polygon" }));
-    // Done: nothing asks for it any more.
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await press(await button(V3));
-    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
-  });
-
   it.each([
-    ["the account's fee-free quota is spent", { error: "quota_reached", quota: 30 }, "You've used all 30 fee-free transactions this account gets in 24 hours. Try again later, or switch your wallet to Polygon to turn this off now and pay the network fee."],
-    ["the relay's shared limit is", { error: "relay_budget_spent" }, "The shared fee-free limit for this operation has been reached. Try again later, or switch your wallet to Polygon to turn this off now and pay the network fee."],
-    ["the account gets no fee-free transactions", { error: "quota_reached", quota: 0 }, "Fee-free transactions are currently unavailable for this account. Switch your wallet to Polygon to turn this off now and pay the network fee."],
-  ])("offers it too when %s, for the wallet can pay the fee there", async (_, refusal, said) => {
+    ["network fees are very high", { error: "high_congestion" }, "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent."],
+    ["the relay is off", { error: "relay_disabled" }, "Turning this off with no network fee isn't available right now, and nothing was sent."],
+    ["the account's fee-free quota is spent", { error: "quota_reached", quota: 30 }, "You've used all 30 fee-free transactions this account gets in 24 hours. Try again later. Nothing was sent."],
+    ["the relay's shared limit is", { error: "relay_budget_spent" }, "The shared fee-free limit for this operation has been reached. Try again later. Nothing was sent."],
+    ["the account gets no fee-free transactions", { error: "quota_reached", quota: 0 }, "Fee-free transactions are currently unavailable for this account. Nothing was sent."],
+  ])("asks before the wallet pays the fee when %s, and moves it to Polygon first", async (_, refusal, said) => {
     const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = refusal)));
     await press(await button(V3));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(said);
-    await press(within(alert).getByRole("button", { name: "Switch to Polygon" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await press(await button(V3));
+    expect(alert).toHaveTextContent(`${said} You can wait, or send it now from your wallet and pay the network fee in POL.`);
+    expect(demo.wallet.sent).toHaveLength(0);
+    await press(within(alert).getByRole("button", { name: PAY }));
     await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+    expect(demo.wallet.requests.map(({ method }) => method)).toContain("wallet_switchEthereumChain");
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  it("sends nothing when its owner tries again later, or the wallet doesn't move to Polygon", async () => {
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    const answer = demo.wallet.request.bind(demo.wallet);
+    demo.wallet.request = async (asked) => {
+      if (asked.method === "wallet_switchEthereumChain") throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+      return answer(asked);
+    };
+    await press(await button(V3));
+    await press(await button(PAY));
+    expect(await screen.findByText(/Your wallet didn't switch to Polygon, so nothing was sent\./)).toBeInTheDocument();
+    await press(await button(/^Try again later$/));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
+  });
+
+  it("never offers an email account to pay the fee", async () => {
+    const demo = open({ session: "web2", relay: "refuse" }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "high_congestion" })));
+    await press(await button(V3));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    expect(screen.queryByRole("button", { name: PAY })).toBeNull();
+    expect(demo.wallet.sent).toHaveLength(0);
   });
 
   it("only says to wait when the relay asked for that", async () => {

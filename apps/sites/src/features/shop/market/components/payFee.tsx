@@ -3,7 +3,9 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { Alert, Button } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
 import { switchChain } from "@shop/checkout/chain/wallet-network";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { HIGH_FEES_TEXT, payInstead, TOO_LOW_TEXT } from "@shop/checkout/lib/relay-refusal";
@@ -18,8 +20,9 @@ export type PayOffer = { why: string | null };
 
 /** What `error` lets a wallet's owner choose: null unless the relay says that it sent nothing and another way may work. */
 export function payOffer(error: unknown): PayOffer | null {
-  if (!(error instanceof MetaTransactionError)) return null;
-  const why = payInstead(error);
+  // The site's own relay client, or the one the checkout shares with Settings.
+  const refused = error instanceof MetaTransactionError ? error : isGaslessUnavailable(error) ? { notSent: provedNotSent(error), code: error.refusal.error } : null;
+  const why = refused && payInstead(refused);
   if (!why) return null;
   if (why === "high-fees") return { why: HIGH_FEES_TEXT };
   if (why === "too-low") return { why: `${TOO_LOW_TEXT} Nothing was sent.` };
@@ -53,6 +56,14 @@ export function usePayFee(chainId: ChainId, readTimeoutMs?: number) {
   return { state, payFee };
 }
 
+const CHOICE = "You can wait, or send it now from your wallet and pay the network fee";
+
+/** Why a wallet that was asked to move to `network` to pay didn't. */
+const NETWORK_FAILURE = {
+  refused: (network: string) => `Your wallet didn't switch to ${network}, so nothing was sent. Switch to ${network} to pay the fee yourself.`,
+  unavailable: (network: string) => `We couldn't switch your wallet to ${network}, so nothing was sent. Choose ${network} in your wallet, then try again.`,
+};
+
 /**
  * `unavailable`: what the action says when the relay gave no reason. `send`: the action again, sent by the wallet, which
  * checks everything anew.
@@ -64,12 +75,11 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
     <DialogBody testId={testId}>
       {children}
       <DialogWarning alert>
-        {offer.why ?? unavailable} You can wait, or send it now from your wallet and pay the network fee.
+        {offer.why ?? unavailable} {CHOICE}.
       </DialogWarning>
       <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(chainId)} from your wallet`} testId={`${testId}-fee`} />
       {after}
-      {state === "refused" ? <DialogWarning alert testId={`${testId}-network`}>Your wallet didn&apos;t switch to {network}, so nothing was sent. Switch to {network} to pay the fee yourself.</DialogWarning> : null}
-      {state === "unavailable" ? <DialogWarning alert testId={`${testId}-network`}>We couldn&apos;t switch your wallet to {network}, so nothing was sent. Choose {network} in your wallet, then try again.</DialogWarning> : null}
+      {state === "refused" || state === "unavailable" ? <DialogWarning alert testId={`${testId}-network`}>{NETWORK_FAILURE[state](network)}</DialogWarning> : null}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onLater}>
           Try again later
@@ -79,5 +89,33 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
         </DialogButton>
       </DialogCtas>
     </DialogBody>
+  );
+}
+
+/** The same choice where the action has no dialog of its own to put it in: a row of a list, or a step's message. */
+export function PayFeeAlert({ testId, chainId, offer, unavailable, before, className, onLater, send }: { testId: string; chainId: ChainId; offer: PayOffer; unavailable: string; /** What already happened, said first. */ before?: string; className?: string; onLater: () => void; send: () => void }) {
+  const { state, payFee } = usePayFee(chainId);
+  const network = chainLabel(chainId);
+  const why = state === "refused" || state === "unavailable" ? NETWORK_FAILURE[state](network) : `${offer.why ?? unavailable} ${CHOICE} in ${gasTokenSymbol(chainId)}.`;
+  return (
+    <Alert
+      tone="warning"
+      role="alert"
+      className={className}
+      data-testid={testId}
+      actions={
+        <>
+          <Button size="sm" variant="secondary" onClick={onLater}>
+            Try again later
+          </Button>
+          <Button size="sm" disabled={state === "switching"} onClick={() => void payFee(send)}>
+            {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}
+          </Button>
+        </>
+      }
+    >
+      {before ? `${before} ` : ""}
+      {why}
+    </Alert>
   );
 }

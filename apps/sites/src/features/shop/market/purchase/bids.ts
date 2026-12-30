@@ -59,6 +59,8 @@ type BidApproval = {
   priceWei: bigint;
   /** What the bidder was shown of the approval before sending this; on Polygon no bid goes out without it. */
   terms: OfferTerms | null;
+  /** On Polygon, its bidder chose to send the approval from the wallet and pay the fee. */
+  paid?: boolean;
   onPhase?: (phase: BidPhase) => void;
   wait?: WaitOptions;
 };
@@ -98,7 +100,8 @@ async function withApproval<T>(opts: BidApproval & { approved?: boolean }, then:
   return oneOfferAtATime(terms, async () => {
     await ensureManaAllowance({
       ...approval,
-      provider: approvingOnly(opts.provider, terms, amount),
+      provider: approvingOnly(opts.provider, terms, amount, opts.paid),
+      paid: opts.paid,
       owner: terms.account,
       amount,
       before: async () => {
@@ -755,7 +758,7 @@ export async function cancelBid(opts: {
   provider: Eip1193Provider;
   review: ReviewToken;
   bid: Bid;
-  mode: Exclude<CancelMode, "auto">;
+  mode: CancelMode;
   /** The trade prepared and confirmed (`prepareOfferCancel`): cancelled as it is, never read again in its place. */
   reviewed?: Trade;
   onAnswered?: () => void;

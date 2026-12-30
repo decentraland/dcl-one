@@ -20,7 +20,7 @@ import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, noFundsForFee, OutcomeUnknownError, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import { useSignerAway } from "../signerAway";
 import "../market.css";
@@ -220,13 +220,13 @@ export function NetworkNotice({ chainId }: { chainId: number }) {
 export type WriteState = { kind: "idle" } | { kind: "working"; label: string } | { kind: "done"; hash: string | null; label: string } | { kind: "failed"; error: unknown };
 
 /** Whether a write without an answer went out, or may have: it isn't known to have failed. */
-const unanswered = (error: unknown): error is MetaTransactionError => error instanceof MetaTransactionError && !error.notSent;
+const unanswered = (error: unknown): error is OutcomeUnknownError | MetaTransactionError => error instanceof OutcomeUnknownError || (error instanceof MetaTransactionError && !error.notSent);
 const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
   if (unanswered(error)) {
-    return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
+    return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error)].filter(Boolean).join(" ");
   }
   const limit = relayLimitText(error);
   if (limit) return limit;
@@ -234,6 +234,7 @@ export function writeFailureText(error: unknown): string {
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
   if (isWrongNetworkError(error)) return (error as Error).message;
+  if (noFundsForFee(error)) return "Your wallet doesn't have enough funds for the network fee. Nothing was sent.";
   return (error as Error)?.message || "Something went wrong.";
 }
 

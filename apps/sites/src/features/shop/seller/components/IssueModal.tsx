@@ -11,7 +11,8 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
-import { MetaTransactionError } from "../../market/lib/metaTx";
+import { PayFeeBody, payOffer } from "../../market/components/payFee";
+import { isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
 import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
@@ -41,9 +42,22 @@ export function IssueModal({
   const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
-  const uncertain = write.state.kind === "failed" && write.state.error instanceof MetaTransactionError && !write.state.error.notSent;
+  // It may still mint: issuing again could mint the copies twice.
+  const uncertain = write.state.kind === "failed" && (write.state.error instanceof OutcomeUnknownError || isTxPending(write.state.error));
+  // An account that only relays, such as an email one, never pays a fee: it only tries again.
+  const offer = write.state.kind === "failed" && !relayOnly ? payOffer(write.state.error) : null;
   const valid = !uncertain && isIssueValid(rows, item.remainingSupply);
   const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;
+
+  /** `paid`: its creator chose to send it from the wallet and pay the fee. */
+  function issue(paid = false) {
+    if (!provider) return;
+    void write.run(inApp ? "Issuing the copies…" : paid ? "Confirm in your wallet…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
+      const hash = await issueTokens({ provider, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, paid });
+      await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
+      return hash;
+    });
+  }
 
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
@@ -69,6 +83,23 @@ export function IssueModal({
         <p className={styles.lead} role="status" data-testid="shop-issue-done">
           Issued {total} {total === 1 ? "copy" : "copies"} of “{item.name}”.
         </p>
+      </Modal>
+    );
+  if (offer)
+    return (
+      <Modal layout="purchase" title={t("myStore.issueCopies")} subtitle={subtitle} closeOnBackdrop={false} onClose={onClose}>
+        <PayFeeBody
+          testId="shop-issue-pays"
+          chainId={chainId}
+          offer={offer}
+          unavailable="Issuing copies with no network fee isn't available right now, and nothing was sent."
+          onLater={onClose}
+          send={() => issue(true)}
+        >
+          <p className={styles.lead}>
+            {total} {total === 1 ? "copy" : "copies"} of “{item.name}” to issue.
+          </p>
+        </PayFeeBody>
       </Modal>
     );
   return (
@@ -98,11 +129,7 @@ export function IssueModal({
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid || write.busy) return;
-          void write.run(inApp ? "Issuing the copies…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
-            const hash = await issueTokens({ provider, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, relayOnly });
-            await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
-            return hash;
-          });
+          issue();
         }}
       >
         <p className={styles.lead}>Send fresh copies of “{item.name}” to any address, in one batch with no gas.</p>
