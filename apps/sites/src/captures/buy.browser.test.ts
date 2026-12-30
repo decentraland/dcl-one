@@ -74,7 +74,8 @@ const target = { ...sitesTarget, build: (out: string) => cp(page, out, { recursi
 const run = (out: string, views?: readonly string[], { viewports = "desktop,mobile", search = "" } = {}) =>
   capture(
     parseCaptureArgs(["--scale", "1", "--viewports", viewports, ...(views ? ["--views", views.join(",")] : [])], path.join(scratch, out)),
-    { target, log: () => undefined, search },
+    // The PNGs live only for this suite. Both walks use the same lossless encoder settings.
+    { target, fastPng: true, log: () => undefined, search },
   );
 
 describe("the Shop's buy flows", () => {
