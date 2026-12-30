@@ -8,12 +8,12 @@ import { SnackbarAction, SnackbarAlert } from '../Alert';
 // An AI agent outside the Hub asked for access to the open scene. It stays up until the
 // creator answers; only "Allow" turns access on.
 export function ExternalAgentAccess({ onClose }: { onClose: () => void }) {
-  const { settings, updateAppSettings } = useSettings();
+  const { updateAppSettings } = useSettings();
 
   const handleAllow = useCallback(() => {
-    updateAppSettings({ ...settings, exposeMcpServer: true });
+    updateAppSettings({ exposeMcpServer: true });
     onClose();
-  }, [settings, updateAppSettings, onClose]);
+  }, [updateAppSettings, onClose]);
 
   return (
     <SnackbarAlert

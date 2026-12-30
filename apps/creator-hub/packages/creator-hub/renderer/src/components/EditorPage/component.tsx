@@ -719,9 +719,9 @@ export function EditorPage() {
 
   const handleChangePreviewOptions = useCallback(
     (options: PreviewOptionsProps['options']) => {
-      updateAppSettings({ ...settings, previewOptions: options });
+      updateAppSettings({ previewOptions: options });
     },
-    [settings, updateAppSettings],
+    [updateAppSettings],
   );
 
   // Play and Publish use what is saved, so a level that is being edited comes first.

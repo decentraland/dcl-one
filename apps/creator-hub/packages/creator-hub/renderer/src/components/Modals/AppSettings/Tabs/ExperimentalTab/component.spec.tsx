@@ -52,7 +52,7 @@ describe('ExperimentalTab dcl.dev setting', () => {
         screen.getByRole('switch', { name: 'modal.app_settings.fields.dcl_one_env.toggle' }),
       );
 
-      expect(updateSettings).toHaveBeenCalledWith({ scenesPath: '/scenes', useDclOneEnv: true });
+      expect(updateSettings).toHaveBeenCalledWith({ useDclOneEnv: true });
     });
   });
 
@@ -113,7 +113,7 @@ describe('ExperimentalTab dcl.dev/play setting', () => {
 
       fireEvent.click(screen.getByRole('switch', PLAY_TOGGLE));
 
-      expect(updateSettings).toHaveBeenCalledWith({ scenesPath: '/scenes', useDclDevPlay: true });
+      expect(updateSettings).toHaveBeenCalledWith({ useDclDevPlay: true });
     });
   });
 
@@ -147,7 +147,7 @@ describe.each([
       expect(toggle.getAttribute('aria-checked')).toBe('false');
       fireEvent.click(toggle);
 
-      expect(updateSettings).toHaveBeenCalledWith({ scenesPath: '/scenes', [setting]: true });
+      expect(updateSettings).toHaveBeenCalledWith({ [setting]: true });
     });
   });
 });

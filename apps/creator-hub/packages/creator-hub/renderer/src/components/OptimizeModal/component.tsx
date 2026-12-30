@@ -262,9 +262,9 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
   );
 
   const handleAcknowledge = useCallback(() => {
-    if (dontShowAgain) updateAppSettings({ ...settings, optimizerConsentAcknowledged: true });
+    if (dontShowAgain) updateAppSettings({ optimizerConsentAcknowledged: true });
     dispatch(actions.acknowledge());
-  }, [dontShowAgain, settings, updateAppSettings, dispatch]);
+  }, [dontShowAgain, updateAppSettings, dispatch]);
 
   const handleRun = useCallback(() => {
     if (projectPath) dispatch(actions.runOptimize({ path: projectPath, options }));

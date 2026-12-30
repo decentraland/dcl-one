@@ -57,9 +57,10 @@ const ONE_TIME_MARKERS = [
 ] as const satisfies readonly (keyof AppSettings)[];
 
 /**
- * Writes the settings in `changes` and keeps the others, except the AI sharing keys and the Analytics watchlist: those are
- * written only by `updateAiSharingSettings` and `setAnalyticsWatchlist`, so a screen holding an
- * older copy of the settings can't bring back a decision or pins the creator has since changed.
+ * Writes the settings in `changes` and keeps the others. The AI sharing keys and the Analytics
+ * watchlist in `changes` are ignored: only `updateAiSharingSettings` and `setAnalyticsWatchlist`
+ * write those, so a screen holding an older copy can't bring back a decision or pins the creator
+ * has since changed.
  * One-time markers already set on disk stay set.
  */
 export async function updateAppSettings(changes: Partial<AppSettings>) {

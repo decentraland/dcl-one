@@ -60,7 +60,9 @@ const pending = new Map<Locale, Pending>(
   translated.map(locale => {
     const current = texts.get(locale)!;
     const changed = new Set(changedKeys(english, recorded, locale));
-    const keys = Object.keys(english).filter(key => changed.has(key) || !(key in current));
+    const keys = Object.keys(english).filter(
+      key => changed.has(key) || translationProblem(english[key], current[key]) !== null,
+    );
     return [
       locale,
       Object.fromEntries(keys.map(key => [key, { english: english[key], previous: current[key] }])),

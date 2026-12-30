@@ -22,7 +22,7 @@ describe('EditorTab', () => {
   let onAddEditor: ReturnType<typeof vi.fn<(path: string) => void>>;
   let onRemoveEditor: ReturnType<typeof vi.fn<(path: string) => void>>;
   let onSelectEditorPath: ReturnType<typeof vi.fn<() => Promise<string | null>>>;
-  let updateSettings: ReturnType<typeof vi.fn<(settings: AppSettings) => void>>;
+  let updateSettings: ReturnType<typeof vi.fn<(changes: Partial<AppSettings>) => void>>;
 
   function renderTab(editors: EditorConfig[], settings: AppSettings = SETTINGS) {
     render(
@@ -46,7 +46,7 @@ describe('EditorTab', () => {
     onAddEditor = vi.fn<(path: string) => void>();
     onRemoveEditor = vi.fn<(path: string) => void>();
     onSelectEditorPath = vi.fn<() => Promise<string | null>>().mockResolvedValue('/apps/new');
-    updateSettings = vi.fn<(settings: AppSettings) => void>();
+    updateSettings = vi.fn<(changes: Partial<AppSettings>) => void>();
   });
 
   afterEach(cleanup);
@@ -128,7 +128,6 @@ describe('EditorTab', () => {
       );
 
       expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
-        ...SETTINGS,
         renderer: RENDERER.BABYLON,
       });
     });
@@ -146,7 +145,6 @@ describe('EditorTab', () => {
       fireEvent.click(toggle);
 
       expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
-        ...babylon,
         renderer: RENDERER.BEVY,
       });
     });

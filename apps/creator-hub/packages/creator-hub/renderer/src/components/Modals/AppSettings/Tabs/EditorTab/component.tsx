@@ -51,23 +51,16 @@ const EditorTab: React.FC<EditorTabProps> = ({
 
   const handlePreviewOptionChange = useCallback(
     (option: keyof typeof settings.previewOptions, checked: boolean) => {
-      const newSettings = {
-        ...settings,
-        previewOptions: {
-          ...settings.previewOptions,
-          [option]: checked,
-        },
-      };
-      updateSettings(newSettings);
+      updateSettings({ previewOptions: { ...settings.previewOptions, [option]: checked } });
     },
-    [settings, updateSettings],
+    [settings.previewOptions, updateSettings],
   );
 
   const handleRendererChange = useCallback(
     (bevy: boolean) => {
-      updateSettings({ ...settings, renderer: bevy ? RENDERER.BEVY : RENDERER.BABYLON });
+      updateSettings({ renderer: bevy ? RENDERER.BEVY : RENDERER.BABYLON });
     },
-    [settings, updateSettings],
+    [updateSettings],
   );
 
   return (

@@ -9,7 +9,7 @@ import { createTestStore } from '../../../../../../tests/utils/testStore';
 import GeneralTab from './component';
 
 function renderTab(settings: Partial<AppSettings>) {
-  const updateSettings = vi.fn<(settings: AppSettings) => void>();
+  const updateSettings = vi.fn<(changes: Partial<AppSettings>) => void>();
   render(
     <Provider store={createTestStore()}>
       <GeneralTab
@@ -29,7 +29,7 @@ describe('GeneralTab', () => {
   });
 
   describe('when another language is picked', () => {
-    it('should save it and keep the other settings', () => {
+    it('should save only the language', () => {
       const { updateSettings, select } = renderTab({ aiAssistant: true });
 
       fireEvent.click(select);
@@ -39,7 +39,7 @@ describe('GeneralTab', () => {
       );
       fireEvent.click(screen.getByRole('option', { name: 'Español' }));
 
-      expect(updateSettings).toHaveBeenCalledWith({ aiAssistant: true, language: 'es' });
+      expect(updateSettings).toHaveBeenCalledWith({ language: 'es' });
     });
   });
 });

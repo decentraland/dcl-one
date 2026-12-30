@@ -88,9 +88,9 @@ export function AppSettings({
   );
 
   const handleUpdateSettings = useCallback(
-    (newSettings: typeof settings) => {
-      setSettings(newSettings);
-      updateAppSettings(newSettings);
+    (changes: Partial<typeof settings>) => {
+      setSettings(current => ({ ...current, ...changes }));
+      updateAppSettings(changes);
     },
     [updateAppSettings],
   );
@@ -98,18 +98,16 @@ export function AppSettings({
   const handleOpenFolder = useCallback(async () => {
     const folder = await settingsPreload.selectSceneFolder();
     if (folder) {
-      const newSettings = { ...settings, scenesPath: folder };
-      handleUpdateSettings(newSettings);
-      validateScenesPathField(newSettings.scenesPath);
+      handleUpdateSettings({ scenesPath: folder });
+      validateScenesPathField(folder);
     }
-  }, [settings, handleUpdateSettings, validateScenesPathField]);
+  }, [handleUpdateSettings, validateScenesPathField]);
 
   const handleResetScenesFolder = useCallback(async () => {
     const defaultPath = await settingsPreload.createDefaultScenesFolder();
-    const newSettings = { ...settings, scenesPath: defaultPath };
-    handleUpdateSettings(newSettings);
+    handleUpdateSettings({ scenesPath: defaultPath });
     validateScenesPathField(defaultPath);
-  }, [settings, handleUpdateSettings, validateScenesPathField]);
+  }, [handleUpdateSettings, validateScenesPathField]);
 
   const handleViewChangelog = useCallback(() => {
     if (!version) return;

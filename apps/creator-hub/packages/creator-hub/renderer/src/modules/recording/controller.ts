@@ -358,10 +358,7 @@ export async function pressRecord(): Promise<void> {
 /** Agreed: remember it for next time and start recording. */
 export function acceptRecordingConsent(): void {
   setConsentPrompt(null);
-  const settings = store.getState().workspace.settings;
-  void store.dispatch(
-    workspaceActions.updateSettings({ ...settings, recordingConsentAcknowledged: true }),
-  );
+  void store.dispatch(workspaceActions.updateSettings({ recordingConsentAcknowledged: true }));
   void startRecording();
 }
 

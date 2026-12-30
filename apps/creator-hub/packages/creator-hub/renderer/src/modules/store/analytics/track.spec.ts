@@ -217,6 +217,23 @@ describe('App Settings Changed analytics', () => {
     ).toEqual([]);
   });
 
+  describe('when only the changed settings are saved', () => {
+    const event = (arg: Partial<AppSettings>) =>
+      payload(
+        workspaceActions.updateSettings.fulfilled.type,
+        { meta: { arg } },
+        { workspace: { settings: previous } },
+      );
+
+    it('should name them and not the settings that were left out', () => {
+      expect(event({ language: 'es' })).toEqual({ changed: ['language'] });
+    });
+
+    it('should send no event when the value is the stored one', () => {
+      expect(event({ scenesPath: previous.scenesPath })).toBeNull();
+    });
+  });
+
   describe('when nothing changed', () => {
     it('should send no event', () => {
       expect(
