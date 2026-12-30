@@ -162,7 +162,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 self.assertTrue(first, f'{name}: the step runs before the checkout fills the disk')
                 for free, deletes in (('5', True), ('25', True), ('26', False), ('112', False), ('', True)):
                     log = stubs / f'{name}-{free or "unknown"}.log'
-                    env = {'PATH': f'{stubs}{os.pathsep}{os.environ["PATH"]}', 'FREE_GB': free, 'SUDO_LOG': str(log)}
+                    env = {'PATH': f'{stubs}{os.pathsep}{os.environ["PATH"]}', 'FREE_GB': free,
+                           'SUDO_LOG': str(log), 'RUNNER_TEMP': temp}
                     subprocess.run(['bash', '-euc', script], env=env, check=True, capture_output=True)
                     self.assertEqual(log.exists(), deletes, f'{name} with {free or "unknown"} GB free')
                     if deletes:
@@ -347,7 +348,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertIn(guard, key)
         self.assertIn("if: steps.test-key.outputs.key != ''", fetch)
         self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
-        self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'", use)
+        self.assertIn("restore-keys: ${{ github.event_name == 'pull_request' && steps.test-key.outputs.previous || '' }}", fetch)
+        self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-matched-key != ''", use)
+        self.assertIn("MATCHED: ${{ steps.test-cache.outputs.cache-matched-key }}", use)
+        self.assertIn("CURRENT: ${{ steps.test-key.outputs.key }}", use)
+        self.assertIn("PREVIOUS: ${{ steps.test-key.outputs.previous }}", use)
         self.assertIn("if: >-\n          github.event_name == 'push' && github.ref == 'refs/heads/main'", stage)
         self.assertIn("steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'", stage)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'", save)
@@ -355,7 +360,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertIn('actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', part)
             self.assertIn('key: ${{ steps.test-key.outputs.key }}', part)
             self.assertIn('path: ${{ runner.temp }}/catalyst-tests', part)
-            self.assertNotIn('restore-keys:', part)
+        self.assertNotIn('restore-keys:', save)
         self.assertLess(rust.index('Swatinem/rust-cache@'), rust.index('Install the exact Rust test snapshot'))
         self.assertLess(rust.index('Install the exact Rust test snapshot'), rust.index('bash tooling/dev-test.sh rust'))
         self.assertLess(rust.index('Run provisioned auth stress'), rust.index('Stage the successful Rust test build'))
@@ -384,22 +389,38 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     '-c', 'commit.gpgsign=false', 'commit', '-m', 'input')
 
             def execute(part, preamble=''):
-                command = textwrap.dedent(part.split('        run: |\n', 1)[1])
+                script = re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', part).group(1)
+                command = textwrap.dedent(script)
                 run('bash', '-euo', 'pipefail', '-c', preamble + command)
 
             def identity(time=14400):
                 execute(key, f'date() {{ echo {time}; }}\n')
-                return (root / 'output').read_text().splitlines()[-1]
+                previous, current = (root / 'output').read_text().splitlines()[-2:]
+                self.assertTrue(previous.startswith('previous='))
+                env.update(PREVIOUS=previous.partition('=')[2], CURRENT=current.partition('=')[2])
+                return current
 
             run('git', 'init', '-q')
             commit()
+            env['GITHUB_EVENT_NAME'] = 'pull_request'
+            identity()
+            self.assertEqual(env['PREVIOUS'], '')  # missing comparison base
+
+            def tooling_commit():
+                (root / 'tooling/note').write_text('updated')
+                run('git', 'add', 'tooling/note')
+                commit()
+
+            tooling_commit()
             first = identity()
             self.assertRegex(first, r'^key=catalyst-tests-v1-decentraland/dcl-one-Linux-X64-1-1-[0-9a-f]{64}$')
             self.assertEqual(first, identity(28799))
             self.assertNotEqual(first, identity(28800))
+            self.assertEqual(first, 'key=' + env['PREVIOUS'])
             for name in ['SHARD', 'GITHUB_WORKSPACE']:
                 with patch.dict(env, {name: env[name] + '2'}):
-                    self.assertNotEqual(first, identity())
+                    self.assertNotEqual(first, identity(28800))
+                    self.assertNotEqual(first, 'key=' + env['PREVIOUS'])
             debug = project / 'target/debug'
             (debug / 'deps').mkdir(parents=True)
             (debug / 'deps/tests').write_text('built')
@@ -407,24 +428,70 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             source.write_text('two')
             commit()
             self.assertEqual(first, identity())
+            self.assertEqual(env['PREVIOUS'], '')  # a crate changed in the PR
+            (root / 'tooling/note').write_text('another')
+            run('git', 'add', 'tooling/note')
+            commit()
+            with patch.dict(env, GITHUB_EVENT_NAME='push'):
+                self.assertEqual(first, identity())
+                self.assertEqual(env['PREVIOUS'], '')
+            self.assertEqual(first, identity())
+            self.assertTrue(env['PREVIOUS'])
             (debug / 'deps/cold').touch()
             changed = source.stat().st_mtime_ns
             manifest = root / 'tmp/catalyst-tests/cargo-mtimes.json'
             times = manifest.read_bytes()
+            env['MATCHED'] = env['CURRENT']
+            marker = root / 'tmp/catalyst-before-checkout'
+            fixed = 1_700_000_000
+            os.utime(manifest, (fixed, fixed))
+            for marker_time in (None, fixed - 1, fixed, fixed + 0.5):
+                with self.subTest(checkout=marker_time):
+                    if marker_time is not None:
+                        marker.touch()
+                        os.utime(marker, (marker_time, marker_time))
+                    execute(use)
+                    self.assertTrue((debug / 'deps/cold').exists())
+                    self.assertEqual(source.stat().st_mtime_ns, changed)
+                    self.assertTrue((manifest.parent / 'debug/deps/tests').exists())
+            reserve = rust.split('      - name: Reserve disk space for the Rust test build\n', 1)[1].split('      - uses:', 1)[0]
+            self.assertLess(rust.index(reserve), rust.index('uses: actions/checkout@'))
+            marker.unlink()
+            execute(reserve, 'sudo() { exit 1; }; df() { echo 48G; }\n')
+            self.assertTrue(marker.is_file())
             manifest.write_bytes(b'')
             execute(use)
             self.assertTrue((debug / 'deps/cold').exists())
             manifest.write_bytes(b'incomplete')
+            os.utime(manifest, (fixed, fixed))
             execute(use)
             self.assertTrue((debug / 'deps/cold').exists())
             manifest.write_bytes(times)
-            execute(use)
+            os.utime(manifest, (fixed, fixed))
+            identity(28800)
+            for matched in ('', env['PREVIOUS'] + '-extra', env['CURRENT'].upper(), 'another-key'):
+                with self.subTest(matched=matched), patch.dict(env, MATCHED=matched):
+                    execute(use)
+                    self.assertTrue((debug / 'deps/cold').exists())
+                    self.assertTrue((manifest.parent / 'debug/deps/tests').exists())
+            with patch.dict(env, MATCHED=env['PREVIOUS']):
+                execute(use)
             self.assertEqual(source.stat().st_mtime_ns, changed)
             self.assertEqual((debug / 'deps/tests').read_text(), 'built')
             self.assertFalse((debug / 'deps/cold').exists())
+            retry = root / 'retry'
+            retry.mkdir()
+            with patch.dict(env, RUNNER_TEMP=str(retry), MATCHED=env['CURRENT']):
+                execute(reserve, 'sudo() { exit 1; }; df() { echo 48G; }\n')
+                execute(stage)
+                (debug / 'deps/cold').touch()
+                os.utime(retry / 'catalyst-tests/cargo-mtimes.json', (fixed, fixed))
+                execute(use)
+                self.assertFalse((debug / 'deps/cold').exists())
             lock.write_text('two')
             commit()
-            self.assertNotEqual(first, identity())
+            self.assertNotEqual(first, identity(28800))
+            self.assertNotEqual(first, 'key=' + env['PREVIOUS'])
 
     def test_rust_keeps_dependency_caching_and_smoke_snapshots_on_both_platforms(self):
         rust, smoke = jobs()['rust'], jobs()['smoke']

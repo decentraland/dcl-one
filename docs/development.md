@@ -532,8 +532,16 @@ manifest and lockfile, schema, shared database and library inputs, and
 timestamp helper. The scheduled cache sweep keeps the newest entry per shard.
 A push looks up the key without downloading the build.
 
-Same-repository PRs outside the ready-for-review event can restore an exact
-match into a temporary directory. Only unchanged tracked files recover
+Same-repository PRs outside the ready-for-review event look for the current
+window first. While waiting for the first successful build in that window,
+they can use the preceding window with the same shard and input hash if
+the PR leaves Catalyst, libraries, schemas, Cargo configuration, infra and
+the Nix flake unchanged relative to the base. A failed comparison also
+disables this fallback.
+The job downloads into a temporary directory and accepts only a complete
+key match. A snapshot must predate checkout by its
+recorded whole-second timestamps. If the order is uncertain, the job keeps
+the dependency cache. Only unchanged tracked files recover
 their recorded times. Cargo still checks freshness, builds changed targets
 and runs the normal test selection. A miss leaves the dependency cache in
 place. This cache is separate from the check for an already tested draft.
