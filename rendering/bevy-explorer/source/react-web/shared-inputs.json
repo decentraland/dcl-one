@@ -14055,6 +14055,10 @@
           "kind": "regular"
         },
         {
+          "name": "receipt-logs.ts",
+          "kind": "regular"
+        },
+        {
           "name": "screens",
           "kind": "directory"
         },
@@ -20842,7 +20846,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPurchaseReceipt.tsx",
-      "sha256": "d5a9b1d10478690f2f716ad24a7573bd07a1119272cd8253b48052555b8ce8dc"
+      "sha256": "dc91d2eb78f954a205ba8eb3c4cb09a099dc0626086732e38a4702d37bf2fa56"
     },
     {
       "path": "library/ui/apps/shop/ShopRankings.module.css",
