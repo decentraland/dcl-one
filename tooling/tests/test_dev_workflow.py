@@ -182,7 +182,32 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn("      CATALYST_TEST_DOC_SHARD: '2'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_DOC_SHARD:'), 1)
         # The dependency cache: the action prunes workspace output before saving, main writes, PRs read.
-        self.assertNotIn('actions/cache', rust)
+        # Only the disposable draft can transfer targets, and only between its own runs.
+        trial = "      - name: Identify the Rust transfer trial"
+        self.assertEqual(rust.count(trial), 1)
+        guarded = rust.split(trial)[1].split('        run: |', 1)[0]
+        for condition in ("github.event_name == 'pull_request'", 'github.event.pull_request.draft',
+                          "github.head_ref == 'ci/measure-rust-target-transfer'",
+                          'github.event.pull_request.head.repo.full_name == github.repository',
+                          "runner.os == 'Linux'", "runner.environment == 'github-hosted'"):
+            self.assertIn(condition, guarded)
+        self.assertIn('id: transfer', guarded)
+        self.assertIn('shell: bash', guarded)
+        self.assertIn('services/catalyst/builder/src/tests/cells.rs', rust)
+        self.assertIn('rust-transfer-v1-${{ github.event.pull_request.number }}-${{ matrix.shard }}-', rust)
+        self.assertEqual(rust.count('actions/cache'), 2)
+        for action, name in [('restore', 'Restore trial test binaries'), ('save', 'Save trial test binaries')]:
+            section = rust.split('      - name: ' + name + '\n')[1].split('      - name:', 1)[0]
+            self.assertIn("if: steps.transfer.outputs.key != '' &&", section)
+            self.assertIn('uses: actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', section)
+            self.assertIn('key: ${{ steps.transfer.outputs.key }}', section)
+            self.assertIn('path: |\n            services/catalyst/target/debug\n            services/catalyst/target/cargo-mtimes.json\n', section)
+            self.assertNotIn('restore-keys:', section)
+            self.assertIn("github.event.action == 'opened'" if action == 'save' else "(github.event.action == 'synchronize' || github.run_attempt != '1')", section)
+        self.assertLess(rust.index('Restore trial test binaries'), rust.index('cargo-mtimes.py restore'))
+        self.assertLess(rust.index('cargo-mtimes.py restore'), rust.index('bash tooling/dev-test.sh rust'))
+        self.assertLess(rust.index('Run provisioned auth stress'), rust.index('cargo-mtimes.py record'))
+        self.assertLess(rust.index('cargo-mtimes.py record'), rust.index('Save trial test binaries'))
         cache = re.search(r'(?ms)^      - name: Restore the Rust dependency cache\n(.*?)(?=^      - |\Z)', rust).group(1)
         self.assertIn('uses: Swatinem/rust-cache@', cache)
         self.assertIn('workspaces: services/catalyst', cache)
