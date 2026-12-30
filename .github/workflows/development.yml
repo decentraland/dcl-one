@@ -76,6 +76,7 @@ jobs:
       index: ${{ steps.index.outputs.run }}
       draft-web: ${{ steps.draft-web.outputs.run }}
       draft-rust: ${{ steps.draft-web.outputs.rust }}
+      draft-clippy: ${{ steps.draft-web.outputs.clippy }}
     steps:
       # A slow start is a reason to keep two Web jobs. Read only this attempt, before checkout.
       - name: Check the initial runner wait
@@ -353,6 +354,7 @@ jobs:
         # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
         run: bash tooling/dev-fmt.sh --check
       - name: Restore the Rust dependency cache
+        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           # Only the Nix rustc enters the key; see the Rust tests job.
@@ -364,6 +366,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
       - name: Clippy over every workspace target
+        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         run: |
@@ -371,6 +374,7 @@ jobs:
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
             bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
       - name: Clippy with the TypeScript export types
+        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
@@ -664,6 +668,7 @@ jobs:
           WEB: ${{ needs.web.result }}
           DRAFT_WEB: ${{ needs.changes.outputs.draft-web }}
           DRAFT_RUST: ${{ needs.changes.outputs.draft-rust }}
+          DRAFT_CLIPPY: ${{ needs.changes.outputs.draft-clippy }}
           INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
           INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
@@ -678,6 +683,9 @@ jobs:
           fi
           if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$RUST" == success && "$DRAFT_RUST" =~ ^[0-9]+$ ]]; then
             echo "All three backend shards passed on this merge in [draft run $DRAFT_RUST]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_RUST)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$CLIPPY" == success && "$DRAFT_CLIPPY" =~ ^[0-9]+$ ]]; then
+            echo "Both Clippy passes ran on this merge in [draft run $DRAFT_CLIPPY]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_CLIPPY)." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
           for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do
