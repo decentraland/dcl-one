@@ -1414,8 +1414,13 @@ pub fn animate(
                     dynamic_state.move_kind,
                 )
             } else {
-                let directional_velocity_len =
-                    (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
+                // A stride grows with the body: the gait and its pace follow the speed relative to
+                // the avatar's scale.
+                let body_scale = gt.scale().abs().max_element();
+                let body_speed = damped_velocity_len / body_scale;
+                let directional_body_speed = (damped_velocity * (Vec3::X + Vec3::Z))
+                    .dot(gt.forward().as_vec3())
+                    / body_scale;
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
                 // remote one without a sent gait, the gait of its speed.
                 #[cfg(feature = "explorer")]
@@ -1423,11 +1428,11 @@ pub fn animate(
                     .get(avatar_ent)
                     .ok()
                     .and_then(|(gait, _)| gait.move_kind())
-                    .unwrap_or_else(|| fallback_gait(damped_velocity_len));
+                    .unwrap_or_else(|| fallback_gait(body_speed));
                 #[cfg(not(feature = "explorer"))]
-                let gait = fallback_gait(damped_velocity_len);
+                let gait = fallback_gait(body_speed);
                 let (urn, speed) = match gait_clip(gait) {
-                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
+                    Some((urn, clip_speed)) => (urn, directional_body_speed / clip_speed),
                     None => (&*URN_IDLE, 1.0),
                 };
                 (
@@ -4155,6 +4160,58 @@ mod emote_hold_tests {
         harness.request(WAVE);
         harness.run_for(4.5);
         assert_eq!(harness.stand_still(), wave());
+    }
+}
+
+/// The clip and pace a scene's avatar shows for its speed and scale, through `animate`.
+#[cfg(test)]
+mod scaled_gait_tests {
+    use super::*;
+
+    /// The urn and clip speed shown by an avatar of `scale` that has moved forward at `speed` m/s
+    /// for a second.
+    fn shown(scale: f32, speed: f32) -> (EmoteUrn, f32) {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_event::<EmoteLifecycleEvent>()
+            .add_systems(Update, animate);
+        let avatar = app
+            .world_mut()
+            .spawn((
+                AvatarDynamicState {
+                    velocity: Vec3::NEG_Z * speed,
+                    ground_height: 0.0,
+                    ..Default::default()
+                },
+                GlobalTransform::from_scale(Vec3::splat(scale)),
+            ))
+            .id();
+        for _ in 0..50 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(20));
+            app.update();
+        }
+        let active = app.world().get::<ActiveEmote>(avatar).unwrap();
+        (active.urn.clone(), active.speed)
+    }
+
+    #[test]
+    fn the_gait_and_its_pace_follow_the_speed_relative_to_the_scale() {
+        for (scale, speed, urn, clip_speed) in [
+            (1.0, 1.5, &*URN_WALK, 1.0),
+            (1.0, 10.0, &*URN_RUN, 10.0 / 4.5),
+            (3.0, 10.0, &*URN_RUN, 10.0 / 3.0 / 4.5),
+            (9.0, 10.0, &*URN_WALK, 10.0 / 9.0 / 1.5),
+            (0.5, 2.0, &*URN_RUN, 4.0 / 4.5),
+        ] {
+            let (shown_urn, shown_speed) = shown(scale, speed);
+            assert_eq!(&shown_urn, urn, "scale {scale} at {speed} m/s");
+            assert!(
+                (shown_speed - clip_speed).abs() < 1e-3,
+                "scale {scale} at {speed} m/s: clip speed {shown_speed}, expected {clip_speed}"
+            );
+        }
     }
 }
 
