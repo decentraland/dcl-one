@@ -24,7 +24,7 @@ import { dragTurn, restingTurn, stepTurn } from '@explorer-core/engine/avatarTur
 
 type Open = NonNullable<PassportPreviewRequest['open']>
 
-// A camera layer no other stage of this scene uses (./avatarPreview has 10 to 13; a scene has 15).
+// A camera layer no other stage of this scene uses (./avatarPreview has 10 to 13 and 15; a scene has 15).
 const LAYER = 14
 // Away from the other stages' avatars, which stand at (8, 0, 8) on their own layers.
 const FEET = Vector3.create(8, 0, 24)

@@ -18,9 +18,9 @@ function Blocked({ managed }: { managed: boolean }) {
 }
 
 /** What an account with nothing here to sign for it is told, and what each way on that it is offered runs. */
-function told(session: SessionKind, managed: boolean, { connects = true } = {}) {
+function told(session: SessionKind, managed: boolean, { connects = true, web3Usable = true } = {}) {
   const [onSignIn, onConnectWallet] = [vi.fn(), vi.fn()];
-  const host = { ...fixtureHost(session), provider: null, onSignIn, onConnectWallet: connects ? onConnectWallet : undefined };
+  const host = { ...fixtureHost(session), provider: null, web3Usable, onSignIn, onConnectWallet: connects ? onConnectWallet : undefined };
   render(
     <ShopWalletProvider host={host} cart={createCartStore({ storage: () => null })}>
       <Blocked managed={managed} />
@@ -36,8 +36,12 @@ describe("a dialog of an account with nothing here to sign for it", () => {
     expect(told("web2", true)).toEqual(["Sign in again to continue.", "Sign in", 1, 0]);
   });
 
-  it("should offer an email account no wallet to connect for what needs one", () => {
-    expect(told("web2", false)).toEqual(["Selling Nacho Hat needs a web3 wallet.", null, 0, 0]);
+  it("should tell an email account that what needs a wallet isn't available to it, and offer it none", () => {
+    expect(told("web2", false)).toEqual(["Selling Nacho Hat isn't available from this account.", null, 0, 0]);
+  });
+
+  it.each([true, false])("should ask one nobody knows how it signed in to sign in again, for it may be an email account: managed %s", (managed) => {
+    expect(told("web3", managed, { web3Usable: false })).toEqual(["Sign in again to continue.", "Sign in", 1, 0]);
   });
 
   it.each([true, false])("should connect the wallet of a web3 one, where the page can: managed %s", (managed) => {

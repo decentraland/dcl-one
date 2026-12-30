@@ -4,12 +4,12 @@ import { formatEther, type Hex } from "viem";
 import { permissionsOf } from "./direct.mts";
 import { gweiLimit, gweiNow } from "./fees.mts";
 import { fundsOf, TREASURY_GAS, type ChainClient, type Funds } from "./funding.mts";
-import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { overRentals } from "./land.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
 import { LEAST_RELAY_POL, relayShort, tooDear } from "./mode.mts";
 import { AMOY, SEPOLIA, type Place } from "./places.mts";
-import { costBy, costOf, measured, planOf, relayCalls, shortOf, type Allows, type Cost, type Entry, type Holds, type Price, type Sent, type Short, type Start, type Wallet } from "./plan.mts";
+import { costBy, costOf, measured, planOf, relayCalls, shortOf, WITH_ESTATES, type Allows, type Cost, type Entry, type Holds, type Price, type Sent, type Short, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 import { idleTokens, offersOn, type Item } from "./shop.mts";
 import { STORE } from "./stops.mts";
@@ -24,21 +24,24 @@ export type Asked = {
 
 const number = ({ gas, mana }: Funds) => ({ gas: Number(formatEther(gas)), mana: Number(formatEther(mana)) });
 
-async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex): Promise<Wallet> {
+async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex, withEstates: boolean): Promise<Wallet> {
   const { chain } = at[place.name];
   const of = place === AMOY ? item.contract.toLowerCase() : SEPOLIA_LAND;
-  const [funds, idle, on, ended] = await Promise.all([fundsOf(chain, address), idleTokens(origin, of, address), permissionsOf({ chain, item }, { address }), place === SEPOLIA ? overRentals(origin, address) : []]);
-  const allowed = (what: "MANA" | "items", spender: string): Allows => {
-    const p = on.find((q) => q.what === what && q.for === spender && (what === "MANA" || (q.of ?? of) === of));
+  // One with an open offer is left alone, as the use cases do.
+  const free = async (contract: string) => {
+    const offers = await Promise.all((await idleTokens(origin, contract, address)).map((t) => offersOn(origin, t)));
+    return offers.filter((o) => o?.length === 0).length;
+  };
+  const [funds, tokens, estates, on, ended] = await Promise.all([fundsOf(chain, address), free(of), withEstates ? free(SEPOLIA_ESTATES) : undefined, permissionsOf({ chain, item }, { address }), place === SEPOLIA ? overRentals(origin, address) : []]);
+  const allowed = (what: "MANA" | "items", spender: string, its = of): Allows => {
+    const p = on.find((q) => q.what === what && q.for === spender && (what === "MANA" || (q.of ?? of) === its));
     return p?.partly ? "partly" : !!p;
   };
   const allows = {
     market: allowed("MANA", place.marketplace), items: allowed("items", place.marketplace),
-    ...(place === AMOY ? { store: allowed("MANA", STORE) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS) }),
+    ...(place === AMOY ? { store: allowed("MANA", STORE) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS), holdsEstates: allowed("items", SEPOLIA_RENTALS, SEPOLIA_ESTATES) }),
   };
-  // One with an open offer is left alone, as the use cases do.
-  const offers = await Promise.all(idle.map((t) => offersOn(origin, t)));
-  return { ...number(funds), tokens: offers.filter((o) => o?.length === 0).length, ended: ended.length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
+  return { ...number(funds), tokens, ...(estates === undefined ? {} : { estates }), ended: ended.length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
 }
 
 const NOTHING: Wallet = { gas: 0, mana: 0, tokens: 0, allows: {} };
@@ -117,11 +120,12 @@ export function tell(cases: Scenario[], start: Start, on: Place, read: { gwei: n
   };
 }
 
-/** What `tell` needs of a testnet, as it is now. */
-export async function readNow(o: Asked, p: Place): Promise<{ start: Start; read: Parameters<typeof tell>[3] }> {
+/** What `tell` needs of a testnet, as it is now. `cases`: those that it is for. */
+export async function readNow(o: Asked, p: Place, cases: Pick<Scenario, "id">[]): Promise<{ start: Start; read: Parameters<typeof tell>[3] }> {
   const { chain, target, maxGas, maxBatchGas } = o.at[p.name];
+  const withEstates = p === SEPOLIA && cases.some((s) => WITH_ESTATES.includes(s.id));
   const relay = p === AMOY ? o.wallets["the relay"] : null;
-  const [A, B, gwei, treasury, relayed] = await Promise.all([walletNow(o, p, o.wallets.A), walletNow(o, p, o.wallets.B), gweiNow(p.chain.id, chain), fundsOf(chain, o.wallets["the treasury"]), relay ? fundsOf(chain, relay) : null]);
+  const [A, B, gwei, treasury, relayed] = await Promise.all([walletNow(o, p, o.wallets.A, withEstates), walletNow(o, p, o.wallets.B, withEstates), gweiNow(p.chain.id, chain), fundsOf(chain, o.wallets["the treasury"]), relay ? fundsOf(chain, relay) : null]);
   const holds = {
     A: { ...A, keeps: 0 }, B: { ...B, keeps: 0 },
     "the treasury": { ...number(treasury), keeps: Number(formatEther(TREASURY_GAS[p.coin])) },
@@ -143,7 +147,7 @@ export async function leavesOut(s: Scenario, o: Pick<Asked, "origin" | "wallets"
 export async function forecast(o: Asked, cases: Scenario[], skipped: Forecast["skipped"]): Promise<Forecast> {
   const told = await Promise.all([AMOY, SEPOLIA].flatMap((p) => {
     const there = cases.filter((s) => (s.on ?? AMOY) === p);
-    return there.length ? [readNow(o, p).then(({ start, read }) => tell(there, start, p, read))] : [];
+    return there.length ? [readNow(o, p, there).then(({ start, read }) => tell(there, start, p, read))] : [];
   }));
   return { at: new Date().toISOString(), site: o.origin, entries: told.flatMap((t) => t.entries), blocks: told.map((t) => t.block), skipped };
 }

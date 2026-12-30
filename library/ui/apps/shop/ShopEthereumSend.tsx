@@ -6,12 +6,12 @@ import type { ReactNode, RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CartItem } from '../../components/CartItem/CartItem'
-import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
+import { ShopEthereumItemArt } from './ShopEthereumItemArt'
 import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
-import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, youHave, type ShopEthereumUsd } from './shopEthereumFunds'
 import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import { BLOCKED, type ShopEthereumItem, type ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
@@ -40,7 +40,8 @@ export type ShopEthereumCompleteSteps =
 
 /**
  * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
- * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
+ * ended (`listing-ended`: cancelled or expired), its seller lets no marketplace take it now (`not-selling`) or the NAME was
+ * registered first (`name-taken`). For a cancel, the offer
  * was accepted first (`accepted`). For a transfer: the token isn't the account's anymore (`moved`), the contract at the
  * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
@@ -58,6 +59,7 @@ export type ShopEthereumCompleteSteps =
 export type ShopEthereumRefusal =
   | 'sold'
   | 'listing-ended'
+  | 'not-selling'
   | 'name-taken'
   | 'accepted'
   | 'moved'
@@ -110,9 +112,16 @@ export type ShopEthereumSendState =
 /**
  * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, the cancellation of
  * an offer, a token to another account, a listing of the account's taken down, the permission a sale needs, an offer
- * accepted, a LAND of the account's claimed back after a rental, or a rental.
+ * accepted, a LAND of the account's claimed back after a rental, a rental, or the ENS record of a NAME of the account's taken
+ * over from whoever controls it.
  */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back' | 'rent'
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back' | 'rent' | 'take-record'
+
+/**
+ * Who controls the ENS record of a NAME of the account's, as it was last read: the account (`taken`), somebody else (`open`),
+ * or it couldn't be read (`unread`). `reading`: not known yet.
+ */
+export type ShopEthereumNameRecord = 'taken' | 'open' | 'unread' | 'reading'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -196,6 +205,17 @@ export type ShopEthereumSendProps = {
    * was just chosen.
    */
   earlier?: boolean
+  /**
+   * A used NAME that was bought (`complete`), or whose ENS record wasn't taken over (`failed`, for `take-record`): who controls
+   * the record. The NAME is the account's whatever it says.
+   */
+  record?: ShopEthereumNameRecord
+  /** `complete` with `record`: how taking it over went, when it was sent or turned down. */
+  recordStep?: ShopEthereumSentStep
+  /** `complete` with `record` `open`: take the record over. Tried already here (`recordStep`), its button says Try again. */
+  onTakeRecord?: () => void
+  /** `complete` with `record` `unread`: read it again. */
+  onCheckRecord?: () => void
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -281,15 +301,22 @@ const TITLE = {
     failed: "The rental didn't go through",
     unconfirmed: 'Not confirmed yet',
     complete: 'Rental complete!'
+  },
+  'take-record': {
+    sending: 'Taking over the ENS record',
+    'fee-moved': 'The network fee went up',
+    failed: "The ENS record wasn't taken over",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'ENS record taken over'
   }
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the authorization', 'allow-rentals': 'the authorization', accept: 'your acceptance', 'take-back': 'the claim', rent: 'your rental' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer', unlist: 'the removal', allow: 'the authorization', 'allow-rentals': 'the authorization', accept: 'your acceptance', 'take-back': 'the claim', rent: 'your rental', 'take-record': 'the transaction' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace authorized', 'allow-rentals': 'Rentals contract authorized', accept: 'Offer accepted', 'take-back': 'Claimed back', rent: 'Rented' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Authorizing the marketplace', 'allow-rentals': 'Authorizing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back', rent: 'Renting' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down', rent: 'Rental turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace authorized', 'allow-rentals': 'Rentals contract authorized', accept: 'Offer accepted', 'take-back': 'Claimed back', rent: 'Rented', 'take-record': 'ENS record taken over' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Authorizing the marketplace', 'allow-rentals': 'Authorizing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back', rent: 'Renting', 'take-record': 'Taking over its ENS record' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down', rent: 'Rental turned down', 'take-record': 'ENS record not taken over' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -348,6 +375,7 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
 const REFUSED: Record<ShopEthereumRefusal, string> = {
   sold: 'Someone else bought it first',
   'listing-ended': 'The listing is no longer available',
+  'not-selling': "The seller isn't selling this item right now",
   'name-taken': 'Someone else registered this NAME first',
   accepted: 'The seller already accepted this offer',
   moved: "This isn't in your account anymore",
@@ -389,11 +417,22 @@ const EARLIER_RENT_REPLACEABLE = 'This is the rental you sent earlier. To rent w
 /** `charged`: the MANA authorization went through, and stays. */
 const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent.", after: 'Nothing more was sent.' } as const
 
+/** A rent's MANA authorization is for its own price: a rental of this LAND or another skips it only at that price or less. */
+const RENT_APPROVAL_STAYS = "The MANA stays authorized: another rental at the same price or less won't ask for it again."
+
 const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
 
-/** A rent refused in its own words after its MANA authorization went through: that message already says it stays. */
+/**
+ * A rent refused in its own words after its MANA authorization went through: that message already says it stays. Not
+ * once a step was turned down, which it says instead (nothing more was sent): the footnote says it then.
+ */
 const rentSaysApprovalStays = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>, purpose: ShopEthereumPurpose) =>
-  purpose === 'rent' && state.reason === 'rejected' && !!state.cause && !!FOR_RENT[state.cause] && approvedIn(state)
+  purpose === 'rent' &&
+  state.reason === 'rejected' &&
+  !!state.cause &&
+  !!FOR_RENT[state.cause] &&
+  approvedIn(state) &&
+  !state.steps.some((step) => step.state === 'failed')
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
@@ -405,7 +444,8 @@ const TURNED_DOWN_LEAD = {
   'allow-rentals': "The network turned the authorization down, so your LAND can't be listed for rent yet.",
   accept: "The network turned the sale down, so the item wasn't sold.",
   'take-back': "The network turned the claim down, so your LAND is still in the Rentals contract.",
-  rent: "The network turned the rental down. Your MANA wasn't spent."
+  rent: "The network turned the rental down. Your MANA wasn't spent.",
+  'take-record': "The ENS record wasn't taken over."
 } as const
 
 /**
@@ -445,6 +485,7 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
   if (!charged) {
     // Nothing went, so the record wasn't handed over now: it was already the other account's when this was reviewed.
     if (state.cause === 'record-moved') return 'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged.'
+    if (state.cause === 'not-selling') return `${REFUSED[state.cause]}. Nothing was charged.`
     return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
   }
   // A step that was turned down is an earlier try's, kept as a failure is read again (after Try again, after Check again,
@@ -519,10 +560,22 @@ function halfwayLeft(
 /** Why it stopped, and what that leaves a NAME (`left`, from `halfwayLeft`), or the account's other offers, with. */
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, left: string | null): string {
   const why = whyFailed(state, charged, purpose)
+  // The title and the step's row already say that the record wasn't taken over.
+  if (left && purpose === 'take-record' && state.reason === 'reverted') return left
   if (left) return `${why} ${left}`
   const offers = leavesOffers(purpose) && state.steps.some((step) => step.cleared)
   return offers ? `${why} ${OFFERS_LEFT}` : why
 }
+
+/** What taking a NAME's record over leaves when it doesn't go through, as it was read since. */
+const RECORD_STAYS: Record<ShopEthereumNameRecord, string | null> = {
+  taken: null,
+  open: 'The NAME is still yours, but another account decides where it points.',
+  unread: "We couldn't check who decides where it points.",
+  reading: null
+}
+
+const FEE_ANYWAY = 'On Ethereum the fee is paid even when a step fails.'
 
 const REPLACES =
   "An earlier sale or transfer of this item hasn't shown up on the network. Confirming this fee replaces it, but the earlier one could still go through instead."
@@ -592,6 +645,9 @@ function Body({
   dismissFailed,
   earlier = false,
   onMyItems,
+  record,
+  recordStep,
+  onCheckRecord,
   usd,
   wentTo,
   stillOut = [],
@@ -630,8 +686,9 @@ function Body({
     const half = state.steps.some(isHalfDone)
     const sentSome = half || state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
-    const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
+    // From the about figure as it reads (rounded up), so the two never read cents apart.
+    const feeUsd = formatUsdAbout(shown.likelyWei, usd?.eth)
     const short = state.ethBalance < state.fee.max
     // Behind another send of the account's: nothing else goes until it ends, and confirming would only meet it.
     const waitFirst = waits && !reported && !changed && onCheckAgain ? onCheckAgain : null
@@ -661,7 +718,8 @@ function Body({
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
-                up to {shown.max} · you have {shown.held}
+                up to {shown.max}
+                {youHave(shown.held)}
               </span>
             </dd>
           </div>
@@ -716,9 +774,9 @@ function Body({
   if (state.kind === 'failed') {
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
-    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits !== false)
+    const left = purpose === 'take-record' ? (record && !(state.reason === 'rejected' && state.cause === 'moved') ? RECORD_STAYS[record] : null) : halfwayLeft(state, stillHeld, stillGiven, halfway, waits !== false)
     const approved = approvedIn(state) && !rentSaysApprovalStays(state, purpose)
-    const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
+    const note = [turnedDown ? FEE_ANYWAY : null, approved ? (purpose === 'rent' ? RENT_APPROVAL_STAYS : 'The approval stays: a new try skips it.') : null]
       .filter(Boolean)
       .join(' ')
     // Behind another send of the account's, which its link opens: why a new try waits for it, unless the lead already says so.
@@ -771,7 +829,7 @@ function Body({
           art={
             <CartItem
               data-testid="ethereum-complete-item"
-              art={<ItemThumb image={state.item.image} rarity={state.item.rarity} size={137} />}
+              art={<ShopEthereumItemArt item={state.item} size={137} />}
               title={state.item.name}
               creator={{ name: state.item.kind }}
               price={state.price !== undefined ? <ShopCatalogueManaAmount wei={state.price as ManaWei} network="ethereum" size="lg" /> : null}
@@ -779,9 +837,29 @@ function Body({
           }
         >
           {/* The index shows it in My Items only minutes after it lands. */}
-          {onMyItems ? 'Your purchase was successful! It shows in My Items in a few minutes.' : 'Your purchase was successful!'}
+          {record
+            ? `${state.item.name} is yours${record === 'taken' ? ', and you decide where it points' : ''}.`
+            : onMyItems ? 'Your purchase was successful! It shows in My Items in a few minutes.' : 'Your purchase was successful!'}
         </Status>
-        <Steps steps={state.steps} />
+        <Steps steps={recordStep ? [...state.steps, recordStep] : state.steps} />
+        {record === 'open' ? (
+          <Alert tone="warning">Another account still decides where it points. Take over its ENS record to decide it yourself.</Alert>
+        ) : record === 'unread' ? (
+          <Alert
+            tone="warning"
+            control={
+              onCheckRecord ? (
+                <Button size="sm" variant="secondary" onClick={onCheckRecord} loading={busy}>
+                  Check again
+                </Button>
+              ) : undefined
+            }
+          >
+            {RECORD_STAYS.unread}
+          </Alert>
+        ) : null}
+        {/* The row says what it cost; when that isn't known, this says that it did. */}
+        {recordStep?.state === 'failed' && recordStep.fee == null ? <p className={dialog.footnote}>{FEE_ANYWAY}</p> : null}
         {txUrl ? (
           <div className={dialog.action}>
             <ShopEthereumExplorer txUrl={txUrl} />
@@ -838,8 +916,8 @@ function Body({
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: ShopEthereumSendProps) {
-  const { onMyItems } = body
+export function ShopEthereumSend({ state, onClose, returnFocusRef, onTakeRecord, ...body }: ShopEthereumSendProps) {
+  const { onMyItems, record, recordStep } = body
   // The purchase complete ends as the others do, its two buttons side by side under the rest, stacked on a phone.
   const shopping = (
     <Button key="shopping" size="lg" onClick={onClose}>
@@ -849,7 +927,20 @@ export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: Sh
   const actions =
     state.kind !== 'complete'
       ? undefined
-      : onMyItems
+      : record === 'open' && onTakeRecord
+        ? ({
+            actions: [
+              // "Done", not "Close": the title bar's close already has that name.
+              <Button key="done" size="lg" variant="secondary" onClick={onClose}>
+                Done
+              </Button>,
+              <Button key="record" size="lg" onClick={onTakeRecord} loading={body.busy}>
+                {recordStep ? 'Try again' : 'Take over ENS record'}
+              </Button>
+            ],
+            actionsLayout: 'stack-on-phone'
+          } as const)
+        : onMyItems
         ? ({
             actions: [
               <Button key="items" size="lg" variant="secondary" onClick={onMyItems}>
@@ -862,7 +953,7 @@ export function ShopEthereumSend({ state, onClose, returnFocusRef, ...body }: Sh
         : { actions: shopping }
   return (
     <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} {...actions}>
-      <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
+      <div className={record && state.kind === 'complete' ? `${dialog.column} ${styles.fits}` : dialog.column} data-testid="ethereum-send" data-state={state.kind}>
         <Body state={state} onClose={onClose} {...body} />
       </div>
     </Modal>

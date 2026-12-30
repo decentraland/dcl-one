@@ -76,6 +76,8 @@ export type EthereumPurchaseView = {
   stillGiven: boolean | null;
   /** Whether it is such a transfer: said even when neither of the two above is known. */
   halfway: boolean;
+  /** A used NAME bought here: the most ETH wei confirmed, with its purchase, for taking over its ENS record; null when nothing was. */
+  recordMax: bigint | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -206,6 +208,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     stillHeld: view.stillHeld,
     stillGiven: view.stillGiven,
     halfway: view.halfway,
+    recordMax: view.recordMax,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

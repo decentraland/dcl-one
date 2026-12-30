@@ -59,6 +59,34 @@ describe('Publish Scene Failed analytics', () => {
   });
 });
 
+describe('Execute Scene Deployment Succeeded analytics', () => {
+  const succeeded = (executeRequestId: string) =>
+    payload(
+      deploymentActions.executeDeployment.fulfilled.type,
+      {
+        payload: { info: { isWorld: true } },
+        meta: { arg: '/scenes/park', requestId: 'run-1' },
+      },
+      {
+        workspace: { projects: [{ id: 'project-1', path: '/scenes/park' }] },
+        editor: {},
+        deployment: {
+          deployments: { '/scenes/park': { info: { isWorld: false }, executeRequestId } },
+        },
+      },
+    );
+
+  it('should report the project and where it was published', () => {
+    expect(succeeded('run-1')).toEqual({ project_id: 'project-1', is_world: true });
+  });
+
+  describe('when a newer publish replaced the run', () => {
+    it('should still report the scene that went live', () => {
+      expect(succeeded('run-2')).toEqual({ project_id: 'project-1', is_world: true });
+    });
+  });
+});
+
 describe('Execute Scene Deployment Failed analytics', () => {
   const state = (executeRequestId = 'run-1') => ({
     workspace: { projects: [{ id: 'project-1', path: '/scenes/park' }] },

@@ -3,7 +3,7 @@
 // in-app signers: the thirdweb session's proxy and Magic's client. Only the chain, the relay, the proxy, Magic's frame and
 // the collection factories are stand-ins.
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -126,6 +126,7 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
   });
   const methods: string[] = [];
   const signer = { gone: false };
+  const signInAgain = vi.fn();
   const asked = { request: (r: Parameters<typeof provider.request>[0]) => (methods.push(r.method), provider.request(r)) };
   const relay = demo.services.fetchImpl!;
   // The relay's transaction takes effect: the permission is off once it is mined.
@@ -135,12 +136,12 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
     return res;
   }) as typeof fetch;
   const page = (
-    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => (signer.gone ? null : asked) } }} path="/shop/settings">
+    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => (signer.gone ? null : asked), onSwitchAccount: signInAgain } }} path="/shop/settings">
       <SettingsPage />
     </DemoShell>
   );
   const view = render(page);
-  return { ...demo, methods, signer, view };
+  return { ...demo, methods, signer, signInAgain, view };
 }
 
 /** The permission each relayed call sets. */
@@ -210,6 +211,17 @@ describe("the settings page of an email account", () => {
     const demo = settings();
     await press();
     expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
+  it("offers to sign in beside the reason, and turns nothing off by itself", async () => {
+    const demo = settings();
+    demo.signer.gone = true;
+    await press();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Sign in" }));
+    expect(demo.signInAgain).toHaveBeenCalledTimes(1);
     expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
   });
 
@@ -469,6 +481,7 @@ describe("the settings page of an email account", () => {
     await press();
     await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^Turn off All your items in ${HELD.slice(0, 6)}`, "i") })).not.toHaveAttribute("aria-disabled"));
     expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
     expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
   });
 

@@ -572,6 +572,7 @@ async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_
 #[tokio::test]
 async fn realm_provider_hot_scenes_matches_root_without_mounting_the_rest_of_stats() {
     let (state, docs, _, bus, _sub) = setup();
+    state.reader.population().set_genesis_realm("other");
     let app = http::mount_services(
         Router::new().nest("/realm-provider-ea", http::hot_scenes_router(state.clone())),
         state.clone(),
@@ -595,6 +596,8 @@ async fn realm_provider_hot_scenes_matches_root_without_mounting_the_rest_of_sta
             members: vec![
                 native(1, "main", [0.; 3]),
                 native(2, "other.dcl.eth", [0.; 3]),
+                native(3, "other", [0.; 3]),
+                native(4, "other", [0.; 3]),
             ],
             ..Default::default()
         },
@@ -606,7 +609,7 @@ async fn realm_provider_hot_scenes_matches_root_without_mounting_the_rest_of_sta
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap()[0]["usersTotalCount"],
-        1
+        2
     );
     for (method, expected) in [("HEAD", 200), ("OPTIONS", 204), ("POST", 405)] {
         assert_eq!(compare(method).await.0, expected);

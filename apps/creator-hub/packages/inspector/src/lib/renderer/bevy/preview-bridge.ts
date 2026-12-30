@@ -1,5 +1,5 @@
 import type { Emitter } from '../../utils/emitter';
-import type { Entity, TransformType } from '@dcl/ecs';
+import type { TransformType } from '@dcl/ecs';
 
 import type { RendererEvents } from '../types';
 import type { EngineWindow } from './console';
@@ -48,9 +48,9 @@ function transformJson(t: RendererEvents['previewTransforms']['transforms'][numb
   return JSON.stringify(value);
 }
 
-/** Wire `previewTransforms` → engine `set_component`. Returns a disconnect fn. */
-export function createPreviewBridge(options: PreviewBridgeOptions): () => void {
-  const { events, engineWindow } = options;
+/** Returns a function that draws entities at transforms, which stay as they are in the scene. */
+export function createPreview(options: Omit<PreviewBridgeOptions, 'events'>) {
+  const { engineWindow } = options;
   const send =
     options.send ?? ((cmd: string, args: string[]) => consoleCommand(engineWindow, cmd, args));
   const onError =
@@ -59,15 +59,20 @@ export function createPreviewBridge(options: PreviewBridgeOptions): () => void {
       console.warn(`[bevy] gizmo preview failed (${ctx}):`, error);
     });
 
-  const onPreview = ({ transforms }: RendererEvents['previewTransforms']) => {
-    for (const t of transforms) {
-      const entity = t.entity as Entity as number;
-      void send('set_component', [String(entity), 'Transform', transformJson(t)]).catch(error =>
-        onError(`set_component ${entity} Transform`, error),
+  return ({ transforms }: RendererEvents['previewTransforms']) => {
+    for (const transform of transforms) {
+      const { entity } = transform;
+      void send('set_component', [String(entity), 'Transform', transformJson(transform)]).catch(
+        error => onError(`set_component ${entity} Transform`, error),
       );
     }
   };
+}
 
+/** Wire `previewTransforms` → engine `set_component`. Returns a disconnect fn. */
+export function createPreviewBridge(options: PreviewBridgeOptions): () => void {
+  const { events } = options;
+  const onPreview = createPreview(options);
   events.on('previewTransforms', onPreview);
   return () => events.off('previewTransforms', onPreview);
 }

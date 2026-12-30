@@ -796,8 +796,9 @@ export async function acceptTrade(opts: {
   onSubmitted?: (hash: string) => void;
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
-  /** Both `sendCall`'s. */
+  /** All three `sendCall`'s. */
   tellsUnread?: boolean;
+  check?: () => Promise<void>;
   onAsk?: () => void;
 }): Promise<string> {
   // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
@@ -812,6 +813,7 @@ export async function acceptTrade(opts: {
     args: [[onChainTrade(opts.trade, caller)]],
     ...(opts.buyer ? { account: caller, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {}),
     tellsUnread: opts.tellsUnread,
+    check: opts.check,
     onAsk: opts.onAsk,
   });
   opts.onSubmitted?.(hash);

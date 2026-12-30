@@ -35,7 +35,7 @@ jobs:
               library/wearable-validator/package.json \
               apps/bevy-explorer/src/play/package.json apps/bevy-explorer/src/play/pnpm-lock.yaml \
               'tooling/image-*' .github/workflows/apis-sites-images.yml \
-              .github/workflows/apis-sites-compile.yml; then
+              .github/workflows/apis-sites-compile.yml .github/workflows/apis-sites-main.yml; then
             matrix='[{"arch":"amd64","runner":"ubuntu-26.04"}]'
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
