@@ -1559,6 +1559,42 @@ pub(super) fn unified_trades_cte_for_offer_keys(
     )
 }
 
+/// A stored item offer cannot establish which Ethereum item a token
+/// represents. The offers gate admits only current legs on both networks.
+/// Take Ethereum's USD NFT legs and replace journaled trades live, using
+/// the gate and NFT tail already present in the enclosing statement.
+pub(super) fn ethereum_offer_resales_sql(now: &str, since: &str) -> String {
+    let time = TradeTime::Live { now, since };
+    let kind = Some(super::shop::ShopListingType::Secondary);
+    let usd = |_: super::shop::ShopListingType| {
+        format!(
+            "recv.asset_type = {}",
+            crate::types::ASSET_TYPE_USD_PEGGED_MANA,
+        )
+    };
+    let legs = unified_trades_legs_sql(
+        time,
+        TradeScope {
+            accepted: true,
+            ..TradeScope::default()
+        },
+        kind,
+        Some(&usd),
+    );
+    let dirty = unified_trades_live_sql(
+        time,
+        None,
+        kind,
+        "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
+        "d.network = 'ethereum'",
+        Some(&usd),
+    );
+    format!(
+        "{}, unified_trades AS (SELECT * FROM ({legs}) e WHERE lower(e.network) = 'ethereum' UNION ALL {dirty})",
+        trade_cursors_cte_sql(now),
+    )
+}
+
 /// What `unified_trades` sells from: the contracts of a `text[]` parameter
 /// or expression, the item keys of [`ItemKeysSql`], and the creators of a
 /// lowercase `text[]` parameter; each, when given, a restriction.
@@ -1571,15 +1607,22 @@ pub(super) struct TradeScope<'a> {
     /// branch may otherwise start from the items, and verify the trades of a
     /// contract again for each of its items. A read of `creators` always does.
     pub(super) materialized: bool,
+    /// Keep a single source inline even when the Ethereum Issue branch
+    /// references the trades a second time.
+    pub(super) inline_single_source: bool,
     /// The legs arm reads only the legs `trade_listing_legs_offer_item`
     /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
     pub(super) accepted: bool,
+    /// Keyed feed reads match Ethereum NFTs by contract until the Issue join.
+    pub(super) resolve_ethereum: bool,
 }
 
 impl TradeScope<'_> {
     fn cte_name(&self) -> &'static str {
         if self.materialized || self.creators.is_some() {
             "unified_trades AS MATERIALIZED"
+        } else if self.inline_single_source {
+            "unified_trades AS NOT MATERIALIZED"
         } else {
             "unified_trades AS"
         }
@@ -1794,7 +1837,16 @@ fn unified_trades_legs_sql(
         .unwrap_or_default();
     let items = sells
         .items
-        .map(|keys| format!(" AND {}", keys.legs_predicate()))
+        .map(|keys| {
+            let item = keys.legs_predicate();
+            if sells.resolve_ethereum {
+                format!(
+                    " AND ({item} OR (l.network_key = 'ethereum' AND l.type = 'public_nft_order'))"
+                )
+            } else {
+                format!(" AND {item}")
+            }
+        })
         .unwrap_or_default();
     let accepted = if sells.accepted {
         format!(" AND {OFFER_ITEM_LEGS}")

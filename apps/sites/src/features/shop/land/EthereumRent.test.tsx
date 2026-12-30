@@ -34,7 +34,7 @@ const REVIEW = { spender: "the Rentals contract", price: 30n * MANA, approve: 30
 const acts = () => ({ refresh: vi.fn(async () => false), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 const lastPurchase = () => hook.seen.filter(Boolean).at(-1) as EthereumPurchase | undefined;
 const SENDING_KEPT = { kind: "sending", steps: [{ step: "rent", state: "sent" }] } as const;

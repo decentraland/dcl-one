@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import type { SetStateAction } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { DeepReadonly, Entity, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 import { recursiveCheck, deepEqualWithTolerance } from '../../lib/utils/deep-equal';
@@ -24,17 +25,32 @@ export const useComponentValue = <ComponentValueType>(
   normalizeForComparison?: (value: ComponentValueType) => ComponentValueType,
   tolerance: number = 2, // floating-point tolerance for numeric comparisons (default: 2 decimal places)
 ) => {
-  const componentValueType = getComponentValue(entity, component);
-  const [value, setValue] = useState<ComponentValueType>(componentValueType as ComponentValueType);
+  const [{ value, isEdit }, setState] = useState(() => ({
+    value: getComponentValue(entity, component) as ComponentValueType,
+    isEdit: false,
+  }));
+  const update = useCallback((next: SetStateAction<ComponentValueType>, isEdit: boolean) => {
+    setState(prev => {
+      const value = next instanceof Function ? next(prev.value) : next;
+      return Object.is(value, prev.value) ? prev : { value, isEdit };
+    });
+  }, []);
+  const setValue = useCallback(
+    (next: SetStateAction<ComponentValueType>) => update(next, true),
+    [update],
+  );
   const sdk = useSdk();
   // sync entity changed
   useEffect(() => {
-    setValue(getComponentValue(entity, component) as ComponentValueType);
+    update(getComponentValue(entity, component) as ComponentValueType, false);
   }, [entity]);
 
   // sync state -> engine
   useEffect(() => {
-    if (value === null || isComponentEqual(value)) return;
+    // Only edits are written. A value read from the engine can already be out of date here: when
+    // the scene loads between the first render and this effect, writing it back would replace the
+    // loaded component with an empty one (and, for the Scene component, reset scene.json).
+    if (!isEdit || value === null || isComponentEqual(value)) return;
     if (isLastWriteWinComponent(component) && sdk) {
       sdk.operations.updateValue(component, entity, value!);
       void sdk.operations.dispatch();
@@ -52,10 +68,7 @@ export const useComponentValue = <ComponentValueType>(
         !!event.value
       ) {
         if (event.operation === CrdtMessageType.PUT_COMPONENT) {
-          // TODO: This setValue is generating an isEqual comparission in previous effect.
-          // Maybe we have to use two pure functions instead of an effect.
-          // Same happens with the input & componentValue.
-          setValue(event.value);
+          update(event.value, false);
         } else {
           // TODO: handle update for GrowOnlyValueSetComponentDefinition
         }

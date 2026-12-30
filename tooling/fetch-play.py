@@ -472,6 +472,10 @@ def fetch(wait=0, production=False, receipt=None):
                                 raise TimeoutError
                 if keys[revision] is None or (match_inputs and keys[revision] != expected):
                     checked.add(attempt)
+                    if candidates is history and production and pending and time.monotonic() < deadline:
+                        # No finished main run since this one built these inputs: poll the run under way.
+                        paused = True
+                        break
                     continue
                 # The tree's own inputs are verified as such; another main build (a change
                 # that touches no engine input) against the commit that built it.
@@ -494,11 +498,13 @@ def fetch(wait=0, production=False, receipt=None):
                                       'remaining CI jobs are still running.', flush=True)
                                 return result
                         pending.add(run['id'])
-                        if candidates is history and match_inputs and time.monotonic() < deadline:
+                        if candidates is history and match_inputs and not production and time.monotonic() < deadline:
                             # This run builds exactly these inputs, so poll it now. Each older run costs
                             # a read and a shallow fetch; they are read only if this one gives no build.
                             paused = True
                             break
+                        # On main an older run of the same inputs can have finished already, as after a
+                        # push that changes none of them: go on to the first run of other inputs.
                         continue
                     checked.add(attempt)
                     if run['conclusion'] == 'success':

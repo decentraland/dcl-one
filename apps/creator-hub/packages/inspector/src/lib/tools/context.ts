@@ -1,9 +1,18 @@
 import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
 import { getComponentEntityTree, Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 
+import {
+  groundHasHole,
+  groundHeightAt,
+  groundHoleFloorAt,
+  raycastGround,
+  raycastGroundHole,
+} from '../logic/ground';
 import { markOwnWrite } from '../logic/own-writes';
 import type { Operations } from '../sdk/operations';
+import { canHoldChildren, canRearrange } from '../sdk/levels';
 import { EditorComponentNames } from '../sdk/components';
+import { isTop } from '../sdk/stage';
 import { getLatestVersionName } from '../sdk/components/versioning/registry';
 import { resolveActiveSceneComponent } from '../sdk/components/scene-metadata-version';
 import type { RendererToolSurface } from '../renderer/types';
@@ -61,7 +70,7 @@ const isRef = (e: EntityRef): e is { ref: string } => typeof e === 'object' && e
 export function createToolContext(options: {
   manifest: ToolManifest;
   engine: IEngine;
-  operations: Pick<Operations, 'addChild' | 'removeEntity' | 'dispatch'>;
+  operations: Pick<Operations, 'addChild' | 'removeEntity' | 'updateSelectedEntities' | 'dispatch'>;
   dataLayer: ToolDataLayer;
   surface: RendererToolSurface | null;
   /** The editor's asset-pack catalog, handed to tools with the `catalog` permission. */
@@ -118,12 +127,23 @@ export function createToolContext(options: {
         refs.add(edit.ref);
         for (const name of Object.keys(edit.components ?? {})) component(name);
         component(TRANSFORM);
+        if (typeof edit.parent === 'number' && !canHoldChildren(engine, edit.parent)) {
+          throw new Error(
+            `Entity ${edit.parent} is in a copy of a level, which takes no new parts`,
+          );
+        }
       } else if (edit.op === 'put') {
         component(edit.component);
         if (isRef(edit.entity) && !refs.has(edit.entity.ref)) {
           throw new Error(`Unknown entity ref "${edit.entity.ref}"`);
         }
       } else if (edit.op === 'removeEntity') {
+        if (isTop(engine, edit.entity)) {
+          throw new Error('This one holds the rest of the level, so it has to stay.');
+        }
+        if (!canRearrange(engine, edit.entity)) {
+          throw new Error(`Entity ${edit.entity} is a part of a copy of a level`);
+        }
         if (!ownsWholeEntity(edit.entity)) {
           throw new ToolPermissionError(
             manifest.id,
@@ -166,10 +186,60 @@ export function createToolContext(options: {
     }
   };
 
+  /** Call back after any change to the components' values, `of` telling which count. */
+  const watch = (
+    watched: AnyComponent[],
+    cb: () => void,
+    of = (entity: Entity, value: unknown) => `${entity}:${JSON.stringify(value)}`,
+  ) => {
+    const systemName = `editor-tool:${manifest.id}:${Math.random().toString(36).slice(2)}`;
+    const signature = () =>
+      watched
+        .map(c => Array.from(engine.getEntitiesWith(c), ([e, value]) => of(e, value)).join('|'))
+        .join('#');
+    let last = signature();
+    engine.addSystem(
+      () => {
+        const next = signature();
+        if (next === last) return;
+        last = next;
+        cb();
+      },
+      undefined,
+      systemName,
+    );
+    return () => void engine.removeSystem(systemName);
+  };
+
+  const Selection = engine.getComponentOrNull(EditorComponentNames.Selection) as AnyComponent;
+  const reserved = new Set([engine.RootEntity, engine.PlayerEntity, engine.CameraEntity]);
+
   return {
     manifest,
     surface,
+    selection: manifest.permissions.selection
+      ? {
+          get: () =>
+            Array.from(engine.getEntitiesWith(Selection), ([entity]) => entity).filter(
+              entity => !reserved.has(entity),
+            ),
+          async set(entities) {
+            operations.updateSelectedEntities(entities, 'replace');
+            await operations.dispatch();
+          },
+          onChange: cb => watch([Selection], cb, String),
+        }
+      : null,
     catalog,
+    ground: manifest.permissions.ground
+      ? {
+          heightAt: groundHeightAt,
+          hasHole: groundHasHole,
+          holeFloorAt: groundHoleFloorAt,
+          raycast: raycastGround,
+          raycastHole: raycastGroundHole,
+        }
+      : null,
     scene: {
       async layout() {
         // The Bevy host may speak an older SceneMetadata version than this editor's latest.
@@ -191,32 +261,7 @@ export function createToolContext(options: {
         const value = component(name).getOrNull(entity);
         return value === null ? null : structuredClone(value);
       },
-      onChange(names, cb) {
-        const watched = names.map(component);
-        const systemName = `editor-tool:${manifest.id}:${Math.random().toString(36).slice(2)}`;
-        let last = '';
-        const signature = () =>
-          watched
-            .map(c =>
-              Array.from(
-                engine.getEntitiesWith(c),
-                ([entity, value]) => `${entity}:${JSON.stringify(value)}`,
-              ).join('|'),
-            )
-            .join('#');
-        last = signature();
-        engine.addSystem(
-          () => {
-            const next = signature();
-            if (next === last) return;
-            last = next;
-            cb();
-          },
-          undefined,
-          systemName,
-        );
-        return () => engine.removeSystem(systemName);
-      },
+      onChange: (names, cb) => watch(names.map(component), cb),
       onHistory(cb) {
         return onHistoryApplied(cb);
       },

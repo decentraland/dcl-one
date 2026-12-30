@@ -21,6 +21,11 @@
  * Modelled on bevy-editor's `embed.ts` forwardEngineKeys (same engine + iframe
  * setup).
  */
+import { usedByTool } from '../tool-keys';
+
+const copies = new WeakSet<Event>();
+/** Whether a host key event is this bridge's copy of one the engine window had. */
+export const isEngineKeyCopy = (event: Event) => copies.has(event);
 
 // BARE (unmodified) keys the inspector treats as editor shortcuts. Deliberately
 // excludes every fly-camera movement key — w/a/s/d/space — so those stay
@@ -39,8 +44,9 @@ const BARE_SHORTCUT_KEYS = new Set([
   'Backspace',
 ]);
 
-// The numeric-transform grammar (#1087): axis letters, digits and Enter, forwarded
-// ONLY while that entry is armed. They are ordinary scene input the rest of the
+// The numeric-transform grammar (#1087): axis letters, digits, Enter and Escape, forwarded
+// while that entry is armed (Escape also while a tool is open, Enter also while it opens the
+// selection). They are ordinary scene input the rest of the
 // time — a bare `2` must keep reaching a running scene — so unlike the set above
 // they can't be allowlisted outright. `x` is in both: it opens the entry as the
 // scale tool, then means the X axis once armed.
@@ -72,11 +78,17 @@ function isCameraToggle(e: KeyboardEvent): boolean {
   return e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyC';
 }
 
-function isForwardedKey(e: KeyboardEvent, isTransformInputArmed: () => boolean): boolean {
+function isForwardedKey(
+  e: KeyboardEvent,
+  isTransformInputArmed: () => boolean,
+  isToolActive: () => boolean,
+): boolean {
   if (isCameraToggle(e)) return true;
   // Modifier combos are always editor shortcuts (undo/redo/copy/paste/save/dup).
   if (e.metaKey || e.ctrlKey) return true;
   if (BARE_SHORTCUT_KEYS.has(e.key) || BARE_SHORTCUT_KEYS.has(e.key.toLowerCase())) return true;
+  // Leaves the open editor tool; ordinary scene input the rest of the time.
+  if (e.key === 'Escape' && isToolActive()) return true;
   return (
     isTransformInputArmed() &&
     (TRANSFORM_INPUT_KEYS.has(e.key) || TRANSFORM_INPUT_KEYS.has(e.key.toLowerCase()))
@@ -99,6 +111,13 @@ export interface InputFocusBridgeOptions {
    * Injected rather than imported so the bridge stays a pure function of its
    * options. Defaults to never-armed. */
   isTransformInputArmed?: () => boolean;
+  /** True while an editor tool (Blocks, Terrain) is open: Escape is then forwarded, unless
+   * the tool used the press itself or editing is off. Defaults to no tool. */
+  isToolActive?: () => boolean;
+  /** True while Enter opens what is selected. Defaults to never. */
+  isEnterShortcut?: () => boolean;
+  /** Called when the viewport is double-clicked. */
+  onDoubleClick?: () => void;
 }
 
 /**
@@ -110,15 +129,26 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
   const iframe = options.iframe;
   const isEditingEnabled = options.isEditingEnabled ?? (() => true);
   const isTransformInputArmed = options.isTransformInputArmed ?? (() => false);
+  const isToolActive = options.isToolActive ?? (() => false);
+  // Keys whose press was forwarded. Their release must follow even when the press ended the
+  // state that allowed it (Escape closes the tool): hotkeys-js counts a key without a release
+  // as still held, and then matches no other shortcut.
+  const forwardedDown = new Set<string>();
 
   const onKey = (e: KeyboardEvent) => {
-    if (!isForwardedKey(e, isTransformInputArmed)) return;
+    if (usedByTool(e)) return;
+    const isOwedRelease = e.type === 'keyup' && forwardedDown.delete(e.code);
+    const isEnter = e.key === 'Enter' && options.isEnterShortcut?.();
+    if (!isOwedRelease && !isEnter && !isForwardedKey(e, isTransformInputArmed, isToolActive)) {
+      return;
+    }
     const isModifierCombo = e.metaKey || e.ctrlKey;
     // In Interact mode (editing off), a BARE editor-shortcut key (F, Delete…)
     // must reach only the running scene, not fire the editor action — don't forward
     // it. Modifier combos (undo/save/copy) don't map to scene input, so keep
     // forwarding those regardless. The engine always receives the raw event.
-    if (!isEditingEnabled() && !isModifierCombo && !isCameraToggle(e)) return;
+    if (!isOwedRelease && !isEditingEnabled() && !isModifierCombo && !isCameraToggle(e)) return;
+    if (e.type === 'keydown') forwardedDown.add(e.code);
     // The re-dispatched host event can't cancel the real engine event, so cancel
     // the BROWSER default here for modifier combos (e.g. Cmd+D = bookmark).
     if (isModifierCombo) e.preventDefault();
@@ -138,20 +168,20 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
     //    dispatch on `document` alone would miss the body-bound ones.
     const doc = hostWindow.document;
     const target = (doc && (doc.body ?? doc)) ?? hostWindow;
-    target.dispatchEvent(
-      new KeyboardEvent(e.type, {
-        key: e.key,
-        code: e.code,
-        keyCode: e.keyCode,
-        which: e.which,
-        shiftKey: e.shiftKey,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
-        altKey: e.altKey,
-        bubbles: true,
-        cancelable: true,
-      } as KeyboardEventInit),
-    );
+    const copy = new KeyboardEvent(e.type, {
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode,
+      which: e.which,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      bubbles: true,
+      cancelable: true,
+    } as KeyboardEventInit);
+    copies.add(copy);
+    target.dispatchEvent(copy);
   };
 
   // Returning to the viewport resumes movement without a deliberate focus click. An engine
@@ -160,16 +190,19 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
   const onPointerDown = () => {
     if (!engineWindow.document?.hasFocus()) iframe?.focus();
   };
+  const onDoubleClick = () => options.onDoubleClick?.();
 
   for (const type of ['keydown', 'keyup'] as const) {
     engineWindow.addEventListener(type, onKey as EventListener, { capture: true });
   }
   engineWindow.addEventListener('pointerdown', onPointerDown, { capture: true });
+  engineWindow.addEventListener('dblclick', onDoubleClick, { capture: true });
 
   return () => {
     for (const type of ['keydown', 'keyup'] as const) {
       engineWindow.removeEventListener(type, onKey as EventListener, { capture: true } as never);
     }
     engineWindow.removeEventListener('pointerdown', onPointerDown, { capture: true } as never);
+    engineWindow.removeEventListener('dblclick', onDoubleClick, { capture: true } as never);
   };
 }

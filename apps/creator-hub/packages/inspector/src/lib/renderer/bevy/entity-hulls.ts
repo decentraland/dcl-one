@@ -4,6 +4,7 @@ import { AVATAR_HITBOX, FIRST_SCENE_ENTITY } from '@dcl/inspector-bevy-protocol'
 
 import type { ReadRange } from '../../utils/gltf';
 import { getWorldTransform } from '../../logic/transform-input/apply';
+import type { Bounds } from '../types';
 import type { BevySceneContext } from './BevySceneContext';
 import { findPlayerAttachments } from './engine-scene-state';
 import { boxHull, readGltfHulls } from './gltf-hulls';
@@ -33,7 +34,7 @@ const DEFAULT_LOAD_TIMEOUT_MS = 5000;
 export interface EntityHullsOptions {
   context: Pick<
     BevySceneContext,
-    'engine' | 'Transform' | 'editorComponents' | 'getForwardableComponent'
+    'engine' | 'Transform' | 'editorComponents' | 'getForwardableComponent' | 'isInView'
   >;
   /** Read parts of a scene file by path. A read rejects when the file is unavailable. */
   openAsset(src: string): ReadRange;
@@ -48,11 +49,26 @@ export interface EntityHulls {
   preload(): void;
   /**
    * Every item's hulls, in scene space. Left out: items that draw nothing, follow the player or
-   * the camera, or have a model whose size is still unknown after the wait.
+   * the camera, or have a model whose size is still unknown after the wait. With `among`, only
+   * these, and their models are the only ones to wait for.
    */
-  read(): Promise<Map<Entity, Hull[]>>;
+  read(among?: ReadonlySet<Entity>): Promise<Map<Entity, Hull[]>>;
   /** Forget the models, and drop the loads in flight, after the scene's files may have changed. */
   clear(): void;
+}
+
+/** The box around the points, or null without any. */
+export function getBounds(points: readonly Hull[number][]): Bounds | null {
+  if (points.length === 0) return null;
+  const min = { x: Infinity, y: Infinity, z: Infinity };
+  const max = { x: -Infinity, y: -Infinity, z: -Infinity };
+  for (const point of points) {
+    for (const axis of ['x', 'y', 'z'] as const) {
+      min[axis] = Math.min(min[axis], point[axis]);
+      max[axis] = Math.max(max[axis], point[axis]);
+    }
+  }
+  return { min, max };
 }
 
 type Mesh = { mesh?: { $case: string } };
@@ -136,16 +152,17 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
   };
 
   // A model that could not be read is tried again: the file may have arrived since.
-  const loadModels = async (): Promise<void> => {
-    const sources = Array.from(new Set(modelSources().values()));
+  const loadModels = async (among?: ReadonlySet<Entity>): Promise<void> => {
+    const wanted = [...modelSources()].filter(([entity]) => !among || among.has(entity));
+    const sources = Array.from(new Set(wanted.map(([, src]) => src)));
     await Promise.all(sources.filter(src => !cache.models.get(src)).map(loadModel));
   };
 
-  const loadCurrentModels = async (): Promise<void> => {
+  const loadCurrentModels = async (among?: ReadonlySet<Entity>): Promise<void> => {
     let loaded: ModelCache;
     do {
       loaded = cache;
-      await loadModels();
+      await loadModels(among);
     } while (loaded !== cache);
   };
 
@@ -187,11 +204,12 @@ export function createEntityHulls(options: EntityHullsOptions): EntityHulls {
 
   return {
     preload: () => void loadModels(),
-    read: async () => {
-      await withTimeout(loadCurrentModels(), timeoutMs);
+    read: async among => {
+      await withTimeout(loadCurrentModels(among), timeoutMs);
 
       const placed = new Map<Entity, Hull[]>();
       for (const [entity, hulls] of localHulls()) {
+        if (among ? !among.has(entity) : !context.isInView(entity)) continue;
         const world = getWorldTransform(entity, e => context.Transform.getOrNull(e));
         const place = (point: Hull[number]) =>
           Vector3.add(

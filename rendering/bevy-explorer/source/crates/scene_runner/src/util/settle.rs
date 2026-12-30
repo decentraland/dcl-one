@@ -21,7 +21,7 @@ use crate::{
 
 /// Frames waited once the scene is ready, so the frame it first drew in has been presented: the
 /// render world draws a frame while the main world runs the next one.
-const PRESENT_FRAMES: u32 = 2;
+pub const PRESENT_FRAMES: u32 = 2;
 /// How long a scene wait waits when `--timeout-seconds` is not given.
 pub const DEFAULT_TIMEOUT_SECONDS: f32 = 60.0;
 const MAX_TIMEOUT_SECONDS: f32 = 300.0;

@@ -194,7 +194,12 @@ function CartScreen() {
   // The payment that waits for its MANA to be authorized, by what it buys, then the same one until it ends.
   const steps = usePurchaseSteps(
     co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], (id) => co.lines.find((l) => l.id === id)?.display.name),
-    (given) => co.running && !!co.checkout?.groups.some((g) => g.keyId === given.payment && (g.status === "authorizing" || groupInFlight(g))),
+    (given) => {
+      const groups = co.checkout?.groups ?? [];
+      const own = groups.find((g) => g.keyId === given.payment);
+      // The last payment stays on its step until the success page takes its place.
+      return co.running && !!own && (own.status === "authorizing" || groupInFlight(own) || groups.every((g) => g.status === "confirmed"));
+    },
     co.session.kind === "web2",
   );
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
@@ -324,7 +329,7 @@ function CartScreen() {
         mana: co.railManaBalance as ManaWei | null,
       }
     : co.running
-      ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: paymentUnderWay(co.checkout?.groups ?? []) }
+      ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: co.settling ? null : paymentUnderWay(co.checkout?.groups ?? []) }
       : failure
         ? { kind: "error", message: failure.message }
         : co.topUp && (topUpOpen || executorTopUp)
@@ -344,7 +349,16 @@ function CartScreen() {
         <CartCrumbs onBack={goBack} />
         <div className="shop-cart__inner">
           <div className="shop-cart__notices">
-            {co.wallet.accountMismatch ? (
+            {co.wallet.accountMismatch && co.wallet.signInUnknown ? (
+              <Alert
+                tone="warning"
+                role="alert"
+                title={<span id={titleIds.account}>Sign in again to continue</span>}
+                actions={host?.onSignIn ? <Button size="sm" variant="secondary" onClick={() => host.onSignIn?.()}>Sign in</Button> : undefined}
+              >
+                You're signed in as {shortAddress(co.account ?? "")}, but we can't confirm your purchase with that account here.
+              </Alert>
+            ) : co.wallet.accountMismatch ? (
               <Alert
                 tone="warning"
                 role="alert"
@@ -374,6 +388,7 @@ function CartScreen() {
                 titleId={titleIds.unfinished}
                 payments={co.checkout!.groups}
                 unpaid={co.unpaid}
+                notTaken={co.notTaken}
                 results={co.results}
                 lines={co.lines}
                 canSendAgain={!!services.locks}
@@ -382,7 +397,7 @@ function CartScreen() {
                 signedIn={!!co.account}
                 onCheckAgain={() => void co.checkAgain()}
                 onResume={() => void co.resume()}
-                onStartOver={() => void co.discardCheckout()}
+                onDismiss={() => void co.discardCheckout()}
               />
             ) : null}
             {co.settlementIssues?.unsupported.length ? (

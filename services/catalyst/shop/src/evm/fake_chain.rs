@@ -596,6 +596,51 @@ mod tests {
         .unwrap()
     }
 
+    /// Scrapes in a row read the relayer's wallet once, in whole coins; a node
+    /// that can't answer leaves the last balance shown.
+    #[tokio::test]
+    async fn a_scrape_shows_what_the_relayer_holds_for_gas() {
+        use crate::evm::metrics::GasBalances;
+        let reads = Arc::new(AtomicU32::new(0));
+        let answered = reads.clone();
+        let key = PrivateKeySigner::random();
+        let wallet = json!([format!("{:#x}", key.address()), "latest"]);
+        let (_chain, url) = FakeChain::new(137)
+            .with_calls(move |method, params| {
+                (method == "eth_getBalance" && *params == wallet).then(|| {
+                    match answered.fetch_add(1, Ordering::SeqCst) {
+                        0 => Ok(json!("0x22b1c8c1227a0000")), // 2.5e18
+                        _ => Err("node down".into()),
+                    }
+                })
+            })
+            .spawn()
+            .await;
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let shown = async |sample: &str| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !recorder.handle().render().contains(sample) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no {sample}: {}", recorder.handle().render()));
+        };
+        let signer = Arc::new(signer_of(&url, &key));
+        let balance = "catalyst_relay_gas_balance{network=\"matic\"} 2.5";
+
+        let balances = GasBalances::of(vec![("matic", signer.clone())]);
+        balances.refresh();
+        balances.refresh();
+        shown(balance).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        GasBalances::of(vec![("matic", signer)]).refresh();
+        shown("catalyst_relay_refresh_total{source=\"gas_balance\",result=\"error\"} 1").await;
+        shown(balance).await;
+    }
+
     /// A legacy transaction of `key` at `nonce` on chain 137, as `0x` hex,
     /// and its hash.
     fn signed_at(key: &PrivateKeySigner, nonce: u64, input: &'static [u8]) -> (String, String) {
