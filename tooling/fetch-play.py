@@ -157,6 +157,11 @@ def workflow_runs(pr=None, deadline=None, include_main=True):
     seen = {row['id'] for row in own}
     for page in range(1, MAIN_PAGES + 1):
         rows = api(f'{path}&branch=main&page={page}', deadline)['workflow_runs']
+        if pr and page == 1 and not rows:
+            # The branch filter can return an empty history while the same workflow
+            # lists main builds. Check one recent page within the original deadline.
+            yield from (row for row in poll_runs(set(), deadline) if row['id'] not in seen and trusted(row))
+            return
         yield from (row for row in rows if row['id'] not in seen)
         if len(rows) < 100:
             return

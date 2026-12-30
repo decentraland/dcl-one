@@ -1141,6 +1141,29 @@ class PlayImportTests(unittest.TestCase):
             contract.verify(destination, self.root, trust_inputs=True)
 
     def test_pr_without_engine_changes_downloads_and_installs_the_main_build(self):
+        self.assert_main_import([{'workflow_runs': [run()]}])
+
+    def test_pr_recovers_a_verified_main_archive_when_branch_history_is_empty(self):
+        empty = {'workflow_runs': []}
+        recent = [run(id=47, event='pull_request', pull_requests=[{'number': 9}]),
+                  run(id=46, head_branch='feature'), run(id=45, head_repository={'full_name': 'other/project'}),
+                  run(id=44, path='.github/workflows/other.yml'), run(id=43, conclusion='failure'), run()]
+        calls = self.assert_main_import([empty, empty, {'workflow_runs': recent}], wait=60)
+        self.assertIn('&branch=main&page=1', calls[1].args[0])
+        self.assertEqual(calls[2].args[0], 'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&page=1')
+        self.assertEqual(calls[3].args[0], 'actions/runs/42/jobs?per_page=100')
+        self.assertEqual(calls[4].args[0], 'actions/runs/42/artifacts?per_page=100')
+        self.assertIsNotNone(calls[1].args[1])
+        self.assertEqual(calls[1].args[1], calls[2].args[1])
+
+    def test_empty_main_history_uses_at_most_one_recent_page_and_only_for_prs(self):
+        pr = {'head': SHA}
+        for context, reads in ((pr, 3), (None, 1)):
+            with self.subTest(context=context), patch.object(play, 'api', return_value={'workflow_runs': []}) as api:
+                self.assertEqual(list(play.workflow_runs(context)), [])
+                self.assertEqual(api.call_count, reads)
+
+    def assert_main_import(self, history, wait=0):
         archive = self.root / 'web.zip'
         with zipfile.ZipFile(archive, 'w') as zipped:
             for path in self.build.rglob('*'):
@@ -1167,17 +1190,18 @@ class PlayImportTests(unittest.TestCase):
         def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision == SHA else 'moved-on'
 
-        with patch.object(play, 'api', side_effect=[{'workflow_runs': [run()]}, {'total_count': 1, 'jobs': [passed]},
-                                                    {'total_count': 1, 'artifacts': [record]}]) as api, \
+        responses = [*history, {'total_count': 1, 'jobs': [passed]}, {'total_count': 1, 'artifacts': [record]}]
+        with patch.object(play, 'api', side_effect=responses) as api, \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
                 patch.object(play.subprocess, 'run', side_effect=command), \
                 patch.object(contract, 'inputs', side_effect=inputs), \
                 patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
                 patch.object(contract, 'preview_inputs', side_effect=preview_inputs):
-            destination = play.fetch()
-        self.assertEqual(api.call_count, 3)
+            destination = play.fetch(wait=wait)
+        self.assertEqual(api.call_count, len(responses))
         self.assertEqual(json.loads((destination / contract.MANIFEST).read_text())['build_revision'], SHA)
+        return api.call_args_list
 
     def test_a_finished_run_of_this_commit_that_cannot_supply_it_is_named_for_a_rerun(self):
         pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
