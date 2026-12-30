@@ -1219,6 +1219,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
         onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
+        resales={marketplaceFlag}
       />
     ) : null
   // The picked NAME on resale, beside its grid as an item's panel: its art, its Ethereum MANA price, and BUY RESALE to
@@ -1547,6 +1548,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         onOpenOnWeb={() => void openOnWeb(item)}
                         onBuy={(input) => buy(item, input)}
                         emoteTryOn={emoteTryOn}
+                        resales={marketplaceFlag}
                       />
                     )}
                   />
@@ -1647,6 +1649,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                               onOpenOnWeb={() => void openOnWeb(item)}
                               onBuy={(input) => buy(item, input)}
                               emoteTryOn={emoteTryOn}
+                              resales={marketplaceFlag}
                             />
                           ))}
                         </CardGrid>
@@ -1715,6 +1718,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         onOpenOnWeb={() => void openOnWeb(item)}
                         onBuy={(input) => buy(item, input)}
                         emoteTryOn={emoteTryOn}
+                        resales={marketplaceFlag}
                       />
                     ))}
                   </CardGrid>
