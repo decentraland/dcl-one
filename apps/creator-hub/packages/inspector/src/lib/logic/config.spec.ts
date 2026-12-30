@@ -11,8 +11,8 @@ describe('getConfig experimentalTools', () => {
   });
 
   it('reads the comma-separated ids from the URL', () => {
-    window.history.replaceState(null, '', '/?experimentalTools=dcl.terrain,%20dcl.level,');
-    expect(getConfig().experimentalTools).toEqual(['dcl.terrain', 'dcl.level']);
+    window.history.replaceState(null, '', '/?experimentalTools=dcl.terrain,%20dcl.blocks,');
+    expect(getConfig().experimentalTools).toEqual(['dcl.terrain', 'dcl.blocks']);
   });
 
   it('falls back to the global config', () => {

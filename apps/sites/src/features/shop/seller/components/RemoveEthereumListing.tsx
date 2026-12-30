@@ -18,10 +18,11 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf } from "../../market/components/kit";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignInBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { useEthereumAction } from "../../market/components/useEthereumAction";
 import { listingRemoval, orderRemoval } from "../../market/ethereum/actions";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
+import { useEthereumAfterSignIn } from "../../market/signerAway";
 import { persistedEthereumSend } from "../../market/ethereum/persisted";
 import { unresolved } from "../../market/ethereum/records";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
@@ -35,10 +36,16 @@ import { ActiveListings, useSellerListings } from "./ActiveListings";
 
 /**
  * Whether the signed-in email account takes `token`'s listing down from its own address: any token on Ethereum, a NAME too.
- * It can't buy a used one (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
+ * It can't list a NAME for sale (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
  */
 export function useRemovesOnEthereum(token: { chainId: number }): boolean {
   const byEmail = useEthereumByEmail();
+  return byEmail && token.chainId === landChainId();
+}
+
+/** The same once it signs in again, for an account whose signer is gone (`market/signerAway.ts`). */
+export function useRemovesAfterSignIn(token: { chainId: number }): boolean {
+  const byEmail = useEthereumAfterSignIn();
   return byEmail && token.chainId === landChainId();
 }
 
@@ -54,6 +61,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const capable = useRemovesOnEthereum(token);
+  const signsIn = useRemovesAfterSignIn(token);
+  const signIn = useSignInBlock();
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const book = useSellerListings(token);
@@ -127,11 +136,13 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   // The marketplace holds it no more, and the read of how its removal ended got no answer.
   const untold = unheld && !!removal && !view.review && !view.busy && view.funds !== "checking";
   const changed: Block = { text: <>We couldn&apos;t match the listing of {named} to the one shown here, so nothing was sent. Open it again to see how it is now.</> };
-  const block: Block | null = !capable
+  const block: Block | null = !capable && !signsIn
     ? { text: <>Removing listings from this account isn&apos;t available right now.</> }
     : !owner
       ? { text: <>You don&apos;t own {named}, so you can&apos;t remove its listing.</> }
-      : gone || (unheld && (!removal || view.review)) || (listing && !reviewed)
+      : !capable
+        ? signIn
+        : gone || (unheld && (!removal || view.review)) || (listing && !reviewed)
         ? changed
         : book.isError || prepared.kind === "unread" || untold
           ? { text: "We couldn't verify your active listings.", action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : untold ? void view.refresh() : again())}>Try again</DialogButton> }
@@ -182,7 +193,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
             Remove listing
           </DialogButton>
         </DialogCtas>
-        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+        {view.review ? <DialogHint>Confirming here sends it from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

@@ -3,18 +3,18 @@
 import { encodeFunctionData, formatEther, parseEther } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
-import { byEmail, INBOX, later, manaPermission, MOCK_CARD, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
+import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
-import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { permitMana } from "./direct.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { givenBack, hasLeft, permitMana } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
-import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
-import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
+import { allowsMarketplace, COPIES, holds, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
+import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysOnEthereum, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { accepted, landReceived, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
-import { showRental, stagedRental, type StagedRental } from "./staged.mts";
+import { accepted, landReceived, noOffersLeft, notified, listedAt, notForSale, ownedAfter, PAGE_MS, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { acceptOffer, appears, buyButton, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, ownerAction, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
+import { onlyOf, showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
 
@@ -22,7 +22,7 @@ const LAND_BY_EMAIL = `${INBOX}, and that account's own ETH, MANA and LAND on Se
 const BY_SOCIAL = "a social account the tests can use, with its own ETH and MANA on Sepolia";
 const NAME = "a NAME of our own on Sepolia";
 const WEARABLE = "a wearable of our own on Sepolia, where nobody sells one";
-const ESTATE = "an Estate of our own on Sepolia";
+const ESTATE = "Sepolia's Estate registry, which has no fingerprint V2 yet: the Shop needs it to sell or rent an Estate";
 
 type Land = { row: ResaleRow; size: number | null; estate: string | null };
 const itsToken = (l: Land): Token => ({ contract: l.row.nft.contractAddress, tokenId: l.row.nft.tokenId });
@@ -77,19 +77,21 @@ const STAGED_OFFER = "Staged: B's offer. B signs it for real, for an hour, and o
 /** B buys what A has on sale, with the permission for the MANA that it is asked for on the way. */
 const buysFromA = (c: Context, holding: typeof ownsLand, pages: Pages, before: Step, asks: Asks, more: (land: () => Token) => Step[] = () => []): Step[] => {
   let land!: Token;
+  // Once: a step may read what another one of them set.
+  const extra = more(() => land);
   return [
     holding(c, c.a, (t) => (land = t)),
     ...onSale(c, c.a, () => land, c.price, undefined, pages),
     before,
-    ...more(() => land).filter((x) => x.part === "given"),
+    ...extra.filter((x) => x.part === "given"),
     ...sale(c, { from: c.a, to: c.b }, () => land, {
       name: "B allows the MANA to be spent, and buys it", by: c.b,
       stops: (asked) => (asks as Stops[])[0]!(asked),
-      asks: [...asks, (asked) => accepts("listing", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)] as Asks,
+      asks: [...asks, (asked) => onlyOf(c.a, land, accepts("listing", [{ asset: land, price: c.price }], true, SEPOLIA))(asked)] as Asks,
       run: (s) => buyLand(c, c.b, land, c.price, s),
     }),
     landReceived(c, c.b, () => land),
-    ...more(() => land).filter((x) => x.part === "then"),
+    ...extra.filter((x) => x.part === "then"),
   ];
 };
 const buyer = { b: "buys the LAND" };
@@ -101,8 +103,34 @@ async function estatesOff(sites: string): Promise<string | null> {
   const { result, error } = (await res.json()) as { result?: string; error?: { message?: string } };
   if (result && result !== "0x") return null;
   if (error && !/revert/i.test(error.message ?? "")) throw new Error(`Sepolia's RPC answers: ${error.message}`);
-  return "Sepolia's Estate registry, which has no fingerprint V2 yet: the Shop needs it to sell an Estate";
+  return ESTATE;
 }
+/** An Estate goes with its parcels: how many it has before `steps`, and the same after them. */
+const withParcels = (c: Context, estate: () => Token, steps: Step[]): Step[] => {
+  let parcels!: bigint;
+  const size = () => c.chain.readContract({ address: SEPOLIA_ESTATES, abi: ESTATES, functionName: "getEstateSize", args: [BigInt(estate().tokenId)] });
+  return [
+    {
+      name: "It has parcels", part: "given",
+      actor: "Chain",
+      async run() {
+        parcels = await size();
+        if (!parcels) throw new Error("it has none");
+        return `It has ${parcels}`;
+      },
+    },
+    ...steps,
+    {
+      name: "It still has all of its parcels", part: "then",
+      actor: "Chain",
+      async run() {
+        const now = await size();
+        if (now !== parcels) throw new Error(`it has ${now}, and it had ${parcels}`);
+        return `It has ${now}`;
+      },
+    },
+  ];
+};
 const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
   {
     v: "a", title: "a parcel, for the first time", roles: buyer, staged: STAGED_LISTING, sends: "both",
@@ -110,30 +138,7 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
   },
   {
     v: "b", title: "an Estate", roles: buyer, staged: STAGED_LISTING, sends: "both", pending: estatesOff,
-    steps(c) {
-      let parcels!: bigint;
-      const size = (t: Token) => c.chain.readContract({ address: SEPOLIA_ESTATES, abi: ESTATES, functionName: "getEstateSize", args: [BigInt(t.tokenId)] });
-      return buysFromA(c, ownsEstate, ON_ESTATE, allowsMarketplace(c, c.b, false, SEPOLIA), [paysMarketplace(c)], (estate) => [
-        {
-          name: "It has parcels", part: "given",
-          actor: "Chain",
-          async run() {
-            parcels = await size(estate());
-            if (!parcels) throw new Error("it has none");
-            return `It has ${parcels}`;
-          },
-        },
-        {
-          name: "It still has all of its parcels", part: "then",
-          actor: "Chain",
-          async run() {
-            const now = await size(estate());
-            if (now !== parcels) throw new Error(`it has ${now}, and it had ${parcels}`);
-            return `It has ${now}`;
-          },
-        },
-      ]);
-    },
+    steps: (c) => buysFromA(c, ownsEstate, ON_ESTATE, allowsMarketplace(c, c.b, false, SEPOLIA), [paysMarketplace(c)], (estate) => withParcels(c, estate, [])),
   },
   {
     v: "c", title: "an earlier, smaller permission for the MANA", roles: buyer, staged: `${STAGED_LISTING} And the permission that B gave before.`, sends: "both",
@@ -397,8 +402,8 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
         {
           name: "A sets another price, and takes the old listing down first", part: "when",
           actor: "A",
-          stops: (asked) => cancels(land, true, SEPOLIA)(asked),
-          asks: [(asked) => cancels(land, true, SEPOLIA)(asked), (asked) => signs("listing", land, NEW_PRICE, SEPOLIA)(asked)],
+          stops: (asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked),
+          asks: [(asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked), (asked) => signs("listing", land, NEW_PRICE, SEPOLIA)(asked)],
           async run(s) {
             await manages(c, c.a, land, "Selling", "Edit listing", s);
             await listToken(c.a.page, NEW_PRICE, s);
@@ -418,7 +423,7 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
         {
           name: "A takes it down", part: "when",
           actor: "A",
-          stops: (asked) => cancels(land, true, SEPOLIA)(asked),
+          stops: (asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked),
           async run(s) {
             await c.a.page.goto(`${tokenUrl(c.sites, land)}/cancel`);
             await removeListing(c.a.page, s);
@@ -459,7 +464,7 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
         ...sale(c, { from: c.a, to: c.b }, () => land, {
           name: "A accepts it: a permission and the sale, each with its fee", by: c.a,
           stops: letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA),
-          asks: [letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA), (asked) => accepts("offer", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)],
+          asks: [letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA), (asked) => onlyOf(c.b, land, accepts("offer", [{ asset: land, price: c.price }], true, SEPOLIA))(asked)],
           run: (s) => acceptOffer(c.a.page, c.sites, land, c.price, s),
         }),
         notified(c, c.b, "the offer was accepted", accepted(() => land)),
@@ -477,7 +482,7 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
         {
           name: "B cancels it from My items, and pays the fee", part: "when",
           actor: "B",
-          stops: (asked) => cancels(land, true, SEPOLIA)(asked),
+          stops: (asked) => onlyOf(c.b, land, cancels(land, true, SEPOLIA))(asked),
           run: (s) => cancelOffer(c.b.page, c.sites, land, s),
         },
         { name: "Nobody can accept it any more", part: "then", actor: "The Shop", run: (s) => noOffersLeft(c, s, land).then(() => {}) },
@@ -818,12 +823,138 @@ const MANAGE = variants("UC-31", "Manage and transfer a LAND", [
 ]);
 const LANDS = [...SELL_LAND, ...LAND_OFFERS, ...RENT_OUT, ...RENT, ...AFTER_RENT, ...MANAGE];
 
+/** A wearable or a NAME: on Ethereum both have the page of any item's copy. Those that start with one of the wallets' own go up to the
+ * first signature or transaction, and a run that sends leaves them out. */
+type Good = { pages: Pages & { of: string }; holds: typeof ownsLand; owned: Pick<Scenario, "pending"> };
+/** `why`: what is said when neither wallet has a free one. */
+const good = (of: string, called: string, why: string): Good => ({
+  pages: { ...COPIES, at: SEPOLIA, of },
+  holds: (c, x, got) => holds(c, x, got, { contract: of, called }),
+  owned: {
+    async pending(sites, { a, b }) {
+      for (const owner of [a, b]) if (await idleToken(sites, of, owner)) return null;
+      return why;
+    },
+  },
+});
+const MASK = good(SEPOLIA_MASKS, "a wearable", WEARABLE);
+const OWN_NAME = good(SEPOLIA_NAMES, "a NAME", NAME);
+
+async function opensAtPrice(c: Context, x: Person, token: Token, price: string): Promise<void> {
+  await x.page.goto(tokenUrl(c.sites, token));
+  await x.page.getByTestId("item-price").first().waitFor({ timeout: PAGE_MS });
+  const shown = await text(x.page, "item-price");
+  if (shown.match(/\d[\d.,]*/)?.[0] !== price) throw new Error(`the page shows a price of “${shown}”, not ${price} MANA`);
+}
+/** `x`, who doesn't own it, sees its price. Whether it can be bought is for the use case that buys one. */
+const seesPrice = (c: Context, x: Person, token: () => Token, price: string): Step => ({
+  name: `${x.name} sees it on sale for ${price} MANA`, part: "then",
+  actor: x.name,
+  async run(s) {
+    await listedAt(c, s, token(), parseEther(price));
+    await opensAtPrice(c, x, token(), price);
+  },
+});
+/** B buys what A has on sale, with the permission for the MANA that it is asked for on the way. */
+function buysOne(c: Context, { pages, holds: has }: Good): Step[] {
+  let token!: Token;
+  return [
+    has(c, c.a, (t) => (token = t)),
+    ...onSale(c, c.a, () => token, c.price, undefined, pages),
+    allowsMarketplace(c, c.b, false, SEPOLIA),
+    ...sale(c, { from: c.a, to: c.b }, () => token, {
+      name: "B allows the MANA to be spent, and buys it", by: c.b,
+      stops: paysMarketplace(c),
+      asks: [paysMarketplace(c), (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], true, SEPOLIA))(asked)],
+      async run(s) {
+        await opensAtPrice(c, c.b, token, c.price);
+        await buyButton(c.b.page).waitFor({ timeout: PAGE_MS });
+        await s.shot("the token on sale, on its page");
+        await buyButton(c.b.page).click();
+        await paysOnEthereum(c.b, s);
+      },
+    }),
+  ];
+}
+/** A sets another price for what it has on sale, and then takes it down. */
+const repricesOne = (c: Context, token: () => Token): Step[] => {
+  // The last that A signed: the one at the first price, and then the one at the new price.
+  const takesDown: Stops = (asked) => onlyOf(c.a, token(), cancels(token(), true, SEPOLIA))(asked);
+  return [
+    {
+      name: "A sets another price, and takes the old listing down first", part: "when",
+      actor: "A",
+      stops: takesDown,
+      asks: [takesDown, (asked) => signs("listing", token(), NEW_PRICE, SEPOLIA)(asked)],
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token(), "owner-edit-price", s);
+        await listToken(c.a.page, NEW_PRICE, s);
+      },
+    },
+    seesPrice(c, c.b, token, NEW_PRICE),
+    {
+      name: "A takes it down", part: "when",
+      actor: "A",
+      stops: takesDown,
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token(), "owner-remove", s);
+        await removeListing(c.a.page, s);
+      },
+    },
+    {
+      name: "It isn't on sale any more", part: "then",
+      actor: "B",
+      async run(s) {
+        await listedAt(c, s, token(), null);
+        await c.b.page.goto(tokenUrl(c.sites, token()));
+        await notForSale(c.b);
+      },
+    },
+  ];
+};
+function sellsOne(c: Context, { pages, holds: has }: Good): Step[] {
+  let token!: Token;
+  const lets = letsSell(pages.of, true, undefined, SEPOLIA);
+  return [
+    has(c, c.a, (t) => (token = t)),
+    sellPermission(c, c.a, false, pages),
+    {
+      name: "A lists it for sale: a permission with a fee, and a signature", part: "when",
+      actor: "A",
+      stops: lets,
+      asks: [lets, (asked) => signs("listing", token, c.price, SEPOLIA)(asked)],
+      run: (s) => pages.list(c, c.a, token, c.price, s),
+    },
+    seesPrice(c, c.b, () => token, c.price),
+    ...repricesOne(c, () => token),
+  ];
+}
+function sendsOne(c: Context, { holds: has }: Good): Step[] {
+  let token!: Token;
+  return [
+    has(c, c.a, (t) => (token = t)),
+    {
+      name: "A transfers it to B's address, and pays the fee", part: "when",
+      actor: "A",
+      stops: (asked) => transfers(token, c.a.address, c.b.address, true, SEPOLIA)(asked),
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token, "owner-transfer", s);
+        await sendTo(c.a.page, c.b.address, s);
+        await finishSending(c.a.page, s);
+      },
+    },
+    ...ownedAfter(c, () => token, { from: c.a, to: c.b }),
+  ];
+}
+
 const nameField = (x: Person) => x.page.getByRole("textbox", { name: "Search for a NAME" });
 const claimButton = (x: Person) => x.page.getByRole("button", { name: /^Claim/ }).first();
 const opensNames = async (c: Context, x: Person) => {
   await x.page.goto(`${c.sites}/shop/names`);
   await nameField(x).waitFor({ timeout: PAGE_MS });
 };
+/** What a NAME paid with Credits waits for. */
+const CREDITS_THERE = "a way to pay with Credits on Sepolia";
 const freeName = () => `e2e${Date.now().toString(36)}`.slice(0, 15);
 /** Why nobody can register a NAME on the site, when the site says so of one that nobody has. */
 async function namesOff(sites: string): Promise<string | null> {
@@ -863,7 +994,7 @@ const NAMES = [
       return {
         v, roles: { a: "registers the NAME" }, pending: namesOff,
         title: v === "a" ? "with MANA" : v === "b" ? "with Credits" : "short of Credits, so it buys a pack on the way",
-        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : v === "b" ? "a way to pay with Credits on Sepolia" : `a way to pay with Credits on Sepolia, and ${MOCK_CARD}`,
+        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : CREDITS_THERE,
         steps: (c) => [
           typesFreeName(c, c.a, (n) => (name = n)),
           claims(c.a),
@@ -882,7 +1013,7 @@ const NAMES = [
       };
     }),
     {
-      v: "d", title: "a NAME that can't be registered", roles: { a: "looks for a NAME" },
+      v: "d", title: "a NAME that can't be registered", roles: { a: "looks for a NAME" }, pending: namesOff,
       steps: (c) => [
         {
           name: "One too short, too long or with other characters can't be claimed", part: "then",
@@ -987,35 +1118,21 @@ const NAMES = [
     },
   ]),
   ...variants("UC-33", "Buy, sell and transfer a used NAME", [
-    waits("a", "sell it, and buy it", NAME, "B has a NAME on sale", "A buys it", "A owns it on chain", { a: "buys the NAME" }),
     {
-      v: "b", title: "an email account opens one that is on sale", roles: { a: "looks at a NAME with an email account" }, email: true,
-      steps: (c) => [
-        {
-          name: "A opens a NAME that is on sale, sees its price, and is told that it takes a web3 wallet", part: "then",
-          actor: "A",
-          async run(s) {
-            const [row] = (await shopApi<{ data?: ResaleRow[] }>(c.sites, "nfts?category=ens&isOnSale=true&first=1"))?.data ?? [];
-            if (!row) throw new Error("the site has no NAME on sale today");
-            const { page } = c.a;
-            await page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId: row.nft.tokenId }));
-            const price = page.getByTestId("item-price").first();
-            await appears(page, s, price);
-            await s.shot("the NAME, on sale");
-            if (await page.getByRole("button", { name: /^Buy with MANA$/i }).count()) throw new Error("the page offers to buy it");
-            const wanted = Number(formatEther(BigInt(row.order!.price)));
-            const [said, main] = [await price.innerText(), await page.locator("main").innerText()].map((t) => t.replace(/\s+/g, " ").trim()) as [string, string];
-            if (Number(said.replaceAll(",", "").match(/\d+(\.\d+)?/)?.[0]) !== wanted) throw new Error(`it is on sale for ${wanted} MANA, and the page says “${said}”`);
-            const why = "Buying a used NAME needs a web3 wallet.";
-            if (!main.includes(why)) throw new Error(`the page shows its price, and doesn't say “${why}”`);
-            return `“${row.nft.name}”, for ${wanted} MANA: the Shop says “${why}”`;
-          },
-        },
-      ],
+      v: "a", title: "sell it, and buy it", roles: { a: "sells the NAME", b: "buys it" }, staged: STAGED_LISTING,
+      pending: async (sites, run) => (await OWN_NAME.owned.pending!(sites, run)) ?? namesOff(sites),
+      steps: (c) => buysOne(c, OWN_NAME),
     },
-    waits("c", "transfer it", NAME, "A owns a NAME", "A transfers it to B", "B owns it on chain", { a: "owns the NAME" }),
+    byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
+    { v: "c", title: "transfer it", roles: { a: "owns the NAME" }, ...OWN_NAME.owned, steps: (c) => sendsOne(c, OWN_NAME) },
     byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
-    waits("e", "change its price, and take it down", NAME, "A has a NAME on sale", "A changes its price, and then takes it down", "It can't be bought any more", { a: "owns the NAME" }),
+    {
+      v: "e", title: "change its price, and take it down", roles: { a: "owns the NAME" }, staged: STAGED_LISTING, ...OWN_NAME.owned,
+      steps(c) {
+        let name!: Token;
+        return [OWN_NAME.holds(c, c.a, (t) => (name = t)), ...onSale(c, c.a, () => name, c.price, undefined, OWN_NAME.pages), ...repricesOne(c, () => name)];
+      },
+    },
     {
       v: "f", title: "signed out, one that is on sale", roles: { a: "buys the NAME" }, signedOut: ["a"], pending: namesOff,
       steps(c) {
@@ -1052,8 +1169,8 @@ const NAMES = [
 ];
 
 const MORE_NAMES = variants("UC-32", "Register a new NAME", [
-  byEmail("g", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
-  waits("h", "and use it as the avatar's name", NAME, "A owns a NAME", "A assigns it to its avatar from My items", "A's profile has that name", { a: "owns the NAME" }),
+  byEmail("g", "an email account, with Credits", CREDITS_THERE, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
+  waits("h", "and use it as the avatar's name", "the Shop to set a NAME as the avatar's name", "A owns a NAME", "A assigns it to its avatar in the Shop", "A's profile has that name", { a: "owns the NAME" }),
 ]);
 
 /** `x` goes up to signing an offer, or to letting the marketplace spend its MANA for it, on a token of someone else's. */
@@ -1076,10 +1193,27 @@ const firstOf = async (c: Context, query: string, what: string): Promise<Token> 
 };
 const WEARABLES = variants("UC-43", "A wearable on Ethereum", [
   { v: "a", title: "make an offer on one", roles: { b: "makes the offer" }, note: "Goes up to the signature: the wearable is someone else's.", steps: (c) => [offersOn(c, c.b, "B makes an offer on a wearable of someone else's", () => firstOf(c, "category=wearable", "wearable on Ethereum"), { ...ON_LAND, offer: (_c, x, t, price, s) => makeOffer(x.page, c.sites, t, price, s) })] },
-  waits("b", "buy one that is on sale", WEARABLE, "B has a wearable on sale there", "A buys it, and its wallet pays the fee", "A owns it on chain"),
-  waits("c", "put it on sale, change its price and take it down", WEARABLE, "A owns a wearable there", "A puts it on sale, changes its price and takes it down", "It can't be bought any more", { a: "sells it" }),
-  waits("d", "accept an offer on it", WEARABLE, "B has an offer on A's wearable", "A accepts it, and its wallet pays the fee", "B owns it on chain", { a: "sells it" }),
-  waits("e", "transfer it", WEARABLE, "A owns a wearable there", "A transfers it to B, and its wallet pays the fee", "B owns it on chain", { a: "sends it" }),
+  { v: "b", title: "buy one that is on sale", roles: { b: "buys it" }, staged: STAGED_LISTING, ...MASK.owned, steps: (c) => buysOne(c, MASK) },
+  { v: "c", title: "put it on sale, change its price and take it down", roles: { a: "sells it" }, ...MASK.owned, steps: (c) => sellsOne(c, MASK) },
+  {
+    v: "d", title: "accept an offer on it", roles: { a: "sells it", b: "makes the offer" }, staged: STAGED_OFFER, ...MASK.owned,
+    steps(c) {
+      let mask!: Token;
+      return [
+        MASK.holds(c, c.a, (t) => (mask = t)),
+        ...offered(c, c.b, c.a, () => mask, c.price, { pages: MASK.pages }),
+        sellPermission(c, c.a, false, MASK.pages),
+        ...sale(c, { from: c.a, to: c.b }, () => mask, {
+          name: "A accepts it: a permission and the sale, each with its fee", by: c.a,
+          stops: letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA),
+          asks: [letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA), (asked) => onlyOf(c.b, mask, accepts("offer", [{ asset: mask, price: c.price }], true, SEPOLIA))(asked)],
+          run: (s) => acceptOffer(c.a.page, c.sites, mask, c.price, s),
+        }),
+        notified(c, c.b, "the offer was accepted", accepted(() => mask)),
+      ];
+    },
+  },
+  { v: "e", title: "transfer it", roles: { a: "sends it" }, ...MASK.owned, steps: (c) => sendsOne(c, MASK) },
   byEmail("f", "an email account buys one", `${INBOX}; ${WEARABLE}`, ["A signs in with the code from the email", "A buys it from its own address", "A owns it on chain"]),
   byEmail("g", "an email account puts it on sale, takes it down, and accepts an offer on it", `${INBOX}; ${WEARABLE}`, ["A signs in with the code from the email", "A puts it on sale, and takes it down", "B makes an offer, and A accepts it", "B owns it on chain"], "sells it"),
   byEmail("h", "an email account makes an offer on one, and cancels it", `${INBOX}, and that account's own ETH and MANA on Sepolia`, ["A signs in with the code from the email", "A makes an offer from its own address, and cancels it", "It is no longer open"], "makes the offer"),
@@ -1089,16 +1223,90 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
   { v: "a", title: "make an offer on one", roles: { b: "makes the offer" }, note: "Goes up to the signature: the Estate is someone else's.", pending: estatesOff, steps: (c) => [offersOn(c, c.b, "B makes an offer on an Estate of someone else's", async () => itsToken(await findLand(c, "category=estate&first=50", "Estate with parcels", (l) => !!l.size && l.row.nft.owner.toLowerCase() !== c.b.address.toLowerCase())), ON_ESTATE)] },
   waits("b", "sell it, and take it down", ESTATE, "A owns an Estate", "A puts it on sale, and takes it down", "It can't be bought any more", { a: "owns the Estate" }),
   waits("c", "accept an offer on it", ESTATE, "B has an offer on A's Estate", "A accepts it", "B owns it on chain, with its parcels", { a: "owns the Estate" }),
-  waits("d", "rent it out, and rent it", ESTATE, "A lists its Estate for rent", "B rents it for a day", "B can publish on its parcels", { a: "owns the Estate" }),
-  waits("e", "transfer it", ESTATE, "A owns an Estate", "A transfers it to B", "B owns it on chain, with its parcels", { a: "owns the Estate" }),
+  {
+    v: "d", title: "rent it out, and take it down", roles: { a: "owns the Estate" }, sends: "both",
+    steps(c) {
+      let estate!: Token;
+      return [
+        ownsEstate(c, c.a, (t) => (estate = t)),
+        rentalsPermission(c, c.a, false, SEPOLIA_ESTATES),
+        {
+          name: "A lets the Rentals contract use it, and signs the price per day and the periods", part: "when",
+          actor: "A",
+          stops: letsSell(SEPOLIA_ESTATES, true, SEPOLIA_RENTALS, SEPOLIA),
+          asks: [letsSell(SEPOLIA_ESTATES, true, SEPOLIA_RENTALS, SEPOLIA), (asked) => rentsOut(estate, DAY_AND_WEEK!)(asked)],
+          run: (s) => rentsItOut(c, c.a, estate, DAY_AND_WEEK!, s),
+        },
+        canRent(c, c.b, () => estate, DAY_AND_WEEK!),
+        {
+          name: "A removes it, and pays the fee", part: "when",
+          actor: "A",
+          stops: (asked) => stopsRenting(estate)(asked),
+          run: (s) => stopsRentingOut(c, c.a, estate, s),
+        },
+        cantRent(c, c.b, () => estate),
+      ];
+    },
+  },
+  {
+    v: "e", title: "transfer it", roles: { a: "owns the Estate", b: "gets it, and sends it back" }, sends: "both",
+    steps(c) {
+      let estate: Token | undefined;
+      const its = () => estate!;
+      // The notices, and what A's wallet had sent, right before it leaves.
+      let [known, earlier]: [ReadonlySet<string>, readonly string[]] = [new Set(), []];
+      const sends = (from: Person, to: Person) => async (s: StepTools) => {
+        await opensTransfer(c, from, its(), s);
+        await sendTo(from.page, to.address, s);
+        await finishSending(from.page, s);
+      };
+      return [
+        ownsEstate(c, c.a, (t) => {
+          estate = t;
+          [known, earlier] = [new Set(c.known), [...c.a.wallet.sent]];
+        }),
+        ...withParcels(c, its, [
+          {
+            name: "A transfers it to B's address, and pays the fee", part: "when",
+            actor: "A",
+            stops: (asked) => transfers(its(), c.a.address, c.b.address, true, SEPOLIA)(asked),
+            run: sends(c.a, c.b),
+          },
+          ...ownedAfter(c, its, { from: c.a, to: c.b }),
+          landReceived(c, c.b, its),
+        ]),
+        {
+          name: "B sends it back to A, which the other use cases need to own one", part: "when",
+          actor: "B",
+          stops: (asked) => transfers(its(), c.b.address, c.a.address, true, SEPOLIA)(asked),
+          run: sends(c.b, c.a),
+        },
+        ...ownedAfter(c, its, { from: c.b, to: c.a }).slice(0, 2),
+        landReceived(c, c.a, its),
+        ...(c.gas ? [{
+          name: "A has its Estate back", part: "after", always: true,
+          actor: "Chain",
+          onFailure: "goes on",
+          async run(s) {
+            if (!estate) return "It had none to send";
+            const said = await givenBack(c, s, c.a, c.b, estate);
+            // What was still on its way when a step failed is mined by now, so the chain tells whether it left.
+            if (await hasLeft(c, c.a, estate, earlier)) await siteCaughtUp(c, s, estate, c.a, c.b, known);
+            return said;
+          },
+        } satisfies Step] : []),
+      ];
+    },
+  },
   byEmail("f", "an email account buys one, and makes an offer on another", `${LAND_BY_EMAIL}; ${ESTATE}`, ["A signs in with the code from the email", "A buys the Estate from its own address, and makes an offer on another", "A owns it on chain, with its parcels"], "buys the Estate"),
   byEmail("g", "an email account sells it, rents it out and transfers it", `${INBOX}; ${ESTATE}`, ["A signs in with the code from the email", "A puts it on sale and takes it down, does the same for rent, and transfers it", "The other account owns it on chain, with its parcels"], "owns the Estate"),
+  waits("h", "rent it", ESTATE, "A has its Estate for rent", "B rents it for a day", "B can publish on its parcels", { a: "owns the Estate" }),
 ]);
 
 /** What a run that sends does with a LAND starts with a free one, and each rental keeps one for its days. */
-const needsLand = (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
+const needs = (contract: string, called: string) => (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
   ...s,
   mayBeFreed: true,
-  pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, SEPOLIA_LAND, a)) && !(await freeToken(sites, SEPOLIA_LAND, b)) ? "a LAND of A's or B's that is not on sale, for rent, rented or with an offer on it" : null),
+  pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, contract, a)) && !(await freeToken(sites, contract, b)) ? `${called} of A's or B's that is not on sale, for rent, rented or with an offer on it` : null),
 });
-export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needsLand), ...NAMES, ...MORE_NAMES, ...WEARABLES, ...ESTATES_OWN].map((s) => ({ ...s, on: SEPOLIA }));
+export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needs(SEPOLIA_LAND, "a LAND")), ...NAMES, ...MORE_NAMES, ...WEARABLES, ...ESTATES_OWN.map(needs(SEPOLIA_ESTATES, "an Estate"))].map((s) => ({ ...s, on: SEPOLIA }));

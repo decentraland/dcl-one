@@ -97,3 +97,6 @@ rendering/bevy-explorer/source/movement-scene/**/*.[gG][lL][bB] filter=lfs diff=
 rendering/bevy-explorer/source/movement-scene/**/*.[pP][nN][gG] filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[wW][aA][vV] filter=lfs diff=lfs merge=lfs -text
 rendering/bevy-explorer/source/movement-scene/**/*.[mM][pP]3 filter=lfs diff=lfs merge=lfs -text
+
+# Keep the original GeoNames bytes, including CRLF and empty tab-separated fields.
+infra/containers/geo/countryInfo.txt -text -whitespace

@@ -1,7 +1,7 @@
 import { Mesh, NullEngine, Scene, TransformNode } from '@babylonjs/core';
 import type { EffectLayer, UtilityLayerRenderer } from '@babylonjs/core';
 
-import { areEditorHelpersHidden, hideEditorHelpers } from './editor-helpers';
+import { areEditorHelpersHidden, hideEditorHelpers, showBackdrop } from './editor-helpers';
 
 describe('when hiding the editor helpers for a screenshot', () => {
   let engine: NullEngine;
@@ -134,5 +134,30 @@ describe('when hiding the editor helpers while the user had some of them off', (
   it('should leave them off after the screenshot', () => {
     expect(parcelGrid.isEnabled(false)).toBe(false);
     expect(gizmoLayer.shouldRender).toBe(false);
+  });
+});
+
+describe('when showing one color behind the scene for a picture', () => {
+  it('should clear to it in place of the sky, and put all of it back', () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    // As the editor sets it up.
+    scene.autoClear = false;
+    const { clearColor } = scene;
+    const sky = new Mesh('BackgroundSkybox', scene);
+    const grid = new Mesh('BackgroundPlane', scene);
+
+    const restore = showBackdrop(scene, [], '#35424f');
+    expect(scene.clearColor.toHexString()).toBe('#35424FFF');
+    expect(scene.autoClear).toBe(true);
+    expect(sky.isEnabled(false)).toBe(false);
+    expect(grid.isEnabled(false)).toBe(false);
+
+    restore();
+    expect(scene.clearColor).toBe(clearColor);
+    expect(scene.autoClear).toBe(false);
+    expect(sky.isEnabled(false)).toBe(true);
+    expect(grid.isEnabled(false)).toBe(true);
+    engine.dispose();
   });
 });

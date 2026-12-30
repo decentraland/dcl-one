@@ -172,7 +172,7 @@ async fn upgrade(
     // The signed challenge is verified after the upgrade, in the task it
     // spawns: it keeps the request's client source for the EIP-1654 budget.
     crate::shared::eip1654_budget::on_upgrade(
-        ws.read_buffer_size(16 * 1024)
+        ws.read_buffer_size(crate::shared::rpc::ws::READ_BUFFER_BYTES)
             .write_buffer_size(0)
             .max_write_buffer_size(MAX_ASSIGNMENT_BYTES + 1024)
             .max_message_size(MAX_CLIENT_MESSAGE_BYTES)
