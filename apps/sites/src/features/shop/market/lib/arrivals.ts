@@ -31,7 +31,7 @@ async function hasArrived(p: Purchase): Promise<boolean> {
   const { nfts } = shopClient().market;
   if (p.kind === "token") {
     const { data } = await nfts({ owner: p.account, contractAddress: p.contractAddress.toLowerCase(), tokenId: p.tokenId, first: 1 });
-    return data.some(({ nft }) => nft.tokenId === p.tokenId && sameAddress(nft.owner, p.account));
+    return data.some(({ nft }) => nft.chainId === p.chainId && nft.tokenId === p.tokenId && sameAddress(nft.owner, p.account));
   }
   if (p.kind === "name") {
     const { data } = await nfts({ owner: p.account, category: "ens", search: p.name, first: 10 });
@@ -147,7 +147,9 @@ export function useBought(account: string, purchases: readonly Purchase[]): Boug
   const seen = purchases.filter((p): p is Extract<Purchase, { kind: "token" }> => p.kind === "token" && p.hash !== null).reverse();
   const reads = useQueries({ queries: seen.map((p) => boughtToken(account, p)) });
   return seen.map((purchase, i) => {
-    const read = reads[i]?.data ?? null;
+    const answer = reads[i]?.data;
+    // The same address and number can be another chain's token.
+    const read = answer?.nft.chainId === purchase.chainId ? answer : null;
     return { purchase, row: read && { ...read, order: null, rental: null } };
   });
 }

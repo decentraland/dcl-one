@@ -145,9 +145,9 @@ const NONE: readonly Purchase[] = [];
 /** Everything bought here that the reads may not have yet, whoever bought it. */
 export const usePurchases = (): readonly Purchase[] => useSyncExternalStore(subscribe, readPurchases, () => NONE);
 
-/** The purchase a token's page shows over its reads: one seen confirmed that still stands. */
-export const boughtHere = (all: readonly Purchase[], token: Token, account?: string | null) =>
-  all.find((p) => p.kind === "token" && p.hash !== null && p.standing === "done" && keyOf(p) === keyOf(token) && (account === undefined || p.account === account?.toLowerCase()));
+/** The purchase a token's page shows over its reads: one seen confirmed that still stands. A contract's address can be another chain's too. */
+export const boughtHere = (all: readonly Purchase[], token: Token & { chainId: number }, account?: string | null) =>
+  all.find((p) => p.kind === "token" && p.hash !== null && p.standing === "done" && p.chainId === token.chainId && keyOf(p) === keyOf(token) && (account === undefined || p.account === account?.toLowerCase()));
 
 /** What was confirmed of the token no longer tells how it is: another change of it was. */
 export function forgetConfirmed(token: Token): void {

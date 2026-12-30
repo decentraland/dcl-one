@@ -205,6 +205,16 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(screen.queryByTestId("bought-failed")).toBeNull();
   });
 
+  it("should not show, nor take as arrived, the token another chain has at the same address and number", async () => {
+    bought(undefined, 1);
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    open();
+    await names();
+    await after(3_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).not.toBeNull();
+  });
+
   it("should show a LAND in My LANDs only", async () => {
     bought({ contractAddress: LAND, tokenId: "77" }, 1);
     const { unmount } = open("?section=land");

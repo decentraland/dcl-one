@@ -1552,8 +1552,15 @@ describe("the slots the item hides", () => {
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
   describe("when the account bought it here and its reads still say its seller has it", () => {
-    const bought = (account: string) => confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, 137);
+    const bought = (account: string, chainId = 137) => confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId);
     const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
+
+    it("should say nothing of a token bought on another chain, at the same address and number", async () => {
+      bought(fixtureHost("web3").identity!.signer, 1);
+      visit();
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+    });
 
     it("should say so, with nothing to buy or offer, and no owner's action", async () => {
       bought(fixtureHost("web3").identity!.signer);
