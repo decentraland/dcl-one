@@ -77,6 +77,7 @@
     "bundle": {
       "main_crdt_kept": "由于无法构建场景的主 composite，main.crdt 未更新。在修复该 composite 之前，场景将保留之前的 main.crdt。",
       "level_failed": "无法读取关卡 {{level}}，因此场景在运行时无法加载它：{{error}}",
+      "level_script_missing": "关卡 {{level}} 使用的脚本 {{script}} 不存在。该关卡可以在没有此脚本的情况下加载。",
       "levels_unsupported": "场景包含关卡，但在运行时无法加载它们：其 {{package}} 版本过旧。"
     }
   }

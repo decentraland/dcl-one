@@ -1,6 +1,6 @@
 use crate::scene::Project;
 use anyhow::{Context, Result};
-use dcl_scene_authoring::{LEVELS_SDK_KEY, LEVELS_SMART_KEY};
+use dcl_scene_authoring::{LEVELS_SDK_KEY, LEVELS_SMART_KEY, has_level_modules};
 pub use dcl_scene_authoring::{SMART_REGISTRY_KEYS, compact_loader};
 use std::path::{Path, PathBuf};
 
@@ -102,10 +102,8 @@ pub fn published_smart_keys(project: &Project) -> Vec<&'static str> {
 /// Whether the SDK and the asset packs of the scene can load levels while it plays.
 pub fn can_load_levels(project: &Project) -> bool {
     match crate::prebuilt::locate(project) {
-        Some(chunks) => crate::prebuilt::manifest_of(&chunks).is_some_and(|manifest| {
-            manifest.core.iter().any(|key| key == LEVELS_SDK_KEY)
-                && manifest.smart.iter().any(|key| key == LEVELS_SMART_KEY)
-        }),
+        Some(chunks) => crate::prebuilt::manifest_of(&chunks)
+            .is_some_and(|manifest| has_level_modules(&manifest)),
         None => {
             core_registry_keys(project).contains(&LEVELS_SDK_KEY)
                 && published_smart_keys(project).contains(&LEVELS_SMART_KEY)

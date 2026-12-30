@@ -54,9 +54,8 @@ use dcl_scene_authoring::prebuilt::{
     ChunkCheckError, RegistryManifest, SMART_REGISTRY_KEYS, verify_chunk_bytes,
 };
 use dcl_scene_authoring::{
-    COMPOSITE_FILE_MAX_BYTES, ContainmentError, LEVELS_SDK_KEY, LEVELS_SMART_KEY, Levels, SDK_BOOT,
-    SceneFiles, entity_names, entrypoint_code, find_composites, is_pruned_dir,
-    write_loader_then_cleanup,
+    COMPOSITE_FILE_MAX_BYTES, ContainmentError, Levels, SDK_BOOT, SceneFiles, entity_names,
+    entrypoint_code, find_composites, has_level_modules, is_pruned_path, write_loader_then_cleanup,
 };
 use rolldown::Bundler;
 use rolldown::plugin::Plugin;
@@ -394,21 +393,12 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
 
 /// The scene's levels, unless its SDK can't load them (dcl-scene-cli `split::can_load_levels`).
 fn loadable_levels(root: &Path, scene: &SceneDir, warnings: &mut Vec<String>) -> Option<Levels> {
-    let mut levels = dcl_scene_authoring::levels(scene);
-    warnings.append(&mut levels.skipped);
-    if levels.is_empty() {
-        return None;
-    }
-    let registry = std::fs::read_to_string(root.join(SDK_REGISTRY)).ok();
-    let manifest = registry.and_then(|raw| RegistryManifest::parse(&raw).ok());
-    let supported = manifest.is_some_and(|manifest| {
-        manifest.core.iter().any(|key| key == LEVELS_SDK_KEY)
-            && manifest.smart.iter().any(|key| key == LEVELS_SMART_KEY)
-    });
-    if !supported {
-        warnings.push("the scene has levels, but can't load them while it plays: its @dcl/sdk or @dcl/asset-packs is too old for that".to_string());
-    }
-    supported.then_some(levels)
+    let is_supported = || {
+        let registry = std::fs::read_to_string(root.join(SDK_REGISTRY)).ok();
+        let manifest = registry.and_then(|raw| RegistryManifest::parse(&raw).ok());
+        manifest.is_some_and(|manifest| has_level_modules(&manifest))
+    };
+    dcl_scene_authoring::levels(scene).loadable(is_supported, warnings)
 }
 
 fn load_scene_json(root: &Path) -> Result<Value> {
@@ -820,8 +810,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, warnings: &mut Vec<Strin
         };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if file_type.is_dir() {
-            if !is_pruned_dir(&name) {
+            if !is_pruned_path(&rel) {
                 walk(root, &path, out, warnings);
             }
             continue;
@@ -829,11 +824,6 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, warnings: &mut Vec<Strin
         if file_type.is_symlink() && path.is_dir() {
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
         if name.ends_with(".composite")
             && !name.starts_with('.')
             && path.metadata().map(|m| m.len()).unwrap_or(0) > COMPOSITE_FILE_MAX_BYTES

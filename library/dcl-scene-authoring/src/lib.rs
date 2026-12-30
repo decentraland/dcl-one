@@ -16,7 +16,9 @@ pub mod crdt_gen;
 pub mod entity_names;
 pub mod jsjson;
 pub mod levels;
-pub use levels::{LEVELS_SDK_KEY, LEVELS_SMART_KEY, Levels, is_level_path, levels};
+pub use levels::{
+    LEVELS_SDK_KEY, LEVELS_SMART_KEY, Levels, has_level_modules, is_level_path, levels,
+};
 pub mod prebuilt;
 pub use prebuilt::SMART_REGISTRY_KEYS;
 pub mod schema_crdt;
@@ -30,7 +32,7 @@ pub const COMPOSITE_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A scene's files as the authoring core sees them: relative, forward-slash
 /// paths under the project root, and their bytes. Implementations prune what
-/// the native walker prunes (see [`is_pruned_dir`]) and may drop files they
+/// the native walker prunes (see [`is_pruned_path`]) and may drop files they
 /// refuse to load; `find_composites` re-applies the name rules so an
 /// in-memory map that ships `node_modules` still behaves like the disk walk.
 pub trait SceneFiles {
@@ -70,6 +72,16 @@ impl SceneFiles for BTreeMap<String, Vec<u8>> {
 /// build/dependency trees.
 pub fn is_pruned_dir(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "bin" | "dist")
+}
+
+/// Whether the walk of a scene's files skips the directory `rel`: what [`is_pruned_dir`] says of
+/// its name, except that the folder of a level can have any name (a level called "Bin").
+pub fn is_pruned_path(rel: &str) -> bool {
+    let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    match parent == levels::LEVELS_DIR {
+        true => name.starts_with('.'),
+        false => is_pruned_dir(name),
+    }
 }
 
 /// Is `rel` a composite the walk would have found: a `.composite` file, not
@@ -332,12 +344,16 @@ pub fn scripts(files: &dyn SceneFiles, root: &str, levels: Option<&Levels>) -> S
     }
     // The path of each script as the levels have it, and the module it is in
     let mut level_modules: Vec<(&str, usize)> = Vec::new();
-    for path in levels.iter().flat_map(|levels| &levels.scripts) {
+    for (path, level) in levels.iter().flat_map(|levels| &levels.scripts) {
         let checked = normalize_script_path(path).and_then(|safe_path| {
             out.script_paths.push(safe_path.clone());
             files.check_contained(&safe_path).map(|()| safe_path)
         });
         match checked {
+            // One bad level doesn't take the whole scene's build down
+            Ok(safe_path) if files.read(&safe_path).is_none() => out.skipped.push(format!(
+                "the level {level} uses the script {path}, which is missing; the level can load without it"
+            )),
             Ok(safe_path) => {
                 let index = *module_index
                     .entry(safe_path)
@@ -349,7 +365,7 @@ pub fn scripts(files: &dyn SceneFiles, root: &str, levels: Option<&Levels>) -> S
             }
             Err(err) => out
                 .skipped
-                .push(script_rejection_message(path, "the levels", &err)),
+                .push(script_rejection_message(path, level, &err)),
         }
     }
     out.script_paths.sort();

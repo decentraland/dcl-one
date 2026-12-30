@@ -538,6 +538,20 @@ export function getScriptImportName(scriptPath: string): string {
   )
 }
 
+/** An import name for each script. Two paths can differ only in what `getScriptImportName` replaces. */
+function nameScripts(scriptPaths: Iterable<string>): Map<string, string> {
+  const names = new Map<string, string>()
+  const taken = new Set<string>()
+  for (const scriptPath of scriptPaths) {
+    const base = getScriptImportName(scriptPath)
+    let name = base
+    for (let count = 2; taken.has(name); count++) name = `${base}_${count}`
+    taken.add(name)
+    names.set(scriptPath, name)
+  }
+  return names
+}
+
 interface ScriptCollectionResult {
   runtimeImports: string
   typeImports: string
@@ -551,7 +565,8 @@ interface ScriptCollectionResult {
  */
 function collectScriptData(
   compositeData: { scripts: Map<string, Script[]>; [key: string]: any },
-  workingDirectory: string
+  workingDirectory: string,
+  importNames: Map<string, string>
 ): ScriptCollectionResult {
   const runtimeImports: string[] = []
   const typeImports: string[] = []
@@ -560,7 +575,7 @@ function collectScriptData(
   const watchFiles: string[] = []
 
   for (const [scriptPath, scriptInstances] of compositeData.scripts.entries()) {
-    const importName = getScriptImportName(scriptPath)
+    const importName = importNames.get(scriptPath)!
     const absolutePath = path.join(workingDirectory, scriptPath)
 
     // For the virtual module runtime
@@ -703,8 +718,8 @@ export function _initializeAssetPacks() {
 `
 
 /** Like `ASSET_PACKS_BOOT`, for a scene that loads levels while it plays. */
-function generateLevelsBoot({ index, scripts }: Levels): string {
-  const modules = scripts.map((script) => `  ${JSON.stringify(script)}: ${getScriptImportName(script)}`)
+function generateLevelsBoot({ index, scripts }: Levels, importNames: Map<string, string>): string {
+  const modules = scripts.map((script) => `  ${JSON.stringify(script)}: ${importNames.get(script)}`)
   return `
 import { engine } from '@dcl/sdk/ecs'
 import { syncEntity } from '@dcl/sdk/network'
@@ -773,7 +788,12 @@ export async function generateInitializeScriptsModule(
   }
 
   const runtimeCode = await prepareRuntimeCode(components.fs)
-  const boot = levels ? generateLevelsBoot(levels) : opts?.editorScene ? ASSET_PACKS_BOOT : ASSET_PACKS_NOOP
+  const importNames = nameScripts(compositeData?.scripts.keys() ?? [])
+  const boot = levels
+    ? generateLevelsBoot(levels, importNames)
+    : opts?.editorScene
+      ? ASSET_PACKS_BOOT
+      : ASSET_PACKS_NOOP
   const levelFiles = levels?.watchFiles ?? []
 
   // default empty implementation if no scripts
@@ -785,7 +805,7 @@ export async function generateInitializeScriptsModule(
   }
 
   // Step 1: Collect all script data
-  const scriptData = collectScriptData(compositeData, workingDirectory)
+  const scriptData = collectScriptData(compositeData, workingDirectory, importNames)
 
   // Step 2: Update TypeScript declarations
   await updateSdkTypeDeclarations(
@@ -822,6 +842,8 @@ export function bundleWatchIgnored(root: string, outputFile: string) {
       return false
     }
     const parts = relative.split(path.sep)
+    // (the folder of a level has the level's name, which can be any)
+    if (parts[0] === 'assets' && parts[1] === 'levels') parts.splice(2, 1)
     return (
       parts.includes('node_modules') ||
       parts.includes('dist') ||

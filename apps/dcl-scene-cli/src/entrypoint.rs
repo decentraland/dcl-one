@@ -4,8 +4,6 @@ use anyhow::Result;
 use dcl_scene_authoring::{SDK_BOOT, Scripts, entrypoint_code};
 use std::path::{Path, PathBuf};
 
-const LEVELS_UNSUPPORTED: &str = "the scene has levels, but can't load them while it plays: its @dcl/sdk or @dcl/asset-packs is too old for that";
-
 pub struct Generated {
     pub dir: PathBuf,
     pub entrypoint: PathBuf,
@@ -58,17 +56,10 @@ pub fn generate(
         )
     } else {
         write_all_composites_from(project, &dir, &composites)?;
-        let mut levels = walked_scene
-            .as_ref()
-            .map(|scene| dcl_scene_authoring::levels(scene))
-            .unwrap_or_default();
-        let mut skipped = std::mem::take(&mut levels.skipped);
-        let levels = (!levels.is_empty()).then_some(levels).filter(|_| {
-            let supported = crate::split::can_load_levels(project);
-            if !supported {
-                skipped.push(LEVELS_UNSUPPORTED.to_string());
-            }
-            supported
+        let mut skipped = Vec::new();
+        let levels = walked_scene.as_ref().and_then(|scene| {
+            let is_supported = || crate::split::can_load_levels(project);
+            dcl_scene_authoring::levels(scene).loadable(is_supported, &mut skipped)
         });
         let mut scripts = match &walked_scene {
             Some(scene) => dcl_scene_authoring::scripts(
