@@ -94,6 +94,26 @@ export function noteMined(chainId: number, blockNumber: unknown): void {
  */
 export const minedThrough = (chainId: number): bigint | undefined => mined.get(chainId);
 
+/** The newest block, on each chain, that a node told this page it has. */
+const heads = new Map<number, bigint>();
+
+/** Keeps `block` as one the chain has reached: a decision made after it was seen reads none from before it (`seenThrough`). */
+export function noteHead(chainId: number, block: bigint): void {
+  if (block > (heads.get(chainId) ?? -1n)) heads.set(chainId, block);
+}
+
+/** The newest block of `chainId` this page knows of, from a node's head or a receipt; 0n before the first one. */
+export function seenThrough(chainId: number): bigint {
+  const [head, receipt] = [heads.get(chainId) ?? 0n, mined.get(chainId) ?? 0n];
+  return head > receipt ? head : receipt;
+}
+
+/** Another test's chain says nothing of this one's. `receipts`: nor do the blocks its receipts named. */
+export function resetHeadsForTests({ receipts = false } = {}): void {
+  heads.clear();
+  if (receipts) mined.clear();
+}
+
 type RpcResponse = { result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
 let nextId = 1;

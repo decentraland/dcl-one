@@ -411,9 +411,10 @@ describe("what the relay sent", () => {
   });
 
   it.each([
-    ["the wallet", { relay: "refuse" }, true],
-    ["the relay", { confirm: "none" }, undefined],
-  ] as const)("keeps that %s sent it", async (_who, scenario, fromWallet) => {
+    ["the relay refused it", { relay: "refuse" }, true],
+    ["the relay sent it", { confirm: "none" }, undefined],
+    ["the relay didn't answer, and may still send it", { relay: "down", confirm: "none" }, undefined],
+  ] as const)("keeps it as the wallet's own only when nothing signed for the relay may still land (%s)", async (_when, scenario, fromWallet) => {
     open({ ...scenario, handlers: HOLDS }, approve);
     await press(await button(V3));
     await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)).not.toBeNull());

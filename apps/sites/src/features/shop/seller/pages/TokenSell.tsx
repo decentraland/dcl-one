@@ -202,7 +202,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     const limit = relayLimitText(error);
     return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
-  if (declined(error)) return stopped("You cancelled the request in your wallet.");
+  if (declined(error)) return stopped("The request was cancelled.");
   if (noFundsForFee(error)) return stopped(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   if (isTxReverted(error)) return stopped(!stillUp ? "The network rejected it." : relaysOnly ? "The network rejected the Marketplace's permission." : "The network rejected the authorization.");
   if (!relaysOnly) return stopped(friendlyError(error, "Try again in a moment."));

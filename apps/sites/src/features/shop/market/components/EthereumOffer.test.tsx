@@ -410,9 +410,9 @@ describe("EthereumOffer", () => {
   });
 
   it.each([
-    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Check that your wallet is still available and try again."],
-    ["the wallet couldn't sign", "signer", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
-    ["the wallet isn't the offer's account", "intent", "Your wallet couldn't sign the offer, so it wasn't sent. Try again in a moment."],
+    ["the sign-in or the switch changed", "capability", "The offer wasn't sent. Your sign-in changed, or offers from this account aren't available right now."],
+    ["the wallet couldn't sign", "signer", "The offer couldn't be signed, so it wasn't sent. Try again in a moment."],
+    ["the wallet isn't the offer's account", "intent", "The offer couldn't be signed, so it wasn't sent. Try again in a moment."],
   ] as const)("should say that the offer wasn't sent, never that nothing was, when %s after the approval went through", async (_what, reason, says) => {
     api.sign.mockRejectedValue(new SendRefusedError(reason));
     await mount();

@@ -181,11 +181,12 @@ async fn estate_membership_uses_only_the_configured_fresh_publication_on_the_cal
     );
     for assignment in [
         "folded_at=timezone('UTC',now())-interval '31 minutes'",
-        "last_block=2",
+        "folded_block=NULL",
         "full_replay_started=false",
         "land_registry='other'",
     ] {
-        sqlx::query("UPDATE land_authz.index_cursor SET folded_at=timezone('UTC',now()),last_block=1,full_replay_started=true,land_registry=$1").bind(LAND).execute(&mut *conn).await.unwrap();
+        sqlx::query("UPDATE land_authz.index_cursor SET folded_at=timezone('UTC',now()),folded_block=1,full_replay_started=true,land_registry=$1").bind(LAND).execute(&mut *conn).await.unwrap();
+        assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_some());
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE land_authz.index_cursor SET {assignment}"
         )))
@@ -197,6 +198,33 @@ async fn estate_membership_uses_only_the_configured_fresh_publication_on_the_cal
             "{assignment}"
         );
     }
+    // A committed range answers from the last fold until it holds an event.
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block=2,land_registry=$1")
+        .bind(LAND)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_some());
+    let token = land_token(2, 2);
+    insert(
+        &db.pool,
+        &[ev(
+            2,
+            0,
+            KIND_TRANSFER,
+            Some(&token),
+            Some(ALICE),
+            None,
+            None,
+        )],
+    )
+    .await;
+    assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_none());
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_block=2")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(state.estate_at(&mut conn, 2, 2).await.unwrap().is_some());
     drop(conn);
     db.drop().await;
 }
@@ -1329,11 +1357,15 @@ async fn repeated_incremental_folds_on_one_connection_keep_custom_plans() {
     fold(&db.pool, &settings, None).await.unwrap();
     let mut conn = db.pool.acquire().await.unwrap();
     for _ in 0..7 {
-        let mut tx = conn.begin().await.unwrap();
-        indexer::fold_in_tx(&mut tx, &settings, Some(11))
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
+        // Idle passes check the newest event and skip the membership
+        // query. Only the passes covering block 11 should execute it.
+        for since in [11, 10] {
+            let mut tx = conn.begin().await.unwrap();
+            indexer::fold_in_tx(&mut tx, &settings, Some(since))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
     }
     // A statement without parameters has only its generic plan: this one,
     // and the rebuild's ANALYZE if it ran on this connection.
@@ -1355,9 +1387,9 @@ async fn repeated_incremental_folds_on_one_connection_keep_custom_plans() {
             statement.starts_with("SELECT EXISTS (SELECT 1 FROM land_authz.authz_event")
         })
         .unwrap_or_else(|| panic!("the membership check ran on this connection: {plans:?}"));
-    assert!(
-        membership.2 >= 7,
-        "seven folds planned the membership check: {membership:?}"
+    assert_eq!(
+        membership.2, 7,
+        "only folds with events plan the membership check: {membership:?}"
     );
     drop(conn);
     db.drop().await;
@@ -2093,6 +2125,7 @@ struct FakeChain {
     reject_batches: AtomicBool,
     batch_reverse: AtomicBool,
     batch_omit: AtomicU64,
+    batch_conflict: AtomicBool,
     logs_reverse: AtomicBool,
     hold_next_logs: AtomicBool,
     logs_held: tokio::sync::Notify,
@@ -2137,6 +2170,7 @@ impl FakeChain {
             reject_batches: AtomicBool::new(false),
             batch_reverse: AtomicBool::new(false),
             batch_omit: AtomicU64::new(u64::MAX),
+            batch_conflict: AtomicBool::new(false),
             logs_reverse: AtomicBool::new(false),
             hold_next_logs: AtomicBool::new(false),
             logs_held: Default::default(),
@@ -2222,6 +2256,12 @@ async fn rpc(
             .collect();
         if chain.batch_reverse.load(Ordering::SeqCst) {
             replies.reverse();
+        }
+        if chain.batch_conflict.load(Ordering::SeqCst)
+            && let Some(mut conflict) = replies.first().cloned()
+        {
+            conflict["result"]["timestamp"] = json!("0x2a");
+            replies.insert(0, conflict);
         }
         return axum::Json(replies).into_response();
     }
@@ -2492,6 +2532,7 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
     assert!(observation().await.is_none());
     assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 1);
+    let before = chain.requests.load(Ordering::SeqCst);
     *chain.block_number_hold.lock() = Some(0);
     let (result, held_at) = tokio::join!(indexer::run_job_pass(&state, &ctx), async {
         chain.block_number_held.notified().await;
@@ -2501,6 +2542,11 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
     });
     let out = result.unwrap();
     assert!(out.published && out.requests == 0);
+    assert_eq!(out.rpc_sends, 4, "two heads, cursor and chain identity");
+    assert_eq!(
+        out.rpc_sends,
+        chain.requests.load(Ordering::SeqCst) - before
+    );
     let (id, _, observed_at) = recorded(START + 50).await;
     assert_eq!(id, 1);
     assert!(observed_at <= held_at);
@@ -2645,6 +2691,11 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     assert!(
         out.paused && out.requests == 2 && out.folded.is_none() && !out.published,
         "{out:?}"
+    );
+    assert_eq!(out.rpc_sends, chain.requests.load(Ordering::SeqCst));
+    assert_eq!(
+        out.rpc_sends, 7,
+        "chain, head, two log attempts and three headers"
     );
     let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
     assert_eq!(row.last_block, out.indexed_to);
@@ -3002,6 +3053,7 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     let requests_before = chain.requests.load(Ordering::SeqCst);
     let out = indexer::run_pass(&s2, &ctx).await.unwrap();
     assert!(out.published && out.requests == 0, "{out:?}");
+    assert_eq!(out.rpc_sends, 6);
     assert_eq!(
         chain.requests.load(Ordering::SeqCst) - requests_before,
         6,
@@ -3011,6 +3063,7 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     let requests_before = chain.requests.load(Ordering::SeqCst);
     let out = indexer::run_pass(&s2, &ctx).await.unwrap();
     assert!(out.published && out.requests == 0, "{out:?}");
+    assert_eq!(out.rpc_sends, 4);
     assert_eq!(
         chain.requests.load(Ordering::SeqCst) - requests_before,
         4,
@@ -4347,6 +4400,7 @@ async fn indexer_repairs_omitted_and_legacy_zero_timestamps_before_collaborator_
     let url = serve(chain.clone()).await;
     let mut settings = Settings::for_tests();
     settings.rpc_url = Some(url);
+    settings.requests_per_pass = 2;
     let state = state_over(db.pool.clone(), settings);
     let (jobs, ctx) = job_ctx().await;
     let out = indexer::run_pass(&state, &ctx).await.unwrap();
@@ -4364,7 +4418,8 @@ async fn indexer_repairs_omitted_and_legacy_zero_timestamps_before_collaborator_
         .execute(&db.pool)
         .await
         .unwrap();
-    chain.header_time.store(0, Ordering::SeqCst);
+    // The one remaining batch omits the legacy block. Live headers still agree.
+    chain.batch_omit.store(START, Ordering::SeqCst);
     chain.push(transfer(START + 2, 0, LAND, ALICE, BOB, &token));
     chain.head.store(START + 2, Ordering::SeqCst);
     let continued = indexer::run_pass(&state, &ctx).await.unwrap();
@@ -4383,7 +4438,7 @@ async fn indexer_repairs_omitted_and_legacy_zero_timestamps_before_collaborator_
             .unwrap()
     };
     let before = rewrites().await;
-    chain.header_time.store(u64::MAX, Ordering::SeqCst);
+    chain.batch_omit.store(u64::MAX, Ordering::SeqCst);
     let repair = indexer::run_pass(&state, &ctx).await.unwrap();
     assert!(repair.published);
     assert!(
@@ -4412,6 +4467,123 @@ async fn indexer_repairs_omitted_and_legacy_zero_timestamps_before_collaborator_
 }
 
 #[tokio::test]
+async fn conflicting_header_replies_do_not_overwrite_a_timestamp_or_advance_the_cursor() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START + 1,
+        vec![transfer(START, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55)],
+        100,
+        u64::MAX,
+    );
+    chain.logs.lock()[0]["blockTimestamp"] = Value::Null;
+    chain.batch_conflict.store(true, Ordering::SeqCst);
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(serve(chain.clone()).await),
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.paused && !out.published);
+    assert_eq!((out.indexed_to, out.requests), (START as i64 - 1, 2));
+    assert_eq!(event_count(&db.pool).await, 0);
+    // A new read with a fresh opening and closing witness can resume.
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert_eq!(event_count(&db.pool).await, 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn opening_time_saves_a_batch_but_still_requires_a_matching_close() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START,
+        vec![transfer(START, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55)],
+        100,
+        u64::MAX,
+    );
+    chain.logs.lock()[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("blockTimestamp");
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(serve(chain.clone()).await),
+            requests_per_pass: 2,
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    chain.hold_next_logs.store(true, Ordering::SeqCst);
+    let (result, ()) = tokio::join!(indexer::run_pass(&state, &ctx), async {
+        chain.logs_held.notified().await;
+        // Only the time changes, with the same height and hash.
+        chain.header_time.store(42, Ordering::SeqCst);
+        chain.release_logs.notify_one();
+    });
+    assert!(format!("{:#}", result.unwrap_err()).contains("changed while"));
+    assert_eq!(event_count(&db.pool).await, 0);
+    chain.header_time.store(u64::MAX, Ordering::SeqCst);
+    let before = chain.requests.load(Ordering::SeqCst);
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.events_written == 1);
+    assert_eq!(
+        (out.requests, out.rpc_sends),
+        (1, 6),
+        "the chain, one log request, two headers and two heads"
+    );
+    assert_eq!(
+        out.rpc_sends,
+        chain.requests.load(Ordering::SeqCst) - before
+    );
+    let time: i64 = sqlx::query_scalar("SELECT block_time FROM land_authz.authz_event")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(time, 1_500_000_000 + START as i64 * 12);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_supplied_time_must_match_the_header_of_a_shortened_range() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START + 1,
+        vec![
+            transfer(START, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55),
+            transfer(START + 1, 0, LAND, ALICE, BOB, TOKEN_37_55),
+        ],
+        1,
+        u64::MAX,
+    );
+    chain.logs.lock()[0]["blockTimestamp"] = json!("0x2a");
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(serve(chain.clone()).await),
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("changed while its logs were read"));
+    assert_eq!(chain.answered_logs(), [(START, START)]);
+    assert_eq!(event_count(&db.pool).await, 0);
+    let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
+    assert_eq!((row.last_block, row.folded_block), (START as i64 - 1, None));
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn timestamp_batches_bound_prefixes_and_minimum_budget_retries_make_progress() {
     let Some(db) = ScratchDb::create().await else {
         return;
@@ -4429,7 +4601,8 @@ async fn timestamp_batches_bound_prefixes_and_minimum_budget_retries_make_progre
     settings.requests_per_pass = 1; // Normalized to the useful minimum: two.
     let state = state_over(db.pool.clone(), settings);
     let (jobs, ctx) = job_ctx().await;
-    for expected in [100, 200, 201] {
+    // The last 101 blocks need only 100 lookups and the opening witness.
+    for expected in [100, 201] {
         let outcome = indexer::run_pass(&state, &ctx).await.unwrap();
         assert_eq!(outcome.requests, 2);
         assert_eq!(event_count(&db.pool).await, expected);
@@ -4499,6 +4672,10 @@ async fn invalid_header_does_not_advance_the_cursor_or_persist_unknown_times() {
             .last_block,
         START as i64 - 1
     );
+    // A time past `i64` leaves the header unusable.
+    chain.header_time.store(u64::MAX - 1, Ordering::SeqCst);
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().paused);
+    assert_eq!(event_count(&db.pool).await, 0);
     chain.header_time.store(u64::MAX, Ordering::SeqCst);
     chain.headers_missing.store(true, Ordering::SeqCst);
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().paused);
@@ -4570,16 +4747,16 @@ async fn partial_and_rejected_header_batches_resume_with_the_minimum_budget() {
     settings.rpc_url = Some(serve(chain.clone()).await);
     let state = state_over(db.pool.clone(), settings.clone());
     let (jobs, ctx) = job_ctx().await;
-    for expected in 1..=3 {
+    for expected in [1, 3] {
         let out = indexer::run_pass(&state, &ctx).await.unwrap();
         assert!(out.requests <= 2);
         assert_eq!(out.indexed_to, START as i64 + expected - 1);
     }
-    // A new endpoint rejects batches entirely. Its first attempt may pause,
-    // but the next pass must spend its one header call on a single block.
+    // The rejected batch leaves an empty prefix. The next pass spends
+    // its one header call on a single block.
     let rejected = FakeChain::new(
-        START + 3,
-        vec![transfer(START + 3, 0, LAND, ALICE, BOB, &token)],
+        START + 5,
+        vec![transfer(START + 4, 0, LAND, ALICE, BOB, &token)],
         1000,
         u64::MAX,
     );
@@ -4590,10 +4767,11 @@ async fn partial_and_rejected_header_batches_resume_with_the_minimum_budget() {
         .remove("blockTimestamp");
     settings.rpc_url = Some(serve(rejected).await);
     let resumed = state_over(db.pool.clone(), settings);
-    assert!(indexer::run_pass(&resumed, &ctx).await.unwrap().paused);
+    let prefix = indexer::run_pass(&resumed, &ctx).await.unwrap();
+    assert!(prefix.paused && prefix.indexed_to == START as i64 + 3);
     let out = indexer::run_pass(&resumed, &ctx).await.unwrap();
-    assert!(out.published && out.requests <= 2);
-    assert_eq!(out.indexed_to, START as i64 + 3);
+    assert!(out.published && out.requests == 2);
+    assert_eq!(out.indexed_to, START as i64 + 5);
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
 }
@@ -4803,7 +4981,7 @@ async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_head
     history.push(foreign);
     insert(&db.pool, &history).await;
     let chain = FakeChain::new(
-        START + 205,
+        START + 206,
         vec![transfer(START + 205, 0, LAND, ALICE, BOB, &token)],
         1000,
         u64::MAX,
@@ -4839,7 +5017,7 @@ async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_head
     .await
     .unwrap();
     assert_eq!(remaining, 205, "live hydration reserves the minimum budget");
-    chain.push(transfer(START + 206, 0, LAND, BOB, CARL, &token));
+    chain.push(transfer(START + 207, 0, LAND, BOB, CARL, &token));
     chain
         .logs
         .lock()
@@ -4848,10 +5026,10 @@ async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_head
         .as_object_mut()
         .unwrap()
         .remove("blockTimestamp");
-    chain.head.store(START + 206, Ordering::SeqCst);
+    chain.head.store(START + 208, Ordering::SeqCst);
     let next_live = indexer::run_pass(&state, &ctx).await.unwrap();
     assert!(next_live.published && next_live.requests == 2 && next_live.events_written == 1);
-    assert_eq!(next_live.indexed_to, START as i64 + 206);
+    assert_eq!(next_live.indexed_to, START as i64 + 208);
     let remaining: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM land_authz.authz_event WHERE block_time=0 AND token_address=$1",
     )
@@ -5333,12 +5511,13 @@ async fn unordered_headers_and_logs_commit_only_before_the_earliest_missing_or_m
     );
     assert_eq!(event_count(&db.pool).await, 1);
     chain.batch_omit.store(u64::MAX, Ordering::SeqCst);
+    // Both remaining reads now end at a missing block, with its header in hand.
     let resumed = indexer::run_pass(&state, &ctx).await.unwrap();
     assert_eq!(
         (resumed.indexed_to, resumed.events_written),
-        (START as i64 + 1, 1)
+        (START as i64 + 2, 2)
     );
-    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert!(resumed.published && resumed.requests == 2);
     assert_eq!(event_count(&db.pool).await, 3);
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
@@ -5426,6 +5605,11 @@ async fn slow_repair_publishes_first_and_keeps_committed_chunks_on_cancel_or_dea
             .unwrap()
             .unwrap();
         assert!(out.published && out.requests <= 8);
+        assert_eq!(
+            out.rpc_sends,
+            chain.requests.load(Ordering::SeqCst),
+            "includes the interrupted repair batch"
+        );
         assert_eq!(out.paused, cancel);
         let remaining: i64 =
             sqlx::query_scalar("SELECT count(*) FROM land_authz.authz_event WHERE block_time=0")
@@ -6680,6 +6864,79 @@ async fn the_rank_seed_counts_zero_and_skips_a_fresh_database() {
     .await
     .unwrap();
     assert_eq!(rank, (0, Some(5), 0, 0));
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn idle_folds_skip_rights_statements_and_keep_rank_and_publication_current() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START,
+        vec![transfer(START, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55)],
+        100,
+        u64::MAX,
+    );
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(serve(chain.clone()).await),
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    // The first pass repairs history, the next can initialise the rank.
+    for _ in 0..2 {
+        assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    }
+    let rank = || async {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT rewrites, ranked_through FROM land_authz.token_rank",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(rank().await, (0, START as i64));
+    // Statement triggers fire even for a fold that would write zero rows.
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.reject_idle_fold() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'unexpected idle fold of %', TG_TABLE_NAME; END $$;
+         CREATE TRIGGER idle_tokens BEFORE INSERT ON land_authz.token_right
+            FOR EACH STATEMENT EXECUTE FUNCTION public.reject_idle_fold();
+         CREATE TRIGGER idle_accounts BEFORE INSERT ON land_authz.account_right
+            FOR EACH STATEMENT EXECUTE FUNCTION public.reject_idle_fold();
+         CREATE TRIGGER idle_estates BEFORE INSERT ON land_authz.estate_land
+            FOR EACH STATEMENT EXECUTE FUNCTION public.reject_idle_fold();
+         CREATE TRIGGER idle_rank BEFORE UPDATE ON land_authz.token_rank
+            FOR EACH STATEMENT EXECUTE FUNCTION public.reject_idle_fold();
+         UPDATE land_authz.index_cursor SET folded_at = folded_at - interval '1 hour';",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let idle = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(idle.published && idle.requests == 0);
+    assert_eq!(idle.folded, Some(indexer::FoldCounts::default()));
+    indexer::ready_cursor(&db.pool, NETWORK_MAINNET, LAND, ESTATE)
+        .await
+        .unwrap();
+
+    sqlx::query("DROP TRIGGER idle_rank ON land_authz.token_rank")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    chain.head.store(START + 1, Ordering::SeqCst);
+    let empty_range = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(empty_range.published && empty_range.events_written == 0);
+    assert_eq!(rank().await, (0, START as i64 + 1));
+    sqlx::query("UPDATE land_authz.index_cursor SET rewrites = rewrites + 1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert_eq!(rank().await, (1, START as i64 + 1));
     db.drop().await;
 }
 

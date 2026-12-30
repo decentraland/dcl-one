@@ -191,6 +191,23 @@ describe('a MANA sale on chain', () => {
     await vi.waitFor(() => expect(aborted).toEqual(['eth_call', 'eth_blockNumber', 'eth_call', 'eth_getTransactionReceipt']))
   })
 
+  it('lets a bounded read go when its caller does, before its own deadline', async () => {
+    const signals: AbortSignal[] = []
+    const hung = (...args: unknown[]) => (signals.push(args.at(-1) as AbortSignal), new Promise<never>(() => {}))
+    const bounded = boundedReader({ call: hung, receipt: hung, balance: hung, code: hung, blockNumber: hung, callAt: hung }, 15_000)
+    const caller = new AbortController()
+    const { signal } = caller
+    void bounded.call(137, STORE, '0x', signal)
+    void bounded.receipt(137, HASH, signal)
+    void bounded.balance(137, BUYER, signal)
+    void bounded.code(137, STORE, signal)
+    void bounded.blockNumber!(137, signal)
+    void bounded.callAt!(137, STORE, '0x', 7n, signal)
+    expect(signals.map((s) => s.aborted)).toEqual(Array(6).fill(false))
+    caller.abort()
+    expect(signals.map((s) => s.aborted)).toEqual(Array(6).fill(true))
+  })
+
   it('reads as of a block through a bounded reader only when the reader it bounds can', async () => {
     const plain = { call: async () => '0x01' as Hex, receipt: async () => null, balance: async () => 0n, code: async () => '0x' as Hex }
     expect(boundedReader(plain, 20)).not.toHaveProperty('blockNumber')

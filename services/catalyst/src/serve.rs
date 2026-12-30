@@ -1067,6 +1067,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
+    samples
+        .relay
+        .get_or_init(|| shop::evm::metrics::GasBalances::new(&economy_state));
 
     let price = Arc::new(price::State::new(
         pool.clone(),

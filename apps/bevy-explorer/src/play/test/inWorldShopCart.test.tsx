@@ -304,14 +304,17 @@ describe('the in-world Shop’s cart', () => {
       expect(heart(cart)).toHaveAttribute('aria-pressed', 'false')
       const reads = state.reads
       const retry = within(cart).getByRole('button', { name: 'Retry' })
-      // While Retry's read is out the notice stays, its button busy; a pointer press keeps no focus, as the heart's. A
-      // second failure leaves the notice as it was.
+      // While Retry's read is out the notice stays, its button busy; a pointer press keeps no focus, as the heart's, also
+      // a second one on the busy button, which reads nothing more. A second failure leaves the notice as it was.
       state.hold = true
       await userEvent.click(retry)
       await waitFor(() => expect(state.reads).toBe(reads + 1))
       expect(notice).toBeInTheDocument()
       expect(retry).toHaveAttribute('aria-busy', 'true')
       expect(retry).not.toHaveFocus()
+      await userEvent.click(retry)
+      expect(retry).not.toHaveFocus()
+      expect(state.reads).toBe(reads + 1)
       release()
       await waitFor(() => expect(retry).not.toHaveAttribute('aria-busy', 'true'))
       expect(notice).toBeInTheDocument()
