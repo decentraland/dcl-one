@@ -19716,7 +19716,9 @@ database snapshot. Each check has at most 32 event positions at one height.
 The event primary keys support these probes by block number and log index,
 with network where applicable. Transaction hashes are comparisons at those
 keys. A cursor past the height without the exact event is insufficient.
-A retained Shop checkpoint at the inclusion height must match the block.
+For both Shop and LAND, a retained checkpoint hash at the inclusion
+height must match the receipt's block hash. LAND keeps the checkpoint
+height and hash on its cursor. Other checkpoint heights do not apply.
 Above that height the same transaction can reappear with different effects.
 Compare the published event with the decoded token and parties, order and
 terms or signed handle, caller and execution data. LAND transfers need the

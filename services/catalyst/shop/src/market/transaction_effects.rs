@@ -580,7 +580,9 @@ async fn published(
               bool_and(CASE WHEN p.source='land' THEN $7 AND EXISTS (
                  SELECT FROM land_authz.authz_event l
                  JOIN land_authz.index_cursor k ON k.network=$8
-                 WHERE (k.folded_block>$4 OR k.folded_block_hash=$6)
+                 WHERE (k.folded_block>$4 OR lower(k.folded_block_hash)=$6)
+                   AND (k.checkpoint_block IS DISTINCT FROM $4 OR k.checkpoint_hash IS NULL
+                        OR lower(k.checkpoint_hash)=$6)
                    AND (l.block_number,l.log_index)=($4,p.pos)
                    AND l.token_address=p.emitter AND l.tx_hash=$5 AND l.kind=p.kind
                    AND l.token_id=(p.identity->>'token')::numeric

@@ -430,8 +430,22 @@ async fn land_needs_the_ready_matching_registry_and_event() {
         .await
         .unwrap();
     assert_eq!(read().await.unwrap(), Some(false));
-    sqlx::query("UPDATE land_authz.index_cursor SET last_block=$1,folded_block=$1")
-        .bind(BLOCK + 1)
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block=$1,folded_block=$1,checkpoint_block=$2,checkpoint_hash=$3")
+        .bind(BLOCK + 128)
+        .bind(BLOCK)
+        .bind(format!("0x{}", "A".repeat(64)))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(true));
+    sqlx::query("UPDATE land_authz.index_cursor SET checkpoint_hash=$1")
+        .bind(hash('b'))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap(), Some(false));
+    sqlx::query("UPDATE land_authz.index_cursor SET checkpoint_block=$1")
+        .bind(BLOCK - 1)
         .execute(&db.pool)
         .await
         .unwrap();

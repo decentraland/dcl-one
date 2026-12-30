@@ -5,7 +5,8 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
 - Shop owns the [transaction publication check](../adr/2026-12-30-shop-transaction-publication.md).
   The read checks the NFT and trade publications. For LAND and estate transfers it uses
   the LAND index readiness check and reads `land_authz.index_cursor` (network, folded_block,
-  folded_block_hash) and `land_authz.authz_event` (block_number, log_index, token_address,
+  folded_block_hash, checkpoint_block, checkpoint_hash) and `land_authz.authz_event`
+  (block_number, log_index, token_address,
   tx_hash, kind, token_id, account, from_address) on the same snapshot.
   It writes neither table. Keep the
   [workload](../../DATABASE.md#shop-transaction-publication-checks) current with this contract.
