@@ -114,6 +114,8 @@ pub struct Keyed {
     pub order: Order,
     pub sort_price: String,
     pub sort_token_id: String,
+    /// The item of the copy, when the source names it: only a subgraph does.
+    pub item_id: Option<String>,
 }
 
 pub fn from_seconds_to_milliseconds(time: f64) -> i64 {
@@ -402,6 +404,18 @@ fn keyed(order: Order, sort_token_id: String) -> Keyed {
         order,
         sort_price,
         sort_token_id,
+        item_id: None,
+    }
+}
+
+/// A subgraph's `orders` row, as `order` was read from it.
+fn graph_keyed(row: &Value, order: Order) -> Keyed {
+    let token = order.token_id.clone().unwrap_or_default();
+    Keyed {
+        item_id: readers::at(row, "item/blockchainId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        ..keyed(order, token)
     }
 }
 
@@ -1358,7 +1372,7 @@ pub(super) async fn book_total(
     Ok(total)
 }
 
-const ORDER_FIELDS: &str = "id marketplaceAddress nftAddress tokenId owner buyer price status expiresAt createdAt updatedAt nft { issuedId }";
+const ORDER_FIELDS: &str = "id marketplaceAddress nftAddress tokenId owner buyer price status expiresAt createdAt updatedAt nft { issuedId } item { blockchainId }";
 
 fn legacy_where(f: &OrderFilters, now_ms: i64) -> Value {
     let mut w = json!({});
@@ -1491,10 +1505,8 @@ async fn legacy_rows(
     };
     let read = |network, row: &Value| {
         let order = order_from_graph(row, Network::from(network));
-        (any_expiry || readers::unexpired_at(order.expires_at, now_ms)).then(|| {
-            let token = order.token_id.clone().unwrap_or_default();
-            keyed(order, token)
-        })
+        (any_expiry || readers::unexpired_at(order.expires_at, now_ms))
+            .then(|| graph_keyed(row, order))
     };
     let sources = readers::require_networks(state, f.network.map(|n| n.graph()))?;
     readers::shown_rows(
@@ -1571,12 +1583,9 @@ async fn legacy_open_cheapest(
                 per.entry(contract.clone()).or_default().extend(
                     readers::rows(&data, &format!("c{i}"))
                         .iter()
-                        .map(|o| order_from_graph(o, Network::from(network)))
-                        .filter(|order| readers::unexpired_at(order.expires_at, now_ms))
-                        .map(|order| {
-                            let token = order.token_id.clone().unwrap_or_default();
-                            keyed(order, token)
-                        }),
+                        .map(|row| (row, order_from_graph(row, Network::from(network))))
+                        .filter(|(_, order)| readers::unexpired_at(order.expires_at, now_ms))
+                        .map(|(row, order)| graph_keyed(row, order)),
                 );
             }
         }
@@ -1695,14 +1704,15 @@ pub async fn get_orders(
     }
 }
 
-/// The items of the Ethereum copies in `rows`, by contract and token ID.
+/// The items of the Ethereum copies in `rows` whose source names none, by
+/// contract and token ID.
 async fn ethereum_copy_items(
     db: impl sqlx::PgExecutor<'_>,
     rows: &[Keyed],
 ) -> Result<HashMap<(String, String), String>, sqlx::Error> {
     let (contracts, tokens): (Vec<&str>, Vec<&str>) = rows
         .iter()
-        .filter(|k| k.order.network == Network::Ethereum)
+        .filter(|k| k.order.network == Network::Ethereum && k.item_id.is_none())
         .filter_map(|k| {
             Some((
                 k.order.contract_address.as_str(),
@@ -1744,7 +1754,6 @@ async fn open_candidates(
     contracts: &[String],
     network: Option<Network>,
     now: DateTime<Utc>,
-    land: bool,
     legacy_limit: Option<i64>,
 ) -> Result<HashMap<String, Vec<Keyed>>, sqlx::Error> {
     let served = served(state);
@@ -1754,7 +1763,7 @@ async fn open_candidates(
             network,
             ..Default::default()
         };
-        book_from(&served, &filter, now.timestamp_millis(), land).expect("open order filter")
+        book_from(&served, &filter, now.timestamp_millis(), false).expect("open order filter")
     } else {
         (String::new(), Vec::new())
     };
@@ -1782,7 +1791,7 @@ async fn open_candidates(
                     ORDER BY o.price, o.order_id LIMIT {}
                 ) picked
             )",
-            book_order_columns(land),
+            book_order_columns(false),
             limit.max(0)
         ));
     }
@@ -1852,9 +1861,9 @@ pub async fn open_orders_by_items(
             .collect()
     };
     let (mut all, ethereum) = if owned_items::walks_here(state) {
-        let land = contracts.iter().any(|c| is_land_registry(state, c));
+        // LAND is of no item, so the read never needs its index.
         let mut read =
-            book_snapshot(state, None, &contracts, land, true, BookRoute::OpenByItems).await?;
+            book_snapshot(state, None, &contracts, false, true, BookRoute::OpenByItems).await?;
         let network = read.scoped_filter(OrderFilters::default()).network;
         let per = open_candidates(
             &mut read.tx,
@@ -1862,7 +1871,6 @@ pub async fn open_orders_by_items(
             &contracts,
             network,
             read.now,
-            read.land,
             Some(per_contract),
         )
         .await
@@ -1876,7 +1884,7 @@ pub async fn open_orders_by_items(
     } else {
         readers::require_both_collections(state)?;
         let (mut tx, now) = trade_snapshot(state, &ChainNet::ALL).await?;
-        let mut per = open_candidates(&mut tx, state, &contracts, None, now, false, None)
+        let mut per = open_candidates(&mut tx, state, &contracts, None, now, None)
             .await
             .map_err(read_error)?;
         drop(tx);
@@ -1909,7 +1917,10 @@ pub async fn open_orders_by_items(
         let contract = k.order.contract_address.clone();
         let item = match k.order.network {
             Network::Matic => item_of_token(token),
-            Network::Ethereum => ethereum.get(&(contract.clone(), token.into())).cloned(),
+            Network::Ethereum => k
+                .item_id
+                .clone()
+                .or_else(|| ethereum.get(&(contract.clone(), token.into())).cloned()),
         };
         item.is_some_and(|item| wanted.contains(&(contract, item)))
     });

@@ -233,7 +233,7 @@ const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_cont
  LEFT JOIN shop.trade_assets_erc721 recv_erc721 ON recv_erc721.asset_id = recv.id \
  LEFT JOIN shop.trade_assets_item recv_item ON recv_item.asset_id = recv.id \
  LEFT JOIN shop.items i ON i.contract_address = recv.contract_address AND i.network = lower(t.network) \
-      AND i.item_id = COALESCE(ITEM_NUM, div(TOKEN_NUM, SHIFT::numeric)) \
+      AND i.item_id = ITEM_NUM \
       AND i.chain_id = t.chain_id AND (t.chain_id IN (1, 137) OR i.testnet_verified) \
  LEFT JOIN shop.nft n ON recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT AND n.network = lower(t.network) AND n.contract_address = recv.contract_address \
       AND n.token_id = TOKEN_NUM \
@@ -281,7 +281,6 @@ fn trades_bids_scope(extra: &str) -> String {
                 "TOKEN_NUM",
             ),
         )
-        .replace("SHIFT", super::catalog::ITEM_ID_SHIFT)
         .replace(
             "TOKEN_NUM",
             &super::catalog::uint_or_null("recv_erc721.token_id"),

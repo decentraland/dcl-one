@@ -7689,7 +7689,6 @@ async fn a_sold_listing_stays_out_through_a_rewind_and_its_refill() {
         WALLET_A,
     )
     .await;
-    seed_ethereum_copy(&pool, crate::land_authz::LAND_REGISTRY_MAINNET, "77", 0).await;
     // The fold: the token belongs to WALLET_B now.
     let fold = || {
         let (pool, c, token) = (pool.clone(), c.clone(), token.clone());
@@ -7753,7 +7752,7 @@ async fn a_sold_listing_stays_out_through_a_rewind_and_its_refill() {
         (ids(orders), ids(by_items))
     };
     fold().await;
-    let want = (vec![land.clone()], vec![land.clone()]);
+    let want = (vec![land.clone()], vec![]);
     assert_eq!(routes().await, want, "published: {sold} drops out");
     // A rewind deletes the token's row and withdraws the publication.
     sqlx::query("DELETE FROM shop.nft WHERE network = 'matic' AND contract_address = $1")
@@ -18976,7 +18975,7 @@ async fn subgraph_order_readers_bound_their_upstream_requests() {
     };
     let contract = |i: usize| format!("0x{i:040x}");
     let token = (alloy_primitives::U256::from(1) << 216usize) + alloy_primitives::U256::from(7);
-    let order = |id: &str, expires_at: i64| json!({ "id": id, "marketplaceAddress": "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "nftAddress": contract(1), "tokenId": token.to_string(), "owner": WALLET_A, "buyer": null, "price": "1000000000000000000", "status": "open", "expiresAt": expires_at.to_string(), "createdAt": "1700000000", "updatedAt": "1700000000", "nft": { "issuedId": "7" } });
+    let order = |id: &str, expires_at: i64| json!({ "id": id, "marketplaceAddress": "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "nftAddress": contract(1), "tokenId": token.to_string(), "owner": WALLET_A, "buyer": null, "price": "1000000000000000000", "status": "open", "expiresAt": expires_at.to_string(), "createdAt": "1700000000", "updatedAt": "1700000000", "nft": { "issuedId": "7" }, "item": { "blockchainId": "1" } });
     up.set(
         "orders",
         vec![
@@ -19005,8 +19004,6 @@ async fn subgraph_order_readers_bound_their_upstream_requests() {
             assert_eq!(ids(&first), ["open", "open"], "{uri}: one per network");
         }
     }
-    // The subgraph's Ethereum order names no item: the copy's row does.
-    seed_ethereum_copy(&own.pool, &contract(1), &token.to_string(), 1).await;
     let items = |n: usize| {
         (1..=n)
             .map(|i| format!("item={}-1", contract(i)))
