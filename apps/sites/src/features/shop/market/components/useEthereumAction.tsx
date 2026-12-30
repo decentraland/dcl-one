@@ -1,7 +1,7 @@
 // What every dialog of an account's action on Ethereum (market/ethereum/actions.ts) does around its own review: it reads the
 // review again as it opens, stays on what it started, and shows the screens of the purchase store under way. The dialog
 // brings what is reviewed, its words and how it ended.
-import { ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, shopEthereumWaits, formatEth, shopEthereumChecks, type ShopEthereumPurpose } from "@dcl/one-ui";
+import { ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, shopEthereumWaits, formatEth, shopEthereumChecks, type ShopEthereumNameRecord, type ShopEthereumPurpose } from "@dcl/one-ui";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -32,9 +32,13 @@ type Options<T> = {
   feeWarning?: ReactNode;
   /** Nothing new is sent, so no ETH is bought for it. */
   stopped?: boolean;
+  /** One that failed is offered again, over a new review; not once the token left the account. */
+  retries?: boolean;
+  /** Who controls the ENS record of the NAME it is for (`ShopEthereumSend`). */
+  record?: ShopEthereumNameRecord;
 };
 
-export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env, onConfirmFee, checking = false, feeWarning, stopped = false }: Options<T>) {
+export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ reviewed, account, purpose, done: ends, feeTestId, onClose, env, onConfirmFee, checking = false, feeWarning, stopped = false, retries = false, record }: Options<T>) {
   // While something of it is being sent, or it ended, the dialog stays on that action, whatever its page reads meanwhile.
   // Back at a review nothing is under way, so it is the page's own again: what is confirmed is what is chosen there.
   const [started, setStarted] = useState<T | null>(null);
@@ -86,6 +90,8 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
+        onRetry={retries && !keptBehind && view.send.kind === "failed" && !(view.send.reason === "rejected" && view.send.cause === "moved") ? () => void view.refresh() : undefined}
+        record={record}
         waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
         onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
@@ -100,7 +106,7 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     !action || (fundsReady && !review) ? null : fundsReady && review ? (
       <FeeRow label="Network fee" value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId={feeTestId} />
     ) : (
-      <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
+      <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} ethUsd={view.usd.eth} />
     );
   return { action, view, done, under, close, screen, buying: funding.dialog !== null, fee, ready: !!review && fundsReady && !view.busy };
 }

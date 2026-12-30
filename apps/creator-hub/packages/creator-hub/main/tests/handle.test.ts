@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   ipcHandle: vi.fn(),
   captureException: vi.fn(),
+  logInfo: vi.fn(),
 }));
 
 vi.mock('electron', () => ({ ipcMain: { handle: mocks.ipcHandle } }));
-vi.mock('electron-log', () => ({ default: { info: vi.fn(), error: vi.fn() } }));
+vi.mock('electron-log', () => ({ default: { info: mocks.logInfo, error: vi.fn() } }));
 vi.mock('@sentry/electron/main', () => ({ captureException: mocks.captureException }));
 vi.mock('../src/modules/bin', () => ({ StreamError: class StreamError extends Error {} }));
 
@@ -24,6 +25,18 @@ describe('handle', () => {
   beforeEach(() => {
     mocks.ipcHandle.mockReset();
     mocks.captureException.mockReset();
+    mocks.logInfo.mockReset();
+  });
+
+  describe('when the scene played in the editor pushes its console lines', () => {
+    it('should pass them on without writing to the log', async () => {
+      const push = vi.fn();
+      handle('console.pushSceneLogs', async (_event, output) => push(output));
+      const output = { logs: ['[Scene] tick'], newRun: false };
+      await mocks.ipcHandle.mock.calls[0][1]({}, output);
+      expect(push).toHaveBeenCalledWith(output);
+      expect(mocks.logInfo).not.toHaveBeenCalled();
+    });
   });
 
   describe('when the handler rejects with an AbortError', () => {

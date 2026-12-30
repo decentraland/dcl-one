@@ -7,7 +7,10 @@ use std::{cell::RefCell, collections::VecDeque, io::Cursor};
 use avatar::{AvatarLoadReport, AvatarSelection, AvatarShape};
 use base64::{prelude::BASE64_STANDARD, Engine};
 use bevy::{
-    input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel},
+    input::{
+        mouse::{MouseMotion, MouseScrollUnit, MouseWheel},
+        touch::{TouchInput, TouchPhase},
+    },
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
@@ -1757,6 +1760,8 @@ fn orbit_input(
     mut orbit: ResMut<OrbitCamera>,
     buttons: Res<ButtonInput<MouseButton>>,
     mut motion: EventReader<MouseMotion>,
+    mut touches: EventReader<TouchInput>,
+    mut drag: Local<crate::touch::TouchDrag>,
     mut wheel: EventReader<MouseWheel>,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
@@ -1776,6 +1781,27 @@ fn orbit_input(
             MouseScrollUnit::Pixel => w.y / 100.0,
         })
         .sum();
+    // winit delivers pointer events separately from touchstart. Bevy already converted the
+    // positions to logical pixels. Touch turns an interactive camera with locked radius
+    // and unlocked yaw.
+    let enabled = orbit.interactive && !orbit.lock_alpha && orbit.lock_radius;
+    for touch in touches.read() {
+        let Vec2 { x, y } = touch.position;
+        match touch.phase {
+            TouchPhase::Started => drag.start(touch.id, x, y),
+            TouchPhase::Moved if enabled => drag.motion(touch.id, x, y),
+            TouchPhase::Moved => (),
+            TouchPhase::Ended => drag.finish(touch.id, false),
+            TouchPhase::Canceled => drag.finish(touch.id, true),
+        }
+    }
+    if !enabled {
+        drag.interrupt();
+    }
+    let (interrupted, turn) = drag.frame();
+    if interrupted {
+        orbit.velocity = 0.0;
+    }
     if !orbit.interactive {
         orbit.dragging = false;
         orbit.velocity = 0.0;
@@ -1786,7 +1812,11 @@ fn orbit_input(
         .map(|w| w.height())
         .unwrap_or(768.0)
         .max(1.0);
-    orbit.drag(buttons.pressed(MouseButton::Left), delta, height, dt);
+    if let Some(dx) = turn {
+        orbit.drag(true, Vec2::new(dx, 0.0), height, dt);
+    } else {
+        orbit.drag(buttons.pressed(MouseButton::Left), delta, height, dt);
+    }
 
     // right drag pans 1:1 with the cursor at the framed distance, within 2 m of the target
     if buttons.pressed(MouseButton::Right) && orbit.panning && delta != Vec2::ZERO {
@@ -3817,6 +3847,69 @@ mod tests {
     fn frames(orbit: &mut OrbitCamera, held: bool, delta: Vec2, n: usize) {
         for _ in 0..n {
             orbit.drag(held, delta, 640.0, 1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn horizontal_touch_uses_mouse_yaw_and_coasts_only_on_normal_release() {
+        for (interactive, lock_alpha, lock_radius, release) in [
+            (true, false, true, TouchPhase::Ended),
+            (true, false, true, TouchPhase::Canceled),
+            (false, false, true, TouchPhase::Ended),
+            (true, true, true, TouchPhase::Ended),
+            (true, false, false, TouchPhase::Ended),
+        ] {
+            let mut app = App::new();
+            let mut time = Time::<()>::default();
+            let dt = 1.0 / 60.0;
+            time.advance_by(std::time::Duration::from_secs_f32(dt));
+            let mut expected = OrbitCamera {
+                interactive,
+                lock_alpha,
+                lock_radius,
+                ..default()
+            };
+            app.insert_resource(time)
+                .insert_resource(expected.clone())
+                .init_resource::<ButtonInput<MouseButton>>()
+                .add_event::<MouseMotion>()
+                .add_event::<MouseWheel>()
+                .add_event::<TouchInput>()
+                .add_systems(Update, orbit_input);
+            let send = |app: &mut App, phase, position| {
+                app.world_mut().send_event(TouchInput {
+                    phase,
+                    position,
+                    window: Entity::PLACEHOLDER,
+                    force: None,
+                    id: 1,
+                });
+            };
+            send(&mut app, TouchPhase::Started, Vec2::ZERO);
+            send(&mut app, TouchPhase::Moved, Vec2::new(64.0, 12.0));
+            app.update();
+            if interactive && !lock_alpha && lock_radius {
+                expected.drag(true, Vec2::new(64.0, 0.0), 768.0, dt);
+            }
+            let actual = app.world().resource::<OrbitCamera>();
+            assert_eq!(actual.alpha, expected.alpha);
+            assert_eq!(actual.since_drag, expected.since_drag);
+            assert_eq!(actual.tilt, 0.0);
+            assert_eq!(actual.lift, 0.0);
+            let yaw = actual.alpha;
+            let velocity = actual.velocity;
+            send(&mut app, release, Vec2::new(64.0, 12.0));
+            if release == TouchPhase::Canceled {
+                assert_ne!(velocity, 0.0);
+                app.update();
+                assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+                app.update();
+                assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+                continue;
+            }
+            app.update();
+            expected.drag(false, Vec2::ZERO, 768.0, dt);
+            assert!((app.world().resource::<OrbitCamera>().alpha - expected.alpha).abs() < 1e-6);
         }
     }
 

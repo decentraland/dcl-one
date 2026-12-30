@@ -84,6 +84,8 @@ export function writeGlb(
   nodes: GlbNode[],
   generator = 'Decentraland Creator Hub terrain',
   animation?: GlbAnimation,
+  /** Data of the tool's own, kept in the model's root `extras`; viewers ignore it. */
+  extras?: Record<string, unknown>,
 ): Uint8Array {
   const views: Array<{ bytes: Uint8Array; target?: number }> = [];
   const json: any = {
@@ -95,6 +97,7 @@ export function writeGlb(
     accessors: [],
     bufferViews: [],
     buffers: [],
+    ...(extras ? { extras } : {}),
   };
   const materials: GlbMaterial[] = [];
   const textures: GlbTexture[] = [];
