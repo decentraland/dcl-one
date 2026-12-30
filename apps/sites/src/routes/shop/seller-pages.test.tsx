@@ -15,6 +15,7 @@ import { MANA, sale } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, COUPON_MANAGER_ABI, COUPON_MANAGERS } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
+import { payTheFee } from "../../features/shop/market/components/payFee.testing";
 import { CurrencyTips } from "@dcl/one-ui";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ManaAmount } from "@/features/shop/market/components/kit";
@@ -1829,9 +1830,9 @@ describe("Discounts, issuance and the listing import", () => {
       const pays = await screen.findByTestId("shop-issue-pays");
       expect(pays).toHaveTextContent("1 copy of “Cyber Boots” to issue.");
       expect(pays).toHaveTextContent(HIGH_FEES);
-      expect(pays).toHaveTextContent("Paid in POL from your wallet");
+      expect(pays).toHaveTextContent("POL for the network fee");
       expect([relay.posts, wallet.sent.length, wallet.chainId]).toEqual([1, 0, 1]);
-      await press("Pay the fee yourself");
+      await payTheFee();
       expect(await screen.findByTestId("shop-issue-done")).toHaveTextContent("Issued 1 copy of “Cyber Boots”.");
       expect([relay.posts, wallet.sent.length, wallet.chainId]).toEqual([1, 1, 137]);
     });
@@ -1872,7 +1873,7 @@ describe("Discounts, issuance and the listing import", () => {
       expect(pays).toHaveTextContent("This only enables sales for “Neon Nights”. You sign the listing in the next step.");
       expect(wallet.sent).toHaveLength(0);
       const signed = wallet.signed.length;
-      await press("Pay the fee yourself");
+      await payTheFee();
       await waitFor(() => expect(wallet.signed).toHaveLength(signed + 1));
       expect((wallet.signed.at(-1) as { primaryType: string }).primaryType).toBe("Trade");
       expect([relay.posts, wallet.sent.length]).toEqual([1, 1]);

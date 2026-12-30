@@ -25,6 +25,7 @@ import { GaslessCancelFailedError } from "@/features/shop/market/lib/trades";
 import { cancellationMayBeSent, forgetSettled, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
+import { payTheFee } from "../../features/shop/market/components/payFee.testing";
 
 // The import itself (wallet prompts, the relay) is outside these tests: each one says how an item's import ends.
 vi.mock("@/features/shop/seller/lib/import", async (importOriginal) => {
@@ -147,7 +148,7 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       const pays = await within(dialog).findByTestId("shop-import-pays");
       expect(pays).toHaveTextContent(HIGH_FEES);
       expect(paid()).toEqual([undefined]);
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      await payTheFee(pays);
       expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
       expect(paid()).toEqual([undefined, "cancellation"]);
     });
@@ -158,7 +159,7 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       const dialog = await list();
       const pays = await within(dialog).findByTestId("shop-import-pays");
       expect(pays).toHaveTextContent(`Its old listing was removed. ${HIGH_FEES}`);
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      await payTheFee(pays);
       await within(dialog).findByText("Listed in the Shop");
       expect(vi.mocked(importListing).mock.calls[1]![2]).toMatchObject({ paid: "approval", cancelOld: false });
     });

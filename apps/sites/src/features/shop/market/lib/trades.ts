@@ -6,6 +6,7 @@
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, recoverTypedDataAddress, type Hex } from "viem";
 
+import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
 import { sameAddress } from "@shop/model/address";
@@ -825,6 +826,12 @@ export async function acceptTrade(opts: {
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);
 }
 
+/** `account` accepting `trade`, as the relay or its wallet sends it. */
+export function acceptCall(trade: Trade, account: string): RefusedCall {
+  const from = account.toLowerCase();
+  return { chainId: trade.chainId, from, to: tradeMarketplace(trade).address, data: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, from)]] }) };
+}
+
 /**
  * Accepts a signed offer for `account`, the token's owner, through the relay alone, with no network fee: an email account's
  * wallet sends nothing itself. `onPosted`: the relay was handed the signed acceptance, which may land whatever it answers.
@@ -832,8 +839,7 @@ export async function acceptTrade(opts: {
 export async function relayAcceptTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; account: string; wait?: WaitOptions; onPosted?: () => void; onSubmitted?: (hash: string) => void }): Promise<string> {
   const { trade } = opts;
   if (!isPolygon(trade.chainId)) throw new Error("The relay accepts offers only on Polygon.");
-  const account = opts.account.toLowerCase();
-  const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, account)]] });
+  const { from: account, data } = acceptCall(trade, opts.account);
   const hash = await sendMetaTransaction({
     review: opts.review,
     provider: opts.provider,

@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
+import { payTheFee, readyToPay } from "../../market/components/payFee.testing";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { ReportedTokenError } from "../../market/lib/reported";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
@@ -404,7 +405,6 @@ const buyButton = async () => {
 
 describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
   beforeEach(() => void vi.mocked(executeLegacyOrder).mockClear());
-  const press1 = async (name: string) => act(async () => fireEvent.click(await screen.findByRole("button", { name })));
   const paid = () => vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.paid);
 
   it("buys from a wallet on Ethereum with no switch, and says that there is no network fee", async () => {
@@ -426,9 +426,9 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     await act(async () => fireEvent.click(await buyButton()));
     const pays = await screen.findByTestId("order-pays");
     expect(pays).toHaveTextContent(why);
-    expect(screen.getByTestId("order-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+    expect(screen.getByTestId("order-pays-fee")).toHaveTextContent("POL for the network fee");
     expect([paid(), asked!.chainId]).toEqual([[undefined], 1]);
-    await press1("Pay the fee yourself");
+    await payTheFee();
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
     expect([paid(), asked!.chainId]).toEqual([[undefined, "sale"], 137]);
   });
@@ -441,7 +441,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     open();
     await act(async () => fireEvent.click(await buyButton()));
     expect(await screen.findByTestId("order-pays")).toHaveTextContent("This only authorizes the Marketplace. You buy Vintage Jacket in the next step.");
-    await press1("Pay the fee yourself");
+    await payTheFee();
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
     expect(paid()).toEqual([undefined, "approval"]);
   });
@@ -453,12 +453,12 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     await screen.findByTestId("order-pays");
     const answer = asked!.request.bind(asked);
     asked!.request = async (request) => (request.method === "wallet_switchEthereumChain" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : answer(request));
-    await press1("Pay the fee yourself");
+    await payTheFee();
     expect(await screen.findByTestId("order-pays-network")).toHaveTextContent("Your wallet didn't switch to Polygon, so nothing was sent.");
     expect(paid()).toEqual([undefined]);
     asked!.request = answer;
-    await press1("Pay the fee yourself");
-    expect(await screen.findByRole("alert")).toHaveTextContent("You don't have enough POL for the network fee. Nothing was bought.");
+    await payTheFee();
+    await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("You don't have enough POL for the network fee. Nothing was bought."));
   });
 
   it.each<[string, Error, string]>([
@@ -530,7 +530,7 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await act(async () => fireEvent.click(await buyButton()));
     const answer = asked!.request.bind(asked);
     asked!.request = async (request) => (request.method === "wallet_switchEthereumChain" ? new Promise(() => {}) : answer(request));
-    await press(user, await screen.findByRole("button", { name: "Pay the fee yourself" }));
+    await press(user, await readyToPay());
     await screen.findByRole("button", { name: "Switching to Polygon…" });
     await tabsStayInside(user, dialog);
   });

@@ -190,6 +190,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           offer={offer}
           unavailable="Enabling sales for this collection with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
+          onFails={write.fail}
           send={() => publish(true)}
           after={<p className={styles.note}>This only enables sales for “{item.collectionName}”. You sign the listing in the next step.</p>}
         >

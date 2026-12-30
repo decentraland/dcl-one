@@ -94,6 +94,7 @@ export function IssueModal({
           offer={offer}
           unavailable="Issuing copies with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
+          onFails={write.fail}
           send={() => issue(true)}
         >
           <p className={styles.lead}>

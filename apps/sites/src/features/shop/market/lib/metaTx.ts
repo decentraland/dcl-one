@@ -14,6 +14,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { catalystBase } from "@web-core/catalyst/client";
 import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { pageOverride } from "@web-core/shop-chain-env";
+import type { RefusedCall } from "@shop/checkout/lib/relay-refusal";
 import type { ContractData } from "@shop/market/lib/contracts";
 import { rpc } from "./rpc";
 import { bounded, chainSalt, isTxReverted, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
@@ -38,6 +39,8 @@ export class MetaTransactionError extends Error {
     readonly notSent = false,
     /** The relay's detail of the refusal, such as `stale_meta_transaction_nonce`. */
     readonly reason?: string,
+    /** The call it turned down. */
+    readonly call?: RefusedCall,
   ) {
     super(message);
   }
@@ -47,7 +50,7 @@ export class MetaTransactionError extends Error {
 export const MIN_RELAYED_SALE_WEI = 10n ** 18n;
 
 /** The relay's answer to a sale below that, known before anyone signs for it. The relay still has the last word on any other. */
-export const tooLowForRelay = () => new MetaTransactionError("The price is too low for the relay", "sale_price_too_low", undefined, true, {}, true);
+export const tooLowForRelay = (call: RefusedCall) => new MetaTransactionError("The price is too low for the relay", "sale_price_too_low", undefined, true, {}, true, undefined, call);
 
 /**
  * The relay's word that the call itself would fail on chain (its simulation reverted, as an offer already accepted or
@@ -187,7 +190,7 @@ export async function sendMetaTransaction(opts: {
     const refusal = readRelayRefusal(base, res, body);
     const code = refusal.error ?? String(res.status);
     const reason = typeof body?.reason === "string" ? body.reason : undefined;
-    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason);
+    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason, { chainId: opts.contract.chainId, from, to: opts.contract.address, data: opts.functionData });
   }
   return body.txHash;
 }

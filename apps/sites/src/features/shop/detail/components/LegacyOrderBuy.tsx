@@ -378,6 +378,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           unavailable={phase.step === "approval" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "Buying with no network fee isn't available right now, and nothing was sent."}
           disabled={!ready || !mana.covers || seller.reading}
           onLater={close}
+          onFails={(error) => setPhase({ kind: "error", message: relayFailure(error, phase.step) })}
           send={() => void buy(phase.step)}
           readTimeoutMs={wait?.readTimeoutMs}
           after={

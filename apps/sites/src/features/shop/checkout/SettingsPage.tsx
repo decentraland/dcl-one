@@ -397,6 +397,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
             offer={error.pays}
             unavailable="Turning this off with no network fee isn't available right now, and nothing was sent."
             onLater={() => setError(null)}
+            onFails={() => setError({ text: NOT_SENT })}
             send={() => void turnOff(true)}
           />
         ) : error && !(error.switchTo && wallet.chainId === error.switchTo) ? (

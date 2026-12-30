@@ -192,8 +192,6 @@ export async function executeLegacyOrder(opts: {
   };
   const mayBuy = async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })]));
   const relays = isPolygon(chainId);
-  // The relay takes no sale this low, so nothing is asked for it, its approval included.
-  if (relays && opts.paid !== "sale" && price < MIN_RELAYED_SALE_WEI) throw tooLowForRelay();
   const allow = (to: { provider: Eip1193Provider; onPosted?: () => void }) =>
     ensureManaAllowance({
       ...to,
@@ -217,13 +215,20 @@ export async function executeLegacyOrder(opts: {
     const call = opts.fingerprint
       ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [opts.order.contractAddress, assetId, price, opts.fingerprint] }
       : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [opts.order.contractAddress, assetId, price] };
+    const data = encodeFunctionData(call as never);
+    if (relays && opts.paid !== "sale" && price < MIN_RELAYED_SALE_WEI) {
+      // The relay takes no sale this low, so nobody signs for it. Its approval, which the sale needs, went first.
+      opts.onPhase?.("checking");
+      await mayBuy();
+      throw tooLowForRelay({ chainId, from: buyer, to: venue, data });
+    }
     const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound });
     const relay = (to: { provider: Eip1193Provider; onPosted: () => void }) =>
       sendMetaTransaction({
         provider: to.provider,
         contract: legacy,
         kind: "collection",
-        functionData: encodeFunctionData(call as never),
+        functionData: data,
         account: buyer,
         readTimeoutMs: bound.readTimeoutMs,
         review: opts.review,

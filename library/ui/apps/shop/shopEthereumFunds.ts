@@ -16,6 +16,9 @@ export type ShopEthereumFunds = {
 
 export type ShopEthereumCheckState = 'ready' | 'short' | 'unknown'
 
+/** The network's own token, which pays its fees: ETH on Ethereum, POL on Polygon. */
+export type ShopFeeToken = 'ETH' | 'POL'
+
 /** `detail` is one line, or two split by a line break (the email account's fee: about it, then the most and the balance). */
 export type ShopEthereumCheck = { state: ShopEthereumCheckState; detail: string }
 
@@ -119,6 +122,12 @@ export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined
   return cents === null ? null : `≈\u00a0${formatUsd(cents)}`
 }
 
+/** A fee in USD beside its figure. One on Polygon is often a fraction of a cent, which a cent rounded up would overstate. */
+function feeUsd(wei: bigint, rate: ShopUsdRate | null, token: ShopFeeToken): string | null {
+  const about = formatUsdAbout(wei, rate)
+  return token === 'POL' && rate && about && manaUsdCentsCeil(wei as ManaWei, rate) === 1 ? 'less than $0.01' : about
+}
+
 /**
  * " · you have 0.05" after a figure, with what the account has kept whole: a row breaks before "you" while the dot fits at
  * the end of its line ("Up to 0.0064 ETH ·" / "you have 0.05"), and before the dot only where it doesn't, so a figure never
@@ -143,16 +152,16 @@ function manaCheck({ needed, balance }: ShopEthereumFunds['mana']): ShopEthereum
   return { state: balance >= needed ? 'ready' : 'short', detail: `${need} needed${youHave(held)}` }
 }
 
-function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: ShopUsdRate | null): ShopEthereumCheck {
+function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: ShopUsdRate | null, token: ShopFeeToken): ShopEthereumCheck {
   if (eth === null) return { state: 'unknown', detail: "We couldn't work out the network fee" }
-  if (eth.balance === null) return { state: 'unknown', detail: "We couldn't check your ETH balance" }
+  if (eth.balance === null) return { state: 'unknown', detail: `We couldn't check your ${token} balance` }
   // The likely fee in USD, only from a rate read for it, right after the ETH figure it converts and worked out from that
   // figure as it reads; without a rate the row shows the ETH alone.
   if (walletFee) {
     // A connected wallet picks the most it pays itself: only the fee it is likely to cost is known to be needed.
     const shown = formatEthFee({ likely: eth.likelyFee, max: eth.likelyFee }, eth.balance)
-    const usd = formatUsdAbout(shown.maxWei, ethUsd)
-    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH${usd ? ` (${usd})` : ''}${youHave(shown.held)}` }
+    const usd = feeUsd(shown.maxWei, ethUsd, token)
+    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ${token}${usd ? ` (${usd})` : ''}${youHave(shown.held)}` }
   }
   const shown = formatEthFee({ likely: eth.likelyFee, max: eth.maxFee }, eth.balance)
   const usd = formatUsdAbout(shown.likelyWei, ethUsd)
@@ -168,13 +177,14 @@ function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: Sho
 /**
  * The two rows of the checks dialog, and whether the purchase can go on. `walletFee`: a connected wallet sends it and
  * picks the most it pays, so its ETH is checked against the likely fee alone, and only that fee is shown. `ethUsd`: the
- * ETH/USD rate the likely fee is also shown in; without it the fee shows in ETH alone.
+ * ETH/USD rate the likely fee is also shown in; without it the fee shows in ETH alone. `feeToken`: what the fee is paid in,
+ * for a wallet's own fee; `ethUsd` is that token's rate then.
  */
 export function shopEthereumChecks(
   funds: ShopEthereumFunds,
-  { walletFee = false, ethUsd = null }: { walletFee?: boolean; ethUsd?: ShopUsdRate | null } = {}
+  { walletFee = false, ethUsd = null, feeToken = 'ETH' }: { walletFee?: boolean; ethUsd?: ShopUsdRate | null; feeToken?: ShopFeeToken } = {}
 ): ShopEthereumCheckRows {
   const mana = manaCheck(funds.mana)
-  const eth = ethCheck(funds.eth, walletFee, ethUsd)
+  const eth = ethCheck(funds.eth, walletFee, ethUsd, feeToken)
   return { mana, eth, ready: mana.state === 'ready' && eth.state === 'ready' }
 }

@@ -298,7 +298,7 @@ export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: num
       return false;
     }
   };
-  return { state, run, reset: () => setState({ kind: "idle" }), busy: state.kind === "working" };
+  return { state, run, fail: (error: unknown) => setState({ kind: "failed", error }), reset: () => setState({ kind: "idle" }), busy: state.kind === "working" };
 }
 
 export function formatDate(ms: number): string {

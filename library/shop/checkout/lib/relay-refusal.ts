@@ -8,6 +8,9 @@ export type RelayTurnedDown = {
   reason?: string;
 };
 
+/** The call the relay turned down: what the wallet sends instead, once its owner chooses to pay for it. */
+export type RefusedCall = { chainId: number; from: string; to: string; data: `0x${string}` };
+
 /** Why the relay didn't take a call that the wallet may send instead. */
 export type PayInstead = "high-fees" | "too-low" | "unavailable";
 

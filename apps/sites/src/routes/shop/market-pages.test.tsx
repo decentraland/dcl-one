@@ -25,6 +25,7 @@ import { PENDING, STALL, fakeChain, fakeWallet, legacyBidStub, openListings, typ
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { patchManageCaches } from "@/features/shop/seller/lib/manage-cache";
 import { mountShop, testIdentity } from "./market-test-harness";
+import { payTheFee } from "../../features/shop/market/components/payFee.testing";
 import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
@@ -2430,9 +2431,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           const pays = await screen.findByTestId("shop-offer-pays");
           expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. You can wait, or send it now from your wallet and pay the network fee.");
           expect(pays).toHaveTextContent("This only authorizes your MANA. You sign the offer in the next step.");
-          expect(screen.getByTestId("shop-offer-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+          expect(screen.getByTestId("shop-offer-pays-fee")).toHaveTextContent("POL for the network fee");
           expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
-          fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+          await payTheFee(pays);
           fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));
           expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
           expect(decodeFunctionData({ abi: ERC20_ABI, data: m.wallet.sent[0]!.data as Hex })).toMatchObject({ functionName: "approve", args: [expect.stringMatching(new RegExp(MARKET, "i")), 180n * WHOLE] });

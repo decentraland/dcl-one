@@ -621,6 +621,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           offer={pays}
           unavailable="Authorizing your MANA with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
+          onFails={permit.fail}
           send={() => send("authorize", true)}
           after={<DialogHint>This only authorizes your MANA. You sign the offer in the next step.</DialogHint>}
         >

@@ -3,7 +3,7 @@ import "../test-setup";
 import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -14,8 +14,10 @@ import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { accountWallet } from "../market/lib/accountWallet";
+import { readyToPay } from "../market/components/payFee.testing";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
+import { fakeChain } from "../market/testing";
 
 function renderSettings(s: Partial<DemoScenario> = {}, before?: (demo: ReturnType<typeof createDemo>) => void, first?: ReactNode) {
   const demo = createDemo({
@@ -48,6 +50,11 @@ const approve = (demo: ReturnType<typeof createDemo>, chain: number, contract: s
 const rows = () => screen.getAllByTestId("authorization").map((row) => row.textContent ?? "");
 const turnOff = (name: RegExp) => screen.findByRole("button", { name });
 const press = async (button: HTMLElement) => act(async () => fireEvent.click(button));
+
+// What turning one off from the wallet costs is read from the Shop's own node, which the demo isn't.
+let restoreChain: () => void;
+beforeEach(() => void (restoreChain = fakeChain({ fee: {} })));
+afterEach(() => restoreChain());
 
 describe("the settings page (authorizations)", () => {
   afterEach(() => {
@@ -265,7 +272,7 @@ describe("the settings page (authorizations)", () => {
       provider.request = (call) => (asked.push(call.method), call.method === "eth_sendTransaction" ? Promise.reject(new Error("insufficient funds for gas * price + value")) : request(call));
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    const pay = await screen.findByRole("button", { name: "Pay the fee yourself" });
+    const pay = await readyToPay();
     expect(asked).not.toContain("eth_sendTransaction");
     await press(pay);
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("You don't have enough POL for the network fee."));
@@ -549,7 +556,7 @@ describe("the settings page (authorizations)", () => {
       };
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    await press(await screen.findByRole("button", { name: "Pay the fee yourself" }));
+    await press(await readyToPay());
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("We couldn't tell whether this was turned off."));
     expect(screen.getByRole("alert")).not.toHaveTextContent("still on");
     expect(demo.relay.posts).toHaveLength(1);
@@ -616,7 +623,7 @@ describe("the settings page (authorizations)", () => {
       provider.request = (asked) => (asked.method === "eth_sendTransaction" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : request(asked));
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
-    await press(await screen.findByRole("button", { name: "Pay the fee yourself" }));
+    await press(await readyToPay());
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on."));
   });
 

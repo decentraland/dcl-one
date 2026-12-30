@@ -429,6 +429,8 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             offer={offer}
                             before={removed[c.oldTradeId] ? "Its old listing was removed." : undefined}
                             unavailable={step === "approval" ? "Enabling sales for this collection with no network fee isn't available right now, and nothing was sent." : "Removing its old listing with no network fee isn't available right now, and nothing was sent."}
+                            after={step === "approval" ? "This only enables sales for the collection. You sign the listing in the next step." : "This only removes the old listing. You sign the new one after it."}
+                            onFails={(error) => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: removed[c.oldTradeId] ? RELIST_FAILED_MESSAGE : rowFailureText(error, inApp, false) } }))}
                             onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
                             send={() => void run({ item: c, step })}
                           />

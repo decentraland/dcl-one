@@ -321,6 +321,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
           offer={phase.offer}
           unavailable="Cancelling with no network fee isn't available right now, and nothing was sent."
           onLater={close}
+          onFails={(error) => setPhase(cancelFailure(error, bid, !managed, false, inApp))}
           readTimeoutMs={wait?.readTimeoutMs}
           send={() => void cancel("direct")}
           after={avoid}

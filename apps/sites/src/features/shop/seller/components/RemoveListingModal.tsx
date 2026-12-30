@@ -446,6 +446,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           offer={phase.offer}
           unavailable={phase.replacement ? "This request couldn't be sent without a network fee." : "The cancellation with no network fee isn't available right now, and nothing was sent."}
           onLater={onClose}
+          onFails={() => setPhase(rejectedRemoval(token))}
           send={() => void remove("direct")}
           readTimeoutMs={wait?.readTimeoutMs}
           after={phase.replacement && (!phase.replacement.nonce || phase.replacement.repeated) ? <DialogWarning>If the earlier request also goes through, you may pay the network fee twice.</DialogWarning> : null}

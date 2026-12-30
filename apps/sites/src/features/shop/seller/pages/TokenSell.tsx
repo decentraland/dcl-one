@@ -860,6 +860,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           unavailable={phase.step === "approve" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "The current listing couldn't be taken down with no network fee, so it's still on."}
           disabled={!ready}
           onLater={onClose}
+          onFails={(error) => setPhase({ ...sellFailure(error, phase.step, current !== null && removed, token, undefined, false, current !== null && !removed), ...(phase.step === "approve" ? { at: "authorize" } : {}) } as Phase)}
           send={() => void list({ paid: true, at: phase.step === "approve" ? "authorize" : undefined })}
           readTimeoutMs={wait?.readTimeoutMs}
           after={<DialogHint>{phase.step === "approve" ? "This only authorizes the Marketplace. You sign the listing in the next step." : <>The current listing stays on until it&apos;s taken down. Then you sign the new one.</>}</DialogHint>}

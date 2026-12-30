@@ -365,6 +365,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
           offer={phase.offer}
           unavailable="A transfer with no network fee isn't available right now, and nothing was sent."
           onLater={onClose}
+          onFails={(error) => setPhase(transferFailure(error, null, token, web3, inApp))}
           readTimeoutMs={wait?.readTimeoutMs}
           send={() => void send({ paid: true })}
           after={<DialogHint>A transfer can&apos;t be undone.</DialogHint>}

@@ -3,6 +3,7 @@ import "@/features/shop/test-setup";
 import { cancellationTarget, useRemovalBlock } from "@/features/shop/seller/components/listingCancellation";
 import { withCancellation } from "@/features/shop/market/store/cancellationAttempts";
 import { signedMarket, emptyBooks, earlierPolygon, emptyOrder } from "./listing-test-setup";
+import { payTheFee } from "../../features/shop/market/components/payFee.testing";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -827,9 +828,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     await sell("3");
     const pays = await screen.findByTestId("shop-sell-pays");
     expect(pays).toHaveTextContent("The current listing couldn't be taken down with no network fee, so it's still on. You can wait, or send it now from your wallet and pay the network fee.");
-    expect(within(pays).getByTestId("shop-sell-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+    expect(within(pays).getByTestId("shop-sell-pays-fee")).toHaveTextContent("POL for the network fee");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(pays);
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(wallet.sent.map((tx) => decodeFunctionData({ abi: MARKETPLACE_ABI, data: tx.data }).functionName)).toEqual(["cancelSignature"]);
   });
@@ -855,7 +856,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await sell("3");
     const pays = await screen.findByTestId("shop-sell-pays");
     wallet.failNext("eth_sendTransaction", new Error("The connection was lost."));
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(pays);
     expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("Check your wallet's activity and My items before you try again.");
     expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
   });
@@ -1285,7 +1286,7 @@ describe("List a token for sale: a resale, MANA only", () => {
         if (request.method === "eth_sendTransaction") approved = true;
         return ask(request);
       };
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      await payTheFee(pays);
       await signIt();
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
       expect([wallet.sent.map((tx) => tx.data.slice(0, 10)), relayed.length, posted.length]).toEqual([[ERC721_APPROVAL], 1, 1]);
@@ -1336,7 +1337,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       await signIt();
       const fee = await screen.findByTestId("shop-sell-pays");
       wallet.failNext("eth_sendTransaction", new Error("insufficient funds for gas * price + value"));
-      fireEvent.click(within(fee).getByRole("button", { name: /^Pay the fee/ }));
+      await payTheFee(fee);
       await waitFor(() => expect(dialog().getByRole("alert").textContent).toBe("We couldn't change its price. You don't have enough POL for the network fee. Its current listing wasn't taken down."));
       expect(permissionNote()).toBe(STAYS);
       expect(wallet.sent).toHaveLength(0);
@@ -2088,7 +2089,7 @@ describe("Remove from sale", () => {
     const failed = await screen.findByTestId("shop-gasless-failed");
     expect(within(failed).getByRole("alert")).toHaveTextContent("The cancellation with no network fee isn't available right now, and nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(within(failed).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(failed);
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data }).functionName).toBe("cancelSignature");
   });
@@ -2169,7 +2170,7 @@ describe("Remove from sale", () => {
     expect(fee).toHaveTextContent("This request couldn't be sent without a network fee.");
     if (result === "offline before paying") setChain({ contracts: {} });
     if (result === "decline") wallet.failNext("eth_sendTransaction", Object.assign(new Error("user rejected"), { code: 4001 }));
-    fireEvent.click(within(fee).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(fee);
     if (result === "decline" || result === "offline before paying") {
       await waitFor(() => expect(screen.queryByTestId("shop-gasless-failed")).toBeNull());
       const error = await dialog().findByRole("alert");
@@ -2793,7 +2794,7 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(legacy(wallet)), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order(wallet)], total: 1 } }) }] });
     relayOk = !paid;
     await remove();
-    if (paid) fireEvent.click(within(await screen.findByTestId("shop-gasless-failed")).getByRole("button", { name: "Pay the fee yourself" }));
+    if (paid) await payTheFee(await screen.findByTestId("shop-gasless-failed"));
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
     const market = LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address.toLowerCase();
     expect([wallet.sent.map((tx) => tx.to.toLowerCase()), relayedOrderCalls().map((call) => call.functionName)]).toEqual([paid ? [market] : [], ["cancelOrder"]]);
@@ -2923,7 +2924,7 @@ describe("Remove from sale", () => {
     await remove();
     const pays = await screen.findByTestId("shop-gasless-failed");
     wallet.failNext("eth_sendTransaction", answer);
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(pays);
     expect(await screen.findByTestId("shop-remove-unknown")).toHaveTextContent("We couldn't tell whether the cancellation of Cyber Boots went out.");
     expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
     expect(within(screen.getByTestId("shop-remove-unknown")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);

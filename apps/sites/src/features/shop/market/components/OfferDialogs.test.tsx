@@ -21,6 +21,7 @@ import { formatMana } from "@shop/model/money";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
+import { payTheFee, readyToPay } from "./payFee.testing";
 import { markListingCancelled } from "../lib/dead-listings";
 import { createBidTrade, resetPendingPermissionsForTests, TRADE_ASSET, tradeTypedData, type Trade } from "../lib/trades";
 import { READ_TIMEOUT_MS, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
@@ -109,7 +110,7 @@ afterEach(() => {
 
 /** The relay turns it down for the network's high fees, and sends nothing. */
 const tooBusy = () => new Response(JSON.stringify({ ok: false, message: "busy", code: "high_congestion", not_sent: true }), { status: 503 });
-const pay = async () => void fireEvent.click(await screen.findByRole("button", { name: "Pay the fee yourself" }));
+const pay = () => payTheFee();
 
 const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
 /** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
@@ -933,7 +934,7 @@ describe("AcceptOfferDialog", () => {
       await accept();
       const pays = await screen.findByTestId("shop-accept-pays");
       expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.");
-      expect(within(pays).getByTestId("shop-accept-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+      expect(within(pays).getByTestId("shop-accept-pays-fee")).toHaveTextContent("POL for the network fee");
       expect(buttons()).toEqual(["Close", "Try again later", "Pay the fee yourself"]);
       expect([wallet.sent.length, locked()]).toEqual([0, false]);
       await pay();
@@ -1587,10 +1588,10 @@ describe("CancelOfferDialog", () => {
     expect(locked()).toBe(true);
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
     expect(pays).toHaveTextContent("You can avoid the network fee by letting your offer expire on");
-    expect(within(pays).getByTestId("shop-cancel-offer-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+    expect(within(pays).getByTestId("shop-cancel-offer-pays-fee")).toHaveTextContent("POL for the network fee");
     // Nothing went out: the offer is free until paying for it is confirmed.
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(pays);
     await waitFor(() => expect(locked()).toBe(true));
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(locked()).toBe(true);
@@ -1604,7 +1605,7 @@ describe("CancelOfferDialog", () => {
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
     const answer = wallet.request.bind(wallet);
     wallet.request = (request) => (request.method === "eth_chainId" ? new Promise<never>(() => {}) : answer(request));
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    await payTheFee(pays);
     expect(await within(pays).findByTestId("shop-cancel-offer-pays-network")).toHaveTextContent("We couldn't switch your wallet to Polygon, so nothing was sent.");
     expect(within(pays).getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
@@ -1696,7 +1697,7 @@ describe("CancelOfferDialog", () => {
     relay = refused;
     const { wallet, locked } = await review();
     await cancel();
-    const pays = await screen.findByRole("button", { name: "Pay the fee yourself" });
+    const pays = await readyToPay();
     wallet.failNext("eth_sendTransaction", error);
     fireEvent.click(pays);
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(`Your offer wasn't cancelled. ${says}`));

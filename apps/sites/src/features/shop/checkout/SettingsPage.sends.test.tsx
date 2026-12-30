@@ -4,7 +4,7 @@ import "../test-setup";
 import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -14,7 +14,9 @@ import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
+import { readyToPay } from "../market/components/payFee.testing";
 import SettingsPage from "./SettingsPage";
+import { fakeChain } from "../market/testing";
 
 type Demo = ReturnType<typeof createDemo>;
 
@@ -72,6 +74,11 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
 });
+
+// What turning one off from the wallet costs is read from the Shop's own node, which the demo isn't.
+let restoreChain: () => void;
+beforeEach(() => void (restoreChain = fakeChain({ fee: {} })));
+afterEach(() => restoreChain());
 
 describe("one at a time", () => {
   it("asks the wallet in one tab: another tab waits for it, and sends nothing once it is off", async () => {
@@ -432,7 +439,7 @@ describe("what the relay sent", () => {
   it("keeps what the wallet sent as its own, once its owner chose to pay the fee", async () => {
     open({ relay: "refuse", confirm: "none", handlers: HOLDS }, (d) => (approve(d), (d.relay.state.refuseBody = { error: "high_congestion" })));
     await press(await button(V3));
-    await press(await button(PAY));
+    await press(await readyToPay());
     await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)?.fromWallet).toBe(true));
   });
 
@@ -492,7 +499,7 @@ describe("what the relay sent", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(`${said} You can wait, or send it now from your wallet and pay the network fee in POL.`);
     expect(demo.wallet.sent).toHaveLength(0);
-    await press(within(alert).getByRole("button", { name: PAY }));
+    await press(await readyToPay());
     await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
     expect(demo.wallet.requests.map(({ method }) => method)).toContain("wallet_switchEthereumChain");
     expect(demo.relay.posts).toHaveLength(1);
@@ -506,7 +513,7 @@ describe("what the relay sent", () => {
       return answer(asked);
     };
     await press(await button(V3));
-    await press(await button(PAY));
+    await press(await readyToPay());
     expect(await screen.findByText(/Your wallet didn't switch to Polygon, so nothing was sent\./)).toBeInTheDocument();
     await press(await button(/^Try again later$/));
     expect(screen.queryByRole("alert")).toBeNull();

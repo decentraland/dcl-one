@@ -560,6 +560,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           offer={phase.offer}
           unavailable={phase.step === "approve" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "Accepting an offer with no network fee isn't available right now, and nothing was sent."}
           onLater={onClose}
+          onFails={(error) => setPhase({ ...acceptFailure(error, phase.step, bid, token, phase.at === "action"), at: phase.at } as Phase)}
           send={() => void accept(phase.at, true)}
           readTimeoutMs={wait?.readTimeoutMs}
           after={phase.step === "approve" ? <DialogHint>This only authorizes the Marketplace. You accept the offer in the next step.</DialogHint> : <DialogHint>You get <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. This can&apos;t be undone.</DialogHint>}

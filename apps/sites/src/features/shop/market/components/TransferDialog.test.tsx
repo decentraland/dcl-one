@@ -12,6 +12,7 @@ import { setShopClient } from "@shop/api/document-client";
 import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { nftRow } from "../fixtures";
+import { payTheFee } from "./payFee.testing";
 import { RpcError } from "../lib/rpc";
 import { WalletAccountChangedError } from "../lib/tx";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
@@ -195,7 +196,7 @@ describe("TransferDialog", () => {
       expect(pays).toHaveTextContent("You've used all the fee-free transactions this account gets in 24 hours. Try again later. Nothing was sent.");
       expect(within(pays).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
       expect(wallet.sent).toHaveLength(0);
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      await payTheFee(pays);
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
     });
@@ -206,8 +207,38 @@ describe("TransferDialog", () => {
       await confirm(FREE);
       const pays = await screen.findByTestId("shop-transfer-pays");
       expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.");
-      expect(within(pays).getByTestId("shop-transfer-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+      expect(within(pays).getByTestId("shop-transfer-pays-fee")).toHaveTextContent("POL for the network fee");
       expect(within(pays).getByRole("button", { name: "Try again later" })).toBeEnabled();
+    });
+
+    it("should say what the fee costs and what the wallet holds before its owner chooses", async () => {
+      relay(refusal);
+      await ready({ item: true, network: { ...network, fee: {} } });
+      await confirm(FREE);
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      await waitFor(() => expect(within(pays).getByTestId("shop-transfer-pays-fee")).toHaveTextContent("POL for the network feeAbout 0.01 POL · you have 1 Ready"));
+      expect(within(pays).getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
+    });
+
+    it("should leave only Close to a wallet short of POL", async () => {
+      relay(refusal);
+      const { wallet, onClose } = await ready({ item: true, network: { ...network, fee: { balance: 1n } } });
+      await confirm(FREE);
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      const close = await within(pays).findByRole("button", { name: "Close" });
+      expect(within(pays).queryByRole("button", { name: /Pay the fee|Try again/ })).toBeNull();
+      fireEvent.click(close);
+      expect([onClose.mock.calls.length, wallet.sent.length]).toEqual([1, 0]);
+    });
+
+    it("should offer nothing to pay for a transfer that the network would reject", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network: { ...network, fee: { fails: true } } });
+      await confirm(FREE);
+      await screen.findByTestId("shop-transfer-pays");
+      expect(await screen.findByText(/A transfer with no network fee isn't available right now\. Nothing was sent\./, undefined, { timeout: 4_500 })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+      expect(wallet.sent).toHaveLength(0);
     });
 
     it("should move a wallet on another network to Polygon, and send it, once its owner chooses to pay", async () => {
@@ -218,7 +249,7 @@ describe("TransferDialog", () => {
       await confirm(FREE);
       const pays = await screen.findByTestId("shop-transfer-pays");
       expect(switches()).toBe(0);
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      await payTheFee(pays);
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect([switches(), wallet.sent.length]).toEqual([1, 1]);
     });
@@ -229,7 +260,7 @@ describe("TransferDialog", () => {
       await confirm(FREE);
       const pays = await screen.findByTestId("shop-transfer-pays");
       wallet.failNext("wallet_switchEthereumChain", Object.assign(new Error("User rejected the request."), { code: 4001 }));
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      await payTheFee(pays);
       expect(await within(pays).findByTestId("shop-transfer-pays-network")).toHaveTextContent("Your wallet didn't switch to Polygon, so nothing was sent.");
       expect(within(pays).getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
       expect(within(pays).getByRole("button", { name: "Try again later" })).toBeEnabled();

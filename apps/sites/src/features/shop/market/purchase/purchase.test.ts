@@ -2104,9 +2104,12 @@ describe("a MANA approval still confirming", () => {
       allowance = AMOUNT;
       refuses(1, "high_congestion", 503);
       const wallet = fakeWallet();
-      expect((await buy(wallet)).error).toMatchObject({ name: "MetaTransactionError", notSent: true });
+      const { error } = await buy(wallet);
+      expect(error).toMatchObject({ name: "MetaTransactionError", notSent: true });
       expect(wallet.sent).toEqual([]);
       expect((await buy(wallet, { paid: "sale" })).error).toBeUndefined();
+      // The fee its buyer was shown is of this very call.
+      expect((error as MetaTransactionError).call).toEqual({ chainId: CHAIN.POLYGON, from: wallet.address.toLowerCase(), to: wallet.sent[0]!.to, data: wallet.sent[0]!.data });
       expect(wallet.sent.map((tx) => calls(LEGACY_MARKETPLACE_ABI, tx.data))).toEqual([["executeOrder", [BOOK.collection.toLowerCase(), 42n, AMOUNT]]]);
       expect(relayed).toEqual([]);
     });
@@ -2142,6 +2145,35 @@ describe("a MANA approval still confirming", () => {
       sells(MIN_RELAYED_SALE_WEI);
       expect((await buy(wallet, { order: order(MIN_RELAYED_SALE_WEI) })).error).toBeUndefined();
       expect([relayed.length, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("gets to pay for one below what the relay takes, with its permission missing and the relay refusing that too", async () => {
+      const price = MIN_RELAYED_SALE_WEI - 1n;
+      let given = 0n;
+      restore?.();
+      restore = fakeChain({ contracts: { [VENUE]: orderedBy(SELLER, price), [BOOK.collection]: heldBy(SELLER, VENUE), [MANA_POLYGON]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "allowance" ? given : 0n) } } });
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", code: "high_congestion", not_sent: true }), { status: 503 })) as typeof fetch;
+      onTestFinished(() => void (globalThis.fetch = relay));
+      const wallet = fakeWallet();
+      const attempt = async (paid?: "approval" | "sale") => {
+        const phases: string[] = [];
+        const { error } = await buy(wallet, { order: order(price), paid, onPhase: (phase) => phases.push(phase) });
+        return { code: (error as MetaTransactionError | undefined)?.code, call: (error as MetaTransactionError | undefined)?.call, last: phases.at(-1) };
+      };
+      // The permission is refused first, and is what its buyer is asked to pay for.
+      const first = await attempt();
+      expect([first.code, first.last]).toEqual(["high_congestion", "approving"]);
+      wallet.request = ((ask) => async (args) => {
+        const answer = await ask(args);
+        if (args.method === "eth_sendTransaction") given = price;
+        return answer;
+      })(wallet.request.bind(wallet)) as typeof wallet.request;
+      // Paid for, the purchase is asked for next, never the permission again.
+      const second = await attempt("approval");
+      expect([second.code, second.last]).toEqual(["sale_price_too_low", "checking"]);
+      expect((await attempt("sale")).code).toBeUndefined();
+      expect(wallet.sent.map((tx) => ({ to: tx.to, data: tx.data }))).toEqual([first.call, second.call].map((call) => ({ to: call!.to, data: call!.data })));
     });
 
     it.each<[string, "sale" | undefined, string, number]>([

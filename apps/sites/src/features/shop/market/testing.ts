@@ -12,7 +12,7 @@ import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import type { Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { setRpcTransport } from "./lib/rpc";
+import { RpcError, setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
 
@@ -183,6 +183,8 @@ export function fakeChain(opts: {
   logs?: (hash: string) => ReceiptLog[];
   /** The newest block's time, in seconds; without it nobody answers what time it is. */
   time?: number;
+  /** What a call sent by its own account takes (100,000 gas), at 100 gwei, and the balance that pays for it (1 whole token). `fails`: it would revert. Without it nobody answers them. */
+  fee?: { gas?: bigint; fails?: boolean; balance?: bigint };
 }): () => void {
   resetHeadsForTests();
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -201,6 +203,16 @@ export function fakeChain(opts: {
       const result = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
       if (result === STALL) return new Promise(() => {});
       return encodeFunctionResult({ abi: stub.abi, functionName: decoded.functionName, result } as never);
+    }
+    if (opts.fee) {
+      if (method === "eth_feeHistory") return { baseFeePerGas: ["0x0", `0x${(70n * 10n ** 9n).toString(16)}`] };
+      if (method === "eth_maxPriorityFeePerGas") return `0x${(30n * 10n ** 9n).toString(16)}`;
+      if (method === "eth_getBalance") return `0x${(opts.fee.balance ?? 10n ** 18n).toString(16)}`;
+      if (method === "eth_getCode" && !opts.code) return "0x";
+      if (method === "eth_estimateGas") {
+        if (opts.fee.fails) throw new RpcError("execution reverted", 3);
+        return `0x${(opts.fee.gas ?? 100_000n).toString(16)}`;
+      }
     }
     if (method === "eth_getCode" && (opts.code || opts.elsewhere)) {
       const asked = (params[0] as string).toLowerCase();

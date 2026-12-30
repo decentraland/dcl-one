@@ -22,7 +22,7 @@ import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
 import { MIN_RELAYED_SALE_WEI, sendMetaTransaction, tooLowForRelay } from "../lib/metaTx";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postingWith, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { acceptCall, acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postingWith, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readSince } from "../lib/readSince";
 import { refuseReported } from "../lib/reported";
 import { readContract } from "../lib/rpc";
@@ -506,7 +506,7 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     if (closed()) throw expired();
     const relayed = isPolygon(bid.chainId) && !opts.paid;
     // Refused for certain, so nobody signs for it. The relay still has the last word on any other.
-    if (relayed && priceWei < MIN_RELAYED_SALE_WEI) throw tooLowForRelay();
+    if (relayed && priceWei < MIN_RELAYED_SALE_WEI) throw tooLowForRelay(acceptCall(trade, opts.account));
     // `sendCall` asks this of whatever the wallet sends; the relayed one is asked here.
     if (relayed) await closing(refuseReported(token));
     opts.onStep?.("accept");
