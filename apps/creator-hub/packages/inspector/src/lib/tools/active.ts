@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { SdkContextValue } from '../sdk/context';
-import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
+import { getActiveDataLayer, getAssetCatalog } from '../../redux/data-layer';
 import { store } from '../../redux/store';
 import type { ToolDataLayer } from './context';
 import { createToolContext } from './context';
@@ -37,8 +37,13 @@ export function hasSceneFile(path: string, listed: boolean): boolean {
   return listed || unlisted.has(path);
 }
 
-// An undo or redo waits for the saves of the open tool and of one just closed.
-registerPendingWork(() => Promise.all([closing, session?.settled?.()]));
+/** Waits for the saves of the open tool and of one just closed. */
+export async function settleTool(): Promise<void> {
+  await Promise.all([closing, session?.settled?.()]);
+}
+
+// An undo or redo waits for them.
+registerPendingWork(settleTool);
 const listeners = new Set<() => void>();
 
 const notify = () => {
@@ -79,8 +84,9 @@ function refreshCatalog() {
   store.dispatch(getAssetCatalog());
 }
 
+/** The files are the same for all, but a tool's edits go to the undo history of what is on screen. */
 export function dataLayerFor(): ToolDataLayer {
-  const dataLayer = getDataLayerInterface();
+  const dataLayer = getActiveDataLayer();
   if (!dataLayer) throw new Error('The data layer is not connected');
   return {
     getFile: req => dataLayer.getFile(req),
@@ -106,7 +112,7 @@ export function dataLayerFor(): ToolDataLayer {
 }
 
 async function undoHistoryIsEmpty(
-  dataLayer: NonNullable<ReturnType<typeof getDataLayerInterface>>,
+  dataLayer: NonNullable<ReturnType<typeof getActiveDataLayer>>,
 ): Promise<boolean> {
   try {
     const { canUndo, canRedo } = await dataLayer.getUndoRedoState({});

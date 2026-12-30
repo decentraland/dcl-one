@@ -44,7 +44,7 @@
 
 .column {
   position: absolute;
-  top: 12px;
+  top: calc(12px + var(--viewport-bar, 0px));
   bottom: 60px;
   left: 12px;
   display: flex;
@@ -107,13 +107,13 @@
 
 .side {
   position: absolute;
-  top: 12px;
+  top: calc(12px + var(--viewport-bar, 0px));
   left: 92px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: 316px;
-  max-height: calc(100% - 72px);
+  max-height: calc(100% - 72px - var(--viewport-bar, 0px));
 }
 
 .card {

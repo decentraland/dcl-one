@@ -390,6 +390,28 @@ describe("NAME registration search", () => {
     expect(onSignIn).toHaveBeenCalled();
   });
 
+  it("brings a visitor who signs in to claim a NAME back to its purchase, ready to confirm", async () => {
+    const onSignIn = vi.fn();
+    const before = setup({ session: "signedOut", host: { onSignIn }, path: "/shop/names?utm_source=news" });
+    type("Nacho");
+    await screen.findByText("Nacho is available!");
+    fireEvent.click(screen.getByRole("button", { name: "Claim name for 500 Credits" }));
+    const { returnTo } = onSignIn.mock.calls[0]![0] as { returnTo: string };
+    expect(returnTo).toBe("/shop/names?utm_source=news&name=Nacho");
+    // Nothing is left behind for a visitor who gives up on signing in.
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    before.view.unmount();
+
+    const { wallet, client } = setup({ session: "web2", path: returnTo });
+    const dialog = await screen.findByRole("dialog", { name: "Buy NAME" });
+    expect(within(dialog).getByText("Nacho.dcl.eth")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search for a NAME" })).toHaveValue("Nacho");
+    expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?utm_source=news");
+    // The link opens the purchase and nothing more: whoever made it, nothing is signed, authorized or sent.
+    expect(client.requests.filter((c) => c.method === "POST" && !c.url.includes("credit-quotes"))).toEqual([]);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("opens the buy dialog on the NAME a link names, as the in-world Shop's CLAIM NAME sends it", async () => {
     setup({ session: "web2", path: "/shop/names?name=Nacho" });
     expect(within(await screen.findByRole("dialog", { name: "Buy NAME" })).getByText("Nacho.dcl.eth")).toBeInTheDocument();

@@ -263,7 +263,10 @@ class CompileWorkflowTest(unittest.TestCase):
 
         self.assertEqual(triggers(self.workflow).strip(), 'workflow_call:')
         images = triggers((root / 'apis-sites-images.yml').read_text())
-        self.assertIn("workflows: ['APIs + Sites / Main']", images)
+        # workflow_run reads each name as a glob pattern, so its special characters are escaped.
+        name = re.search(r'(?m)^name: (.+)$', main).group(1)
+        pattern = re.sub(r'([*+?!\[\]])', r'\\\1', name)
+        self.assertIn(f"workflows: ['{pattern}']", images)
         self.assertEqual(re.search(r'(?m)^  push:\n((?:    .*\n)*)', images).group(1).strip(), "tags: ['v*']")
 
     def test_the_dependency_caches_the_gate_and_the_saves_are_those_of_the_image_build(self):
