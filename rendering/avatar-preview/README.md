@@ -278,7 +278,7 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   from above), in marketplace and builder modes, unless `lockBeta`; auto-rotation (0.2 rad/s)
   resumes a second after the last drag, in marketplace mode only and not while an emote item plays,
   and only then does a tilt level back; right drag pans within 2 m; the wheel zooms between 1/1.5
-  and 2 times the framed distance; input in marketplace and builder modes only;
+  and 2 times the framed distance. In profile modes a horizontal drag also turns the avatar when input is enabled and yaw is unlocked;
 - its zoom options, by its rule (`ZoomRange`) after the Babylon preview's: `zoom` (0..100) is the
   closest view, `wheelZoom` how far the wheel pulls back from it, `wheelStart` (100 the closest,
   50 by default) where the view starts, `zoomScale` extra zoom over the rest, in every view (the

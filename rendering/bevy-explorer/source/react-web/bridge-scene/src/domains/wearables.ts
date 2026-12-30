@@ -7,7 +7,7 @@ import { getPlayer } from '@dcl/sdk/players'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
+import { isLinked, itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
@@ -57,9 +57,12 @@ function accumulateTokens(elements: CatalogElement[]): void {
   }
 }
 
-/** The urn the look deploys for an item seen in a fetched page or the equipped set. */
+/** The urn the look deploys for an item: the token seen last in a fetched page or the equipped set, else
+ *  the one it is worn with. A linked wearable that stays on keeps the NFT it is worn with. */
 export function deployableUrn(urn: string): string {
-  return tokenUrnByItem.get(urn) ?? urn
+  const seen = tokenUrnByItem.get(urn)
+  const worn = currentLook()?.wearables.find((w) => w !== urn && itemUrn(w) === urn)
+  return (isLinked(urn) ? worn ?? seen : seen ?? worn) ?? urn
 }
 
 export type CatalogPageParams = {

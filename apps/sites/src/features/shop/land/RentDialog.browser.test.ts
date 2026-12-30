@@ -16,13 +16,14 @@ beforeAll(async () => {
 afterAll(page.close);
 
 const title = (text: string) => page.until(`[...document.querySelectorAll("dialog h3, dialog h2")].some((h) => h.textContent.trim() === ${JSON.stringify(text)})`);
-/** A mouse's own click: one made by a script holds the page's queue until it ends, so it never meets the redrawn button. */
-async function press(label: string) {
+/** A mouse's own click, or several in a row at one place: a script's holds the page's queue until it ends, so it never meets the redrawn button. */
+async function press(label: string, clicks = 1) {
   const at = await page.evaluate<{ x: number; y: number }>(`(() => {
     const box = [...document.querySelectorAll("dialog button")].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   })()`);
-  for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+  for (let clickCount = 1; clickCount <= clicks; clickCount++)
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount });
 }
 const confirms = () => page.evaluate<string>("document.documentElement.dataset.confirms");
 
@@ -42,8 +43,31 @@ describe("when the tenant goes back from Confirm with the total typed", () => {
     await page.evaluate("new Promise((resolve) => setTimeout(() => resolve(true), 50))");
     expect(await confirms()).toBe("0");
 
+    await page.evaluate(`(document.querySelector("dialog input").focus(), true)`);
+    await page.send("Input.insertText", { text: "30" });
     await press("Continue");
     await page.until(`document.documentElement.dataset.confirms !== "0"`);
     expect(await confirms()).toBe("1");
+  });
+
+  // At these sizes the two Continue buttons overlap, so the second click lands on Confirm's.
+  it.each([
+    [1280, 800],
+    [390, 844],
+  ])("should send nothing on a double click on Review's Continue, at %i by %i", async (width, height) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await page.load();
+    await title("Review");
+    await press("Continue");
+    await title("Confirm");
+    await page.evaluate(`(document.querySelector("dialog input").focus(), true)`);
+    await page.send("Input.insertText", { text: "30" });
+    await press("Back");
+    await title("Review");
+
+    await press("Continue", 2);
+    await title("Confirm");
+    await page.evaluate("new Promise((resolve) => setTimeout(() => resolve(true), 50))");
+    expect(await confirms()).toBe("0");
   });
 });
