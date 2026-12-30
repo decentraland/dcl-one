@@ -2598,7 +2598,7 @@ describe("the token route (one existing copy)", () => {
     it("should stop being its owner's once an offer on it was accepted", async () => {
       served = { trade: null };
       await open();
-      act(() => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "gone" }));
+      act(() => patchManageCaches(qc, { address: RESELLER, ...token, chainId: 137 }, { kind: "gone" }));
       expect(screen.queryByTestId("manage-actions")).toBeNull();
       await later(10_000);
       expect(screen.queryByTestId("manage-actions")).toBeNull();
@@ -2606,6 +2606,19 @@ describe("the token route (one existing copy)", () => {
       await later(30_000);
       expect(screen.queryByTestId("manage-actions")).toBeNull();
       expect(screen.getByTestId("detail-meta")).toHaveAttribute("data-owner");
+    });
+
+    it("should not be its owner's again after a reload, once the chain names another", async () => {
+      served = { trade: null };
+      let owner: string | null = null;
+      onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_call" && owner ? `0x${owner.slice(2).toLowerCase().padStart(64, "0")}` : Promise.reject(new Error("down")))));
+      sessionStorage.setItem("dcl-shop-sent:v1", JSON.stringify([{ ...token, chainId: 137, account: RESELLER.toLowerCase(), at: Date.now() }]));
+      await open();
+      await later(5_000);
+      offSale();
+      owner = BOOK.buyer;
+      await later(30_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
     });
 
     it("should go by the server again when it never has the change", async () => {

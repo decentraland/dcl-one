@@ -15,6 +15,8 @@ import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers,
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { textWithoutHidden } from "../../../test-utils/visible-text";
 import LandBranch, { LandTokenDetails } from "./LandBranch";
+import { confirmGone, resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { setRpcTransport } from "../../market/lib/rpc";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 
 const RENTALS = landNetwork(1).rentals;
@@ -365,6 +367,32 @@ describe("the LAND page", () => {
     const manage = await screen.findByRole("link", { name: "Manage" });
     expect(manage).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/manage`);
     expect(screen.queryByTestId("make-offer")).toBeNull();
+  });
+
+  it("is nobody's to manage once its owner sent it away here, a reload included, until the page has its new owner", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    onTestFinished(resetConfirmedForTests);
+    onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_call" ? `0x${RESELLER.slice(2).toLowerCase().padStart(64, "0")}` : Promise.reject(new Error("down")))));
+    const own = parcel({ owner: BOOK.buyer, rental: listing("open", BOOK.buyer) });
+    let served: object = own;
+    let asked = 0;
+    const answers = { ...NO_ACTIVITY, "/v1/nfts": () => (asked++, { data: [served], total: 1 }) };
+    confirmGone({ contractAddress: BOOK.land, tokenId: "77", chainId: 1 }, BOOK.buyer);
+    const kept = sessionStorage.getItem("dcl-shop-sent:v1")!;
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-sent:v1", kept);
+    renderLand({ nft: own, answers, account: BOOK.buyer });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Manage" })).toBeNull());
+    expect(await screen.findByTestId("land-sale-box")).toBeInTheDocument();
+    expect(screen.queryByTestId("land-rent")).toBeNull();
+    expect(within(screen.getByTestId("land-attributes")).queryByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false })).toBeNull();
+    served = parcel({ owner: RESELLER });
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${RESELLER}`);
+    const before = asked;
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(asked).toBe(before);
   });
 
   it("sends its tenant to the Creator Hub while the rental runs", async () => {

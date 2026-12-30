@@ -101,7 +101,7 @@ import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
 import { boughtHere, mintedHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
-import { mintedRow, useArrivals } from "../market/lib/arrivals";
+import { mintedRow, useArrivals, useSentAway } from "../market/lib/arrivals";
 import { useReadAgain, useRedraw } from "../market/lib/readAgain";
 import { BoughtTokenNote } from "../market/components/BoughtNotice";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
@@ -464,6 +464,8 @@ export default function ItemDetail() {
     primeShopQuery(["token", contractAddress, routeTokenId], row);
     return true;
   });
+  // Sent away here: its owner says whether it still is, after a reload too.
+  useSentAway(isTokenRoute && !landPage && account && sameAddress((ownedQ.data ?? tokenQ.data)?.owner, account) ? account : null, token);
   const justBought = isTokenRoute && !owned && !!token && !token.owner && !!account && !!boughtHere(purchases, token, account);
   // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token
   // ID can be the other network's copy. So the token's own read decides: until it has settled, no resale counts, and then

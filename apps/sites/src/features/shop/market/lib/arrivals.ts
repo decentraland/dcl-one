@@ -17,7 +17,7 @@ import { tokenKey } from "../store/cancelledOffers";
 import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
 import { decodeTokenId } from "@shop/detail/lib/token-id";
 import { mintedTokens, type ChainReader } from "@web-core/shop-rpc";
-import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, purchasesArrived, updatePurchase, usePurchases, type ItemLook, type Purchase } from "./confirmed-sales";
+import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, forgetSent, leftHere, purchasesArrived, sentStands, updatePurchase, usePurchases, useSent, type ItemLook, type Purchase } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
@@ -29,11 +29,14 @@ const NODES_AGREE_MS = 2 * 60_000;
 const MINTED_BEFORE_MS = 10 * 60_000;
 
 type Token = { contractAddress: string; tokenId: string; chainId: number };
+/** Whether a token of the server's list was sent away here. */
+export type Left = (token: Token) => boolean;
+type Goal = Purchase | (Token & { kind: "token"; account: string });
 
 const networkOf = (chainId: number) => (isEthereum(chainId as ChainId) ? "ETHEREUM" : "MATIC");
 
 /** What the server's list of the account's items has of it, with a token's category; null when nothing. Throws when that can't be read. */
-async function arrival(p: Purchase): Promise<{ category?: string } | null> {
+async function arrival(p: Goal): Promise<{ category?: string } | null> {
   const { nfts } = shopClient().market;
   if (p.kind === "name") {
     const { data } = await nfts({ owner: p.account, category: "ens", search: p.name, first: 10 });
@@ -48,7 +51,7 @@ async function arrival(p: Purchase): Promise<{ category?: string } | null> {
   return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= (p.since ?? p.at) - MINTED_BEFORE_MS).length >= p.copies ? {} : null;
 }
 
-const ownerNow = (p: Purchase & Token) =>
+const ownerNow = (p: Token) =>
   readContract({ chainId: p.chainId as ChainId, address: p.contractAddress, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(p.tokenId)] }) as Promise<string>;
 
 /** What a read says within its time; null when it failed, or never answered. */
@@ -207,6 +210,55 @@ export function useArrivals(account: string | null, only: Token | null = null, o
   };
 }
 
+/**
+ * Whether a token, by what the reads say `account`'s, was seen leaving it here. Its owner is asked for, more and more apart: one
+ * that is the account's again is shown again. Once the server has let it go the lists are read again and it is forgotten.
+ * A page of `only` that token reads itself instead (`reread`), and has no `account` to ask for once it names another owner.
+ */
+export function useSentAway(account: string | null, only: Token | null = null, reread?: () => Promise<void>): Left {
+  const qc = useQueryClient();
+  const all = useSent();
+  const key = only && tokenKey(only);
+  const mine = useMemo(() => all.filter((s) => !!account && sameAddress(s.account, account) && (key === null || tokenKey(s) === key)), [all, account, key]);
+  const asked = mine.map((s) => `${tokenKey(s)}@${s.at}`).join();
+  const latest = useRef({ mine, reread });
+  latest.current = { mine, reread };
+  useEffect(() => {
+    if (!account || asked === "") return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const next = (wait: number) => {
+      timer = setTimeout(async () => {
+        if (document.hidden) return next(FIRST_READ_MS);
+        const open = latest.current.mine;
+        const left = await Promise.all(
+          open.map(async (sent) => {
+            const [owner, listed] = await Promise.all([said(ownerNow(sent)), key === null ? said(arrival({ kind: "token", ...sent }).then((row) => ({ row }))) : null]);
+            if (!live || owner === null) return false;
+            if (!sameAddress(owner, account)) sentStands(sent);
+            // A node still behind its block names the account too.
+            else if (Date.now() - sent.at > NODES_AGREE_MS) forgetSent(sent);
+            else return false;
+            return !!listed && !listed.row;
+          }),
+        );
+        if (!live) return;
+        const gone = open.filter((_, i) => left[i]);
+        // Not before what is on screen has let it go too: it would show again.
+        if (gone.length > 0 && (await said(readLists(qc, account).then(() => true)))) gone.forEach(forgetSent);
+        else if (key !== null) await said(Promise.resolve(latest.current.reread?.()));
+        if (live && open.some((s) => Date.now() < s.at + CONFIRMED_FOR_MS)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
+      }, wait);
+    };
+    next(latest.current.mine.some((s) => s.standing === "unchecked") ? 0 : FIRST_READ_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [account, asked, qc, key]);
+  return (token) => leftHere(all, token, account);
+}
+
 const boughtToken = (account: string, token: Token) => ({
   queryKey: ["private", account.toLowerCase(), "shop", "bought-token", tokenKey(token)],
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<NftResult> => {
@@ -278,8 +330,11 @@ export function useBought(account: string, purchases: readonly Purchase[]): Boug
   });
 }
 
-/** The server's `rows` after the bought ones they don't have: where both have a token, the server's row is the one shown. */
-export function withBought<Row>(rows: readonly Row[], bought: readonly Row[], tokenOf: (row: Row) => Token): { row: Row; bought: boolean }[] {
+/**
+ * The server's `rows` after the bought ones they don't have, without those that `left` the account: where both have a token,
+ * the server's row is the one shown.
+ */
+export function withBought<Row>(rows: readonly Row[], bought: readonly Row[], tokenOf: (row: Row) => Token, left: Left): { row: Row; bought: boolean }[] {
   const has = new Set(rows.map((row) => tokenKey(tokenOf(row))));
-  return [...bought.filter((row) => !has.has(tokenKey(tokenOf(row)))).map((row) => ({ row, bought: true })), ...rows.map((row) => ({ row, bought: false }))];
+  return [...bought.filter((row) => !has.has(tokenKey(tokenOf(row)))).map((row) => ({ row, bought: true })), ...rows.filter((row) => !left(tokenOf(row))).map((row) => ({ row, bought: false }))];
 }

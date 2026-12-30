@@ -79,7 +79,7 @@ import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTra
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { BoughtTokenNote } from "../../market/components/BoughtNotice";
-import { useArrivals } from "../../market/lib/arrivals";
+import { useArrivals, useSentAway } from "../../market/lib/arrivals";
 import { useReadAgain, useRedraw } from "../../market/lib/readAgain";
 import { boughtHere, usePurchases } from "../../market/lib/confirmed-sales";
 import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
@@ -199,7 +199,15 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   useReadAgain(account ?? null, [nftRead, listingRead], held, useRedraw());
   // Whether it has no sale is known only once the listings have answered too.
   const unlisted = !!listingRead.key && !!listing.data && !listing.isFetching && !listing.error;
-  const result = useMemo(() => withOpenOrder(nft.data ?? null, listing.data ?? null), [nft.data, listing.data]);
+  const read = useMemo(() => withOpenOrder(nft.data ?? null, listing.data ?? null), [nft.data, listing.data]);
+  // Sent away here, and the reads still give it to who sent it: it names nobody, with none of its owner's actions.
+  const theirs = !!read && sameAddress(read.nft.owner, account);
+  const left = useSentAway(theirs ? (account ?? null) : null, read?.nft ?? null, async () => {
+    const now = await fetchNftResult(contractAddress, tokenId, { client: shopClient() });
+    if (now && !sameAddress(now.nft.owner, account)) primeShopQuery(nftRead.key, now);
+  });
+  const sent = theirs && left(read.nft);
+  const result = useMemo(() => (read && sent ? { ...read, nft: { ...read.nft, owner: "" }, order: null, rental: null } : read), [read, sent]);
   const tiles = useShopQuery(["atlas-tiles"], (signal) => fetchTiles({ signal }), { staleMs: 5 * 60_000 });
   const category = landCategoryOf(contractAddress)?.category ?? "parcel";
   useSeo({ title: result?.nft.name || (nft.isLoading ? null : category === "estate" ? "Estate" : "Parcel") });
