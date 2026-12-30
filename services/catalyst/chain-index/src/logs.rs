@@ -53,13 +53,14 @@ pub struct Window {
     /// documentation says.
     pub requests: usize,
     /// What the walk charges its log budget for the window: `requests` for
-    /// an RPC read; for a read from a portal
-    /// ([`crate::portal::admit::AdmittedPortal`]), what the window's filters
-    /// cost as RPC log requests, never less than the RPC log requests it
-    /// sent.
+    /// an RPC read; for a source that reads logs elsewhere, what the
+    /// window's filters cost as RPC log requests, never less than the RPC
+    /// log requests it sent.
     pub charge: usize,
-    /// The portal requests the window sent, discarded attempts included.
-    pub portal_sends: usize,
+    /// The requests the window sent to a source other than the RPC,
+    /// discarded attempts included. With any, where the window ended says
+    /// nothing of the RPC's range limits, so the scan width ignores it.
+    pub other_sends: usize,
     /// Cause of the tightest RPC prefix across all filters.
     pub shortening: crate::runtime::Shortening,
 }
@@ -91,6 +92,19 @@ pub fn requests_for(groups: &[LogGroup], chunk: usize) -> usize {
         .iter()
         .map(|g| g.addresses.len().div_ceil(chunk.max(1)))
         .sum()
+}
+
+/// A window the walk accepted, borrowed from it.
+#[derive(Clone, Copy, Debug)]
+pub struct AcceptedView<'a> {
+    pub chain_id: u64,
+    pub from: u64,
+    pub reached: u64,
+    /// The header hash at `reached`, from the bracket.
+    pub reached_hash: &'a str,
+    pub groups: &'a [LogGroup],
+    pub logs: &'a [RpcLog],
+    pub times: &'a HashMap<i64, i64>,
 }
 
 /// What a chain walk reads. See the module documentation.
@@ -152,10 +166,10 @@ pub trait LogSource: Send + Sync {
     /// The block time of every log's block.
     async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError>;
     /// A window the walk accepted: its bracket and predecessor check
-    /// passed, its commit may still fail. A comparing source hands it off
-    /// ([`crate::portal::shadow`]); it never waits, reads nothing and changes
-    /// no outcome. The default does nothing.
-    fn accepted(&self, _read: &crate::portal::compare::AcceptedView<'_>) {}
+    /// passed, its commit may still fail. A comparing source hands it off;
+    /// it never waits, reads nothing and changes no outcome. The default
+    /// does nothing.
+    fn accepted(&self, _read: &AcceptedView<'_>) {}
     /// A backfill lane window read below the cursor: never compared, only
     /// counted by a comparing source. The default does nothing.
     fn lane_read(&self) {}
@@ -185,7 +199,7 @@ impl<'a> RpcSource<'a> {
 
 #[async_trait::async_trait]
 impl LogSource for RpcSource<'_> {
-    fn accepted(&self, read: &crate::portal::compare::AcceptedView<'_>) {
+    fn accepted(&self, read: &AcceptedView<'_>) {
         crate::observe::accepted(&self.rpc, read);
     }
 

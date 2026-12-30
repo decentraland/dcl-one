@@ -177,7 +177,7 @@ def adaptive():
              'if self.full == Self::FULL_BEFORE_PROBE',
              'self.width.saturating_mul(2).min(self.maximum)')
     sequence(rust(MARKET / 'chain_walk.rs'), 'width.after(expected.0, target)',
-             'receipt.record(&mut out);', 'if window.portal_sends == 0',
+             'receipt.record(&mut out);', 'if window.other_sends == 0',
              'width.observe(range, window.reached, window.shortening);',
              'expected = (out.indexed_to, Some(header.hash));')
     sequence(rust(MARKET / 'chain_group.rs'), 'width.after(leader.expected.0, target)',
@@ -185,7 +185,7 @@ def adaptive():
              'let readers = walking.len(); if readers != initial_members { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows); }',
              'walker::read_window(', 'w.expected.0 = w.out.indexed_to;', 'survivors.push(w);',
              'if survivors.len() != readers { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);',
-             'else if window.portal_sends == 0', 'width.observe(range, window.reached, window.shortening);')
+             'else if window.other_sends == 0', 'width.observe(range, window.reached, window.shortening);')
 
 
 def progress():

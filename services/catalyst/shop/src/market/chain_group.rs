@@ -41,8 +41,8 @@ use super::chain_walk::{
     self, Budget, ChainIndex, Cursor, Fenced, Holdings, IndexSettings, LogGroup, LogSource,
     Opening, Owner, PassOutcome, RpcSource, ScanRange, ScanWidth, WrongChain, requests_for,
 };
+use crate::chain_index::logs::AcceptedView;
 use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
-use crate::chain_index::portal::compare::AcceptedView;
 use crate::chain_index::portal::shadow::{Shadow, Shadowed};
 use crate::chain_index::rpc::Rpc;
 use crate::chain_index::runtime::routing::{Filter, RequiresSolo, filter_of, route, union};
@@ -663,7 +663,7 @@ pub async fn walk_together(
         // member changes the union, so discard the old density estimate.
         if survivors.len() != readers {
             width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
-        } else if window.portal_sends == 0 {
+        } else if window.other_sends == 0 {
             width.observe(range, window.reached, window.shortening);
         }
         walking = survivors;

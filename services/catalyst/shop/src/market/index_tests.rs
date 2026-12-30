@@ -10686,7 +10686,7 @@ impl chain_walk::LogSource for Recording<'_> {
     ) -> Result<chain_walk::Read<HashMap<i64, i64>>, crate::chain_index::rpc::RpcError> {
         self.inner.block_times(logs).await
     }
-    fn accepted(&self, read: &crate::chain_index::portal::compare::AcceptedView<'_>) {
+    fn accepted(&self, read: &crate::chain_index::logs::AcceptedView<'_>) {
         self.offers
             .lock()
             .push((read.from, read.reached, read.reached_hash.to_string()));

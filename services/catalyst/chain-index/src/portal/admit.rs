@@ -63,12 +63,12 @@
 //! its original filters, with a floor of the RPC log sends it actually
 //! made, discarded ones included; an early portal page can leave the pass at
 //! an earlier block than `rpc` mode would. `requests` are the RPC requests
-//! actually sent (the anchor counted as it is sent) and `portal_sends` the
-//! portal ones,
-//! discarded attempts included. Outcomes are counted in [`WINDOWS`], logs by
-//! source in [`LOGS`], RPC sends by kind in [`RPC_SENDS`] (each as it is
-//! sent, failed and dropped reads included) and portal sends in
-//! [`super::shadow::SENDS`] (when the window ends, however it ends).
+//! actually sent (the anchor counted as it is sent) and `other_sends` the
+//! portal ones, discarded attempts included. Outcomes are counted in
+//! [`WINDOWS`], logs by source in [`LOGS`], RPC sends by kind in
+//! [`RPC_SENDS`] (each as it is sent, failed and dropped reads included) and
+//! portal sends in [`super::shadow::SENDS`] (when the window ends, however it
+//! ends).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -79,7 +79,7 @@ use tokio::time::Instant;
 
 use super::compare::{self, Kept, Stop};
 use super::{LakeCoverage, PortalError, PortalLog, PortalReader, SendCounts};
-use crate::logs::{LogGroup, LogSource, Read, Window, log_position, requests_for};
+use crate::logs::{AcceptedView, LogGroup, LogSource, Read, Window, log_position, requests_for};
 use crate::rpc::{BlockHeader, RpcError, RpcLog, hex_to_i64};
 
 /// Everything one window's admission and portal phase may take.
@@ -668,7 +668,7 @@ impl<S: LogSource> AdmittedPortal<'_, S> {
         Ok(Window {
             charge: logical.max(sent.logs + whole),
             requests: sent.anchor + sent.logs + whole,
-            portal_sends: sent.portal,
+            other_sends: sent.portal,
             shortening: w.shortening,
             logs: w.logs,
             reached: w.reached,
@@ -849,7 +849,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
             requests: sent.anchor + sent.logs,
             shortening: Default::default(),
             charge: logical.max(sent.logs),
-            portal_sends: sent.portal,
+            other_sends: sent.portal,
         })
     }
 
@@ -872,7 +872,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
         self.inner.block_times(logs).await
     }
 
-    fn accepted(&self, read: &compare::AcceptedView<'_>) {
+    fn accepted(&self, read: &AcceptedView<'_>) {
         self.inner.accepted(read);
     }
 

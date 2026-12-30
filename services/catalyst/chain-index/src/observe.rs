@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::portal::compare::AcceptedView;
+use crate::logs::AcceptedView;
 use crate::rpc::Rpc;
 
 pub(crate) const DROPS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
@@ -239,8 +239,8 @@ fn fingerprint<'a>(
     }
     for t in positions {
         match t {
-            // Even trailing wildcards require a topic at this position.
-            // Keep arity consistent with portal::Filter::matches.
+            // As in `eth_getLogs`, even trailing wildcards require a topic
+            // at this position.
             Value::Null => hash.update([0]),
             Value::Array(items) if items.is_empty() => hash.update([0]),
             Value::Array(items) => {

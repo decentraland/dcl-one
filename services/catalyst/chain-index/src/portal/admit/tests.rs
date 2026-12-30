@@ -380,7 +380,7 @@ impl LogSource for &FakeRpc {
             reached,
             requests,
             charge: requests,
-            portal_sends: 0,
+            other_sends: 0,
             shortening: Default::default(),
         })
     }
@@ -460,7 +460,7 @@ async fn a_covered_window_reads_its_logs_from_the_portal_and_one_anchor_from_the
         [Call::Header(150)],
         "the anchor, no RPC log read"
     );
-    assert_eq!((w.requests, w.charge, w.portal_sends), (1, 1, 2));
+    assert_eq!((w.requests, w.charge, w.other_sends), (1, 1, 2));
     assert_eq!(portal.page_count(), 1);
 }
 

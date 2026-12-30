@@ -573,7 +573,8 @@ impl Filter {
     }
 
     /// Whether `eth_getLogs` with this filter returns a log of `address`
-    /// with `topics`.
+    /// with `topics`. The arity rule matches the RPC observations'
+    /// fingerprint (`crate::observe`).
     pub fn matches(&self, address: &str, topics: &[String]) -> bool {
         self.addresses.contains(&address.to_ascii_lowercase())
             && topics.len() >= self.positions.len()
