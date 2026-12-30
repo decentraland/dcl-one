@@ -27,8 +27,8 @@
 //! transaction), category `parcel` or `estate`, on the same Ethereum
 //! snapshot and by the same rules, up to the lower of the sales publication
 //! and the land-authz fold. They are read only while the land-authz index
-//! of the node's registries is ready and every transfer it holds has its
-//! sender and transaction (the indexer repairs the older rows); otherwise
+//! of the node's registries is ready and every transfer it holds of them has
+//! its sender and transaction (the indexer repairs the older rows); otherwise
 //! Ethereum's collection transfers are still served and the leg names
 //! `land-authz-index`.
 
@@ -218,7 +218,8 @@ fn land_rows_sql() -> String {
 /// [`land_rows_sql`] never reads them.
 ///
 /// The read walks `authz_event_transfer_unrepaired_idx` in order and stops
-/// at its first entry: once the repair is done, that is an empty index. The
+/// at its first match: once the repair is done, the index is empty, except for
+/// rows of registries followed before, which each read walks past. The
 /// planner cannot tell how few rows match. Every other kind leaves the
 /// sender and hash NULL, and it takes those NULLs as independent of the kind,
 /// so it expects about two fifths of the log to match. An `EXISTS` is planned
