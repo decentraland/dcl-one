@@ -122,7 +122,7 @@ export async function track<T extends keyof Events>(
     }
     analytics.track(params);
   } catch (error) {
-    log.error('Error tracking event', event, error);
+    log.error('Error tracking event', eventName, error);
     // do nothing
   }
 }

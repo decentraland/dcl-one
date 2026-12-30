@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 
-import type { DependencyState } from '/shared/types/projects';
+import type { Project } from '/shared/types/projects';
 
 import { t } from '/@/modules/store/translation/utils';
 import { describeSdkUpdate } from '/@/modules/store/workspace/utils';
@@ -11,32 +11,33 @@ import { SnackbarAction, SnackbarAlert } from '../Alert';
 import { trackUpdateNotice } from '../update-notice';
 
 type Props = {
-  updates: DependencyState;
+  /** The scene the notice is about. */
+  project: Project;
   onClose: () => void;
 };
 
-export function NewDependencyVersion({ updates, onClose }: Props) {
-  const { project, isInstallingProject } = useEditor();
+export function NewDependencyVersion({ project, onClose }: Props) {
+  const { project: openProject, isInstallingProject } = useEditor();
   const { updatePackages } = useWorkspace();
 
   const handleClickUpdate = useCallback(() => {
     if (isInstallingProject) return;
-    trackUpdateNotice('dependencies', 'update', project?.id);
-    if (project) {
-      updatePackages(project);
+    if (openProject) {
+      trackUpdateNotice('dependencies', 'update', openProject.id);
+      updatePackages(openProject);
     }
     onClose();
-  }, [project, isInstallingProject]);
+  }, [openProject, isInstallingProject]);
 
   const handleDismiss = useCallback(() => {
-    trackUpdateNotice('dependencies', 'dismiss', project?.id);
+    trackUpdateNotice('dependencies', 'dismiss', project.id);
     onClose();
-  }, [project?.id, onClose]);
+  }, [project.id, onClose]);
 
   return (
     <SnackbarAlert
       severity="info"
-      note={describeSdkUpdate(updates)}
+      note={describeSdkUpdate(project.dependencyAvailableUpdates)}
       action={
         <SnackbarAction
           onClick={handleClickUpdate}

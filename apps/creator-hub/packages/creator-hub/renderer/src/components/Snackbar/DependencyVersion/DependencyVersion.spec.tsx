@@ -1,30 +1,41 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Project } from '/shared/types/projects';
+
 import { tracked } from '../../../../tests/utils/analytics';
 import { NewDependencyVersion } from '.';
 
-const project = { id: 'project-id', path: '/scenes/old' };
+const project = {
+  id: 'project-id',
+  path: '/scenes/old',
+  dependencyAvailableUpdates: { '@dcl/sdk': { current: '7.34.0', latest: '7.35.1' } },
+} as unknown as Project;
+const editor: { project: Project | undefined } = { project };
 const updatePackages = vi.fn();
 
 vi.mock('/@/modules/store/translation/utils', () => ({ t: (id: string) => id }));
 vi.mock('/@/hooks/useEditor', () => ({
-  useEditor: () => ({ project, isInstallingProject: false }),
+  useEditor: () => ({ project: editor.project, isInstallingProject: false }),
 }));
 vi.mock('/@/hooks/useWorkspace', () => ({ useWorkspace: () => ({ updatePackages }) }));
 
 describe('NewDependencyVersion', () => {
   const onClose = vi.fn();
 
-  beforeEach(() => {
-    updatePackages.mockClear();
-    onClose.mockClear();
+  const renderNotice = () =>
     render(
       <NewDependencyVersion
-        updates={{ '@dcl/sdk': { current: '7.34.0', latest: '7.35.1' } }}
+        project={project}
         onClose={onClose}
       />,
     );
+
+  beforeEach(() => {
+    editor.project = project;
+    updatePackages.mockClear();
+    onClose.mockClear();
+    renderNotice();
   });
 
   afterEach(cleanup);
@@ -51,5 +62,28 @@ describe('NewDependencyVersion', () => {
     expect(tracked('Scene Update Notice')).toEqual([
       { notice: 'dependencies', action: 'dismiss', project_id: 'project-id' },
     ]);
+  });
+
+  describe('when the scene is still opening, so the editor has no project', () => {
+    beforeEach(() => {
+      cleanup();
+      editor.project = undefined;
+      renderNotice();
+    });
+
+    it('should not track an update, as none starts', () => {
+      fireEvent.click(screen.getByRole('button', { name: /actions\.update/ }));
+
+      expect(updatePackages).not.toHaveBeenCalled();
+      expect(tracked('Scene Update Notice')).toEqual([]);
+    });
+
+    it('should track a dismissal with the project of the notice', () => {
+      fireEvent.click(screen.getByRole('button', { name: 'modal.close' }));
+
+      expect(tracked('Scene Update Notice')).toEqual([
+        { notice: 'dependencies', action: 'dismiss', project_id: 'project-id' },
+      ]);
+    });
   });
 });
