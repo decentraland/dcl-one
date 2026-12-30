@@ -949,8 +949,6 @@ pub enum GcError {
     Unreadable(String),
     #[error("enumerating the store: {0}")]
     Store(#[from] StorageError),
-    #[error("reading {0}: {1}")]
-    Io(String, std::io::Error),
     #[error(
         "refusing to collect: no domain names any stored key, which usually means the database is empty or misconfigured; re-run with allow_empty_reference_set to collect anyway"
     )]
@@ -1684,7 +1682,7 @@ pub async fn collect(
                         }
                     }
                     Ok(None) => {}
-                    Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_)))) => {
+                    Err(e @ GcError::Store(StorageError::Io(_))) => {
                         recheck_after_fault(tree, failures).await?;
                         report.failed += 1;
                         tracing::warn!(key = %id, error = %e, "blob store collector: could not read a candidate's age");
@@ -1890,7 +1888,8 @@ mod tests {
     }
 
     /// A deleted photo's file is on the deny list, which hides it from every
-    /// read. The collector removes it like any other file nothing names.
+    /// read. The collector removes it like any other file nothing names, and
+    /// keeps a rejected photo's, which its row still names.
     #[tokio::test]
     async fn a_withheld_file_nothing_names_is_collected() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -1900,14 +1899,14 @@ mod tests {
         let storage = Storage::from_config(&directory).await.unwrap();
         storage.denylist().bind_authority(pool.clone());
         let mut stored = Vec::new();
-        for body in ["deleted", "orphan", "young"] {
+        for body in ["deleted", "orphan", "rejected", "young"] {
             let body = Bytes::from_static(body.as_bytes());
             let hash = dcl_auth::hash_bytes_v1(&body);
             storage.store(&hash, body).await.unwrap();
             let path = storage.file_path(&hash).await.unwrap().unwrap();
             stored.push((hash, path));
         }
-        for (_, path) in &stored[..2] {
+        for (_, path) in &stored[..3] {
             std::fs::File::options()
                 .write(true)
                 .open(path)
@@ -1917,13 +1916,25 @@ mod tests {
         }
         sqlx::query(
             "INSERT INTO camera_reel.withheld_blobs (hash, image_id, reason, withheld_at) \
-             VALUES ($1, gen_random_uuid(), 'deleted', timezone('UTC', now()))",
+             VALUES ($1, gen_random_uuid(), 'deleted', timezone('UTC', now())), \
+                    ($2, gen_random_uuid(), 'rejected', timezone('UTC', now()))",
         )
         .bind(&stored[0].0)
+        .bind(&stored[2].0)
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(storage.file_path(&stored[0].0).await.unwrap(), None);
+        sqlx::query(
+            "INSERT INTO camera_reel.images (id, user_address, image_hash, thumbnail_hash, review_status, metadata) \
+             VALUES (gen_random_uuid(), '0x01', $1, $1, 'rejected', '{\"userAddress\": \"0x01\"}')",
+        )
+        .bind(&stored[2].0)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for withheld in [0, 2] {
+            assert_eq!(storage.file_path(&stored[withheld].0).await.unwrap(), None);
+        }
 
         let options = GcOptions {
             dry_run: false,
@@ -1933,7 +1944,7 @@ mod tests {
         let report = collect(&pool, &storage, &[], options).await.unwrap();
         assert_eq!((report.removed, report.failed), (2, 0), "{report:?}");
         let left: Vec<bool> = stored.iter().map(|(_, path)| path.exists()).collect();
-        assert_eq!(left, [false, false, true]);
+        assert_eq!(left, [false, false, true, true]);
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 
