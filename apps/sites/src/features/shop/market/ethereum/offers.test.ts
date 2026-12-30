@@ -6,14 +6,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setShopClient } from "@shop/api/document-client";
 import type { ShopClient } from "@shop/api/shop";
 import { landNetwork } from "@shop/land/contracts";
-import { deployedOffChainMarketplaces, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import type { ManaWei } from "@shop/model/money";
 import { keptPurchase } from "./persisted";
 import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { SendRecord } from "./records";
 import { createEthereumSender } from "./sender";
-import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { purchaseKey, venueOf, type EthereumPurchase } from "./venue";
 import { tradeTypedData, type Trade } from "../lib/trades";
 
@@ -625,7 +625,7 @@ describe("an account's offers on Ethereum", () => {
     const order = (): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: ITEM });
     const listed = () => {
       scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]), "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, 5n, 4_000_000_000n]);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
     };
 
     it("should send no purchase, and say so", async () => {
@@ -685,7 +685,7 @@ describe("an account's offers on Ethereum", () => {
       ["nothing, when its price is in USD", () => listing(MARKET, 2), CAP, 0n],
       ["it alone, on an older marketplace", () => listing(OLDER, 1), 25n * M, null],
     ])("should say that it leaves %s", async (_, purchase, set, left) => {
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       allowance = set;
       const s = store(await purchase());
       await s.refresh();

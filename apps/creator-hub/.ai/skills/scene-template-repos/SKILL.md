@@ -66,22 +66,10 @@ Compare the `repo` values against the table above. If templates have been added,
 
 ## Cloning
 
-Always use SSH remotes. To clone all repos:
+Always use SSH remotes. To clone all repos, run this in the `scene-templates/` folder, taking `<org>/<repo>` from the table above:
 
 ```bash
-cd ~/Documents/decentraland/scene-templates
-git clone git@github.com:decentraland/sdk-empty-scene-template.git
-git clone git@github.com:decentraland-scenes/teamhub-library.git
-git clone git@github.com:decentraland-scenes/stream-studio-template.git
-git clone git@github.com:decentraland-scenes/Party-Pad-Template.git
-git clone git@github.com:decentraland-scenes/Spooky-House-Template.git
-git clone git@github.com:decentraland-scenes/cozy-house-template.git
-git clone git@github.com:decentraland-scenes/art-gallery-template.git
-git clone git@github.com:decentraland-scenes/store-template-scene.git
-git clone git@github.com:decentraland-scenes/Nightclub-template.git
-git clone git@github.com:decentraland-scenes/Streaming-Theatre.git
-git clone git@github.com:decentraland-scenes/mansion-template-scene.git
-git clone git@github.com:decentraland-scenes/Video-Streaming-Template.git
+for r in <org>/<repo> …; do git clone git@github.com:$r.git; done
 ```
 
 If repos are already cloned, verify remotes use SSH (`git@github.com:`) not HTTPS. Switch with:

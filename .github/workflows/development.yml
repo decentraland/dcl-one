@@ -74,6 +74,8 @@ jobs:
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
       index: ${{ steps.index.outputs.run }}
+      draft-web: ${{ steps.draft-web.outputs.run }}
+      draft-rust: ${{ steps.draft-web.outputs.rust }}
     steps:
       # A slow start is a reason to keep two Web jobs. Read only this attempt, before checkout.
       - name: Check the initial runner wait
@@ -116,12 +118,27 @@ jobs:
         env:
           CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
         run: python3 tooling/dev-ci.py plan
-      - name: Select web unit coverage
+      # GitHub records the merge SHA here. The Actions runs API reports only the branch head.
+      - name: Select web unit coverage for PR ${{ github.event.pull_request.number }} at ${{ github.sha }} (${{ github.event.pull_request.draft && 'draft' || 'ready' }})
         if: github.event_name == 'pull_request'
         id: web-coverage
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
+      - name: Check Web and backend coverage from the draft
+        id: draft-web
+        if: >-
+          github.event_name == 'pull_request' && github.event.action == 'ready_for_review'
+          && github.run_attempt == '1' && steps.plan.outputs.run == 'true'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && !contains(github.event.pull_request.labels.*.name, 'ci:macos')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WEB_UNITS: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
+          RUST_PLAN: ${{ steps.plan.outputs.rust }}
+        run: python3 tooling/ci-draft-web.py
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests
         if: github.event_name == 'pull_request'
@@ -261,6 +278,8 @@ jobs:
           fi
           echo "Using the default PostgreSQL storage"
       - name: Run backend tests with PostgreSQL and isolated NATS
+        # ENet verification and auth stress still run. Reuse only the earlier backend step.
+        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-rust == ''
         timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
           SCCACHE_GHA_ENABLED: 'true'
@@ -542,7 +561,7 @@ jobs:
         # Only split units when this PR explicitly skips Rust. Missing outputs keep two jobs.
         app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","play","play-unit"]' || '["sites","play"]') }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && (github.run_attempt != '1' || needs.changes.outputs.draft-web == '') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}
     steps:
@@ -631,7 +650,8 @@ jobs:
     name: CI gate
     needs: [changes, rust, clippy, smoke, tooling, web, index-verification]
     if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
-    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    # This shell-only check runs after the PR's x86 jobs. Changes stays on x86 to measure the Web queue.
+    runs-on: ${{ github.event_name == 'pull_request' && (vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm') || (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04') }}
     timeout-minutes: 5
     steps:
       - name: Require the Changes, Rust, clippy, smoke, tooling and web jobs to pass or be skipped
@@ -642,6 +662,8 @@ jobs:
           SMOKE: ${{ needs.smoke.result }}
           TOOLING: ${{ needs.tooling.result }}
           WEB: ${{ needs.web.result }}
+          DRAFT_WEB: ${{ needs.changes.outputs.draft-web }}
+          DRAFT_RUST: ${{ needs.changes.outputs.draft-rust }}
           INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
           INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
@@ -650,6 +672,12 @@ jobs:
               true:success|false:skipped) ;;
               *) echo "::error::Index verification required=$INDEX_REQUIRED result=$INDEX_RESULT"; exit 1 ;;
             esac
+          fi
+          if [[ "$WEB" == skipped && "$DRAFT_WEB" =~ ^[0-9]+$ ]]; then
+            echo "Web passed on this merge in [draft run $DRAFT_WEB]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_WEB)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$RUST" == success && "$DRAFT_RUST" =~ ^[0-9]+$ ]]; then
+            echo "All three backend shards passed on this merge in [draft run $DRAFT_RUST]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$DRAFT_RUST)." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
           for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do

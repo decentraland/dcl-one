@@ -172,6 +172,21 @@ describe("the credits page", () => {
     expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
   });
 
+  it.each<[string, () => unknown]>([
+    ["can't be read", () => ({ status: 503, body: {} })],
+    ["are none", () => ({ packs: [] })],
+  ])("offers no pack when the node's %s, until Try again reads them", async (_why, failed) => {
+    let packs: () => unknown = failed;
+    renderCredits({ handlers: { packs: () => packs() } });
+    const note = await screen.findByTestId("packs-failed");
+    expect(note).toHaveTextContent("The Credits packs couldn't be loaded.");
+    expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+    packs = () => ({ packs: [{ id: "pack_5", usd: 5.99, credits: 50, order: 1 }] });
+    fireEvent.click(within(note).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Buy 50 Credits, $5.99" })).toBeInTheDocument();
+    expect(screen.queryByTestId("packs-failed")).toBeNull();
+  });
+
   it("the switch on, or a node without one: the packs, held as skeletons until the read lands", async () => {
     for (const card of ["open", undefined] as const) {
       const { unmount } = renderCredits(card ? { cardPurchases: card } : {});

@@ -1741,15 +1741,18 @@ async fn a_standard_publish_opens_the_collections_forum_topic_once() {
 /// The standard publish answers the collection's items the way its items
 /// listing does, measured before their documents load: where the listing is
 /// too large the publish is refused too, after the ids it assigned are
-/// kept, and a later publish answers them.
+/// kept and the forum topic opened, and a later publish answers them.
 #[tokio::test]
 async fn publish_answers_its_items_within_the_bounds_of_the_items_listing() {
+    let forum = crate::curation::forum::fake::FakeForum::default();
+    let origin = forum.start().await;
     let Some(pool) = own_pool(6).await else {
         return;
     };
     let bounded = node_over(
         pool.clone(),
         Options {
+            forum: Some(crate::curation::forum::fake::FakeForum::forum(&origin)),
             tune: |state| {
                 state.limits = crate::limits::Limits::unbounded();
                 state.limits.listing_bytes = 1;
@@ -1774,6 +1777,16 @@ async fn publish_answers_its_items_within_the_bounds_of_the_items_listing() {
     assert_eq!(
         chain_ids(&pool, id).await,
         vec![Some("0".into()), Some("1".into()), Some("2".into())]
+    );
+    bounded.state.topics.settled().await;
+    let topics = forum
+        .calls()
+        .into_iter()
+        .filter(|c| c["method"] == "POST")
+        .count();
+    assert_eq!(
+        topics, 1,
+        "the curators learn of it although the answer was refused"
     );
     let open = node_over(pool.clone(), Options::default()).await;
     let (status, body) = call(

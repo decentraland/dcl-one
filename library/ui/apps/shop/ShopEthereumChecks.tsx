@@ -24,7 +24,7 @@ export type ShopEthereumChecksProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly
 }
 
 /** The checks before a purchase on Ethereum, and the way on once both are ready. */
-export function ShopEthereumChecks({ subject, purpose = 'purchase', reported = false, funds, onContinue, onBuyMana, onBuyEth, onItsWay, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
+export function ShopEthereumChecks({ subject, purpose = 'purchase', reported = false, funds, onContinue, onBuyMana, onBuyEth, onItsWay, address, onRetry, ethUsd, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
   const rent = purpose === 'rent'
   return (
@@ -41,6 +41,7 @@ export function ShopEthereumChecks({ subject, purpose = 'purchase', reported = f
           onItsWay={onItsWay}
           address={reported ? undefined : address}
           onRetry={onRetry}
+          ethUsd={ethUsd}
         />
         {reported ? (
           <Alert tone="warning" role="alert" title={BLOCKED.reported.title} data-blocked="reported">

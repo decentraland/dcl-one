@@ -84,8 +84,8 @@ pub enum StudioError {
     Paused(String),
     /// A grant to a wallet that acts for the studio.
     RecipientIsOperator(String),
-    /// A grant to a wallet flagged for multi-accounting; the reason is never
-    /// answered, so a studio cannot learn which wallets carry a flag.
+    /// A grant to a wallet flagged for multi-accounting or blocked by an
+    /// operator; the reason is never answered, so a studio cannot learn which.
     RecipientNotEligible,
     GrantLimitExceeded {
         max_cents: i64,

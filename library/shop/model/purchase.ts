@@ -118,6 +118,8 @@ export type GroupFailure = {
    * ended); error: anything else before a broadcast.
    */
   kind: "rejected" | "refused" | "reverted" | "error";
+  /** Trying again now meets the same: only closing is offered. */
+  final?: true;
   message: string;
   /**
    * The network the buyer's own wallet must be on to send the purchase: set when the wallet's own
