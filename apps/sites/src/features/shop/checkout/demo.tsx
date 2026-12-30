@@ -109,7 +109,8 @@ export function createDemo(s: DemoScenario) {
   const onRelay = (hash: string) => {
     const { lines: held, checkout } = (s.pageCart ?? cart).getSnapshot();
     const paying = checkout?.groups.find((g) => g.status === "authorizing" || g.status === "submitted");
-    const sold = paying ? held.filter((line) => paying.lineIds.includes(line.id)) : held;
+    // Buy now pays from a cart of its own, for the item it was given.
+    const sold = paying ? held.filter((line) => paying.lineIds.includes(line.id)) : lines.map(({ line }) => line);
     const copies = sold.flatMap(({ asset: { contract, token }, quantity }) => (token.kind === "item" ? Array.from({ length: quantity }, () => [contract, token.itemId] as const) : []));
     chain.logs.set(hash.toLowerCase(), copies.map(([contract, itemId], i) => mintLog(contract, itemId, BOOK.buyer, ++issued, i)));
   };
