@@ -28,6 +28,7 @@ import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/
 import { grantDirect } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
+import { SellerStoppedError } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
 import { unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
@@ -571,9 +572,9 @@ export function useCheckout(
       const resales = allLines.some((l) => offMarket.includes(l.id) && needsMarketplace(l));
       add("offMarket", !resales ? NOT_SOLD : rollout ? OWN_PAGE : OFF_MARKET);
     }
-    if (wallet.accountMismatch) add("accountMismatch", "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
+    if (wallet.accountMismatch) add("accountMismatch", wallet.signInUnknown ? "Sign in again to continue." : "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
     if (review.kind === "outage") add("outage", "Prices can't be checked right now, so nothing can be bought. Try again in a moment.");
-    if (review.kind === "checking" || heldBack.length > offMarket.length) add("checking", CHECKING);
+    if (review.kind === "checking" || heldBack.length > offMarket.length || wallet.walletUnread) add("checking", CHECKING);
     if (reviewChanges.some((c) => c.kind === "priceChanged")) add("priceChanged", "Prices changed since you added these items. Accept the new prices to continue.");
     if (reviewChanges.some((c) => c.kind !== "priceChanged")) add("itemsChanged", "Some items changed since you added them. See the note on each item.");
     for (const method of quoteOutage) add("quoteOutage", outageText(method, null));
@@ -587,14 +588,14 @@ export function useCheckout(
       else add("manaHeld", "Your MANA balance doesn't cover the items paid in MANA.");
     }
     if (session.kind !== "signedOut" && !provider) {
-      add("reconnect", session.kind === "web3" ? "Connect your wallet again to sign the purchase." : "Your sign-in can't confirm purchases right now. Sign in again to continue.");
+      add("reconnect", session.kind === "web3" && !wallet.signInUnknown ? "Connect your wallet again to sign the purchase." : "Your sign-in can't confirm purchases right now. Sign in again to continue.");
     }
     if (inProgress(checkout) && checkout!.groups.some((g) => g.status === "submitted" || g.status === "pending")) {
       add("inFlight", IN_FLIGHT);
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines, offMarket, rollout, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
+  }, [allLines, offMarket, rollout, heldBack.length, session.kind, wallet.accountMismatch, wallet.signInUnknown, wallet.walletUnread, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   // What a fresh confirmation buys: the groups of the lines not yet sent (buyPartition) this buyer can pay now.
@@ -643,11 +644,22 @@ export function useCheckout(
   // The approval step for the run of `ctx`: its grant reads that run's token, before the wallet is asked and once it signed.
   const requestApproval = useCallback(
     (request: ApprovalRequest, ctx: RailContext) =>
-      new Promise<boolean>((answer) => {
-        const resolve = (granted: boolean) => {
+      new Promise<boolean>((answer, refuse) => {
+        const over = () => {
           unanswered.current = null;
           setApproval(null);
+        };
+        const resolve = (granted: boolean) => {
+          over();
           answer(granted);
+        };
+        // A listing that can't be bought any more ends the run with its own reason: there is nothing left to authorize for.
+        const ended = (e: unknown): never => {
+          if (e instanceof SellerStoppedError && e.stop !== "unread") {
+            over();
+            refuse(e);
+          }
+          throw e;
         };
         unanswered.current = resolve;
         setApproval({
@@ -655,10 +667,10 @@ export function useCheckout(
           grant: async () => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
-            const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review };
+            const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
-            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait });
-            await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });
+            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait }).catch(ended);
+            await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
             await request.inEffect?.();
           },
           resolve,

@@ -44,11 +44,11 @@ function show(payments: GroupProgress[], over: Partial<Props> = {}) {
 
 const CONFIRMING = "A purchase from this cart is still being confirmed";
 const UNFINISHED = "A purchase from this cart didn't finish";
-const cancelled = { failure: { kind: "rejected" as const, message: "You cancelled the request in your wallet." } };
+const cancelled = { failure: { kind: "rejected" as const, message: "The request was cancelled." } };
 
 describe("the notice of a purchase with one payment", () => {
   it.each<[string, GroupProgress, string, string, string]>([
-    ["failed", payment("failed", cancelled), "error", UNFINISHED, "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["failed", payment("failed", cancelled), "error", UNFINISHED, "The request was cancelled. Not paid yet: Black Sun Glasses for 12 Credits."],
     ["failed on chain", payment("failed", { txHash: HASH, failure: { kind: "reverted", message: "The transaction failed on-chain. Nothing was bought." } }), "error", UNFINISHED, "The transaction failed on-chain. Nothing was bought. Not paid yet: Black Sun Glasses for 12 Credits. View transaction"],
     ["expired", payment("expired"), "error", UNFINISHED, "The reservation expired before it was used. Not paid yet: Black Sun Glasses for 12 Credits."],
     ["never started", payment("idle"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 12 Credits."],
@@ -162,7 +162,7 @@ describe("the notice of a purchase with several payments", () => {
       payment("idle", { lineIds: ["line-1", "line-2"] }, "mana"),
     ]);
     expect(says()).toEqual([
-      "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits.",
+      "The request was cancelled. Not paid yet: Black Sun Glasses for 12 Credits.",
       "Not paid yet: Party Bundle and Rainbow Hat for 2.5 MANA on Polygon.",
       "Another payment went through and won't be charged again. View transaction",
     ]);
@@ -200,7 +200,7 @@ describe("the notice of a purchase with several payments", () => {
   it("numbers a payment's own link beside those of the ones that went through", () => {
     const { says } = show([payment("confirmed", { txHash: HASH, lineIds: ["a"] }), payment("failed", { ...cancelled, txHash: `0x${"2".repeat(64)}`, lineIds: ["removed"] })]);
     expect(says()).toEqual([
-      "You cancelled the request in your wallet. The item you removed won't be charged. View transaction 1",
+      "The request was cancelled. The item you removed won't be charged. View transaction 1",
       "Another payment went through and won't be charged again. View transaction 2",
     ]);
   });

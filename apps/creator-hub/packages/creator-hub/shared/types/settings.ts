@@ -91,6 +91,9 @@ export type AppSettings = {
   // Experimental: the scene editor's terrain tool. Shown and honored in every build. Not in
   // DEFAULT_CONFIG: absent reads as off.
   experimentalTerrain?: boolean;
+  // Experimental: levels in the scene editor. Shown and honored in every build. Not in
+  // DEFAULT_CONFIG: absent reads as off.
+  experimentalLevels?: boolean;
   // Experimental: the scene editor's Blocks tool. Shown, honored and absent like
   // `experimentalTerrain`.
   experimentalBlocks?: boolean;

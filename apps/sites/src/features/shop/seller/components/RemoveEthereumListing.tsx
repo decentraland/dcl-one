@@ -36,7 +36,7 @@ import { ActiveListings, useSellerListings } from "./ActiveListings";
 
 /**
  * Whether the signed-in email account takes `token`'s listing down from its own address: any token on Ethereum, a NAME too.
- * It can't buy a used one (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
+ * It can't list a NAME for sale (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
  */
 export function useRemovesOnEthereum(token: { chainId: number }): boolean {
   const byEmail = useEthereumByEmail();
@@ -193,7 +193,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
             Remove listing
           </DialogButton>
         </DialogCtas>
-        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+        {view.review ? <DialogHint>Confirming here sends it from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

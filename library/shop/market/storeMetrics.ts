@@ -183,20 +183,24 @@ export type BestSeller = {
 export function bestSellers(collections: StoreCollection[], limit = 5): BestSeller[] {
   return collections
     .flatMap(collection =>
-      collection.items
-        .filter(item => item.sold > 0)
-        .map(item => ({
-          key: item.key,
-          contractAddress: collection.contractAddress,
-          itemId: item.itemId,
-          name: item.name,
-          thumbnail: item.thumbnail,
-          rarity: item.rarity,
-          collectionName: collection.name,
-          network: collection.network,
-          sold: item.sold,
-          earnedWei: item.earnedWei
-        }))
+      collection.items.flatMap(item =>
+        item.sold && item.earnedWei != null
+          ? [
+              {
+                key: item.key,
+                contractAddress: collection.contractAddress,
+                itemId: item.itemId,
+                name: item.name,
+                thumbnail: item.thumbnail,
+                rarity: item.rarity,
+                collectionName: collection.name,
+                network: collection.network,
+                sold: item.sold,
+                earnedWei: item.earnedWei
+              }
+            ]
+          : []
+      )
     )
     .sort(
       (a, b) =>

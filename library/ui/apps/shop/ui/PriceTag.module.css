@@ -16,3 +16,11 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* A MANA amount under 0.01 keeps its digits, so a copy resold for one wei is wider than its card or panel: it goes on
+   over more lines rather than past the edge, the mark before it at its own size. */
+.amount {
+  overflow-wrap: anywhere;
+}
+.mark {
+  flex: none;
+}

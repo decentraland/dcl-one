@@ -48,8 +48,8 @@ impl LiveDeploymentRepository {
         crate::sync_deployer::is_entity_deployed(&self.pool, entity_id, timestamp_ms).await
     }
 
-    /// The persisted global frontier, for tests: nothing in the node reads it back (a peer resumes
-    /// from its own cursor, and the in-memory copy follows the writes).
+    /// The persisted global frontier, for tests. The node reads it with the shared status
+    /// (`status_mirror`); a peer resumes from its own cursor.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn get_sync_frontier(&self) -> Result<Timestamp, SyncError> {
         let row: Option<String> = sqlx::query_scalar(

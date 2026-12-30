@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook as render, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { fetchProfile } = vi.hoisted(() => ({ fetchProfile: vi.fn() }));
 vi.mock("../catalyst/social/profile", () => ({ fetchProfile }));
 
-import { useProfileIdentity } from "./use-profile-name";
+import { QUERY_CLIENT_CONFIG } from "@/core/lib/query/defaults";
+import { renameProfileIdentity, useProfileIdentity } from "./use-profile-name";
+
+let queries: QueryClient;
+beforeEach(() => void (queries = new QueryClient(QUERY_CLIENT_CONFIG)));
+/** Over the page's query client, fresh for each test. */
+const renderHook = <Result, Props>(hook: (props: Props) => Result, options: { initialProps?: Props } = {}) =>
+  render(hook, { ...options, wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queries }, children) });
 
 const ADDRESS = "0x00000000000000000000000000000000000000aa";
 const FACE = "https://profile-images.decentraland.org/entities/bafyface/face.png";
@@ -54,7 +63,7 @@ describe("useProfileIdentity", () => {
     it("should stay empty", async () => {
       fetchProfile.mockResolvedValue(null);
       const { result } = renderHook(() => useProfileIdentity(ADDRESS, true));
-      await waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(ADDRESS));
+      await waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(ADDRESS, expect.anything()));
       await settle();
       expect(result.current).toEqual(EMPTY);
     });
@@ -64,7 +73,7 @@ describe("useProfileIdentity", () => {
     it("should stay empty", async () => {
       fetchProfile.mockRejectedValue(new Error("Profile returned 502"));
       const { result } = renderHook(() => useProfileIdentity(ADDRESS, true));
-      await waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(ADDRESS));
+      await waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(ADDRESS, expect.anything()));
       await settle();
       expect(result.current).toEqual(EMPTY);
     });
@@ -74,7 +83,7 @@ describe("useProfileIdentity", () => {
     it("should not show that account's name or avatar", async () => {
       fetchProfile.mockResolvedValue(avatar({ ethAddress: "0x00000000000000000000000000000000000000bb" }));
       const { result } = renderHook(() => useProfileIdentity(ADDRESS, true));
-      await waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(ADDRESS));
+      await waitFor(() => expect(fetchProfile).toHaveBeenCalledWith(ADDRESS, expect.anything()));
       await settle();
       expect(result.current).toEqual(EMPTY);
     });
@@ -98,6 +107,28 @@ describe("useProfileIdentity", () => {
       fetchProfile.mockReturnValueOnce(new Promise(() => {}));
       rerender({ address: "0x00000000000000000000000000000000000000cc" });
       expect(result.current).toEqual(EMPTY);
+    });
+  });
+
+  describe("when the account's profile takes a NAME", () => {
+    it("should show it at once, without another read", async () => {
+      fetchProfile.mockResolvedValue(avatar({ name: "Ada#1234", hasClaimedName: false }));
+      const { result } = renderHook(() => useProfileIdentity(ADDRESS, true));
+      await waitFor(() => expect(result.current.name).toBe("Ada#1234"));
+      const { avatarUrl } = result.current;
+      await act(() => renameProfileIdentity(queries, ADDRESS.toUpperCase().replace("0X", "0x"), "Nacho"));
+      await waitFor(() => expect(result.current.name).toBe("Nacho"));
+      expect(result.current.avatarUrl).toBe(avatarUrl);
+      expect(fetchProfile).toHaveBeenCalledOnce();
+    });
+
+    it("should read it again when the first read was still on its way", async () => {
+      fetchProfile.mockReturnValueOnce(new Promise(() => {}));
+      const { result } = renderHook(() => useProfileIdentity(ADDRESS, true));
+      await waitFor(() => expect(fetchProfile).toHaveBeenCalledOnce());
+      fetchProfile.mockResolvedValue(avatar({ name: "Nacho" }));
+      await act(() => renameProfileIdentity(queries, ADDRESS, "Nacho"));
+      await waitFor(() => expect(result.current.name).toBe("Nacho"));
     });
   });
 });

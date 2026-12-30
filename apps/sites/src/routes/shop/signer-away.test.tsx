@@ -54,6 +54,8 @@ function open(who: keyof typeof ACCOUNTS, token: Token, page: "" | "/sell" | "/c
     { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: onSale ? [listed] : [], total: onSale ? 1 : 0 } }) },
     { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [offered], total: 1, page: 0, pages: 1, limit: 100 } } }) },
     { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: false } } }) },
+    // The page reads the price of what is on sale with a POST: it asks nothing of the account.
+    { method: "POST", path: /\/purchase-offers$/, reply: () => ({ status: 500, body: { ok: false } }) },
     { method: "POST", path: /./, reply: ({ url }) => (did.posts.push(url.pathname), { status: 500, body: { ok: false } }) },
   ];
   const mounted = mountShop({ path: `/shop/token/${token.contract}/${ID}${page}`, who: account.who, wallet, host: { ...account.host, onSignIn: did.signIn, onConnectWallet: did.connect }, routes });

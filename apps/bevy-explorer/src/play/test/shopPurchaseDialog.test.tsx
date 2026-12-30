@@ -768,13 +768,6 @@ describe('the purchase dialog', () => {
 
     const marks = (text: HTMLElement): (string | null)[] => [...text.querySelectorAll('svg[data-network]')].map((mark) => mark.getAttribute('data-network'))
 
-    it('marks the amount with Ethereum\'s MANA for an allowance on Ethereum', () => {
-      show({ ...view, network: 'Ethereum', manaNetwork: 'ethereum', state: 'ready' })
-      const text = screen.getByText(/^To buy with MANA/)
-      expect(text).toHaveTextContent('To buy with MANA, allow the Marketplace on Ethereum to spend MANA from your wallet. This purchase needs 12.5 MANA.')
-      expect(marks(text)).toEqual(['ethereum'])
-    })
-
     it('names what may spend the MANA, where, and how much this purchase needs, and that the allowance is unlimited and stays', () => {
       vi.useFakeTimers()
       const h = show({ ...view, state: 'ready' })

@@ -75,10 +75,14 @@ impl LegacyProducer {
         let mut candidates = state.registry.legacy_candidates();
         candidates.sort_by(|a, b| a.address.cmp(&b.address));
         self.published.retain(|address, old| {
-            if candidates
-                .binary_search_by(|c| c.address.as_str().cmp(address.as_str()))
-                .is_ok_and(|i| candidates[i].link.id == old.link.id)
-            {
+            // The read above dropped the epoch of every wallet it left out, and
+            // so did an earlier one if the sample expired during an allocation.
+            if state.registry.legacy_candidate_is_current(
+                address,
+                &old.link.session,
+                old.link.id,
+                old.epoch,
+            ) {
                 return true;
             }
             if let Some(sequence) = old.sequence.checked_add(1) {
@@ -271,5 +275,53 @@ mod tests {
         assert_eq!(published[0], expected.encode().unwrap());
         assert_eq!(sequence.load(Ordering::Relaxed), 42);
         assert_eq!(state.outbox.dropped(), 0);
+    }
+
+    /// The sample expires between the two reads of one tick, and the wallet
+    /// sends again before the next one: that tick must let the old epoch go.
+    #[tokio::test(start_paused = true)]
+    async fn a_wallet_whose_epoch_was_forgotten_is_not_kept_as_published() {
+        const WALLET: &str = "0x000000000000000000000000000000000000000a";
+        const SESSION: &str = "0x000000000000000000000000000000000000000b";
+        let mut shared = gatekeeper();
+        let comms = Arc::get_mut(&mut shared).expect("unshared test gatekeeper");
+        comms.cluster.control_v4_audience = Some("realm-a".into());
+        comms.bus = Arc::new(InProcessBus::new());
+        // Its database is unreachable: only the test binds an epoch.
+        let state = crate::archipelago::build_state(
+            Settings::for_tests(),
+            shared,
+            Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &crate::jobs::Jobs::new(),
+        )
+        .await
+        .unwrap();
+        let (link, _events, _) = state.registry.on_peer_connected(WALLET, SESSION);
+        let heartbeat = || {
+            state
+                .registry
+                .offer_legacy_position(WALLET, &link, "main", [1.0; 3])
+        };
+        assert!(heartbeat());
+        let candidate = state.registry.legacy_candidates().pop().unwrap();
+        assert!(state.registry.bind_legacy_candidate(&candidate, 7));
+        let mut producer = LegacyProducer::default();
+        producer.published.insert(
+            WALLET.into(),
+            PublishedCandidate {
+                link: candidate.link,
+                epoch: 7,
+                sequence: 0,
+                updated: None,
+            },
+        );
+        producer.publish_current(&state).await;
+        assert!(producer.published[WALLET].updated.is_some());
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(state.registry.legacy_candidates().is_empty());
+        assert!(heartbeat());
+        producer.publish_current(&state).await;
+        assert!(!producer.published.contains_key(WALLET));
     }
 }

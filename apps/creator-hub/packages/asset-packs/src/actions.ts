@@ -86,6 +86,12 @@ const uiStacks = new Map<string, Entity>();
 const lastUiEntityClicked = new Map<Entity, Entity>();
 const textEntities = new Map<Entity, Entity>(); // Model Entity, Text Entity
 
+export function forgetActions(entity: Entity) {
+  initedEntities.delete(entity);
+  lastUiEntityClicked.delete(entity);
+  textEntities.delete(entity);
+}
+
 let internalInitActions: ((entity: Entity) => void) | null = null;
 
 export function initActions(entity: Entity) {
@@ -125,6 +131,8 @@ export function createActionsSystem(
   } = getExplorerComponents(engine);
   const { Actions, States, Counter, Triggers, Rewards } = getComponents(engine);
 
+  const { levels } = sdkHelpers ?? {};
+
   // save internal reference to init funcion
   internalInitActions = initActions;
 
@@ -163,8 +171,11 @@ export function createActionsSystem(
 
     // bind actions
     const actionEvents = getActionEvents(entity);
+    // An action is the item's own, also when a script of a level sets it off
+    const onAction = (name: string, handle: () => void) =>
+      actionEvents.on(name, levels ? () => levels.outside(handle) : handle);
     for (const action of actions.value) {
-      actionEvents.on(action.name, () => {
+      onAction(action.name, () => {
         switch (action.type) {
           case ActionType.PLAY_ANIMATION: {
             handlePlayAnimation(entity, getPayload<ActionType.PLAY_ANIMATION>(action));
@@ -416,6 +427,14 @@ export function createActionsSystem(
           }
           case ActionType.SPAWN_ENTITY: {
             handleSpawnEntity(entity, getPayload<ActionType.SPAWN_ENTITY>(action));
+            break;
+          }
+          case ActionType.LOAD_LEVEL: {
+            handleLoadLevel(entity, getPayload<ActionType.LOAD_LEVEL>(action));
+            break;
+          }
+          case ActionType.UNLOAD_LEVEL: {
+            levels?.unloadAt(entity);
             break;
           }
           default:
@@ -1040,6 +1059,7 @@ export function createActionsSystem(
     const { text, hideAfterSeconds, font, fontSize, textAlign } = payload;
     // Create a new entity for the text
     const textEntity = engine.addEntity();
+    levels?.keepWith(entity, textEntity);
     // Set the text entity as a child of the entity that called the action
     textEntities.set(entity, textEntity);
     const uiTransformComponent = getUITransform(UiTransform, textEntity);
@@ -1126,6 +1146,7 @@ export function createActionsSystem(
     // clone entity
     const { cloned, entities } = clone(entity, engine, Transform, Triggers, sdkHelpers);
     for (const cloned of entities.values()) {
+      levels?.keepWith(entity, cloned);
       // initialize
       initActions(cloned);
       initTriggers(cloned);
@@ -1181,6 +1202,7 @@ export function createActionsSystem(
 
     // Create a UI entity and a Transform component for the image
     const imageEntity = engine.addEntity();
+    levels?.keepWith(entity, imageEntity);
     const imageTransformComponent = getUITransform(
       UiTransform,
       imageEntity,
@@ -1579,6 +1601,15 @@ export function createActionsSystem(
     stopAllTimeouts(entity);
     stopAllIntervals(entity);
     engine.removeEntityWithChildren(entity);
+  }
+
+  // LOAD_LEVEL
+  function handleLoadLevel(entity: Entity, payload: ActionPayload<ActionType.LOAD_LEVEL>) {
+    if (!levels) {
+      console.error('This scene has no levels to load');
+      return;
+    }
+    levels.loadAt(entity, payload.level, !payload.onlyForMe);
   }
 
   // SPAWN_ENTITY

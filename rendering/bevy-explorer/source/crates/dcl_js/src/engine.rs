@@ -1,11 +1,13 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 
 // Engine module
 use bevy::log::{debug, error, info, warn};
 #[cfg(feature = "span_scene_loop")]
 use bevy::log::{info_span, tracing::span::EnteredSpan};
-use common::structs::{CameraFov, GlobalCrdtStateUpdate, TimeOfDay};
-use dcl_component::{DclReader, Localizer, SceneCrdtTimestamp, SceneOrigin};
+use common::structs::{CameraFov, GlobalCrdtMessage, GlobalCrdtStateUpdate, TimeOfDay};
+use dcl_component::{
+    DclReader, Localizer, SceneComponentId, SceneCrdtTimestamp, SceneEntityId, SceneOrigin,
+};
 use tokio::sync::{broadcast::error::TryRecvError, Mutex};
 
 use crate::{
@@ -14,7 +16,9 @@ use crate::{
 };
 use dcl_types::{
     crdt::{append_component, delete_entity, put_component},
-    interface::{crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtStore, CrdtType},
+    interface::{
+        crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtMessageType, CrdtStore, CrdtType,
+    },
     AllocError, RendererResponse, RpcCalls, SceneElapsedTime, SceneLogMessage,
     SceneResourceCounters, SceneResponse, SceneResponseSender,
 };
@@ -75,20 +79,122 @@ fn localize_crdt_message(
     let new_payload = localizer.localize_payload(&data[payload_start..payload_end], scene_origin);
 
     // Rebuild the message with the new payload
-    let entity_id: dcl_component::SceneEntityId = {
-        let mut r = DclReader::new(&data[8..12]);
-        r.read().unwrap() // not a std lock
-    };
-    let component_id: dcl_component::SceneComponentId = {
-        let mut r = DclReader::new(&data[12..16]);
-        r.read().unwrap() // not a std lock
-    };
-    let timestamp: dcl_component::SceneCrdtTimestamp = {
-        let mut r = DclReader::new(&data[16..20]);
-        r.read().unwrap() // not a std lock
+    let Some((entity_id, component_id, timestamp)) = message_key(&data) else {
+        return data;
     };
 
     put_component(&entity_id, &component_id, &timestamp, Some(&new_payload))
+}
+
+/// What a put or a delete of a component is of, from its header.
+fn message_key(data: &[u8]) -> Option<(SceneEntityId, SceneComponentId, SceneCrdtTimestamp)> {
+    let mut header = DclReader::new(data.get(8..20)?);
+    Some((
+        header.read().ok()?,
+        header.read().ok()?,
+        header.read().ok()?,
+    ))
+}
+
+/// How long a scene waits for a snapshot before it asks again, in its own time.
+const SNAPSHOT_RETRY_SECONDS: f64 = 1.0;
+
+/// Whether the scene has had every global update its crdt context sent.
+#[derive(Default)]
+enum GlobalUpdates {
+    #[default]
+    Complete,
+    /// Some were dropped on the way, and no snapshot has come since. The scene last asked for one
+    /// at `asked`.
+    Incomplete { asked: Option<f64> },
+}
+
+impl GlobalUpdates {
+    fn miss(&mut self) {
+        if matches!(self, Self::Complete) {
+            *self = Self::Incomplete { asked: None };
+        }
+    }
+
+    /// Whether to ask for a snapshot at `now`, which is then taken as done.
+    fn ask(&mut self, now: f64) -> bool {
+        let Self::Incomplete { asked } = self else {
+            return false;
+        };
+        let due = asked.is_none_or(|at| now - at >= SNAPSHOT_RETRY_SECONDS);
+        if due {
+            *asked = Some(now);
+        }
+        due
+    }
+}
+
+/// The players a scene holds values of, by id, then generation. An id is given again, a generation
+/// up, once its player has left: so a message about one generation tells that the earlier ones
+/// are gone, whether or not the scene was told.
+struct HeldPlayers(BTreeSet<SceneEntityId>);
+
+impl HeldPlayers {
+    fn of(held: &CrdtStore) -> Self {
+        let entities = held.lww.values().flat_map(|state| state.last_write.keys());
+        // (one who only made an emote has nothing but that)
+        let with_appends = held.go.values().flat_map(|state| state.0.keys());
+        Self(
+            entities
+                .chain(with_appends)
+                .filter(|entity| SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&entity.id))
+                .copied()
+                .collect(),
+        )
+    }
+
+    /// Takes note of a message the scene is about to be given: the players it shows to be gone.
+    fn left_before(&mut self, message: &[u8]) -> Vec<SceneEntityId> {
+        let Some(entity) = message_entity(message) else {
+            return Vec::new();
+        };
+        if !SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&entity.id) {
+            return Vec::new();
+        }
+        let first = SceneEntityId::new(entity.id, 0);
+        let left: Vec<_> = self.0.range(first..entity).copied().collect();
+        for player in &left {
+            self.0.remove(player);
+        }
+        if is_delete_entity(message) {
+            self.0.remove(&entity);
+        } else {
+            self.0.insert(entity);
+        }
+        left
+    }
+}
+
+fn message_entity(data: &[u8]) -> Option<SceneEntityId> {
+    DclReader::new(data.get(8..12)?).read().ok()
+}
+
+fn is_delete_entity(data: &[u8]) -> bool {
+    data.get(4..8) == Some(&(CrdtMessageType::DeleteEntity as u32).to_le_bytes())
+}
+
+/// Whether a message of a snapshot tells the scene something: most of it the scene has.
+fn is_news(
+    message: &[u8],
+    players: &HeldPlayers,
+    held: &CrdtStore,
+    entity_map: &CrdtContext,
+) -> bool {
+    if is_delete_entity(message) {
+        return message_entity(message).is_some_and(|entity| players.0.contains(&entity));
+    }
+    // (a removal has no payload)
+    let payload = message.get(24..).map(DclReader::new);
+    message_key(message).is_some_and(|(entity, component, timestamp)| {
+        let state = held.lww.get(&component);
+        !entity_map.is_dead(entity)
+            && state.is_none_or(|state| state.would_update(entity, timestamp, payload.as_ref()))
+    })
 }
 
 pub fn crdt_send_to_renderer(op_state: Rc<RefCell<impl State>>, messages: &[u8]) {
@@ -464,32 +570,60 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
 
     let mut global_update_receiver =
         op_state.take::<tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>>();
+    let scene_origin = SceneOrigin(op_state.borrow::<SceneOrigin>().0);
+    let mut received = op_state.try_take::<GlobalUpdates>().unwrap_or_default();
+    // only while updates are missing: otherwise every player's leaving is in the updates
+    let mut players: Option<HeldPlayers> = None;
+    let localized = |data: Vec<u8>, localizer: Localizer| match localizer {
+        Localizer::None => data,
+        Localizer::Unimplemented => {
+            warn!("received global CRDT update with Unimplemented localizer");
+            data
+        }
+        _ => localize_crdt_message(data, &localizer, &scene_origin),
+    };
+    // the removals of the players a message shows to be gone, then the message itself
+    let mut take = |left: Vec<SceneEntityId>,
+                    message: Option<Vec<u8>>,
+                    store: &mut CrdtStore,
+                    entity_map: &mut CrdtContext| {
+        for data in left.iter().map(delete_entity).chain(message) {
+            let mut stream = DclReader::new(&data);
+            store.process_message_stream(entity_map, &writers, &mut stream, false, None, None);
+            results.push(data);
+        }
+    };
     loop {
         match global_update_receiver.try_recv() {
             Ok(next) => match next {
                 GlobalCrdtStateUpdate::Crdt(data, localizer) => {
-                    let data = match localizer {
-                        Localizer::None => data,
-                        Localizer::Unimplemented => {
-                            warn!("received global CRDT update with Unimplemented localizer");
-                            data
-                        }
-                        _ => {
-                            let scene_origin = op_state.borrow::<SceneOrigin>();
-                            localize_crdt_message(data, &localizer, scene_origin)
-                        }
+                    let data = localized(data, localizer);
+                    let left = match received {
+                        GlobalUpdates::Complete => Vec::new(),
+                        GlobalUpdates::Incomplete { .. } => players
+                            .get_or_insert_with(|| HeldPlayers::of(&renderer_state.0))
+                            .left_before(&data),
                     };
-                    let mut stream = DclReader::new(&data);
-                    renderer_state.0.process_message_stream(
-                        &mut entity_map,
-                        &writers,
-                        &mut stream,
-                        false,
-                        None,
-                        None,
-                    );
-                    results.push(data);
+                    take(left, Some(data), &mut renderer_state.0, &mut entity_map)
                 }
+                // asked for by another scene of the context: this one has all that is in it
+                GlobalCrdtStateUpdate::Snapshot(_)
+                    if matches!(received, GlobalUpdates::Complete) => {}
+                GlobalCrdtStateUpdate::Snapshot(messages) => {
+                    received = GlobalUpdates::Complete;
+                    let mut players = players
+                        .take()
+                        .unwrap_or_else(|| HeldPlayers::of(&renderer_state.0));
+                    for GlobalCrdtMessage { data, localizer } in messages {
+                        // (localized, as what the scene holds is)
+                        let data = localized(data, localizer);
+                        let news = is_news(&data, &players, &renderer_state.0, &entity_map);
+                        let left = players.left_before(&data);
+                        let message = news.then_some(data);
+                        take(left, message, &mut renderer_state.0, &mut entity_map);
+                    }
+                }
+                GlobalCrdtStateUpdate::Missed => received.miss(),
                 GlobalCrdtStateUpdate::Time(time) => {
                     *op_state.borrow_mut::<TimeOfDay>() = time;
                 }
@@ -499,7 +633,11 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
                 }
             },
             Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Lagged(_)) => (), // continue on with whatever we can still get
+            // continue on with whatever we can still get
+            Err(TryRecvError::Lagged(count)) => {
+                debug!("missed {count} global updates");
+                received.miss()
+            }
             Err(TryRecvError::Closed) => {
                 warn!("global receiver shut down");
                 break;
@@ -507,6 +645,14 @@ pub async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<impl State>>) -> Ve
         }
     }
 
+    let now = op_state.borrow::<SceneElapsedTime>().0;
+    if received.ask(now) {
+        let _ = op_state
+            .borrow_mut::<SceneResponseSender>()
+            .try_send(SceneResponse::MissedGlobalUpdates);
+    }
+
+    op_state.put(received);
     op_state.put(renderer_state);
     op_state.put(entity_map);
     op_state.put(writers);

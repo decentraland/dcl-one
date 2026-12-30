@@ -20,6 +20,7 @@ import { useDispatch, useSelector } from '#store';
 import { config } from '/@/config';
 import { formatWorldSize, getBaseParcel, getWorldDimensions } from '/@/modules/world';
 import { t } from '/@/modules/store/translation/utils';
+import { CLAIM_NAME_URL } from '/@/modules/utils';
 import { fetchENSList } from '/@/modules/store/ens';
 import { ENSProvider } from '/@/modules/store/ens/types';
 import { getEnsProvider } from '/@/modules/store/ens/utils';
@@ -384,7 +385,7 @@ function SelectWorld({
 
   const handleClaimNewName = useCallback(() => {
     if (ensProvider === ENSProvider.DCL) {
-      misc.openExternal('https://decentraland.org/marketplace/names/claim');
+      misc.openExternal(CLAIM_NAME_URL);
     } else {
       misc.openExternal('https://ens.domains');
     }
@@ -1075,7 +1076,7 @@ function NamesError({ onRetry }: { onRetry: () => void }) {
 
 function EmptyNames() {
   const handleClick = useCallback(() => {
-    misc.openExternal('https://decentraland.org/marketplace/names/claim');
+    misc.openExternal(CLAIM_NAME_URL);
   }, []);
 
   const handleClickLearnMore = useCallback(() => {

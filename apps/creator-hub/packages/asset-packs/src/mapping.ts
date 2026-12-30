@@ -42,7 +42,7 @@ export function getNextId(engine: IEngine): number {
 }
 
 export function requiresId<T extends { id: string }>(
-  component: ComponentDefinition<unknown>,
+  component: Pick<ComponentDefinition<unknown>, 'componentName'>,
 ): component is ComponentDefinition<T> {
   return COMPONENTS_WITH_ID.includes(component.componentName);
 }
@@ -137,7 +137,10 @@ type TriggerLike = { actions: IdHolder[]; conditions?: IdHolder[] };
  * already numeric (live), not the `{self:...}` string placeholders that the
  * spawn flow consumes.
  */
-export function remapTriggerActionRefs<T extends TriggerLike>(triggers: T[], idMap: IdMap): void {
+export function remapTriggerActionRefs<T extends TriggerLike>(
+  triggers: T[],
+  idMap: Pick<IdMap, 'resolve'>,
+): void {
   for (const trigger of triggers) {
     for (const action of trigger.actions) {
       if (typeof action.id === 'number') {

@@ -168,7 +168,8 @@ export type BlocksState = {
     smooth: number | null;
   } | null;
   usage: Budget;
-  budget: Budget;
+  /** What the scene may hold, or null in an open level, which has no parcels of its own. */
+  budget: Budget | null;
   sceneImages: string[];
   /** The colours the scene's blocks have, the most used first. */
   colors: string[];
@@ -460,7 +461,7 @@ export async function startBlocksSession(
     usage.files += models.size + images.size;
     setState({
       usage,
-      budget: sceneBudget(layout?.parcels.length ?? 0),
+      budget: layout && sceneBudget(layout.parcels.length),
       colors: [...colors].sort((a, b) => b[1] - a[1]).map(([color]) => color),
     });
   };
@@ -789,7 +790,7 @@ export async function startBlocksSession(
     if (hit) {
       const { solid } = hit.b.block.shapes[hit.shape];
       if (normalize(sceneNormal(hit.b, solid, hit.faceId))[1] < 0.999) {
-        return 'Start on the ground or on a level top, not on a side.';
+        return 'Start on the ground or on a flat top, not on a side.';
       }
       const level = toScene(hit.b.placement, hit.point)[1];
       const at = onLevel(ray, level);

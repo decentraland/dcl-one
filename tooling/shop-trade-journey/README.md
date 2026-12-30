@@ -295,13 +295,16 @@ A use case that sends goes on where it stops without `--spend-gas`:
   steps. It declines any other, and the step fails. A payment right after a permission may take two: the relay can refuse the
   signature, and then the wallet pays with a transaction of its own.
 - After it, each listing, offer and rental listing that it made and that nobody took is cancelled, also when a step failed.
+  UC-44e also has B send the Estate back to A, unless something that B sent before may still be on its way.
 - The ones that stay without sending are those that end before a signature, an offer that has to expire, an offer on an
   item of someone else's collection, and a wallet with no ETH.
 - A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
   rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
-- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. Before that
-  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All of them in one batch need
+- The use cases about a LAND or an Estate take a free one of A's or B's, and say that they wait for one when there is none. Before that
+  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All those about a LAND in one batch need
   three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
+- Those that sell or transfer a wearable or a NAME of their own on Ethereum (UC-43b to UC-43e, UC-33a, UC-33c and UC-33e) run only without
+  `--spend-gas`, up to their first signature or transaction. They say that they wait for one when neither A nor B has any.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
 it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
@@ -431,7 +434,8 @@ there with viem. It names its account only to a page that asked to connect. Only
   meta-transaction domains carry it), or names no chain at all;
 - a transaction for a chain other than the current one, or to a contract outside Amoy's trade contracts
   (MANA, the marketplaces, the bid contract, the collection store) and the token's collection, or on Sepolia outside MANA,
-  the marketplaces, the Rentals contract, the NAME sales and the LAND, Estate and NAME registries; in the
+  the marketplaces, the Rentals contract, the NAME sales, the LAND, Estate and NAME registries and,
+  without `--spend-gas` only, the one collection of wearables that the use cases trade on Sepolia; in the
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;
