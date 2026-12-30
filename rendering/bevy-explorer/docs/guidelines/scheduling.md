@@ -215,9 +215,11 @@ frame, whose queue is built before the loop receives. So `take_late_reply`
 that scene alone and sends nothing; what other scenes have sent waits for the next loop. So does a
 reply that misses the movement step too.
 
-`PostLoop` has run by then, so its part is done apart. `pick_late_reply` picks the player's
-movement and `end_walk_by_late_reply` ends a walk. The animation plays from the next frame's
-`PostLoop`, which keeps the late reply's sounds and seek if a newer reply has replaced it.
+`PostLoop` has run by then, so its part is done again: `pick_movement` picks the player's movement
+as it does there, and `end_walk_by_late_reply` ends a walk. The animation plays from the next
+frame's `PostLoop`. If a newer reply has replaced it by then, that reply's animation gets the late
+one's seek, for the same clip, and the sounds it lacks. A newer reply with no animation plays none
+of them.
 
 The scene occupies none of the `scene_threads` slots: with a tick in every frame and a reply after
 the loop, it would keep the only one from the other scenes.
