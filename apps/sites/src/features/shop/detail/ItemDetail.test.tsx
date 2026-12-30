@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
+import { focusManager } from "@tanstack/react-query";
 import { setShopClient } from "@shop/api/document-client";
 import { setRpcTransport } from "../market/lib/rpc";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -1557,6 +1558,30 @@ describe("the token route (one existing copy)", () => {
   describe("when the account bought it here and its reads still say its seller has it", () => {
     const bought = (account: string, chainId = 137) => (startBuying({ contractAddress: COLLECTION, tokenId: TOKEN_ID, chainId }, account), confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId));
     const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
+
+    it("should show who has it now once its last owner is back in the tab, with the page on screen meanwhile", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => (focusManager.setFocused(undefined), void vi.useRealTimers()));
+      const me = fixtureHost("web3").identity!.signer;
+      let sold = false;
+      const nfts = (url: URL) => {
+        const row = catalogFixtures.tokenNft(sold ? undefined : me, false);
+        const mine = !url.searchParams.get("owner") || !sold;
+        return { data: mine ? [row] : [], total: mine ? 1 : 0 };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": nfts } });
+      const actions = () => screen.queryAllByRole("link", { name: /transfer|sell/i });
+      await waitFor(() => expect(actions().length).toBeGreaterThan(0));
+      const heading = screen.getByRole("heading", { level: 1 });
+      sold = true;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+      expect(actions().length).toBeGreaterThan(0);
+      await act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+      await waitFor(() => expect(actions()).toEqual([]));
+      expect(heading).toBeInTheDocument();
+    });
 
     it("should have a page for a copy just made that the server doesn't know, until it does", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });

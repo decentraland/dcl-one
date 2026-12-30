@@ -32,6 +32,7 @@ import { usePagedList } from "../components/usePagedList";
 import gridPager from "../../discovery/components/GridPager.module.css";
 import { tokenKey } from "../store/cancelledOffers";
 import { useArrivals, useBought, withBought, type Bought } from "../lib/arrivals";
+import { useListsReadAgain } from "../lib/readAgain";
 import { useTypedSearch } from "../components/useTypedSearch";
 import { LandSection } from "./myitems/LandSection";
 // From shop@2d3bf62:app/src/assets/empty/signin-empty.svg (Apache-2.0, Metaverse Holdings Ltd.).
@@ -348,6 +349,7 @@ export function MyItemsView({
   // While the answer is pending a link to them waits, rather than mounting the wearables (and their reads) first.
   const landAccess = useMarketplaceAccess("everyone");
   const { purchases, again } = useArrivals(address);
+  useListsReadAgain(address);
   const bought = useBought(address, purchases);
   const bidsAccess = landAccess;
   const access = section === "land" ? landAccess : bidsAccess;

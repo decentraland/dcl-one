@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { useState } from "react";
@@ -499,6 +499,40 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(within(screen.getByTestId("bought")).getByTestId("land-buy")).toBeTruthy();
     await act(async () => {});
     expect(reads).toEqual(before);
+  });
+});
+
+describe("a LAND's page its person comes back to", () => {
+  const back = () => act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  });
+  const wait = () => act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+
+  it("reads it once, and shows what changed", async () => {
+    await openBuy({ visit: true });
+    const page = within(screen.getByTestId("bought"));
+    await page.findByTestId("land-buy");
+    const asked = reads[BOUGHT]!;
+    replaced = true;
+    await wait();
+    const before = screen.getByTestId("bought").textContent;
+    await back();
+    await waitFor(() => expect(screen.getByTestId("bought").textContent).not.toBe(before));
+    expect(reads[BOUGHT]).toBe(asked + 1);
+  });
+
+  it("waits while a purchase is open on it", async () => {
+    const before = await openBuy({ press: false });
+    await wait();
+    await back();
+    expect(reads[BOUGHT]).toBe(before[BOUGHT]);
+    close();
+    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
   });
 });
 

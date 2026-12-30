@@ -9,6 +9,7 @@ import { encodeAbiParameters } from "viem";
 
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
 import { createFakeChain, mintLog } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { chromeKeys } from "@/data/lib/chrome";
 import { findMinted, lookOf } from "../lib/arrivals";
 import { confirmBought, copiesInMyItems, followSent, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
@@ -78,10 +79,10 @@ afterEach(() => {
 });
 
 const bought = (token = { contractAddress: HAT, tokenId: "7" }, chainId = 137, account = me) => (startBuying({ ...token, chainId }, account), confirmBought({ kind: "token", ...token, hash: HASH, tradeId: "trade-1" }, account, chainId));
-const open = (search = "?section=wearables") =>
+const open = (search = "?section=wearables", client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) =>
   render(
     <ShopHarness path="/shop/my-items" entry={`/shop/my-items${search}`} session="web3" host={fixtureHost("web3")} remoteFlags={{ "dapps-shop-marketplace-features": true }}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         <MyItems />
       </QueryClientProvider>
     </ShopHarness>,
@@ -773,5 +774,22 @@ describe("when what was bought is only told by the server", () => {
     const before = lists();
     await after(60_000);
     expect(lists()).toBe(before);
+  });
+});
+
+describe("when the bell says one of its tokens was sold", () => {
+  it("should read the list again", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    const bell = (...ids: string[]) => act(async () => void client.setQueryData(chromeKeys.notifications(me), ids.map((id) => ({ id, type: "item_sold", read: false, timestamp: 0, metadata: {} }))));
+    await bell("a");
+    server.list = [nft({ contractAddress: HAT, tokenId: "2", name: "Other Hat", owner: me }), old];
+    open(undefined, client);
+    expect(await names()).toEqual(["Other Hat", "Old Hat"]);
+    server.list = [old];
+    await after(6_000);
+    expect(await names()).toEqual(["Other Hat", "Old Hat"]);
+    await bell("b", "a");
+    await after(100);
+    expect(await names()).toEqual(["Old Hat"]);
   });
 });
