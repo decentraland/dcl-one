@@ -14,6 +14,8 @@ mod material;
 mod plate;
 pub(crate) mod text;
 
+use std::sync::Arc;
+
 use alloy_core::primitives::Address;
 use bevy::{
     app::PropagateStop,
@@ -233,8 +235,9 @@ fn load_assets(
     mut atlases: ResMut<GlyphAtlases>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let font = Font::try_from_bytes(include_bytes!("fonts/Inter_18pt-SemiBold.ttf").to_vec())
-        .expect("the embedded nametag font is a font");
+    let font = Font {
+        data: Arc::new(include_bytes!("fonts/Inter_18pt-SemiBold.ttf")),
+    };
     let atlas = atlases.get_or_create(text::ATLAS.key, &mut images);
     let page = |page| atlas.page_image(page).map(|(image, _)| image.clone());
     commands.insert_resource(NametagAssets {

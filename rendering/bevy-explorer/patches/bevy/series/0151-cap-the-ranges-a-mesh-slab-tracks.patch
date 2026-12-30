@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000
+Subject: cap the ranges a mesh slab tracks
+Date: 2026-12-28T13:32:27+00:00
+
+---
+diff --git a/crates/bevy_render/src/mesh/allocator.rs b/crates/bevy_render/src/mesh/allocator.rs
+index bc638859ed3adf2f2bcbf0c77b298a44d9fb4121..623d7af7905f5d74a86a616203d6592100c48e0c 100644
+--- a/crates/bevy_render/src/mesh/allocator.rs
++++ b/crates/bevy_render/src/mesh/allocator.rs
+@@ -36,6 +36,11 @@ use crate::{
+ /// A plugin that manages GPU memory for mesh data.
+ pub struct MeshAllocatorPlugin;
+ 
++/// The number of ranges, used or free, that a general slab can track. The allocator reserves 32 bytes
++/// for each when the slab is created: 4 MiB with the 128K of [`Allocator::new`]. A slab that runs out
++/// counts as full, and the mesh goes to another slab.
++const MAX_SLAB_ALLOCATIONS: u32 = 16 * 1024;
++
+ /// Manages the assignment of mesh data to GPU buffers.
+ ///
+ /// The Bevy renderer tries to pack vertex and index data for multiple meshes
+@@ -894,7 +899,7 @@ impl GeneralSlab {
+             .max(offset_allocator::ext::min_allocator_size(data_slot_count));
+ 
+         let mut new_slab = GeneralSlab {
+-            allocator: Allocator::new(max_slab_slot_capacity),
++            allocator: Allocator::with_max_allocs(max_slab_slot_capacity, MAX_SLAB_ALLOCATIONS),
+             buffer: None,
+             resident_allocations: HashMap::default(),
+             pending_allocations: HashMap::default(),
+@@ -1018,3 +1023,53 @@ fn buffer_usages_to_str(buffer_usages: BufferUsages) -> &'static str {
+         ""
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use bevy_asset::uuid::Uuid;
++
++    #[test]
++    fn a_slab_out_of_ranges_sends_the_next_mesh_to_a_new_slab() {
++        let mut allocator = MeshAllocator {
++            slabs: HashMap::default(),
++            slab_layouts: HashMap::default(),
++            mesh_id_to_vertex_slab: HashMap::default(),
++            mesh_id_to_index_slab: HashMap::default(),
++            next_slab_id: SlabId::default(),
++            general_vertex_slabs_supported: true,
++        };
++        let layout = ElementLayout::new(ElementClass::Vertex, 4);
++        let mut slabs_to_grow = SlabsToReallocate::default();
++        let ids: Vec<AssetId<Mesh>> = (0..=MAX_SLAB_ALLOCATIONS)
++            .map(|n| AssetId::Uuid {
++                uuid: Uuid::from_u128(u128::from(n)),
++            })
++            .collect();
++        for id in &ids {
++            allocator.allocate(
++                id,
++                4,
++                layout,
++                &mut slabs_to_grow,
++                &MeshAllocatorSettings::default(),
++            );
++        }
++
++        assert_eq!(allocator.slabs.len(), 2);
++        // every mesh has a range of its own
++        let ranges: HashSet<(SlabId, u32)> = allocator
++            .slabs
++            .iter()
++            .flat_map(|(slab_id, slab)| match slab {
++                Slab::General(slab) => slab
++                    .pending_allocations
++                    .values()
++                    .map(|allocation| (*slab_id, allocation.allocation.offset))
++                    .collect::<Vec<_>>(),
++                Slab::LargeObject(_) => Vec::new(),
++            })
++            .collect();
++        assert_eq!(ranges.len(), ids.len());
++    }
++}

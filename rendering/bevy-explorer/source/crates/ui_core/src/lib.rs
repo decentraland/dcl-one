@@ -148,7 +148,8 @@ const TEXT_FACES: [((FontName, WeightName), &[u8]); 14] = {
     ]
 };
 
-type FaceData = Arc<Vec<u8>>;
+/// The bytes stay in the binary: the font database and the `Font` assets share a pointer to them.
+type FaceData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// Registers the built-in faces and returns the bytes of those that are `Font` assets: the
 /// colour emoji font and each text face.
@@ -167,8 +168,8 @@ type FaceData = Arc<Vec<u8>>;
 /// U+2300-2317,U+2319-2324,U+2328-232A,U+232C-23CD,U+23CF-23FF,U+25A0-2604,U+2607-2660,
 /// U+2662-2712,U+2714-2716,U+2718-2755,U+2757-27BF,U+2B00-2B11,U+2B14-2B23,U+2B25-2BFF`.
 fn register_faces(db: &mut Database) -> (FaceData, Vec<((FontName, WeightName), FaceData)>) {
-    let mut load = |bytes: &[u8]| {
-        let data = Arc::new(bytes.to_vec());
+    let mut load = |bytes: &'static [u8]| {
+        let data: FaceData = Arc::new(bytes);
         db.load_font_source(Source::Binary(data.clone()));
         data
     };

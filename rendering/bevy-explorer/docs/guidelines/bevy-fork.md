@@ -105,6 +105,9 @@ across workers:
   buffer and both layouts stay the same. The first downsample pass binds the
   current scene texture separately each frame. Drop this patch on upgrade and
   keep the mip view reuse above.
+- A general mesh slab tracks at most 16K ranges (`MAX_SLAB_ALLOCATIONS`). `Allocator::new` reserves
+  room for 128K, 4 MiB of CPU memory for each slab, and upstream still uses it at v0.20.1. A slab
+  out of ranges counts as full, so its next mesh goes to another slab.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
@@ -230,7 +233,7 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
-  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy
+  `bevy_transform`, `bevy_text`, `bevy_pbr` and part of `bevy_render`) run in the explorer's CI ("Test the patched Bevy
   crates"): they are git dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
@@ -239,6 +242,7 @@ across workers:
   bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes`,
   and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  `-p bevy_render --lib mesh::allocator::`, run the same way, covers the mesh slabs.
   For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
   visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
@@ -394,6 +398,9 @@ across workers:
   weights still sum to 1. The tests in `transition.rs` cover each case.
 - `bevy_text`: faces of removed `Font` assets are evicted from the cosmic font system;
   `TextFont` is `PartialEq`.
+- **Throwaway** (Bevy 0.19, where `Font::data` is a `parley` `Blob`): `Font::data` is an
+  `Arc<dyn AsRef<[u8]> + Send + Sync>`, so a font compiled into the binary is not copied to the
+  heap.
 - `bevy_winit`: modifier transitions reported only via `ModifiersChanged` are synthesised as key
   events, so a modifier swallowed by an OS chord doesn't stick; `UpdateMode::Reactive` timing
   fix.
