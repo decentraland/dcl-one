@@ -44,10 +44,7 @@ use bevy::math::Vec3;
 use collectibles::EmoteUrn;
 
 use crate::animate::{URN_DOUBLE_JUMP, URN_GLIDE, URN_IDLE, URN_JUMP, URN_RUN, URN_WALK};
-use crate::{
-    foreign_dynamics::PlaybackProbe, link_sim::Net, remote_timeline::curve::Fitted,
-    self_replica::loopback::Arrival,
-};
+use crate::{foreign_dynamics::PlaybackProbe, link_sim::Net, self_replica::loopback::Arrival};
 
 /// The clip an avatar shows, as both sides name it. Jog and run are one clip: the velocity
 /// fallback has one clip for both.
@@ -148,17 +145,26 @@ pub struct DrawnPair {
     /// clock in a [`rig::Sample`].
     pub from: f64,
     pub to: f64,
-    /// How the two-piece edges draw the pair ([`Fitted`]), whichever edges the receiver plays: one
-    /// cubic where its two sent velocities explain its travel, else a step or a line.
-    pub fitted: Fitted,
+    /// How the edges the receiver plays draw the pair; `None` for edges the rig does not class.
+    pub drawn: Option<Drawn>,
     /// The change between the two sent velocities, m/s; not a number when one has none.
     pub step: f32,
     /// What a stepped pair's two pieces leave of its travel, spread over it, m/s; zero for the
     /// others.
     pub left: f32,
-    /// The shared-tangent edges draw the pair other than as one cubic through its sent slopes:
-    /// straight across a hole, or with an end slope across the ground clamped.
-    pub shared_break: bool,
+}
+
+/// How the receive path draws a pair of received states, whichever edges it plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    /// One cubic through both sent velocities.
+    Cubic,
+    /// One cubic with an end slope clamped.
+    Clamped,
+    /// The first sent velocity, then a step to the second.
+    Stepped,
+    /// A straight line.
+    Line,
 }
 
 /// A receive path for one remote player: what arrives in, one rendered frame out. Times are
