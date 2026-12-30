@@ -9,6 +9,9 @@ import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { catalogClient, catalogRow, catalogTransport, COLLECTION, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type CatalogAnswers, type CatalogScenario } from "../fixtures";
 import { marketplaceOn } from "../../market/testing-flags";
 import OutfitDetail, { readEmoteDefinition } from "./OutfitDetail";
+import { reportOutfitAddedToCart, reportOutfitViewed } from "../../market/lib/funnelEvents";
+
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), reportOutfitAddedToCart: vi.fn(async () => {}), reportOutfitViewed: vi.fn(async () => {}) }));
 
 const OUTFIT = {
   id: "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
@@ -266,5 +269,18 @@ describe("reading an outfit emote's definition", () => {
     const cancelled = readEmoteDefinition("urn:decentraland:matic:collections-v2:0x0:8", query.signal);
     query.abort();
     await expect(cancelled).resolves.toBeNull();
+  });
+});
+
+describe("when an outfit's page is opened and its look added", () => {
+  it("should report the view once and the add once, with how many items went to the cart", async () => {
+    vi.mocked(reportOutfitViewed).mockClear();
+    vi.mocked(reportOutfitAddedToCart).mockClear();
+    outfit();
+    await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent("Add 2 items to cart"));
+    expect(vi.mocked(reportOutfitViewed).mock.calls).toEqual([[OUTFIT.id, 2]]);
+    fireEvent.click(screen.getByTestId("outfit-detail-cta"));
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(2));
+    await waitFor(() => expect(vi.mocked(reportOutfitAddedToCart).mock.calls).toEqual([[{ outfitId: OUTFIT.id, added: 2, skippedInCart: 0, skippedOwn: 0, skippedUnavailable: 0 }]]));
   });
 });

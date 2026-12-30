@@ -16,6 +16,9 @@ import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCach
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import Items from "./Items";
+import { useListReports } from "../../market/lib/funnelEvents";
+
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), useListReports: vi.fn() }));
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
@@ -840,5 +843,17 @@ describe("a search across the creator-sales switch", () => {
     expect(await screen.findByTestId("card-sale-badge")).toBeTruthy();
     act(() => primeRemoteFlags({}));
     await waitFor(() => expect(screen.queryByTestId("card-sale-badge")).toBeNull());
+  });
+});
+
+describe("when a search's results settle", () => {
+  it("should hand the list's reports the search, its count and its filters", async () => {
+    vi.mocked(useListReports).mockClear();
+    items("/shop/items?q=hat&rarities=epic", { client: catalogClient() });
+    const shown = await screen.findAllByTestId("card");
+    const last = vi.mocked(useListReports).mock.calls.at(-1)![0];
+    expect(last).toMatchObject({ query: "hat", settled: true, filters: { rarities: ["epic"], smart: false, sort: "relevance" } });
+    expect(last.resultCount).toBeGreaterThanOrEqual(shown.length);
+    expect(vi.mocked(useListReports).mock.calls[0]![0].settled).toBe(false);
   });
 });

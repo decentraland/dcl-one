@@ -57,6 +57,7 @@ import { navProfileCopy } from "./nav-profile-copy";
 import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
+import { reportNetworkSwitchRequested } from "@/features/shop/market/lib/funnelEvents";
 
 function inboxDescription(row: Notification) {
   const body = notificationBody(row);
@@ -163,7 +164,11 @@ function ProfileNetwork({ provider, label, ethereum, polygon }: { provider: Eip1
       aria-label={label}
       value={pendingChainId ?? chainId}
       disabled={pendingChainId !== null}
-      onChange={(event) => void switchTo(Number(event.currentTarget.value))}
+      onChange={(event) => {
+        const target = Number(event.currentTarget.value);
+        void reportNetworkSwitchRequested(chainId, target);
+        void switchTo(target);
+      }}
     >
       {chainId !== ethereum && chainId !== polygon ? (
         <option value={chainId} disabled>{chainLabel(chainId)}</option>

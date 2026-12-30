@@ -13,6 +13,9 @@ import CreditsPage from "./CreditsPage";
 import { grantedPackArt } from "./packArt";
 import { ORDER_NOT_FOUND } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
 import { bindBuyNowTopUp, bindTopUpReturn, keepHandoffsOf, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takeTopUpReturn } from "./returns";
+import { reportBuyCreditsCancelled, reportBuyCreditsCompleted, reportBuyCreditsPending, reportBuyCreditsStarted, reportRedirectedToStripe } from "../market/lib/funnelEvents";
+
+vi.mock("../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../market/lib/funnelEvents")>()), reportBuyCreditsCancelled: vi.fn(async () => {}), reportBuyCreditsCompleted: vi.fn(async () => {}), reportBuyCreditsPending: vi.fn(async () => {}), reportBuyCreditsStarted: vi.fn(async () => {}), reportRedirectedToStripe: vi.fn(async () => {}) }));
 
 afterEach(() => sessionStorage.clear());
 
@@ -431,5 +434,34 @@ describe("the credits page", () => {
     const { demo } = renderCredits({ path: "/shop/credits?order=order-9&canceled=1", handlers: { cancelPackOrder: () => ({ ok: true }) } });
     await screen.findByText(/^Payment canceled/);
     await waitFor(() => expect(demo.shop.log.some((r) => r.name === "cancelPackOrder" && r.params.orderId === "order-9")).toBe(true));
+  });
+});
+
+describe("when a pack is bought on the credits page", () => {
+  const reports = [reportBuyCreditsStarted, reportRedirectedToStripe, reportBuyCreditsCompleted, reportBuyCreditsCancelled, reportBuyCreditsPending].map((fn) => vi.mocked(fn));
+  const counts = () => reports.map((fn) => fn.mock.calls.length);
+  const clear = () => reports.forEach((fn) => fn.mockClear());
+
+  it("should report the start and the redirect once each when a pack is chosen", async () => {
+    clear();
+    const { openExternal } = renderCredits();
+    await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[1]!));
+    await waitFor(() => expect(openExternal).toHaveBeenCalled());
+    expect(counts()).toEqual([1, 1, 0, 0, 0]);
+  });
+
+  it("should report the purchase once when the buyer comes back and the Credits were added", async () => {
+    clear();
+    renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "credited", creditsGranted: 100, newBalance: 200 }) } });
+    await screen.findByTestId("credits-success");
+    expect(counts()).toEqual([0, 0, 1, 0, 0]);
+  });
+
+  it("should report a cancellation once when the buyer comes back without paying", async () => {
+    clear();
+    renderCredits({ path: "/shop/credits?order=order-9&canceled=1", handlers: { cancelPackOrder: () => ({ ok: true }) } });
+    await screen.findByText(/^Payment canceled/);
+    expect(counts()).toEqual([0, 0, 0, 1, 0]);
+    expect(vi.mocked(reportBuyCreditsCancelled)).toHaveBeenCalledWith();
   });
 });

@@ -22,6 +22,7 @@ import "../components/rail.css";
 import "./overviewoutfits.css";
 import { shopReads } from "@/data/lib/shop/reads";
 import accessibility from "../../ShopAccessibility.module.css";
+import { reportOutfitAddedToCart } from "../../market/lib/funnelEvents";
 
 const MAX_DOTS = 6;
 const DEFAULT_GRADIENT = { from: "#c640cd", to: "#691fa9" } as const;
@@ -124,6 +125,7 @@ function OutfitCard({ outfit, items, resolving }: { outfit: OutfitSummary; items
       shopCart.add({ ...input, provenance: { source: "outfit", outfitId: outfit.id } });
       n++;
     }
+    void reportOutfitAddedToCart({ outfitId: outfit.id, added: n, skippedInCart: 0, skippedOwn: 0, skippedUnavailable: outfit.items.length - n });
     if (n > 0) setAdded(true);
   };
 

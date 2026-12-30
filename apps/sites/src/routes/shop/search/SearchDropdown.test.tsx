@@ -11,6 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { catalogClient, catalogRow, PRIMARY_WEARABLE, ShopHarness, SUGGESTIONS, type CatalogAnswers } from "@/features/shop/discovery/fixtures";
 import { clearRecentSearches, recordSearch } from "./recent-searches";
 import SearchDropdown from "./SearchDropdown";
+import { reportSuggestionClicked } from "@/features/shop/market/lib/funnelEvents";
+
+vi.mock("@/features/shop/market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("@/features/shop/market/lib/funnelEvents")>()), reportSuggestionClicked: vi.fn(async () => {}) }));
 
 vi.hoisted(() => {
   Object.assign(window, {
@@ -183,5 +186,19 @@ describe("when suggestions can be retried", () => {
     fireEvent.change(input, { target: { value: "hat" } });
     fireEvent.click(within(await screen.findByRole("alert")).getByRole("button"));
     expect(await screen.findByRole("option", { name: "See all 1 results" })).toBeTruthy();
+  });
+});
+
+describe("when a suggestion is picked", () => {
+  it("should report it once, with its kind, its place and how it was picked", async () => {
+    vi.mocked(reportSuggestionClicked).mockClear();
+    const { input } = box();
+    fireEvent.change(input, { target: { value: "nacho" } });
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(2));
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/item/"));
+    expect(reportSuggestionClicked).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reportSuggestionClicked).mock.calls[0]![0]).toMatchObject({ type: "item", position: 0, via: "keyboard" });
   });
 });

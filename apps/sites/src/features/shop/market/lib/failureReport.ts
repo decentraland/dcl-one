@@ -155,7 +155,7 @@ function reasonAt(error: unknown, depth: number): ShopFailureReason {
   return "unknown";
 }
 
-function stoppedOnPurpose(error: unknown, depth = 0): boolean {
+export function stoppedOnPurpose(error: unknown, depth = 0): boolean {
   const name = nameOf(error);
   if (STOPPED_ON_PURPOSE.has(name)) return true;
   if (name === "RelistFailedError" || depth >= MAX_DEPTH) return false;

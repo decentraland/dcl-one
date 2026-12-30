@@ -6,6 +6,7 @@
 // that went out, or may have, is never sent again from here. An email account sends a token on Ethereum from its own
 // address (`useEthereumByEmail`): after the address, that is EthereumTransfer's.
 
+import { reportItemTransferred } from "../lib/funnelEvents";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -219,6 +220,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
       });
       patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
+      void reportItemTransferred(token.contractAddress);
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       // It may have moved from another tab: another try starts from the token as it is now.

@@ -32,6 +32,7 @@ import gridPager from "../components/GridPager.module.css";
 import "../components/browselayout.css";
 import "./items.css";
 import { shopReads } from "@/data/lib/shop/reads";
+import { useListReports } from "../../market/lib/funnelEvents";
 
 const SEO_TITLE = "Browse Collectibles";
 const seoSearchTitle = (query: string) => `Search results for “${query}”`;
@@ -116,6 +117,8 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
     if (nextPage === page) return;
     setSearchParams(pageParams(searchParams, nextPage));
   };
+
+  useListReports({ query: q, settled: !showSkeletons && !grid.error, resultCount: grid.total, filters: { category, subCategory: subCategory ?? null, rarities, status, smart, sort: sortOption.key } });
 
   const listingsFreshness = useListingsFreshness(isUnified && category !== "names");
 

@@ -2,12 +2,12 @@
 //       app/src/components/CreatorBadge/CreatorBadge.tsx;
 //       shop@2d3bf62:app/src/hooks/useFavoriteCount.ts, app/src/components/CreatorName/CreatorName.tsx
 
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
-import { CardLink, DetailItem } from "./CardLink";
+import { CardLink, DetailItem, DetailPlace } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { cartLineId } from "@shop/cart/store";
 import { shopCart, useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -162,6 +162,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const [thumbFailures, setThumbFailures] = useState(0);
   const thumbSource = item.thumbnail ? (thumbFailures ? item.thumbnail : publicThumbnail(item.thumbnail, 320, thumbnailBase)) : undefined;
   const early = position !== undefined && position < 10;
+  const place = useMemo(() => ({ source, position }), [source, position]);
   // A browse card, in either mode (a creator's unlisted items and the off-catalogue grids are view cards), says
   // NOT FOR SALE for a mint with no copies left, as upstream's AssetCard: to a buyer the two mean the same.
   // The outfit pages, which read cardPrice directly, keep upstream's SOLD OUT.
@@ -238,6 +239,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // chunks one import level at a time.
   return (
     <DetailItem.Provider value={item}>
+      <DetailPlace.Provider value={place}>
       <ShopCard
         variant="catalogue"
         data-testid="card"
@@ -375,6 +377,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           ) : null
         }
       />
+      </DetailPlace.Provider>
     </DetailItem.Provider>
   );
 }

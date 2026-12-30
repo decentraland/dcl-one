@@ -35,6 +35,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
+import { reportBuyCreditsPrompted, reportBuyCreditsStarted, reportRedirectedToStripe } from "../../market/lib/funnelEvents";
 import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, Skeleton, ShopManaText, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
 import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
@@ -439,6 +440,13 @@ export function NoFundsBody(props: {
       mounted.current = false;
     };
   }, []);
+  // Told once per time the screen opens, whichever purchase opened it.
+  const prompted = useRef(false);
+  useEffect(() => {
+    if (prompted.current) return;
+    prompted.current = true;
+    void reportBuyCreditsPrompted(props.testId === "cart-checkout" ? "cart_checkout" : "checkout");
+  }, [props.testId]);
   const iap = isIapMode();
   // The node's card switch (`cardPurchases` on the buyer's balance read): off, the packs and Buy give way to a
   // line saying so, as in the app. A balance that can't be read leaves the node's own refusal to say so; one still
@@ -458,6 +466,7 @@ export function NoFundsBody(props: {
     setError(null);
     const review = props.review();
     const leaving = props.onLeave();
+    void reportBuyCreditsStarted();
     try {
       const session = await createPackCheckout(selected.id, review, client);
       // The order's answer may come late: a dialog gone, or a review ended meanwhile, leaves for no checkout.
@@ -466,6 +475,7 @@ export function NoFundsBody(props: {
         if (mounted.current) setBusy(false);
         return;
       }
+      if (session.url) void reportRedirectedToStripe();
       props.onCheckout(session);
     } catch (e) {
       props.onFailed(leaving);

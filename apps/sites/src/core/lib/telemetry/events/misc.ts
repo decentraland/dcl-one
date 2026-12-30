@@ -28,6 +28,11 @@ export type MiscEvents = {
     track_deferred: boolean;
     track_delivered_at: number;
   };
+  "Shop Abandoned Sale": {
+    last_step: "form" | "pick" | "review";
+    reason: string;
+    source: string;
+  };
   "Shop Added To Cart": {
     cart_size: number;
     category: string;
@@ -35,10 +40,75 @@ export type MiscEvents = {
     item_id: string;
     source: "add_to_cart" | "buy_now";
   };
+  "Shop Applied Filter": {
+    filters: { category: string; sub_category: string; rarities: string[]; status: string; smart: boolean; sort: string; };
+    result_count: number;
+  };
+  "Shop Buy Credits Cancelled": {
+    provider: string;
+    step?: string;
+  };
+  "Shop Buy Credits Pending": {
+    step: string;
+  };
+  "Shop Buy Credits Prompted": {
+    from: "cart_checkout" | "checkout";
+  };
+  "Shop Clicked Item": {
+    contract_address: string;
+    item_id: string;
+    position: null | number;
+    source: string;
+  };
+  "Shop Completed Buy Credits": {
+    provider: string;
+  };
   "Shop Completed Purchase": {
     checkout_source: "buy_now" | "cart";
     items_count: number;
     payment_type: "credits" | "credits_and_mana" | "mana";
+  };
+  "Shop Created Sale": {
+    capped: boolean;
+    collections: number;
+    discount_pct: number;
+    duration_h: number;
+    sale_id: string;
+    scheduled: false;
+    source: string;
+  };
+  "Shop Listed Item": {
+    contract_address: string;
+    is_primary: true;
+    item_id: string;
+    listing_type: string;
+  };
+  "Shop Listing Failed": {
+    error_code: "account_changed" | "api_error" | "listing_changed" | "network" | "relay_failed" | "relay_refused" | "service_unavailable" | "timeout" | "tx_pending" | "tx_reverted" | "unknown" | "user_rejected" | "wrong_network";
+    listing_type: string;
+  };
+  "Shop Migrated Listing": {
+    contract_address: string;
+    item_id: string;
+  };
+  "Shop Network Switch Requested": {
+    from_chain_id: number;
+    to_chain_id: number;
+  };
+  "Shop Outfit Added To Cart": {
+    items_added: number;
+    items_skipped_in_cart: number;
+    items_skipped_own: number;
+    items_skipped_unavailable: number;
+    outfit_id: string;
+  };
+  "Shop Outfit Published": {
+    item_count: number;
+    outfit_id: string;
+  };
+  "Shop Outfit Viewed": {
+    item_count: number;
+    outfit_id: string;
   };
   "Shop Purchase Cancelled": {
     cart_size: number;
@@ -53,15 +123,51 @@ export type MiscEvents = {
     payment_type: "credits" | "credits_and_mana" | "mana";
     step: string;
   };
+  "Shop Redirected To Stripe": Record<string, never>;
   "Shop Removed From Cart": {
     cart_size: number;
     contract_address: string;
     item_id: string;
   };
+  "Shop Reviewed Sale": {
+    capped: boolean;
+    discount_pct: number;
+    duration_h: number;
+    scheduled: false;
+    source: string;
+  };
+  "Shop Search Suggestion Clicked": {
+    contract_address: string;
+    facet_key: string;
+    facet_kind: string;
+    item_id: string;
+    position: number;
+    section: "collections" | "creators" | "facets" | "items";
+    type: "collection" | "creator" | "facet" | "item";
+    via: "click" | "keyboard";
+  };
+  "Shop Searched": {
+    result_count: number;
+  };
+  "Shop Started Buy Credits": {
+    provider: string;
+  };
   "Shop Started Checkout": {
     cart_size: number;
     checkout_source: "buy_now" | "cart";
     payment_type: "credits" | "credits_and_mana" | "mana";
+  };
+  "Shop Started Sale": {
+    preselected: boolean;
+    source: string;
+  };
+  "Shop Transferred Item": {
+    contract_address: string;
+  };
+  "Shop Tried On Outfit": {
+    cart_size: number;
+    emotes: number;
+    wearables: number;
   };
   "Shop Viewed Item": {
     category: string;

@@ -23,6 +23,7 @@ import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { postListingWithRetry } from "../lib/import";
+import { reportItemListed, reportListingFailed } from "../../market/lib/funnelEvents";
 import { settleMoving } from "../lib/movingListings";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
@@ -142,8 +143,9 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           // What this press showed: "ready" promised no approval, so one found missing now is not asked for on it.
           const shownReady = enabled === true;
           let approvalNotShown = false;
+          let failure: unknown = null;
           void (async () => {
-            const done = await write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
+            const done = await write.run("Enabling sales for this collection…", "On sale.", (progress, review) => (async () => {
               const approval = await ensureMinter({
                 provider,
                 review,
@@ -199,9 +201,14 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
               await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
               return created.id;
-            });
+            })().catch((e: unknown) => {
+              failure = e;
+              throw e;
+            }));
             // Not a failure to show: the dialog changed to the approval it needs.
-            if (!done && approvalNotShown) write.reset();
+            if (done) void reportItemListed({ contract: item.contractAddress, itemId: item.blockchainItemId });
+            else if (approvalNotShown) write.reset();
+            else void reportListingFailed(failure);
           })();
         }}
       >

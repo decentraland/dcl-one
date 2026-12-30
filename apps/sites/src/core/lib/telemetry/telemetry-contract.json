@@ -173,6 +173,28 @@
         }
       }
     },
+    "Shop Abandoned Sale": {
+      "loose": false,
+      "props": {
+        "last_step": {
+          "kind": "enum-string",
+          "values": [
+            "form",
+            "pick",
+            "review"
+          ],
+          "optional": false
+        },
+        "reason": {
+          "kind": "string",
+          "optional": false
+        },
+        "source": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "Shop Added To Cart": {
       "loose": false,
       "props": {
@@ -202,6 +224,84 @@
         }
       }
     },
+    "Shop Applied Filter": {
+      "loose": false,
+      "props": {
+        "filters": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "result_count": {
+          "kind": "number",
+          "optional": false
+        }
+      }
+    },
+    "Shop Buy Credits Cancelled": {
+      "loose": false,
+      "props": {
+        "provider": {
+          "kind": "string",
+          "optional": false
+        },
+        "step": {
+          "kind": "string",
+          "optional": true
+        }
+      }
+    },
+    "Shop Buy Credits Pending": {
+      "loose": false,
+      "props": {
+        "step": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Buy Credits Prompted": {
+      "loose": false,
+      "props": {
+        "from": {
+          "kind": "enum-string",
+          "values": [
+            "cart_checkout",
+            "checkout"
+          ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Clicked Item": {
+      "loose": false,
+      "props": {
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "position": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "source": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Completed Buy Credits": {
+      "loose": false,
+      "props": {
+        "provider": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "Shop Completed Purchase": {
       "loose": false,
       "props": {
@@ -224,6 +324,165 @@
             "credits_and_mana",
             "mana"
           ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Created Sale": {
+      "loose": false,
+      "props": {
+        "capped": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "collections": {
+          "kind": "number",
+          "optional": false
+        },
+        "discount_pct": {
+          "kind": "number",
+          "optional": false
+        },
+        "duration_h": {
+          "kind": "number",
+          "optional": false
+        },
+        "sale_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "scheduled": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "source": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Listed Item": {
+      "loose": false,
+      "props": {
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "is_primary": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "listing_type": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Listing Failed": {
+      "loose": false,
+      "props": {
+        "error_code": {
+          "kind": "enum-string",
+          "values": [
+            "account_changed",
+            "api_error",
+            "listing_changed",
+            "network",
+            "relay_failed",
+            "relay_refused",
+            "service_unavailable",
+            "timeout",
+            "tx_pending",
+            "tx_reverted",
+            "unknown",
+            "user_rejected",
+            "wrong_network"
+          ],
+          "optional": false
+        },
+        "listing_type": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Migrated Listing": {
+      "loose": false,
+      "props": {
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Network Switch Requested": {
+      "loose": false,
+      "props": {
+        "from_chain_id": {
+          "kind": "number",
+          "optional": false
+        },
+        "to_chain_id": {
+          "kind": "number",
+          "optional": false
+        }
+      }
+    },
+    "Shop Outfit Added To Cart": {
+      "loose": false,
+      "props": {
+        "items_added": {
+          "kind": "number",
+          "optional": false
+        },
+        "items_skipped_in_cart": {
+          "kind": "number",
+          "optional": false
+        },
+        "items_skipped_own": {
+          "kind": "number",
+          "optional": false
+        },
+        "items_skipped_unavailable": {
+          "kind": "number",
+          "optional": false
+        },
+        "outfit_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Outfit Published": {
+      "loose": false,
+      "props": {
+        "item_count": {
+          "kind": "number",
+          "optional": false
+        },
+        "outfit_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Outfit Viewed": {
+      "loose": false,
+      "props": {
+        "item_count": {
+          "kind": "number",
+          "optional": false
+        },
+        "outfit_id": {
+          "kind": "string",
           "optional": false
         }
       }
@@ -297,6 +556,10 @@
         }
       }
     },
+    "Shop Redirected To Stripe": {
+      "loose": false,
+      "props": {}
+    },
     "Shop Removed From Cart": {
       "loose": false,
       "props": {
@@ -309,6 +572,102 @@
           "optional": false
         },
         "item_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Reviewed Sale": {
+      "loose": false,
+      "props": {
+        "capped": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "discount_pct": {
+          "kind": "number",
+          "optional": false
+        },
+        "duration_h": {
+          "kind": "number",
+          "optional": false
+        },
+        "scheduled": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "source": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Search Suggestion Clicked": {
+      "loose": false,
+      "props": {
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "facet_key": {
+          "kind": "string",
+          "optional": false
+        },
+        "facet_kind": {
+          "kind": "string",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "position": {
+          "kind": "number",
+          "optional": false
+        },
+        "section": {
+          "kind": "enum-string",
+          "values": [
+            "collections",
+            "creators",
+            "facets",
+            "items"
+          ],
+          "optional": false
+        },
+        "type": {
+          "kind": "enum-string",
+          "values": [
+            "collection",
+            "creator",
+            "facet",
+            "item"
+          ],
+          "optional": false
+        },
+        "via": {
+          "kind": "enum-string",
+          "values": [
+            "click",
+            "keyboard"
+          ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Searched": {
+      "loose": false,
+      "props": {
+        "result_count": {
+          "kind": "number",
+          "optional": false
+        }
+      }
+    },
+    "Shop Started Buy Credits": {
+      "loose": false,
+      "props": {
+        "provider": {
           "kind": "string",
           "optional": false
         }
@@ -336,6 +695,45 @@
             "credits_and_mana",
             "mana"
           ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Started Sale": {
+      "loose": false,
+      "props": {
+        "preselected": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "source": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Transferred Item": {
+      "loose": false,
+      "props": {
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Tried On Outfit": {
+      "loose": false,
+      "props": {
+        "cart_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "emotes": {
+          "kind": "number",
+          "optional": false
+        },
+        "wearables": {
+          "kind": "number",
           "optional": false
         }
       }

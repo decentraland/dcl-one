@@ -30,6 +30,7 @@ import { subCategoryLabel } from "@shop/discovery/lib/categories";
 import type { ShopClient } from "@shop/api/shop";
 import { shopFlags } from "@dcl/one-ui/apps/shop/flags";
 import "./search.css";
+import { reportSuggestionClicked } from "@/features/shop/market/lib/funnelEvents";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 
 const DEBOUNCE_MS = 200;
@@ -159,7 +160,7 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
       return [...recents, ...popular];
     }
     const out: ShopSearchRow[] = [];
-    for (const f of facets) {
+    for (const [position, f] of facets.entries()) {
       out.push({
         id: suggestionRowId("facet", facetId(f)),
         kind: "facet",
@@ -168,10 +169,13 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
         title: facetLabel(f),
         sub: facetPath(f) || undefined,
         thumb: <FacetThumb facet={f} />,
-        activate: () => go(facetUrl(f)),
+        activate: (via) => {
+          void reportSuggestionClicked({ type: "facet", position, via, facetKind: f.kind, facetKey: f.key });
+          go(facetUrl(f));
+        },
       });
     }
-    for (const item of data.items) {
+    for (const [position, item] of data.items.entries()) {
       const path = detailRouteFor(item);
       out.push({
         id: suggestionRowId("item", item.id),
@@ -188,20 +192,27 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
             rarity={entryRarity(item.rarity)}
           />
         ),
-        activate: () => path && go(path),
+        activate: (via) => {
+          if (!path) return;
+          void reportSuggestionClicked({ type: "item", position, via, contract: item.contractAddress, itemId: item.itemId ?? undefined });
+          go(path);
+        },
       });
     }
-    for (const col of data.collections) {
+    for (const [position, col] of data.collections.entries()) {
       out.push({
         id: suggestionRowId("collection", col.contractAddress),
         kind: "collection",
         section: "collections",
         label: col.name,
         entry: <CollectionEntry readOptions={readOptions} contractAddress={col.contractAddress} name={col.name} query={query} creator={byCreator(col.creator, col.creatorName)} />,
-        activate: () => go(`${SHOP_BASE}/collection/${col.contractAddress}`),
+        activate: (via) => {
+          void reportSuggestionClicked({ type: "collection", position, via, contract: col.contractAddress });
+          go(`${SHOP_BASE}/collection/${col.contractAddress}`);
+        },
       });
     }
-    for (const cr of data.creators) {
+    for (const [position, cr] of data.creators.entries()) {
       out.push({
         id: suggestionRowId("creator", cr.address),
         kind: "creator",
@@ -213,7 +224,10 @@ export default function SearchDropdown({ debounceMs = DEBOUNCE_MS, client = site
             {cr.face ? <img src={cr.face} alt="" /> : null}
           </span>
         ),
-        activate: () => go(`${SHOP_BASE}/items/creator/${cr.address}`),
+        activate: (via) => {
+          void reportSuggestionClicked({ type: "creator", position, via });
+          go(`${SHOP_BASE}/items/creator/${cr.address}`);
+        },
       });
     }
     if (data.total > 0)

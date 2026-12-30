@@ -49,6 +49,7 @@ import signInIllustration from "./outfit-assets/signin-empty.svg";
 import { outfitRefOf } from "@shop/discovery/lib/outfitRef";
 import "./outfitstudio.css";
 import { shopReads } from "@/data/lib/shop/reads";
+import { reportOutfitPublished } from "../../market/lib/funnelEvents";
 
 
 const COPY = {
@@ -404,6 +405,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
       setDraft(toDraft(saved));
       setDirty(false);
       refreshOutfits();
+      if (published && !draft.published) void reportOutfitPublished(saved.id, saved.items.length);
       setNotice(published && !draft.published ? "Outfit published" : "Outfit saved");
       if (isNew) {
         primeShopQuery(["outfit", saved.id, "studio"], saved);

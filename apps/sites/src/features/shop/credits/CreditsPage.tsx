@@ -23,6 +23,7 @@ import { PacksFailed } from "./PacksFailed";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
+import { reportBuyCreditsCancelled, reportBuyCreditsCompleted, reportBuyCreditsPending, reportBuyCreditsStarted, reportRedirectedToStripe } from "../market/lib/funnelEvents";
 import { clearTopUpHandoffs, takeTopUpReturn } from "./returns";
 import { bundledArtFor, grantedPackArt } from "./packArt";
 import loaderLogo from "./assets/loader-logo.svg?url";
@@ -218,7 +219,7 @@ function CreditsScreen() {
   }, [setParams]);
 
   const pollForGrant = useCallback(
-    async (orderId: string) => {
+    async (orderId: string, paidElsewhere = true) => {
       setPhase("processing");
       const ac = new AbortController();
       abortRef.current = ac;
@@ -229,6 +230,8 @@ function CreditsScreen() {
         if (result.status === "credited") {
           const credits = result.creditsGranted ?? 0;
           setGranted(credits > 0 ? credits : null);
+          // An order the node settled with no payment page (its test mode) is not a sale.
+          if (paidElsewhere) void reportBuyCreditsCompleted();
           // Only a hand-off this order's top-up left: the page it returns to learns which order it was.
           const back = takeTopUpReturn(Date.now(), orderId);
           if (back) {
@@ -238,6 +241,7 @@ function CreditsScreen() {
           }
           setPhase("success");
         } else if (result.status === "abandoned" || result.status === "initiated") {
+          void reportBuyCreditsCancelled(true);
           clearTopUpHandoffs();
           setCanceledNote(true);
           setPhase("select");
@@ -252,6 +256,7 @@ function CreditsScreen() {
           setError("We couldn't find that Credits purchase for this account. If you paid with another account, sign in with it to see your Credits.");
           setPhase("error");
         } else {
+          void reportBuyCreditsPending();
           clearTopUpHandoffs();
           setPhase(result.status === "pending" ? "pending" : "unconfirmed");
         }
@@ -270,6 +275,7 @@ function CreditsScreen() {
     const canceled = params.get("canceled") != null;
     if (canceled) {
       handled.current = true;
+      void reportBuyCreditsCancelled();
       if (orderId && account) void cancelCreditOrder(orderId, services.client);
       clearTopUpHandoffs();
       clearReturnParams();
@@ -297,16 +303,18 @@ function CreditsScreen() {
     setCanceledNote(false);
     setPhase("redirecting");
     const review = packCheckouts.begin();
+    void reportBuyCreditsStarted();
     try {
       const session = await createPackCheckout(pack.id, review, services.client);
       // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's. Dropped
       // only once there is a checkout to open: a start that fails takes nobody's way back.
       clearTopUpHandoffs();
       if (session.url) {
+        void reportRedirectedToStripe();
         services.openExternal(session.url);
         return;
       }
-      void pollForGrant(session.orderId);
+      void pollForGrant(session.orderId, false);
     } catch (e) {
       // The buyer left, came back to the packs or signed in with another account while the order was created: however it
       // was answered, there is nothing to say of it.

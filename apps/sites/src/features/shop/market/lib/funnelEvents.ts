@@ -1,11 +1,13 @@
-// The web Shop's buying-funnel events, sent to the Shop's Segment source under the names the in-world Shop sends
-// (library/explorer-core/features/shop/commerceWire.json); `Shop Viewed Item` keeps the web Shop's own name. Reporting never throws and never changes what the buyer sees.
+// The web Shop's events, sent to the Shop's Segment source: the buying funnel under the names the in-world Shop sends
+// (library/explorer-core/features/shop/commerceWire.json); the rest (browsing, Credits packs, selling, outfits) under the web Shop's own names. No price, wallet or token id goes in a property. Reporting never throws and never changes what the buyer sees.
 import { useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
 import { lookupSession } from "@/core/lib/telemetry/page-view";
 import { track, withoutSensitivePath, type TrackContext } from "@/core/lib/telemetry/track";
 import { trackedUserDropped } from "@/core/lib/telemetry/tracked-user";
+
+import { shopFailureReason, stoppedOnPurpose } from "./failureReport";
 
 type Session = () => Promise<{ sid: string; userId?: string } | null>;
 
@@ -167,4 +169,162 @@ export function reportPurchaseOutcome(groups: readonly RunGroup[], results: Reco
   } catch {
     // Dropped.
   }
+}
+
+/** Runs `emit` with the Shop-source context; a report never throws. */
+async function send(session: Session, emit: (ctx: TrackContext) => void): Promise<void> {
+  try {
+    const ctx = await shopContext(session);
+    if (ctx) emit(ctx);
+  } catch {
+    // Dropped.
+  }
+}
+
+/** The list a card was clicked in and its place there; a resale's token id is not sent. */
+export type CardPlace = { source: string; position?: number };
+
+export function reportItemClicked(card: FunnelLine & CardPlace, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Clicked Item", { contract_address: card.contract.toLowerCase(), item_id: card.itemId ?? "", source: card.source, position: card.position ?? null }, ctx));
+}
+
+/** Which purchase found the Credits short: a page's Buy now dialog or the cart's checkout. */
+export type CreditsPromptFrom = "checkout" | "cart_checkout";
+
+export function reportBuyCreditsPrompted(from: CreditsPromptFrom, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Buy Credits Prompted", { from }, ctx));
+}
+
+/** A pack purchase's steps. No pack price, Credits amount or order id is sent. */
+export function reportBuyCreditsStarted(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Started Buy Credits", { provider: "stripe" }, ctx));
+}
+
+export function reportRedirectedToStripe(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Redirected To Stripe", {}, ctx));
+}
+
+export function reportBuyCreditsCompleted(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Completed Buy Credits", { provider: "stripe" }, ctx));
+}
+
+/** `atGrant`: the order was read as left unpaid, instead of the buyer coming back without paying. */
+export function reportBuyCreditsCancelled(atGrant = false, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Buy Credits Cancelled", atGrant ? { provider: "stripe", step: "grant" } : { provider: "stripe" }, ctx));
+}
+
+export function reportBuyCreditsPending(session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Buy Credits Pending", { step: "grant" }, ctx));
+}
+
+export function reportItemListed(item: FunnelLine, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Listed Item", { contract_address: item.contract.toLowerCase(), item_id: item.itemId ?? "", listing_type: "primary", is_primary: true }, ctx));
+}
+
+/** Sends the failure's category from a fixed list, never the error's own text; a write stopped on purpose is no failure. */
+export function reportListingFailed(error: unknown, session: Session = lookupSession): Promise<void> {
+  if (stoppedOnPurpose(error)) return Promise.resolve();
+  return send(session, (ctx) => track("Shop Listing Failed", { listing_type: "primary", error_code: shopFailureReason(error) }, ctx));
+}
+
+export function reportListingMigrated(item: FunnelLine, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Migrated Listing", { contract_address: item.contract.toLowerCase(), item_id: item.itemId ?? "" }, ctx));
+}
+
+/** A creator discount's terms as reviewed: its percentage, its length in hours and whether its uses are capped. */
+export type SaleTerms = { discountPct: number; durationH: number; capped: boolean };
+
+export function reportSaleStarted(preselected: boolean, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Started Sale", { source: "my_store", preselected }, ctx));
+}
+
+export function reportSaleReviewed(terms: SaleTerms, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Reviewed Sale", { source: "my_store", discount_pct: terms.discountPct, duration_h: terms.durationH, scheduled: false, capped: terms.capped }, ctx));
+}
+
+export function reportSaleCreated(sale: SaleTerms & { saleId: string }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) =>
+    track("Shop Created Sale", { source: "my_store", sale_id: sale.saleId, collections: 1, discount_pct: sale.discountPct, duration_h: sale.durationH, scheduled: false, capped: sale.capped }, ctx),
+  );
+}
+
+export function reportSaleAbandoned(lastStep: "pick" | "form" | "review", session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Abandoned Sale", { source: "my_store", last_step: lastStep, reason: "closed" }, ctx));
+}
+
+/** The token id and the recipient are not sent. */
+export function reportItemTransferred(contract: string, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Transferred Item", { contract_address: contract.toLowerCase() }, ctx));
+}
+
+/** The typed text is not sent. */
+export function reportSearched(resultCount: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Searched", { result_count: resultCount }, ctx));
+}
+
+/** A search suggestion picked: what kind, where in its section and how. The typed text and a creator's address are not sent. */
+export type SuggestionClick = { type: "item" | "collection" | "creator" | "facet"; position: number; via: "click" | "keyboard"; contract?: string; itemId?: string; facetKind?: string; facetKey?: string };
+
+const SUGGESTION_SECTION = { item: "items", collection: "collections", creator: "creators", facet: "facets" } as const;
+
+export function reportSuggestionClicked(click: SuggestionClick, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) =>
+    track(
+      "Shop Search Suggestion Clicked",
+      { type: click.type, section: SUGGESTION_SECTION[click.type], position: click.position, via: click.via, contract_address: (click.contract ?? "").toLowerCase(), item_id: click.itemId ?? "", facet_kind: click.facetKind ?? "", facet_key: click.facetKey ?? "" },
+      ctx,
+    ),
+  );
+}
+
+/** An item list's filters as the address holds them. No price range is sent. */
+export type ListFilters = { category: string; subCategory: string | null; rarities: readonly string[]; status: string; smart: boolean; sort: string };
+
+export function reportFilterApplied(filters: ListFilters, resultCount: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) =>
+    track("Shop Applied Filter", { filters: { category: filters.category, sub_category: filters.subCategory ?? "", rarities: [...filters.rarities], status: filters.status, smart: filters.smart, sort: filters.sort }, result_count: resultCount }, ctx),
+  );
+}
+
+/** Sends `Shop Searched` once per search and `Shop Applied Filter` once per change of filters, each once the list has settled. */
+export function useListReports(list: { query: string; settled: boolean; resultCount: number; filters: ListFilters }): void {
+  const { query, settled, resultCount, filters } = list;
+  const searched = useRef<string | null>(null);
+  const applied = useRef<string | null>(null);
+  const signature = JSON.stringify(filters);
+  useEffect(() => {
+    if (!settled) return;
+    if (query && searched.current !== query) void reportSearched(resultCount);
+    searched.current = query;
+    // The filters the list opened with are not a change.
+    if (applied.current !== null && applied.current !== signature) void reportFilterApplied(JSON.parse(signature) as ListFilters, resultCount);
+    applied.current = signature;
+  }, [query, settled, resultCount, signature]);
+}
+
+export function reportOutfitViewed(outfitId: string, itemCount: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Outfit Viewed", { outfit_id: outfitId, item_count: itemCount }, ctx));
+}
+
+/** How many of an outfit's items went to the cart, and how many did not and why. No total is sent. */
+export type OutfitAdd = { outfitId: string; added: number; skippedInCart: number; skippedOwn: number; skippedUnavailable: number };
+
+export function reportOutfitAddedToCart(add: OutfitAdd, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) =>
+    track("Shop Outfit Added To Cart", { outfit_id: add.outfitId, items_added: add.added, items_skipped_in_cart: add.skippedInCart, items_skipped_own: add.skippedOwn, items_skipped_unavailable: Math.max(0, add.skippedUnavailable) }, ctx),
+  );
+}
+
+export function reportOutfitPublished(outfitId: string, itemCount: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Outfit Published", { outfit_id: outfitId, item_count: itemCount }, ctx));
+}
+
+/** The fitting room opened: how many items it holds, by kind. No cart value is sent. */
+export function reportTriedOn(room: { cartSize: number; wearables: number; emotes: number }, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Tried On Outfit", { cart_size: room.cartSize, wearables: room.wearables, emotes: room.emotes }, ctx));
+}
+
+/** Sent when the switch is asked for, whatever the wallet answers. */
+export function reportNetworkSwitchRequested(fromChainId: number, toChainId: number, session: Session = lookupSession): Promise<void> {
+  return send(session, (ctx) => track("Shop Network Switch Requested", { from_chain_id: fromChainId, to_chain_id: toChainId }, ctx));
 }
