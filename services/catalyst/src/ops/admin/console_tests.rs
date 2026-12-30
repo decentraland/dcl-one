@@ -2540,7 +2540,7 @@ async fn place_reports_are_listed_and_settled_behind_the_console_switch() {
     .await;
     assert_refused(status, &body, "OPS_WRITES_ENABLED");
 
-    let (app, _, cookie) = console(&pool, true, domains()).await;
+    let (app, operator, cookie) = console(&pool, true, domains()).await;
     let (status, body) = post(
         &app,
         &cookie,
@@ -2560,11 +2560,26 @@ async fn place_reports_are_listed_and_settled_behind_the_console_switch() {
     assert_eq!(
         (
             body["body"]["data"]["status"].as_str(),
-            body["body"]["data"]["resolution"].as_str()
+            body["body"]["data"]["resolution"].as_str(),
+            body["body"]["data"]["resolved_by"].as_str()
         ),
-        (Some("resolved"), Some("removed")),
+        (Some("resolved"), Some("removed"), Some(operator.as_str())),
         "{body}"
     );
+    // A named moderator is kept, and an open report is settled by nobody.
+    for (patch, by) in [
+        (
+            json!({ "status": "dismissed", "resolved_by": "Jane" }),
+            Some("Jane"),
+        ),
+        (json!({ "status": "open" }), None),
+    ] {
+        let mut request = patch;
+        request["id"] = json!(id.to_string());
+        let (status, body) = post(&app, &cookie, "/admin/api/places/report-resolve", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["data"]["resolved_by"].as_str(), by, "{body}");
+    }
 }
 
 #[tokio::test]

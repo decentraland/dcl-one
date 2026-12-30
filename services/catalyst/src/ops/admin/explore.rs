@@ -651,10 +651,14 @@ pub async fn places_report_resolve(
         return super::console::bad_segment("report-id");
     };
     let extra = body_without(&body, &["id"]).unwrap_or_else(|| json!({}));
-    let patch: ReportPatch = match serde_json::from_value(extra.clone()) {
+    let mut patch: ReportPatch = match serde_json::from_value(extra.clone()) {
         Ok(p) => p,
         Err(e) => return super::console::bad_body(e),
     };
+    // The console's form names nobody: the operator signed in settles it.
+    if patch.resolved_by.is_none() && patch.status.trim() != "open" {
+        patch.resolved_by = Some(session.address().to_string());
+    }
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;
     }
