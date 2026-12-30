@@ -1,5 +1,5 @@
 import type { Entity } from '../../engine/entity'
-import { EntityState, MAX_U16 } from '../../engine/entity'
+import { EntityState, MAX_U16, RESERVED_STATIC_ENTITIES } from '../../engine/entity'
 import type { ComponentDefinition } from '../../engine'
 import type { PreEngine } from '../../engine/types'
 import { ReadWriteByteBuffer } from '../../serialization/ByteBuffer'
@@ -48,6 +48,14 @@ export type OnChangeFunction = (
  * meant, is gone by the time of the send when the entity was removed in the same tick.
  */
 type OutgoingMessage = ReceiveMessage & { localEntityId?: Entity }
+
+/**
+ * Whether peers call it by a name that `@dcl/sdk/levels` gives: a part of a loaded level, or what a
+ * copy hangs from. No entity that a scene shares itself has one. Scripts of a level read where a
+ * part is in the world, so its Transform has the parent's number here, and not a peer's or none.
+ */
+const isOfLevel = (network: INetowrkEntityType | null): boolean =>
+  !!network && network.networkId !== 0 && (network.entityId & MAX_U16) < RESERVED_STATIC_ENTITIES
 
 /**
  * What the renderer was last told of the Transform of an entity that has, or had, a network
@@ -222,6 +230,14 @@ export function crdtSceneSystem(
     return componentId === NetworkEntity.componentId || componentId === NetworkParent.componentId
   }
 
+  /** Peers know the parent by its name, so nothing changes for them. */
+  function giveLocalParent(child: Entity) {
+    const transform = Transform.getOrNull(child)
+    const parent = parents.find(child)
+    if (!transform || (transform.parent ?? NO_PARENT) === (parent ?? NO_PARENT)) return
+    Transform.__setLocally?.(child, { ...transform, parent })
+  }
+
   /**
    * Finds the parent the renderer is to have for each child this tick's messages are about and
    * each that may have another one. Answers with the messages for those with a new parent and no
@@ -245,7 +261,8 @@ export function crdtSceneSystem(
       if (keepTransformTime(entity, message)) newer.add(entity)
       if (rendered.has(entity) || NetworkParent.has(entity)) children.add(entity)
     }
-    for (const child of parents.takeAffected()) children.add(child)
+    const affected = parents.takeAffected()
+    for (const child of affected) children.add(child)
 
     const buffer = new ReadWriteByteBuffer()
     // a core that writes the component has the timestamps, and gives those of every entity
@@ -285,6 +302,8 @@ export function crdtSceneSystem(
       const data = networkUtils.fixTransformParent(message, transform, parent)
       PutComponentOperation.write(child, timestamp + last.ahead, Transform.componentId, data, buffer)
     }
+    // (after the renderer's messages are worked out from what the Transforms had)
+    for (const child of affected) if (isOfLevel(NetworkEntity.getOrNull(child))) giveLocalParent(child)
     crossed.clear()
     return buffer.toBinary()
   }
@@ -429,6 +448,13 @@ export function crdtSceneSystem(
           NetworkParent.has(entityId)
         ) {
           msg.data = networkUtils.fixTransformParent(msg)
+        }
+        if (
+          (msg.type === CrdtMessageType.PUT_COMPONENT || msg.type === CrdtMessageType.PUT_COMPONENT_NETWORK) &&
+          component.componentId === Transform.componentId &&
+          isOfLevel(NetworkEntity.getOrNull(entityId))
+        ) {
+          msg.data = networkUtils.fixTransformParent(msg, undefined, parents.find(entityId))
         }
         const [conflictMessage, value] = component.updateFromCrdt({ ...msg, entityId })
         if (!conflictMessage) {

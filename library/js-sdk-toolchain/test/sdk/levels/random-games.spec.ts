@@ -1,7 +1,10 @@
 import type { Entity } from '../../../packages/@dcl/ecs/src'
+import { EntityState } from '../../../packages/@dcl/ecs/src'
 import { fromPartName } from '../../../packages/@dcl/sdk/network/level-parts'
 import type { Player } from './world'
 import { createWorld } from './world'
+
+const toKey = ({ networkId, entityId }: { networkId: number; entityId: Entity }) => `${networkId}:${entityId}`
 
 // GAMES=2000 FROM=1 to look for one that goes wrong
 const FROM = Number(process.env.FROM ?? 1)
@@ -126,12 +129,18 @@ function getProblem({ world }: Awaited<ReturnType<typeof play>>): string | undef
     if (one !== two) return `${first.userId} sees ${one}\n${player.userId} sees ${two}`
   }
   for (const player of world.players) {
-    const living = new Set(player.added.filter((entity) => player.engine.getEntityState(entity) !== 2))
-    for (const [entity] of player.engine.getEntitiesWith(player.NetworkEntity)) {
-      const isGone = player.engine.getEntityState(entity) === 2
-      if (!isGone && !player.isMarker(entity) && !living.has(entity)) return `${player.userId} has a stray ${entity}`
+    const { engine, NetworkEntity, NetworkParent, Transform } = player
+    const names = new Map([...engine.getEntitiesWith(NetworkEntity)].map(([entity, name]) => [toKey(name), entity]))
+    for (const [entity, name] of engine.getEntitiesWith(NetworkParent)) {
+      if (engine.getEntityState(entity) === EntityState.Removed) continue
+      // Scripts find where a part is in the world by its parent
+      const { parent } = Transform.get(entity)
+      if (parent !== names.get(toKey(name))) return `${player.userId} has ${entity} in ${parent}, not ${toKey(name)}`
     }
-    if (player.look().length !== living.size) return `${player.userId} draws not all of ${living.size}`
+    for (const [entity] of engine.getEntitiesWith(NetworkEntity)) {
+      const isGone = engine.getEntityState(entity) === EntityState.Removed
+      if (!isGone && !Transform.has(entity)) return `${player.userId} has something left of ${entity}`
+    }
   }
   return undefined
 }
@@ -140,13 +149,17 @@ describe('when players do anything at any time', () => {
   it.each([
     ['', false],
     [' with a native core', true]
-  ])('should have all of them see the same in the end%s', async (_, withNativeCore) => {
-    const failed: string[] = []
-    for (let seed = FROM; seed < FROM + GAMES; seed++) {
-      const game = await play(seed, withNativeCore)
-      const problem = getProblem(game)
-      if (problem) failed.push(`Game ${seed}: ${problem}\n${failed.length ? '' : game.log.join('\n')}`)
-    }
-    expect(failed.join('\n')).toBe('')
-  }, 600_000)
+  ])(
+    'should have all of them see the same in the end%s',
+    async (_, withNativeCore) => {
+      const failed: string[] = []
+      for (let seed = FROM; seed < FROM + GAMES; seed++) {
+        const game = await play(seed, withNativeCore)
+        const problem = getProblem(game)
+        if (problem) failed.push(`Game ${seed}: ${problem}\n${failed.length ? '' : game.log.join('\n')}`)
+      }
+      expect(failed.join('\n')).toBe('')
+    },
+    600_000
+  )
 })

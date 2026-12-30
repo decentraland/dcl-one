@@ -130,6 +130,9 @@ export function createScopes({ engine, timers, listeners }: ScopeSources) {
     }
   }
 
+  /** Runs code that belongs to nobody, whoever calls it. */
+  const outside = <T>(code: () => T): T => runIn(undefined, code)
+
   function createScope(): Scope {
     const scope: OwnScope = {
       isOver: false,
@@ -147,7 +150,7 @@ export function createScopes({ engine, timers, listeners }: ScopeSources) {
     return scope
   }
 
-  return { createScope, getCurrent: (): Scope | undefined => current }
+  return { createScope, outside, getCurrent: (): Scope | undefined => current }
 }
 
 export type Scopes = ReturnType<typeof createScopes>

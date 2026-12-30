@@ -20,7 +20,7 @@ import {
 } from '@dcl/ecs'
 import { fromPartName, getBuiltParts, toPartName } from '../network/level-parts'
 import type { AnyComponent, LevelFile } from './level-file'
-import { copyValue, readLevelFile, SCRIPT_COMPONENT, TOP_PART } from './level-file'
+import { copyValue, readLevelFile } from './level-file'
 import type { Scope, Scopes } from './scope'
 
 /** A level of the scene, as the build lists it. */
@@ -67,15 +67,19 @@ declare global {
 
 /** What the loader needs to know about the components of smart items. */
 export type LevelParts = {
+  /** The component that says which scripts an entity has. */
+  scriptComponent: string
   /** Reads the ids that the parts have in the level. Answers with what gives each value to a copy. */
-  read(values: Iterable<{ component: string; value: unknown }>): (copy: {
+  read(
+    values: Iterable<{ component: string; value: unknown }>
+  ): (copy: {
     toEntity(part: number): Entity | undefined
     toId(id: number): number
   }) => (component: AnyComponent, value: unknown) => unknown
-  /** The entity has all its components. */
-  added(entity: Entity): void
-  /** The entity is gone, and whatever is kept of it can go too. */
-  removed(entity: Entity): void
+  /** Whether anything is kept of the entity, which has to be told when it goes. */
+  isKept(entity: Entity): boolean
+  /** Stops everything the entity does, and forgets it. */
+  forget(entity: Entity): void
 }
 
 type ScriptToRun = { entity: Entity; path: string; priority: number; layout?: string; module: unknown }
@@ -114,7 +118,7 @@ type Instance = {
   /** The parts that peers know of, and are not destroyed. */
   sharedParts: Set<number>
   destroyed: Set<number>
-  /** Entities of destroyed parts, which the engine keeps the network name of. */
+  /** Entities of destroyed parts. What they started, such as a timer, goes on until the copy goes. */
   removed: Entity[]
   scope: Scope
   isStarted: boolean
@@ -269,12 +273,11 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
   function forget(entity: Entity) {
     builtParts.delete(entity)
     owners.delete(entity)
-    host.parts.removed(entity)
+    host.parts.forget(entity)
   }
 
   /** Removes an entity without telling peers, who find out by themselves that it has to go. */
   function removeQuietly(entity: Entity) {
-    forget(entity)
     for (const component of [NetworkEntity, NetworkParent, SyncComponents]) {
       if (component.has(entity)) component.deleteFrom(entity)
     }
@@ -330,6 +333,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     if (marker.shown) takeDown(marker.shown)
     for (const [name, slot] of slots) if (slot.marker === marker) slots.delete(name)
     removeQuietly(marker.entity)
+    forget(marker.entity)
   }
 
   function getOwner(entity: Entity): Instance | undefined {
@@ -585,12 +589,12 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       }
       if (instance.sharedParts.has(part)) {
         let components = built.get(entity)
-        if (!components) built.set(entity, (components = new Set([NetworkEntity.componentId, NetworkParent.componentId])))
+        if (!components)
+          built.set(entity, (components = new Set([NetworkEntity.componentId, NetworkParent.componentId])))
         components.add(component.componentId)
       }
     }
     for (const [entity, components] of built) builtParts.set(entity, components)
-    for (const entity of entities.values()) host.parts.added(entity)
 
     instances.set(net, instance)
     instanceOfScope.set(instance.scope, instance)
@@ -634,14 +638,17 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       const inner = markers.get(entity)
       if (inner) {
         drop(inner)
-      } else if (parts.has(entity)) {
-        removeQuietly(entity)
-      } else {
-        forget(entity)
-        if (!isRemoved(entity)) engine.removeEntity(entity)
+        continue
       }
+      forget(entity)
+      if (parts.has(entity)) removeQuietly(entity)
+      else if (!isRemoved(entity)) engine.removeEntity(entity)
     }
-    for (const entity of instance.removed) if (NetworkEntity.has(entity)) NetworkEntity.deleteFrom(entity)
+    for (const entity of instance.removed) {
+      forget(entity)
+      // (the engine keeps the network name of what it removes)
+      if (NetworkEntity.has(entity)) NetworkEntity.deleteFrom(entity)
+    }
     scope.entities.clear()
 
     if (marker.isSpawned && markers.has(marker.entity) && !isRemoved(marker.entity)) clearMarker(marker.entity)
@@ -686,13 +693,10 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
         const entity = entities.get(part)!
         entities.delete(part)
         if (sharedParts.delete(part)) destroyed.add(part)
-        if (isRemoved(entity)) {
-          // (peers are told of the removal with its network name)
-          forget(entity)
-          instance.removed.push(entity)
-        } else {
-          removeQuietly(entity)
-        }
+        builtParts.delete(entity)
+        instance.removed.push(entity)
+        // (peers are told of a removal here with the entity's network name, which has to stay)
+        if (!isRemoved(entity)) removeQuietly(entity)
       }
     }
     for (const part of listed) destroyed.add(part)
@@ -705,7 +709,7 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
   // ---- Scripts
 
   function startScripts(instance: Instance) {
-    const Script = engine.getComponentOrNull(SCRIPT_COMPONENT) as AnyComponent | null
+    const Script = engine.getComponentOrNull(host.parts.scriptComponent) as AnyComponent | null
     if (!Script) return
     const scripts: ScriptToRun[] = []
     for (const entity of instance.entities.values()) {
@@ -850,7 +854,9 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       }
     }
     for (const { scope } of instances.values()) {
-      for (const entity of scope.entities) if (isRemoved(entity)) scope.entities.delete(entity)
+      for (const entity of scope.entities) {
+        if (isRemoved(entity) && !host.parts.isKept(entity)) scope.entities.delete(entity)
+      }
     }
   }
 
@@ -878,7 +884,8 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
   }
 
   return {
-    slot: (name: string, options: SlotOptions = {}): LevelSlot => createSlot(`slot:${name}`, options, getCurrentOwner()),
+    slot: (name: string, options: SlotOptions = {}): LevelSlot =>
+      createSlot(`slot:${name}`, options, getCurrentOwner()),
     spawn,
     loadAt(entity: Entity, level: string, shared: boolean) {
       // One entity, one level: that of everyone or the player's own.
@@ -889,6 +896,13 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
       at(entity, true).unload()
       at(entity, false).unload()
     },
+    /** The entities of what is loaded at the entity or below it. */
+    getLoaded(entity: Entity): Set<Entity> {
+      childrenOf = undefined
+      const below = [...withDescendants([entity])].filter((child) => child !== entity && markers.has(child))
+      return new Set(withDescendants(below))
+    },
+    outside: host.scopes.outside,
     /** Has `made` go away with the copy that `by` is of, if it is of one. */
     keepWith(by: Entity, made: Entity) {
       getOwner(by)?.scope.entities.add(made)

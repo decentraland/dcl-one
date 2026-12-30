@@ -28,7 +28,7 @@ export function toFile(parts: Record<number, Record<string, Json>>, format = 1):
   return JSON.stringify({ format, composite: { version: 1, components: list } })
 }
 
-const at = (x: number, parent?: number) => ({
+export const at = (x: number, parent?: number) => ({
   'core::Transform': {
     position: { x, y: 0, z: 0 },
     rotation: { x: 0, y: 0, z: 0, w: 1 },
@@ -86,9 +86,11 @@ export function createWorld({
     const { engine } = client
     const { Loaded, Destroyed } = defineLevelComponents(engine as any)
     const Health = engine.defineComponent(HEALTH, { left: Schemas.Int })
+    engine.defineComponent('test::Script', {
+      value: Schemas.Array(Schemas.Map({ path: Schemas.String, priority: Schemas.Number }))
+    })
     const contents: Record<string, string> = files ?? createLevels(Health.componentId)
-    const added: Entity[] = []
-    const removed: Entity[] = []
+    const forgotten: Entity[] = []
 
     const room = { isConnected: false, isSynced: false, ticks: 0 }
     const loader = createLoader(engine as any, {
@@ -98,8 +100,9 @@ export function createWorld({
       runScripts: () => {},
       parts: {
         read: () => () => (_component, value) => value,
-        added: (entity) => added.push(entity as unknown as Entity),
-        removed: (entity) => removed.push(entity as unknown as Entity)
+        scriptComponent: 'test::Script',
+        isKept: () => false,
+        forget: (entity) => forgotten.push(entity as unknown as Entity)
       },
       scopes: createScopes({ engine: engine as any, timers: [], listeners: [] }),
       isSynced: () => room.isSynced,
@@ -113,8 +116,8 @@ export function createWorld({
     function look(): string[] {
       const seen: string[] = []
       for (const [entity] of client.drawn) {
-        // (what a copy only this player has hangs from is not shared, nor a part)
-        if (isMarker(entity) || !(client.NetworkEntity.has(entity) || added.includes(entity))) continue
+        // (what a copy that only this player has hangs from is not shared, and hangs from nothing)
+        if (isMarker(entity) || !(client.NetworkEntity.has(entity) || client.parents.has(entity))) continue
         const health = Health.getOrNull(entity)
         seen.push(`${Math.round(client.seenAt(entity) * 1000) / 1000}${health ? ` health ${health.left}` : ''}`)
       }
@@ -127,8 +130,7 @@ export function createWorld({
       Loaded,
       Destroyed,
       Health,
-      added,
-      removed,
+      forgotten,
       look,
       isMarker,
       room,

@@ -646,6 +646,9 @@ export function createComponentDefinitionFromSchema<T>(
       core.force!(componentId, forced.entityId, forced.timestamp, forced.data)
       return [null, value]
     },
+    __setLocally(entity, value) {
+      data.set(entity, value)
+    },
     __dry_run_updateFromCrdt(msg) {
       return core ? dryRunUpdateFromCrdtWithCore(core, msg) : dryRunUpdateFromCrdt(msg as PutComponentMessageBody)
     },

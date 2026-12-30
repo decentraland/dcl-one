@@ -75,7 +75,9 @@
   },
   "warnings": {
     "bundle": {
-      "main_crdt_kept": "main.crdt no se actualizó porque no se pudo construir el composite principal de la escena. La escena conserva su main.crdt anterior hasta que se corrija el composite."
+      "main_crdt_kept": "main.crdt no se actualizó porque no se pudo construir el composite principal de la escena. La escena conserva su main.crdt anterior hasta que se corrija el composite.",
+      "level_failed": "No se puede leer el nivel {{level}}, así que la escena no puede cargarlo mientras se juega: {{error}}",
+      "levels_unsupported": "La escena tiene niveles, pero no puede cargarlos mientras se juega: su {{package}} es demasiado antiguo para eso."
     }
   }
 }

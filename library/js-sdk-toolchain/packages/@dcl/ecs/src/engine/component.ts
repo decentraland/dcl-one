@@ -56,6 +56,12 @@ export interface BaseComponent<T> {
   __forceUpdateFromCrdt?(body: CrdtMessageBody): [null, T | undefined]
   /**
    * @internal
+   * Put this in place of the entity's value without making a change of it: it keeps its timestamp
+   * and is not sent. For what only this scene has another way, such as the number of an entity.
+   */
+  __setLocally?(entity: Entity, value: T): void
+  /**
+   * @internal
    * What `updateFromCrdt` would make of the message, with nothing changed.
    */
   __dry_run_updateFromCrdt?(body: CrdtMessageBody): ProcessMessageResultType

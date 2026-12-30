@@ -16,6 +16,7 @@ import { colors } from '../components/log'
 import { printProgressInfo, printProgressStep, printWarning } from './beautiful-logs'
 import { CliError } from './error'
 import { getAllComposites, type Script } from './composite'
+import { readLevels, type Levels } from './levels'
 import { isEditorScene } from './project-validations'
 import { watch } from 'chokidar'
 import { debounce } from './debounce'
@@ -309,8 +310,9 @@ export async function bundleSingleProject(components: BundleComponents, options:
     }, 100)
 
     watcher.on('all', async (event, filePath) => {
-      // Rebuild for TypeScript, JavaScript, and composite files
-      if (/\.(ts|tsx|js|jsx|composite)$/.test(filePath)) {
+      // Rebuild for TypeScript, JavaScript, composite and level files
+      const isLevel = /[\\/]assets[\\/]levels[\\/][^\\/]+[\\/]level\.json$/.test(filePath)
+      if (isLevel || /\.(ts|tsx|js|jsx|composite)$/.test(filePath)) {
         printProgressInfo(components.logger, `File ${filePath} changed, rebuilding...`)
         debouncedRebuild()
       }
@@ -502,11 +504,14 @@ export function compositeLoader(components: BundleComponents, options: SinglePro
           )
         }
 
+        const levels = options.ignoreComposite
+          ? undefined
+          : await getLoadableLevels(components, options.workingDirectory, build.initialOptions.alias ?? {})
         const { contents, watchFiles } = await generateInitializeScriptsModule(
           components,
           options.workingDirectory,
           compositeData,
-          { editorScene: await isEditorScene(components, options.workingDirectory) }
+          { editorScene: await isEditorScene(components, options.workingDirectory), levels }
         )
 
         return {
@@ -668,6 +673,25 @@ export function callScriptMethod(entity, scriptPath, methodName, ..._args) {
 `
 }
 
+/** The levels that the scene can load, if it has any and the packages it is built with can. */
+async function getLoadableLevels(
+  components: BundleComponents,
+  workingDirectory: string,
+  packages: Record<string, string>
+): Promise<Levels | undefined> {
+  const levels = await readLevels(components, workingDirectory)
+  if (levels.index.levels.length === 0) return undefined
+  for (const [name, file] of [
+    ['@dcl/sdk', 'levels/start.js'],
+    ['@dcl/asset-packs', 'dist/levels.js']
+  ]) {
+    if (fs.existsSync(path.join(packages[name], file))) continue
+    printWarning(components.logger, i18next.t('warnings.bundle.levels_unsupported', { package: name }))
+    return undefined
+  }
+  return levels
+}
+
 const ASSET_PACKS_BOOT = `
 import { engine } from '@dcl/sdk/ecs'
 import { syncEntity } from '@dcl/sdk/network'
@@ -678,6 +702,28 @@ export function _initializeAssetPacks() {
 }
 `
 
+/** Like `ASSET_PACKS_BOOT`, for a scene that loads levels while it plays. */
+function generateLevelsBoot({ index, scripts }: Levels): string {
+  const modules = scripts.map((script) => `  ${JSON.stringify(script)}: ${getScriptImportName(script)}`)
+  return `
+import { engine } from '@dcl/sdk/ecs'
+import { syncEntity } from '@dcl/sdk/network'
+import players from '@dcl/sdk/players'
+import { startLevels } from '@dcl/sdk/levels/start'
+import { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'
+import { levelParts } from '@dcl/asset-packs/dist/levels'
+const levelIndex = ${JSON.stringify(index)}
+export function _initializeAssetPacks() {
+  const scripts = {
+${modules.join(',\n')}
+  }
+  startLevels(levelIndex, { scripts, runScripts, parts: levelParts }, (levels) =>
+    initAssetPacks(engine, { syncEntity, levels }, players)
+  )
+}
+`
+}
+
 const ASSET_PACKS_NOOP = 'export function _initializeAssetPacks() {}'
 
 /**
@@ -687,10 +733,10 @@ function generateVirtualModuleContent(
   runtimeImports: string,
   runtimeCode: string,
   scriptsArray: string,
-  editorScene: boolean
+  boot: string
 ): string {
   return `
-${editorScene ? ASSET_PACKS_BOOT : ASSET_PACKS_NOOP}
+${boot}
 ${runtimeImports}
 
 ${runtimeCode}
@@ -705,13 +751,21 @@ export function _initializeScripts(engine) {
 export async function generateInitializeScriptsModule(
   components: BundleComponents,
   workingDirectory: string,
-  compositeData: { scripts: Map<string, Script[]>; [key: string]: any } | null,
-  opts?: { editorScene?: boolean }
+  sceneData: { scripts: Map<string, Script[]>; [key: string]: any } | null,
+  opts?: { editorScene?: boolean; levels?: Levels }
 ): Promise<{ contents: string; watchFiles: string[] }> {
+  const { levels } = opts ?? {}
+  let compositeData = sceneData
+  if (sceneData && levels) {
+    // Scripts that only levels use have no entity to run on when the scene starts
+    const scripts = new Map(sceneData.scripts)
+    for (const script of levels.scripts) if (!scripts.has(script)) scripts.set(script, [])
+    compositeData = { ...sceneData, scripts }
+  }
   const hasScripts = !!compositeData && compositeData.scripts.size > 0
 
   // scriptless non-editor scenes skip the embedded script runtime entirely
-  if (!hasScripts && !opts?.editorScene) {
+  if (!hasScripts && !opts?.editorScene && !levels) {
     return {
       contents: generateScriptStubModuleContent(),
       watchFiles: []
@@ -719,12 +773,14 @@ export async function generateInitializeScriptsModule(
   }
 
   const runtimeCode = await prepareRuntimeCode(components.fs)
+  const boot = levels ? generateLevelsBoot(levels) : opts?.editorScene ? ASSET_PACKS_BOOT : ASSET_PACKS_NOOP
+  const levelFiles = levels?.watchFiles ?? []
 
   // default empty implementation if no scripts
-  if (!hasScripts) {
+  if (!compositeData || !hasScripts) {
     return {
-      contents: generateVirtualModuleContent('', runtimeCode, '[]', !!opts?.editorScene),
-      watchFiles: []
+      contents: generateVirtualModuleContent('', runtimeCode, '[]', boot),
+      watchFiles: levelFiles
     }
   }
 
@@ -741,14 +797,9 @@ export async function generateInitializeScriptsModule(
   )
 
   // Step 3: Generate virtual module content
-  const contents = generateVirtualModuleContent(
-    scriptData.runtimeImports,
-    runtimeCode,
-    scriptData.scriptsArray,
-    !!opts?.editorScene
-  )
+  const contents = generateVirtualModuleContent(scriptData.runtimeImports, runtimeCode, scriptData.scriptsArray, boot)
 
-  return { contents, watchFiles: scriptData.watchFiles }
+  return { contents, watchFiles: [...scriptData.watchFiles, ...levelFiles] }
 }
 
 /**

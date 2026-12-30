@@ -1,15 +1,10 @@
-import type { ComponentDefinition, Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs'
-import {
-  NetworkEntity as _NetworkEntity,
-  SyncComponents as _SyncComponents,
-  Transform as _Transform
-} from '@dcl/ecs'
+import type { IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs'
+import { NetworkEntity as _NetworkEntity, SyncComponents as _SyncComponents, Transform as _Transform } from '@dcl/ecs'
 
-type AnyComponent = LastWriteWinElementSetComponentDefinition<unknown>
+export type AnyComponent = LastWriteWinElementSetComponentDefinition<unknown>
 
 /** The part that holds all the others. Where it stands is each copy's own. */
 export const TOP_PART = 512
-export const SCRIPT_COMPONENT = 'asset-packs::Script'
 
 const FORMAT = 1
 
@@ -26,7 +21,6 @@ export type Part = {
 export type LevelFile = {
   /** Each part after its parent. */
   parts: Part[]
-  /** Scripts come first: they say what the methods that actions call take. */
   values: { component: AnyComponent; part: number; value: unknown }[]
 }
 
@@ -34,10 +28,7 @@ type Json = { [key: string]: any }
 
 /** Components of the editor, and those that the loader writes by itself. */
 const isLeftOut = (name: string) =>
-  name.startsWith('inspector::') ||
-  name === 'composite::root' ||
-  name === 'asset-packs::ActionTypes' ||
-  name === _NetworkEntity.componentName
+  name.startsWith('inspector::') || name === 'composite::root' || name === _NetworkEntity.componentName
 
 export function readLevelFile(engine: IEngine, text: string): LevelFile {
   const file: Json = JSON.parse(text)
@@ -48,7 +39,7 @@ export function readLevelFile(engine: IEngine, text: string): LevelFile {
   const synced = new Map<number, number[]>()
   for (const { name, data } of file.composite.components as { name: string; data: Json }[]) {
     if (isLeftOut(name)) continue
-    const component = engine.getComponentOrNull(name) as (AnyComponent & ComponentDefinition<unknown>) | null
+    const component = engine.getComponentOrNull(name) as AnyComponent | null
     if (!component) {
       console.error(`The component ${name} of a level is not in this scene`)
       continue
@@ -62,10 +53,6 @@ export function readLevelFile(engine: IEngine, text: string): LevelFile {
       values.push({ component, part, value: json })
     }
   }
-  values.sort(
-    (a, b) =>
-      Number(b.component.componentName === SCRIPT_COMPONENT) - Number(a.component.componentName === SCRIPT_COMPONENT)
-  )
 
   const children = new Map<number, number[]>()
   for (const part of new Set([TOP_PART, ...values.map((value) => value.part)])) {
@@ -91,5 +78,3 @@ export function readLevelFile(engine: IEngine, text: string): LevelFile {
 
 /** A value of the engine's own, that no other copy has. */
 export const copyValue = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
-
-export type { AnyComponent, Entity }
