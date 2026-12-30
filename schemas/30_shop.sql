@@ -465,7 +465,7 @@ CREATE TABLE shop.picks (
 
 -- One user's picks of a list, newest first, and every pick of a list. All
 -- users share the default list.
-CREATE INDEX picks_list_user_idx ON shop.picks (list_id, user_address, created_at DESC);
+CREATE INDEX picks_list_id_idx ON shop.picks (list_id, user_address, created_at DESC);
 
 -- The catalog's pick counts: GROUP BY item_id WHERE item_id = ANY($1).
 CREATE INDEX picks_item_idx ON shop.picks (item_id);
