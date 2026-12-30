@@ -31,6 +31,8 @@ use crate::{
     SceneLoopSchedule, SceneUpdates,
 };
 
+pub mod measure;
+
 /// Part of [`SceneUpdates`].
 #[derive(Default)]
 pub struct MovementScene {
@@ -41,6 +43,7 @@ pub struct MovementScene {
     /// Set while a pass of the loop's schedule receives from that scene alone and sends nothing:
     /// the frame its reply counts to (`RendererSceneContext::last_update_frame`).
     pub(crate) reply_frame: Option<u32>,
+    pub measure: measure::Measure,
 }
 
 impl SceneUpdates {
@@ -131,6 +134,7 @@ pub(crate) struct MovementScenePlugin;
 
 impl Plugin for MovementScenePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(measure::MeasurePlugin);
         app.configure_sets(
             PreUpdate,
             (
@@ -158,6 +162,7 @@ impl Plugin for MovementScenePlugin {
         app.add_systems(
             PostUpdate,
             take_late_reply
+                .run_if(measure::takes_replies)
                 .after(PostUpdateSets::ColliderUpdate)
                 .before(PostUpdateSets::PlayerUpdate),
         );

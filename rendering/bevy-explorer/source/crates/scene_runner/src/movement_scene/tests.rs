@@ -9,7 +9,7 @@ use common::{
     inputs::InputMap,
     rpc::RpcCallEvent,
     sets::SceneLoopSets,
-    structs::{AppConfig, CurrentRealm, CursorLocks, PreviewMode, PrimaryUser},
+    structs::{AppConfig, CurrentRealm, CursorLocks, NoRenderApp, PreviewMode, PrimaryUser},
 };
 use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
 use dcl_component::{
@@ -156,53 +156,54 @@ fn app(answers: Answers) -> App {
     let mut app = App::new();
     let mut config = AppConfig::default();
     config.graphics.fps_target = 200;
-    app.add_plugins((
-        TimePlugin,
-        FrameCountPlugin,
-        LoopPacingPlugin,
-        MovementScenePlugin,
-    ))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
-    .insert_resource(config)
-    .insert_resource(scene_updates(Some(FRAME)))
-    .init_resource::<CrdtExtractors>()
-    .init_resource::<CurrentRealm>()
-    .init_resource::<HudFullscreen>()
-    .init_resource::<InteractableArea>()
-    .init_resource::<LiveScenes>()
-    .init_resource::<MobileUiEmulation>()
-    .init_resource::<PortableScenes>()
-    .init_resource::<PreviewMode>()
-    .init_resource::<SceneLoopSchedule>()
-    .init_resource::<ScenePointers>()
-    .init_resource::<SceneRealms>()
-    .init_resource::<SceneRoomConnection>()
-    .init_resource::<ServerSceneRooms>()
-    .init_resource::<Toasts>()
-    .add_event::<CrdtSnapshotEvent>()
-    .add_event::<EntityAllocatedEvent>()
-    .add_event::<PrintConsoleLine>()
-    .add_event::<RpcCallEvent>()
-    .add_event::<SceneProfileEvent>()
-    .configure_sets(
-        PostUpdate,
-        (PostUpdateSets::ColliderUpdate, PostUpdateSets::PlayerUpdate).chain(),
-    )
-    .add_systems(
-        Update,
-        (
-            run_runtime(Answers::BeforeTheLoop),
-            update_scene_priority,
-            run_scene_loop,
-            run_runtime(Answers::AfterTheLoop),
+    app.insert_resource(NoRenderApp)
+        .add_plugins((
+            TimePlugin,
+            FrameCountPlugin,
+            LoopPacingPlugin,
+            MovementScenePlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
+        .insert_resource(config)
+        .insert_resource(scene_updates(Some(FRAME)))
+        .init_resource::<CrdtExtractors>()
+        .init_resource::<CurrentRealm>()
+        .init_resource::<HudFullscreen>()
+        .init_resource::<InteractableArea>()
+        .init_resource::<LiveScenes>()
+        .init_resource::<MobileUiEmulation>()
+        .init_resource::<PortableScenes>()
+        .init_resource::<PreviewMode>()
+        .init_resource::<SceneLoopSchedule>()
+        .init_resource::<ScenePointers>()
+        .init_resource::<SceneRealms>()
+        .init_resource::<SceneRoomConnection>()
+        .init_resource::<ServerSceneRooms>()
+        .init_resource::<Toasts>()
+        .add_event::<CrdtSnapshotEvent>()
+        .add_event::<EntityAllocatedEvent>()
+        .add_event::<PrintConsoleLine>()
+        .add_event::<RpcCallEvent>()
+        .add_event::<SceneProfileEvent>()
+        .configure_sets(
+            PostUpdate,
+            (PostUpdateSets::ColliderUpdate, PostUpdateSets::PlayerUpdate).chain(),
         )
-            .chain(),
-    )
-    .add_systems(PostUpdate, note_step.in_set(PostUpdateSets::PlayerUpdate))
-    .add_systems(
-        Last,
-        run_runtime(Answers::AfterTheMovementStep).before(update_frame_count),
-    );
+        .add_systems(
+            Update,
+            (
+                run_runtime(Answers::BeforeTheLoop),
+                update_scene_priority,
+                run_scene_loop,
+                run_runtime(Answers::AfterTheLoop),
+            )
+                .chain(),
+        )
+        .add_systems(PostUpdate, note_step.in_set(PostUpdateSets::PlayerUpdate))
+        .add_systems(
+            Last,
+            run_runtime(Answers::AfterTheMovementStep).before(update_frame_count),
+        );
 
     let world = app.world_mut();
     let (scene, ticks) = running_scene(world);
@@ -281,6 +282,31 @@ fn a_reply_that_comes_after_the_early_send_was_due_is_left_to_the_loop() {
     assert_eq!(runtime.frames_sent(), [0, 2], "never two ticks in flight");
     let steps = [(TICK, 0), (TICK + 1, 1), (TICK + 1, 1), (TICK + 2, 3)];
     assert_eq!(runtime.steps, steps);
+}
+
+/// What the tests above find without each part, as `/late_reply` switches them.
+#[test]
+fn without_a_part_the_scene_misses_every_other_frame() {
+    use measure::Mode;
+    let late = [(TICK, 0), (TICK + 1, 1), (TICK + 1, 1), (TICK + 2, 3)];
+    for (mode, answers) in [
+        (Mode::Off, Answers::BeforeTheLoop),
+        (Mode::Off, Answers::AfterTheLoop),
+        (Mode::Off, Answers::AfterTheMovementStep),
+        (Mode::PollEarly, Answers::BeforeTheLoop),
+    ] {
+        let mut app = app(answers);
+        let mut updates = app.world_mut().resource_mut::<SceneUpdates>();
+        updates.movement_scene.measure.next_mode = mode;
+        let runtime = run(&mut app, 4);
+        assert_eq!(runtime.frames_sent(), [0, 2]);
+        assert_eq!(runtime.steps, late);
+    }
+
+    let mut app = app(Answers::AfterTheLoop);
+    let mut updates = app.world_mut().resource_mut::<SceneUpdates>();
+    updates.movement_scene.measure.next_mode = Mode::PollEarly;
+    assert_eq!(run(&mut app, 3).frames_sent(), [0, 1, 2]);
 }
 
 #[test]

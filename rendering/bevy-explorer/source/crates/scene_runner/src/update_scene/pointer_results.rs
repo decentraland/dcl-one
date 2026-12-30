@@ -45,7 +45,6 @@ use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
     inputs::{Action, CommonInputAction, POINTER_SET},
     rpc::RpcStreamSender,
-    sets::MovementSceneSets,
     structs::{CursorLocks, DebugInfo, MonotonicTimestamp, PointerTargetType, PrimaryCamera},
     util::DespawnWith,
 };
@@ -162,15 +161,14 @@ pub(crate) fn add_scene_events(app: &mut App) {
         .init_resource::<SyntheticPointer>()
         .init_resource::<PointerEventLog>();
     app.add_systems(
-        PreUpdate,
+        crate::movement_scene::measure::SceneEvents,
         (
             resolve_pointer_target,
             send_hover_events,
             send_proximity_events,
             send_action_events,
         )
-            .chain()
-            .in_set(MovementSceneSets::Input),
+            .chain(),
     );
 }
 

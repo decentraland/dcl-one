@@ -71,6 +71,7 @@ use self::{
     initialize_scene::{
         LiveScenes, NoParcelScene, SceneLifecyclePlugin, SceneLoading, ScenePointers, PARCEL_SIZE,
     },
+    movement_scene::measure::Field,
     renderer_context::{RendererSceneContext, SceneState, SCENE_FIRST_DISPATCH_TICK},
     update_scene::SceneInputPlugin,
     update_world::{CrdtExtractors, SceneOutputPlugin},
@@ -585,6 +586,10 @@ fn run_scene_loop(world: &mut World) {
     let mut updates = world.resource_mut::<SceneUpdates>();
     updates.loop_end_time = target_end_time;
     updates.frame_target = frame_target;
+    let trace = &mut updates.movement_scene.measure.trace;
+    trace.stamp(Field::LoopStart);
+    let budget = (target_end_time - start_loop_time).as_secs_f64() * 1000.0;
+    trace.set(Field::Budget, budget);
 
     // run at least once to collect updates even if no scenes are eligible
     let mut run_once = false;
@@ -613,6 +618,8 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
+    let mut updates = world.resource_mut::<SceneUpdates>();
+    updates.movement_scene.measure.trace.stamp(Field::LoopEnd);
     let loop_end_time = Instant::now();
     let eligible_scene_jobs_left_count = world.resource::<SceneUpdates>().eligible_jobs as u32;
 
@@ -2236,6 +2243,12 @@ fn send_scene_updates(
         context.last_sent = now;
         dcl_assert!(!updates.jobs_in_flight.contains(&ent));
         updates.jobs_in_flight.insert(ent);
+        let trace = &mut updates.movement_scene.measure.trace;
+        if updates.priority_scenes.values().any(|&e| e == ent) {
+            trace.stamp(Field::Sent);
+        } else {
+            trace.count(Field::OthersSent);
+        }
     }
 
     updates.eligible_jobs -= 1;
@@ -2478,6 +2491,16 @@ fn receive_scene_updates(
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
+            let updates = &mut *updates;
+            let trace = &mut updates.movement_scene.measure.trace;
+            let earlier = updates.movement_scene.reply_frame;
+            let mut moving = updates.priority_scenes.values();
+            if moving.all(|&e| e != completed_job) {
+                trace.count(Field::OthersReceived);
+            } else if earlier.is_none_or(|counts_to| counts_to == frame.0) {
+                // the column is for a reply to this frame's own tick
+                trace.stamp(Field::Received);
+            }
         }
 
         // outside the loop only one scene's replies are left to take

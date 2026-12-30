@@ -40,6 +40,8 @@ pub struct RaycastStats {
     pub uncapped: TierStats,
     /// Uncapped too, cast apart from the rest ahead of the movement scene's tick.
     pub movement: TierStats,
+    /// The movement scene's last casts one by one: the raycast's scene entity and milliseconds.
+    pub casts: [(u16, f32); 8],
 }
 
 /// A console override of the capped tier's budget, for tests and the debug panel; None follows
@@ -82,6 +84,7 @@ pub(super) fn raycast_stats(
                 "uncappedSpentMs": ms(stats.uncapped.spent),
                 "movementRan": stats.movement.ran,
                 "movementSpentMs": ms(stats.movement.spent),
+                "movementCasts": stats.casts.iter().filter(|cast| cast.0 != 0).collect::<Vec<_>>(),
             })
             .to_string(),
         );

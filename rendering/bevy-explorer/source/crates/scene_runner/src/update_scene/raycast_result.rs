@@ -24,6 +24,7 @@ use web_time::Instant;
 
 use crate::{
     initialize_scene::SuperUserScene,
+    movement_scene::measure::Field,
     update_scene::raycast_budget::{
         budget, candidate_order, raycast_budget, raycast_stats, run_within_budget, Candidate,
         RaycastBudgetCommand, RaycastBudgetOverride, RaycastStats, RaycastStatsCommand, TierStats,
@@ -57,7 +58,9 @@ impl Plugin for RaycastResultPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PreUpdate,
-            run_raycasts::<true>.in_set(MovementSceneSets::Input),
+            run_raycasts::<true>
+                .run_if(crate::movement_scene::measure::sends_early)
+                .in_set(MovementSceneSets::Input),
         );
         app.add_systems(Update, run_raycasts::<false>.in_set(SceneSets::Input));
         app.init_resource::<DebugRaycast>();
@@ -724,7 +727,7 @@ fn run_raycasts<const MOVEMENT_SCENE: bool>(
     containing_scene: ContainingScene,
     su_target_res: Res<SuperUserRaycastScene>,
     mut global_ground: GlobalGround,
-    updates: Res<SceneUpdates>,
+    mut updates: ResMut<SceneUpdates>,
     budget_override: Res<RaycastBudgetOverride>,
     mut stats: ResMut<RaycastStats>,
     player: Query<Entity, With<PrimaryUser>>,
@@ -812,7 +815,27 @@ fn run_raycasts<const MOVEMENT_SCENE: bool>(
                 }
             }
         }
-        cast_jobs(&mut jobs, &scene_context, &global_ground);
+        let movement = updates.movement_scene.entity;
+        let rays = jobs
+            .iter()
+            .filter(|job| Some(job.scene_root) == movement)
+            .count();
+        if rays > 0 && jobs.len() < MIN_PARALLEL_RAYCASTS {
+            stats.casts = default();
+            let mut casts = 0;
+            for job in &mut jobs {
+                let start = Instant::now();
+                let own = Some(job.scene_root) == movement;
+                let entity = job.scene_entity.id;
+                cast_jobs(std::slice::from_mut(job), &scene_context, &global_ground);
+                if own {
+                    stats.casts[casts] = (entity, start.elapsed().as_secs_f32() * 1000.0);
+                    casts += 1;
+                }
+            }
+        } else {
+            cast_jobs(&mut jobs, &scene_context, &global_ground);
+        }
         for job in jobs {
             write_result(
                 job,
@@ -828,6 +851,12 @@ fn run_raycasts<const MOVEMENT_SCENE: bool>(
             deferred: 0,
             spent: start.elapsed(),
         };
+        // with other scenes' raycasts in the pass, their time counts too
+        if rays > 0 {
+            let trace = &mut updates.movement_scene.measure.trace;
+            trace.set(Field::RaysMs, tier.spent.as_secs_f64() * 1000.0);
+            trace.set(Field::Rays, rays as f64);
+        }
         if MOVEMENT_SCENE {
             stats.movement = tier;
         } else {
