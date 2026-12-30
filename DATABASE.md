@@ -19711,8 +19711,11 @@ for the reviewer to verify.
 A signed session checks a recent receipt after inclusion and on a bounded
 retry. The read uses the configured chain and a transaction hash. It returns
 a publication signal to the participant. It grants no permissions and
-records no operation. The server releases the RPC work before taking a
-database snapshot. Each check has at most 32 event positions at one height.
+records no operation. The server completes RPC calls before taking a
+database snapshot. The chain admission slot covers both. At one height a
+participant checks up to 32 movements or orders plus up to 32 execution
+markers. A legacy LAND or estate purchase needs both the registry transfer
+and the Shop order execution. Currency transfers supply neither.
 The event primary keys support these probes by block number and log index,
 with network where applicable. Transaction hashes are comparisons at those
 keys. A cursor past the height without the exact event is insufficient.

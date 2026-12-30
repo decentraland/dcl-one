@@ -70,6 +70,9 @@ fn busy() -> ApiError {
 fn unavailable() -> ApiError {
     ApiError::http(503, "Receipt unavailable")
 }
+fn over_limit() -> ApiError {
+    ApiError::http(422, "Transaction exceeds the receipt check limits")
+}
 fn invalid() -> ApiError {
     ApiError::bad_request("Invalid transaction reference")
 }
@@ -168,16 +171,20 @@ async fn run(
         .run((q.chain_id, q.tx_hash.clone()), || acquire(state, &q))
         .await
         .ok_or_else(unavailable)?;
-    let Evidence::Mined {
-        block,
-        hash,
-        events,
-    } = receipt.as_ref()
-    else {
-        return Ok(Json(
-            json!({"status":if matches!(receipt.as_ref(),Evidence::Pending){"pending"}else{"reverted"},"published":false}),
-        ));
+    let status = |status: &str| Ok(Json(json!({"status":status,"published":false})));
+    let (block, hash, events) = match receipt.as_ref() {
+        Evidence::Pending => return status("pending"),
+        Evidence::Reverted => return status("reverted"),
+        Evidence::OverLimit => return Err(over_limit()),
+        Evidence::Mined {
+            block,
+            hash,
+            events,
+        } => (block, hash, events),
     };
+    if !within_budget(events, &signer) {
+        return Err(over_limit());
+    }
     let Some(published) = published(state, net, &q, (*block, hash), events, &signer, deadline)
         .await
         .map_err(|err| {
@@ -246,6 +253,7 @@ impl Recent {
 }
 
 enum Evidence {
+    OverLimit,
     Pending,
     Reverted,
     Mined {
@@ -298,9 +306,13 @@ async fn acquire(state: &MarketplaceState, q: &Query) -> Option<Arc<Evidence>> {
     let url = state
         .venue_rpc_url(u64::try_from(q.chain_id).ok()?)
         .filter(|u| state.upstream_allowed(u))?;
+    enum Payload {
+        Json(Value),
+        OverLimit,
+    }
     let read = async |id: u8, method: &str, params: Value, cap: usize| {
         timeout(Duration::from_millis(900), async {
-            let reply = state
+            let mut reply = state
                 .http
                 .post(&url)
                 .max_redirects(0)
@@ -311,43 +323,60 @@ async fn acquire(state: &MarketplaceState, q: &Query) -> Option<Arc<Evidence>> {
             if reply.status() != axum::http::StatusCode::OK {
                 return None;
             }
-            let body = crate::http::read_body_capped(reply, cap).await.ok()?;
+            // Distinguish a permanent size limit from transient transport failure,
+            // including responses without a Content-Length.
+            let mut body = Vec::new();
+            if reply.content_length().is_some_and(|n| n > cap as u64) {
+                return Some(Payload::OverLimit);
+            }
+            while let Some(chunk) = reply.chunk().await.ok()? {
+                if chunk.len() > cap - body.len() {
+                    return Some(Payload::OverLimit);
+                }
+                body.extend_from_slice(&chunk);
+            }
             let reply: Reply = serde_json::from_slice(&body).ok()?;
             (reply.jsonrpc == "2.0" && reply.id == id && reply.error.is_none())
-                .then_some(reply.result)
+                .then_some(Payload::Json(reply.result))
         })
         .await
         .ok()
         .flatten()
     };
-    if quantity(read(1, "eth_chainId", json!([]), 1024).await?.as_str()?)? != q.chain_id {
+    let Payload::Json(chain) = read(1, "eth_chainId", json!([]), 1024).await? else {
+        return None;
+    };
+    if quantity(chain.as_str()?)? != q.chain_id {
         return None;
     }
-    let raw = read(
+    let Payload::Json(raw) = read(
         2,
         "eth_getTransactionReceipt",
         json!([q.tx_hash]),
         383 * 1024,
     )
-    .await?;
+    .await?
+    else {
+        return Some(Arc::new(Evidence::OverLimit));
+    };
     if raw.is_null() {
         return Some(Arc::new(Evidence::Pending));
     }
     let r: Receipt = serde_json::from_value(raw).ok()?;
     let block = quantity(&r.block_number)?;
-    if r.transaction_hash.to_ascii_lowercase() != q.tx_hash
-        || !fixed(&r.block_hash, 32)
-        || r.logs.len() > 256
-    {
+    if r.transaction_hash.to_ascii_lowercase() != q.tx_hash || !fixed(&r.block_hash, 32) {
         return None;
     }
-    let header = read(
+    let Payload::Json(header) = read(
         3,
         "eth_getBlockByNumber",
         json!([r.block_number, false]),
         128 * 1024,
     )
-    .await?;
+    .await?
+    else {
+        return Some(Arc::new(Evidence::OverLimit));
+    };
     let index = usize::try_from(quantity(&r.transaction_index)?).ok()?;
     if quantity(header["number"].as_str()?)? != block
         || !r.block_hash.eq_ignore_ascii_case(header["hash"].as_str()?)
@@ -358,9 +387,13 @@ async fn acquire(state: &MarketplaceState, q: &Query) -> Option<Arc<Evidence>> {
         return None;
     }
     match r.status.as_str() {
-        "0x0" if r.logs.is_empty() => return Some(Arc::new(Evidence::Reverted)),
+        // Polygon may retain a fee log even when execution has reverted.
+        "0x0" => return Some(Arc::new(Evidence::Reverted)),
         "0x1" => (),
         _ => return None,
+    }
+    if r.logs.len() > 320 {
+        return Some(Arc::new(Evidence::OverLimit));
     }
     let events = events(q, &r, block)?;
     Some(Arc::new(Evidence::Mined {
@@ -380,6 +413,25 @@ struct Event {
     asset: Option<String>,
     parties: Vec<String>,
     identity: Value,
+}
+
+impl Event {
+    fn marker(&self) -> bool {
+        matches!(
+            self.kind,
+            trade_events::KIND_TRADED | nft::KIND_ORDER_SUCCESSFUL
+        )
+    }
+    fn involves(&self, signer: &str) -> bool {
+        !self.marker() && self.parties.iter().any(|p| p == signer)
+    }
+}
+
+// One movement and one execution marker per cart unit can both be required.
+// Bound the per-caller probes after shared receipt acquisition.
+fn within_budget(events: &[Event], signer: &str) -> bool {
+    events.iter().filter(|e| e.marker()).count() <= 32
+        && events.iter().filter(|e| e.involves(signer)).count() <= 32
 }
 
 fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
@@ -417,6 +469,11 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
         };
         let topic = topic.to_ascii_lowercase();
         let emitter = log.address.to_ascii_lowercase();
+        // An older collection may also carry its token ID in the data word.
+        // Exclude the currency by its configured address, never by shape alone.
+        if super::listings::mana_token(q.chain_id) == Some(emitter.as_str()) {
+            continue;
+        }
         let topics = log.topics.len();
         let size = log.data.len();
         let address = |i: usize| {
@@ -460,11 +517,22 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
                         && address(2)
                         && ((topics == 4 && size == 2) || (topics == 3 && size == 66)) => {}
                 nft::TOPIC_ORDER_CREATED if legacy && topics == 3 && address(2) && size == 258 => {}
+                nft::TOPIC_ORDER_SUCCESSFUL
+                    if legacy && topics == 4 && address(2) && address(3) && size == 194 => {}
                 nft::TOPIC_ORDER_CANCELLED
                     if legacy && topics == 3 && address(2) && size == 130 => {}
                 _ => continue,
             }
             let e = nft::decode_log(log, 0).ok()??;
+            // LAND transfers use the registry publication. Their legacy order
+            // also has to close in the separate Shop NFT publication.
+            if e.kind == nft::KIND_ORDER_SUCCESSFUL
+                && !contracts.land.is_some_and(|l| {
+                    e.contract_address == l.land_registry || e.contract_address == l.estate_registry
+                })
+            {
+                continue;
+            }
             if e.to_address.as_deref() == Some(nft::ZERO_ADDRESS) {
                 continue;
             }
@@ -486,9 +554,6 @@ fn events(q: &Query, r: &Receipt, block: i64) -> Option<Vec<Event>> {
                 parties,
                 identity,
             });
-        }
-        if seen.len() > 32 {
-            return None;
         }
     }
     Some(seen)
@@ -516,9 +581,9 @@ async fn published(
     let mut land = None;
     let mut participant = false;
     for e in events {
-        if e.parties.iter().any(|p| p == signer) {
+        if e.involves(signer) {
             participant = true;
-        } else if e.kind != trade_events::KIND_TRADED {
+        } else if !e.marker() {
             continue;
         }
         let registry = d.land.filter(|l| {
@@ -576,7 +641,7 @@ async fn published(
            SELECT a.chain_id=$3 AND ($3 IN (1,137) OR a.testnet_verified)
            FROM shop.collections a WHERE a.network=$2 AND a.contract_address=p.asset)
        )
-       SELECT bool_or(p.kind <> 'traded'),
+       SELECT bool_or(p.kind NOT IN ('traded','order_successful')),
               bool_and(CASE WHEN p.source='land' THEN $7 AND EXISTS (
                  SELECT FROM land_authz.authz_event l
                  JOIN land_authz.index_cursor k ON k.network=$8

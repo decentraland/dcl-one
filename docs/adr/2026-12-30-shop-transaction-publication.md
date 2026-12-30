@@ -23,6 +23,13 @@ fresh database snapshot. A matching log from an unknown asset or another
 network cannot establish participation. The answer applies only to
 supported events, never to the success of an entire cart.
 
+The status follows the receipt in its observed block, even when a reverted
+transaction carries fee logs. MANA transfers, burns and execution markers
+alone establish no participation. This check covers purchases, transfers
+to another holder and listing changes. A client seeing an unsupported
+operation keeps refreshing normally. HTTP 422 ends checks for that
+transaction when its receipt exceeds a limit. HTTP 503 permits a retry.
+
 ## Consequences
 
 The response is private and cannot be cached. A change of block requires

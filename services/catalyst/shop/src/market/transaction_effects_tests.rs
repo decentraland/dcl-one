@@ -69,9 +69,14 @@ fn rejects_broken_log_coordinates_and_excess_effects() {
         })
         .collect();
     let mut r: Receipt = serde_json::from_value(receipt(logs)).unwrap();
-    assert!(events(&query(), &r, BLOCK).is_none());
+    let all = events(&query(), &r, BLOCK).unwrap();
+    assert!(!within_budget(&all, &address()));
+    assert!(within_budget(&all, nft::ZERO_ADDRESS));
     r.logs.pop();
-    assert_eq!(events(&query(), &r, BLOCK).unwrap().len(), 32);
+    assert!(within_budget(
+        &events(&query(), &r, BLOCK).unwrap(),
+        &address()
+    ));
 }
 
 #[test]
@@ -180,7 +185,7 @@ async fn receipt_precedes_publication_and_replacement_withdraws_it() {
     let Some(db) = OwnDb::create("effects").await else {
         return;
     };
-    let (state, app, served, server, headers) = fixture(db.pool.clone(), Duration::ZERO).await;
+    let (state, app, served, server, headers) = fixture(db.pool.clone(), Duration::ZERO, 1).await;
     let read = || call(&app, body(), headers.clone());
     let (status, result) = read().await;
     assert_eq!(status, StatusCode::OK, "{result}");
@@ -424,6 +429,56 @@ async fn land_needs_the_ready_matching_registry_and_event() {
       VALUES ($1,$2,$3,$4,$4,$5,timezone('UTC', now()))").bind(l.network).bind(l.land_registry).bind(l.estate_registry).bind(BLOCK).bind(&h)
       .execute(&db.pool).await.unwrap();
     assert_eq!(read().await.unwrap(), Some(true));
+    // A legacy purchase has two readers. The transfer alone cannot close the order.
+    let venue = nft::deployments::Deployments::for_chain(ChainNet::Ethereum, 1)
+        .unwrap()
+        .markets[0]
+        .0;
+    let data = format!("{}{:0>64}{:064x}", hash('4'), &l.land_registry[2..], 8);
+    let mut order = log(
+        venue,
+        &[nft::TOPIC_ORDER_SUCCESSFUL, &hash('1'), &party(), &party()],
+        &data,
+    );
+    order["logIndex"] = json!("0x2");
+    let mut movement = transfer();
+    movement["address"] = json!(l.land_registry);
+    let sale: Receipt = serde_json::from_value(receipt(vec![movement, order])).unwrap();
+    let sale_events = events(&q, &sale, BLOCK).unwrap();
+    let purchase = || {
+        publication(
+            &st,
+            ChainNet::Ethereum,
+            &q,
+            BLOCK,
+            &h,
+            &sale_events,
+            &viewer,
+        )
+    };
+    assert_eq!(purchase().await.unwrap(), Some(false));
+    assert_eq!(
+        publication(
+            &st,
+            ChainNet::Ethereum,
+            &q,
+            BLOCK,
+            &h,
+            &sale_events[1..],
+            &viewer
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer, network, start_block,last_block,last_block_hash,fold_through,folded_block,folded_at,full_history,chain_id)
+         VALUES ('nft','ethereum',0,$1,$2,$1,$1,timezone('UTC', now()),true,1)").bind(BLOCK).bind(&h).execute(&db.pool).await.unwrap();
+    let success = nft::decode_log(&sale.logs[1].log, 1).unwrap().unwrap();
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,to_address,amount,detail,tx_hash)
+         VALUES ('ethereum',$1,2,1,'order_successful',$2,$3,$4::text::numeric,$5,$5,8,$6,$7)")
+        .bind(BLOCK).bind(venue).bind(l.land_registry).bind(success.token_id).bind(&viewer).bind(hash('4')).bind(&q.tx_hash)
+        .execute(&db.pool).await.unwrap();
+    assert_eq!(purchase().await.unwrap(), Some(true));
     sqlx::query("UPDATE land_authz.index_cursor SET folded_block_hash=$1")
         .bind(hash('b'))
         .execute(&db.pool)
@@ -467,6 +522,7 @@ async fn land_needs_the_ready_matching_registry_and_event() {
 async fn fixture(
     pool: sqlx::PgPool,
     delay: Duration,
+    chain: i64,
 ) -> (
     Arc<MarketplaceState>,
     Router,
@@ -479,7 +535,7 @@ async fn fixture(
         let served = served.clone();
         move |Json(req): Json<Value>| {
             let result = match req["method"].as_str().unwrap() {
-                "eth_chainId" => json!("0x1"),
+                "eth_chainId" => json!(format!("0x{chain:x}")),
                 "eth_getTransactionReceipt" => served.lock().clone(),
                 "eth_getBlockByNumber" => {
                     json!({"number":format!("{BLOCK:#x}"),"hash":hash('a'),"transactions":[hash('c')]})
@@ -494,7 +550,7 @@ async fn fixture(
     };
     let rpc = Router::new().route("/", post(mock));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("1=http://{}/", socket.local_addr().unwrap());
+    let url = format!("{chain}=http://{}/", socket.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(socket, rpc).await.unwrap() });
     let settings = market::Settings::for_tests().with_market(market::MarketSettings {
         trade_rpc_urls: RpcEndpoints::from_env(Some(&url)),
@@ -509,7 +565,8 @@ async fn fixture(
         .test_allow_loopback
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let app = Router::new().nest("/shop-api", market::market_router(state.clone()));
-    let headers = signed(&body(), &format!("/shop-api{PATH}"), "dcl:marketplace").await;
+    let payload = if chain == 1 { body() } else { polygon_body() };
+    let headers = signed(&payload, &format!("/shop-api{PATH}"), "dcl:marketplace").await;
     (state, app, served, server, headers)
 }
 
@@ -519,7 +576,7 @@ async fn slow_rpc_leaves_only_the_remaining_time_for_a_blocked_read() {
         return;
     };
     let (state, app, _served, server, headers) =
-        fixture(db.pool.clone(), Duration::from_millis(550)).await;
+        fixture(db.pool.clone(), Duration::from_millis(550), 1).await;
     let mut blocker = db.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE shop.nft_event IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)
@@ -653,4 +710,209 @@ async fn same_position_needs_matching_order_terms_and_traded_assets() {
     assert_eq!(read().await.unwrap(), Some(false));
     drop(st);
     db.drop().await;
+}
+fn polygon_body() -> String {
+    json!({"chainId":137,"txHash":hash('c')}).to_string()
+}
+
+fn fee_log() -> Value {
+    let emitter = format!("0x{:040x}", 0x1010);
+    let topic = format!(
+        "{:#x}",
+        alloy_primitives::keccak256(
+            b"LogFeeTransfer(address,address,address,uint256,uint256,uint256,uint256,uint256)"
+        )
+    );
+    log(
+        &emitter,
+        &[&topic, &party(), &party(), &party()],
+        &format!("0x{}", "00".repeat(160)),
+    )
+}
+
+#[tokio::test]
+async fn polygon_revert_with_a_fee_log_is_final_only_on_the_observed_block() {
+    let Some(db) = OwnDb::create("fee_effect").await else {
+        return;
+    };
+    let (state, app, served, server, headers) = fixture(db.pool.clone(), Duration::ZERO, 137).await;
+    let mut failed = receipt(vec![fee_log()]);
+    failed["status"] = json!("0x0");
+    *served.lock() = failed;
+    let (status, result) = call(&app, polygon_body(), headers.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, json!({"status":"reverted","published":false}));
+    served.lock()["blockHash"] = json!(hash('b'));
+    assert_eq!(
+        call(&app, polygon_body(), headers.clone()).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    served.lock()["padding"] = json!("0".repeat(383 * 1024));
+    assert_eq!(
+        call(&app, polygon_body(), headers).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    server.abort();
+    drop((app, state));
+    db.drop().await;
+}
+
+// Exercise the cart's maximum quantity with both kinds of Traded payload.
+// Include the fee, royalty and seller transfers and room for issue, coupon,
+// allowance and token bookkeeping logs on each line.
+fn full_cart(item: &str) -> Value {
+    use crate::evm::abi::offchain::{Coupon, Trade};
+    use alloy_sol_types::SolValue;
+    let coupon_topic = format!("{:#x}", alloy_primitives::keccak256(b"CouponApplied(address,bytes32,bytes32,(bytes,(uint256,uint256,uint256,bytes32,uint256,uint256,bytes32,bytes32[],(address,bytes4,bytes,bool)[]),address,bytes,bytes))"));
+    let manager = format!("0x{}", "9".repeat(40));
+    let (venue, _, v3) = *trade_events::deployments(137).last().unwrap();
+    let mana = market::listings::mana_token(137).unwrap();
+    let seller = format!("0x{}", "2".repeat(40));
+    let mut logs = Vec::new();
+    for i in 1..=30_u64 {
+        let mut traded = trade_events::tests::traded_log(
+            100_000_000,
+            i,
+            venue,
+            &address(),
+            &seller,
+            &format!("0x{i:0128x}1b"),
+            1,
+            v3,
+        );
+        if i % 2 == 0 {
+            traded = trade_events::tests::primary_trade_log(traded, &address(), mana, 1);
+        }
+        let (mut terms,) =
+            <(Trade,)>::abi_decode_params(&hex::decode(&traded.data[2..]).unwrap()).unwrap();
+        terms.sent[0].contractAddress = item.parse().unwrap();
+        terms.sent[0].value = alloy_primitives::U256::from(i);
+        terms.received[0].contractAddress = mana.parse().unwrap();
+        let coupon = if i % 2 == 0 && i % 6 != 0 {
+            let coupon = Coupon {
+                checks: terms.checks.clone(),
+                signature: vec![0x11; 65].into(),
+                couponAddress: manager.parse().unwrap(),
+                data: vec![0x22; 96].into(),
+                callerData: vec![0x33; 192].into(),
+            };
+            let data = format!("0x{}", hex::encode((coupon,).abi_encode_params()));
+            logs.push(log(
+                &manager,
+                &[&coupon_topic, &party(), &traded.topics[2], &hash('3')],
+                &data,
+            ));
+            1
+        } else {
+            0
+        };
+        traded.data = format!("0x{}", hex::encode((terms,).abi_encode_params()));
+        let topics: Vec<_> = traded.topics.iter().map(String::as_str).collect();
+        logs.push(log(venue, &topics, &traded.data));
+        let owner = if i % 2 == 0 {
+            hash('0')
+        } else {
+            trade_events::tests::topic_of(&seller)
+        };
+        logs.push(log(
+            item,
+            &[
+                nft::TOPIC_TRANSFER,
+                &owner,
+                &party(),
+                &format!("0x{i:064x}"),
+            ],
+            "0x",
+        ));
+        for payee in [2, 3, 4] {
+            logs.push(log(
+                mana,
+                &[nft::TOPIC_TRANSFER, &party(), &format!("0x{payee:064x}")],
+                &hash('1'),
+            ));
+        }
+        for _ in coupon..5 {
+            let bytes = 96;
+            logs.push(log(
+                venue,
+                &[&hash('d'), &hash('e'), &hash('a')],
+                &format!("0x{}", "00".repeat(bytes)),
+            ));
+        }
+    }
+    logs.push(fee_log());
+    for (i, row) in logs.iter_mut().enumerate() {
+        row["logIndex"] = json!(format!("0x{i:x}"));
+    }
+    receipt(logs)
+}
+
+#[tokio::test]
+async fn polygon_cart_checks_movements_and_execution_markers_separately() {
+    let Some(db) = OwnDb::create("cart_effect").await else {
+        return;
+    };
+    let (state, app, served, server, headers) = fixture(db.pool.clone(), Duration::ZERO, 137).await;
+    let item = format!("0x{}", "8".repeat(40));
+    sqlx::query("INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at)
+    VALUES('matic',$1,137,'test','test','test','test',true,true,false,1,1,1,now())").bind(&item).execute(&db.pool).await.unwrap();
+    let cart = full_cart(&item);
+    let bytes = serde_json::to_vec(&cart).unwrap().len();
+    assert!(bytes < 383 * 1024 - 128, "{bytes}");
+    eprintln!("synthetic 30-unit cart receipt bytes {bytes}");
+    let q = Query {
+        chain_id: 137,
+        ..query()
+    };
+    let raw: Receipt = serde_json::from_value(cart.clone()).unwrap();
+    let decoded = events(&q, &raw, BLOCK).unwrap();
+    assert_eq!(
+        decoded.iter().filter(|e| e.involves(&address())).count(),
+        30
+    );
+    assert_eq!(decoded.iter().filter(|e| e.marker()).count(), 30);
+    assert_eq!(cart["logs"].as_array().unwrap().len(), 301);
+    let execution = cart["logs"][0].clone();
+    *served.lock() = cart;
+    let read = || call(&app, polygon_body(), headers.clone());
+    let (status, result) = read().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["status"], "included");
+    assert_eq!(result["published"], false);
+    for (n, marker) in [(33, false), (33, true), (321, false)] {
+        let mut logs = Vec::new();
+        for i in 0..n {
+            let mut row = if n > 320 {
+                fee_log()
+            } else if marker {
+                execution.clone()
+            } else {
+                transfer()
+            };
+            row["logIndex"] = json!(format!("0x{i:x}"));
+            logs.push(row);
+        }
+        *served.lock() = receipt(logs);
+        assert_eq!(read().await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    server.abort();
+    drop((app, state));
+    db.drop().await;
+}
+
+#[test]
+fn payment_token_is_never_an_nft_even_for_a_recipient() {
+    for chain_id in [1, 137, 11155111, 80002] {
+        let q = Query {
+            chain_id,
+            ..query()
+        };
+        let mana = market::listings::mana_token(chain_id).unwrap();
+        let other = trade_events::tests::topic_of(&format!("0x{}", "2".repeat(40)));
+        for (src, dst) in [(party(), other.clone()), (other, party())] {
+            let payment = log(mana, &[nft::TOPIC_TRANSFER, &src, &dst], &hash('1'));
+            let r: Receipt = serde_json::from_value(receipt(vec![payment])).unwrap();
+            assert!(events(&q, &r, BLOCK).unwrap().is_empty());
+        }
+    }
 }
