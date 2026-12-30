@@ -50,7 +50,7 @@ import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
+import { confirmBought, copiesInMyItems, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
@@ -384,8 +384,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const [kept, setKept] = useState<string | null>(null);
   const purchases = usePurchases();
   const token = { chainId: tokenChain, contractAddress: tokenContract, tokenId: tokenId ?? "" };
-  const promised = boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
+  const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : null;
+  const promised = itemId !== null ? !!buyer && copiesInMyItems(purchases, { chainId: tokenChain, contractAddress: tokenContract, itemId }, buyer) : boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
   const success = promised ? TEXT.success : TEXT.successAlone;
+  // Where new copies are is known a moment after they are bought: it is added to the text, and not read out again.
+  const saidDone = itemId !== null ? TEXT.successAlone : success;
   // Before the finished screen paints, so it is read out once.
   useLayoutEffect(() => {
     if (boughtIn === undefined || !buyer || tokenId === null) return;
@@ -516,7 +519,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? saidDone : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
     steps || manaOnly

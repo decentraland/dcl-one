@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { lazy, type ReactElement, type ReactNode } from "react";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
@@ -22,7 +22,7 @@ import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import SuccessPage from "../history/SuccessPage";
-import { batchAuthorization, createFakeLocks, creatorTrade, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeLocks, creatorTrade, mintLog, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -33,6 +33,7 @@ import { stashCartTopUp, takePressedCart, takeTopUpReturn } from "../credits/ret
 import { stashResumeIntent } from "@web-core/shop-auth-return";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { setShopClient } from "@play/shop/api";
+import { resetConfirmedForTests } from "../market/lib/confirmed-sales";
 import { fakeShop, type FakeRoute } from "../market/testing";
 import { shopFavorites } from "../market/store/favorites";
 
@@ -626,6 +627,88 @@ describe("the cart page", () => {
     expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Rainbow Hat", category: "wearable", wearableCategory: "mask", rarity: "epic" })]);
     const [card] = within(done).getAllByRole("listitem");
     expect(card!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
+  });
+
+  describe("when it buys new copies", () => {
+    const COPIES: DemoLine = { ...HAT_LINE, category: "wearable", rarity: "epic", quantity: 2 };
+    const kept = () => JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1") ?? "[]") as { kind: string; tokenId?: string }[];
+    const receiptPage = (demo: ReturnType<typeof createDemo>) =>
+      render(
+        <DemoShell demo={demo} routes={{ "/shop/success": <SuccessPage /> }}>
+          <CartPage />
+        </DemoShell>,
+      );
+    beforeEach(() => {
+      resetConfirmedForTests();
+      sessionStorage.clear();
+    });
+
+    it("keeps each token its receipt names for My Items, and only then says they are there", async () => {
+      const demo = createDemo({ session: "web3", lines: [COPIES] });
+      const { receipt } = demo.chain;
+      let seen = 0;
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      // The payment's own wait reads it first: what it made is read after.
+      demo.chain.receipt = async (...asked) => {
+        if (++seen > 1) await answered;
+        return receipt.call(demo.chain, ...asked);
+      };
+      receiptPage(demo);
+      await clickWhenEnabled(confirmButton);
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      expect(done).toHaveTextContent("Your purchase was successful!");
+      expect(done).not.toHaveTextContent("My Items tab");
+      await act(async () => answer());
+      await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
+      expect(kept().map(({ kind, tokenId }) => [kind, BigInt(tokenId!) & 0xffffn])).toEqual([["token", 1n], ["token", 2n]]);
+    });
+
+    it("keeps the token of a cart paid in MANA", async () => {
+      const demo = createDemo({ session: "web3", lines: [{ ...COPIES, quantity: 1 }] });
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+      receiptPage(demo);
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+      await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
+      expect(kept()).toEqual([expect.objectContaining({ kind: "token" })]);
+      expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+    });
+
+    it("keeps the token of each payment of a cart that pays one item with Credits and another in MANA", async () => {
+      onTestFinished(marketplaceOn());
+      const demo = createDemo({ session: "web3", lines: MIXED.map((line) => ({ ...line, category: "wearable" })) });
+      receiptPage(demo);
+      await clickWhenEnabled(confirmButton);
+      await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
+      expect(kept().map(({ kind }) => kind)).toEqual(["token", "token"]);
+      expect(new Set(kept().map(({ tokenId }) => tokenId)).size).toBe(2);
+    });
+
+    it("only waits for the server's word of a payment that was already on its way when the page opened", async () => {
+      const hash = `0x${"a7".repeat(32)}`;
+      const demo = createDemo({
+        session: "web3",
+        lines: [COPIES],
+        checkout: (_lines, cart) => {
+          const [line] = cart.getSnapshot().lines;
+          const state = newCheckout(BOOK.buyer, partitionCart([{ line: line!, offer: storeMint(web3()) }], web3()).groups, Date.now(), "earlier");
+          state.groups[0] = { ...state.groups[0]!, status: "pending", txHash: hash, creditIds: ["0xabc"], attempts: 1 };
+          return state;
+        },
+      });
+      const { token } = demo.cart.getSnapshot().lines[0]!.asset;
+      demo.chain.receipts.set(hash, "success");
+      demo.chain.logs.set(hash, [1, 2].map((issued) => mintLog(BOOK.collection, token.kind === "item" ? token.itemId : "", BOOK.buyer, issued)));
+      receiptPage(demo);
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+      expect(kept().map(({ kind }) => kind)).toEqual(["copies"]);
+      expect(done).not.toHaveTextContent("My Items tab");
+    });
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {

@@ -12,7 +12,7 @@ import type { CartListingRef, PurchaseOffer, PurchaseState } from "@shop/model/p
 import type { Session } from "@shop/model/settlement";
 import { BOOK, SIGNED_OUT, web2, web3 } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
-import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, mintLog, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import type { SettlementResolvers } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { ShopServicesProvider, type ShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 
@@ -102,7 +102,13 @@ export function createDemo(s: DemoScenario) {
   const chain = createFakeChain();
   const evidence = createFakeEvidence(chain);
   let clock = 0;
-  const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success" });
+  // A sale that goes through makes the buyer a copy of each item, as its collection logs it.
+  let issued = 0;
+  const onRelay = (hash: string) => {
+    const minted = lines.flatMap(({ line: { asset, quantity } }) => (asset.token.kind === "item" ? Array.from({ length: quantity }, () => ({ contract: asset.contract, itemId: asset.token.kind === "item" ? asset.token.itemId : "" })) : []));
+    chain.logs.set(hash.toLowerCase(), minted.map(({ contract, itemId }, i) => mintLog(contract, itemId, BOOK.buyer, ++issued, i)));
+  };
+  const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success", onRelay });
   const balanceCents = s.balanceCents ?? 100_000;
   const shop = createFakeShop({
     userCredits: () => ({

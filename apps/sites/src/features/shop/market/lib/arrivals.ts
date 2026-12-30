@@ -15,7 +15,9 @@ import { readContract } from "./rpc";
 import { bounded, READ_TIMEOUT_MS } from "./tx";
 import { tokenKey } from "../store/cancelledOffers";
 import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
-import { CONFIRMED_FOR_MS, forgetPurchases, purchasesArrived, updatePurchase, usePurchases, type Purchase } from "./confirmed-sales";
+import { decodeTokenId } from "@shop/detail/lib/token-id";
+import { mintedTokens, type ChainReader } from "@web-core/shop-rpc";
+import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, purchasesArrived, updatePurchase, usePurchases, type ItemLook, type Purchase } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
@@ -218,6 +220,47 @@ const boughtToken = (account: string, token: Token) => ({
   staleTime: Infinity,
 });
 
+/** What a purchase of new copies bought, and how its item looks; null when nobody knows. */
+export type Copies = { contractAddress: string; itemId: string; look: ItemLook | null };
+
+/** An item's look, from what the page sold it as. */
+export const lookOf = (shown: { name: string; thumbnail?: string; category?: string; rarity?: string; urn?: string }): ItemLook | null =>
+  shown.category === "wearable" || shown.category === "emote"
+    ? { name: shown.name, image: shown.thumbnail ?? "", category: shown.category, ...(shown.rarity ? { rarity: shown.rarity } : {}), ...(shown.urn ? { urn: shown.urn } : {}) }
+    : null;
+
+/** Between reads of a receipt already seen: the node that answers may not have its block yet. */
+const RECEIPT_WAITS_MS = [0, 1_000, 3_000, 9_000];
+
+/**
+ * Finds which tokens the transaction `hash`, sent by this page and seen confirmed, made for `account`, so that My items shows
+ * them before the server has them. A receipt that can't be read leaves the copies waited for as they were (`confirmBought`).
+ */
+export async function findMinted(reader: ChainReader, bought: readonly Copies[], hash: string, account: string, chainId: number): Promise<void> {
+  for (const wait of RECEIPT_WAITS_MS) {
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    const receipt = await said(reader.receipt(chainId, hash));
+    if (!receipt) continue;
+    if (receipt.status !== "success") return;
+    for (const { contractAddress, itemId, look } of bought) {
+      const tokens = mintedTokens(receipt, { contract: contractAddress, to: account }).filter((token) => decodeTokenId(token).itemId === itemId);
+      if (look && tokens.length > 0) confirmMinted({ contractAddress, itemId }, tokens, hash, look, account, chainId);
+    }
+    return;
+  }
+}
+
+/** A copy made here as the server will list it. */
+export function mintedRow(p: Token & { account: string; at: number; item: ItemLook }): NftResult {
+  const { itemId, issuedId } = decodeTokenId(p.tokenId);
+  const { name, image, category, rarity, urn } = p.item;
+  return {
+    nft: { id: `${p.contractAddress}-${p.tokenId}`, contractAddress: p.contractAddress, tokenId: p.tokenId, itemId, issuedId, name, image, category, urn, chainId: p.chainId, network: networkOf(p.chainId), owner: p.account, createdAt: p.at, updatedAt: p.at, soldAt: 0, url: "", activeOrderId: null, openRentalId: null, data: { [category]: { rarity } } as unknown as NftResult["nft"]["data"] },
+    order: null,
+    rental: null,
+  };
+}
+
 /** Reads what a bought token looks like while its finished screen shows, so that My items has it at once. */
 export const readBoughtToken = (qc: QueryClient, account: string, token: Token): void => void qc.prefetchQuery(boughtToken(account, token));
 
@@ -227,8 +270,9 @@ export type Bought = { purchase: Purchase; row: NftResult | null };
 /** The tokens among `purchases` that were seen bought, the newest first. */
 export function useBought(account: string, purchases: readonly Purchase[]): Bought[] {
   const seen = purchases.filter((p): p is Extract<Purchase, { kind: "token" }> => p.kind === "token" && p.hash !== null).reverse();
-  const reads = useQueries({ queries: seen.map((p) => boughtToken(account, p)) });
+  const reads = useQueries({ queries: seen.map((p) => ({ ...boughtToken(account, p), enabled: !p.item })) });
   return seen.map((purchase, i) => {
+    if (purchase.item) return { purchase, row: mintedRow({ ...purchase, item: purchase.item }) };
     const read = reads[i]?.data ?? null;
     return { purchase, row: read && { ...read, order: null, rental: null } };
   });

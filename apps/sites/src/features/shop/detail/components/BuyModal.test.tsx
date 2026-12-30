@@ -1099,10 +1099,11 @@ describe("Buy now's dialog", () => {
     // The region speaks once the dialog has been painted, long before anyone presses Buy.
     await act(async () => void (await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(next))))));
     await pressBuy(dialog);
-    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find it in My Items.");
+    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful!");
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-complete")).toHaveTextContent("You can find it in My Items."));
     watch.disconnect();
     expect(within(dialog).getByTestId("buy-modal-status")).toBe(status);
-    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful! You can find it in My Items."]);
+    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful!"]);
     expect(within(dialog).getAllByRole("status").filter((n) => /successful/.test(n.textContent ?? ""))).toEqual([status]);
     expect(within(dialog).getByRole("heading", { name: /^Purchase complete! — / })).toBeTruthy();
     // The confirmed line, as Figma's purchased item: its card is decorative, read as the item's name.

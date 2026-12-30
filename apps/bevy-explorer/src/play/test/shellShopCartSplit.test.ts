@@ -4,7 +4,7 @@
 // chain, the relay and the wallet are the checkout's fakes.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256, type Hex } from 'viem'
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
+import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { createLedger, type CartSplitRecord } from '../shell/shop/ledger'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
@@ -109,7 +109,7 @@ function world(opts: { authorize?: (body: { items: { usdPriceCents: number; cred
     finalizedTime: async () => 0,
     receipt: async (_c, hash) => {
       const status = chain.receipts.get(hash.toLowerCase())
-      return status ? { transactionHash: hash as Hex, status, blockNumber: onChain.blocks.get(hash.toLowerCase()) ?? onChain.head } : null
+      return status ? { transactionHash: hash as Hex, status, blockNumber: onChain.blocks.get(hash.toLowerCase()) ?? onChain.head, ...NOTHING_LOGGED } : null
     }
   }
   let authorizations = 0

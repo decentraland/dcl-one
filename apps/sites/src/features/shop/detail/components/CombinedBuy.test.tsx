@@ -16,7 +16,7 @@ import { setSplitPaymentForTests } from "@shop/payment/present";
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 
 import { requireContracts } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
-import { batchAuthorization, type createFakeLocks, creatorTrade, relayedApproval, splitSaleTransaction, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, type createFakeLocks, creatorTrade, mintLog, relayedApproval, splitSaleTransaction, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { encodeExecuteMetaTransaction } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { encodeAuthorizationCall, exactGrantLock, getManaSpendingAuthorization, metaTxTargetFor } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { webLock } from "@web-core/web-lock";
@@ -37,9 +37,12 @@ import { splitEnvelope, type SplitSale } from "@dcl/one-ui/apps/shop/checkout/pu
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import type { CartAddInput } from "@shop/cart/store";
 import { PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
+import * as arrivals from "../../market/lib/arrivals";
+import { resetConfirmedForTests } from "../../market/lib/confirmed-sales";
 import { splitAuthorization, useCombinedBuy } from "./CombinedBuy";
 
 afterEach(() => {
+  resetConfirmedForTests();
   sessionStorage.clear();
   localStorage.clear();
 });
@@ -279,6 +282,16 @@ describe("buying with Credits and MANA", () => {
     expect(demo.wallet.sent).toHaveLength(0);
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     expect(screen.queryByTestId("combined-success")).toBeNull();
+  });
+
+  it("a finished purchase keeps the token its receipt names for My Items", async () => {
+    const { demo, line } = setup();
+    Object.assign(line.display, { category: "wearable" });
+    vi.spyOn(demo.chain.logs, "get").mockReturnValue([mintLog(BOOK.collection, "7", BOOK.buyer, 12)]);
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+    expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ kind: "token", tokenId: ((7n << 216n) | 12n).toString() })]));
   });
 
   it("a finished purchase has the page read its MANA balance again", async () => {
@@ -2272,10 +2285,16 @@ describe("a held split with no transaction to read", () => {
   });
 
   it("a credit the node says this split spent completes the purchase, never offering it again", async () => {
+    const readings = vi.spyOn(arrivals, "findMinted");
+    onTestFinished(() => readings.mockRestore());
     heldSplit({ value: "SETTLED" }, nowSeconds() - 1);
     await act(async () => fireEvent.click(await screen.findByTestId("combined-check-again")));
     expect(await screen.findByTestId("combined-success")).toBeTruthy();
     expect(screen.queryByTestId("combined-confirm")).toBeNull();
+    // Sent before this page: what it bought may have been sold since, so only the server's word of it is waited for.
+    await act(async () => void (await new Promise((next) => setTimeout(next, 50))));
+    expect(readings).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ kind: "copies", copies: 1 })]);
   });
 
   it.each([

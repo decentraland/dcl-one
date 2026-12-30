@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { OwnedToken } from "@shop/detail/api";
 import type { ManaWei } from "@shop/model/money";
+import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { tokenKey } from "../store/cancelledOffers";
 
 type Change = { owner: string; at: number } & ({ kind: "listed"; wei: ManaWei; tradeId: string } | { kind: "gone" });
@@ -21,10 +22,13 @@ const cancelled = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
 
+/** How a copy made here looks, from the item it is of: the server has nothing of it yet. */
+export type ItemLook = { name: string; image: string; category: "wearable" | "emote"; rarity?: string; urn?: string };
+
 /** What the account's items will have once their reads tell of a purchase: a token, new copies of an item, or a NAME. */
 type Goal =
   /** `hash`: the transaction seen confirmed. Without one the purchase is only waited for: no page shows it as the buyer's. */
-  | { kind: "token"; contractAddress: string; tokenId: string; hash: string | null; tradeId: string | null }
+  | { kind: "token"; contractAddress: string; tokenId: string; hash: string | null; tradeId: string | null; item?: ItemLook }
   /** `since`: when the first of them was bought, for copies of several purchases waited for together. */
   | { kind: "copies"; contractAddress: string; itemId: string; copies: number; since?: number }
   | { kind: "name"; name: string };
@@ -82,9 +86,13 @@ const goalId = (goal: Goal, chainId: number) =>
 const tokenId = (token: Token & { chainId: number }) => goalId({ kind: "token", ...token, hash: null, tradeId: null }, token.chainId);
 
 const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+const isLook = (v: unknown): v is ItemLook => {
+  const { name, image, category } = (v ?? {}) as Record<string, unknown>;
+  return typeof name === "string" && typeof image === "string" && (category === "wearable" || category === "emote");
+};
 const isGoal = (v: Record<string, unknown>) =>
   v.kind === "token"
-    ? text(v.contractAddress) && text(v.tokenId) && (v.hash === null || text(v.hash)) && (v.tradeId === null || text(v.tradeId))
+    ? text(v.contractAddress) && text(v.tokenId) && (v.hash === null || text(v.hash)) && (v.tradeId === null || text(v.tradeId)) && (v.item === undefined || isLook(v.item))
     : v.kind === "copies"
       ? text(v.contractAddress) && text(v.itemId) && typeof v.copies === "number" && (v.since === undefined || typeof v.since === "number")
       : v.kind === "name" && text(v.name);
@@ -160,6 +168,22 @@ export function confirmBought(goal: Goal, account: string, chainId: number): boo
   return true;
 }
 
+/**
+ * The receipt of copies `account` bought on this page names them: My items shows those tokens instead of waiting for as many.
+ * Nothing when it waits for none any more: its reads have them, or another account is here now.
+ */
+export function confirmMinted(item: { contractAddress: string; itemId: string }, tokenIds: readonly string[], hash: string, look: ItemLook, account: string, chainId: number): void {
+  const [owner, now, all] = [account.toLowerCase(), Date.now(), readPurchases()];
+  const waited = all.find((p) => p.account === owner && p.id === goalId({ kind: "copies", ...item, copies: 0 }, chainId));
+  if (waited?.kind !== "copies") return;
+  const made = tokenIds.map((its): Purchase => {
+    const goal: Goal = { kind: "token", contractAddress: item.contractAddress.toLowerCase(), tokenId: its, hash, tradeId: null, item: look };
+    return { ...goal, id: goalId(goal, chainId), account: owner, chainId, at: now, until: now + CONFIRMED_FOR_MS, standing: "done", late: false };
+  }).filter(({ id }) => !all.some((p) => p.account === owner && p.id === id));
+  const left = waited.copies - made.length;
+  writePurchases([...all.flatMap((p) => (p !== waited ? [p] : left > 0 ? [{ ...waited, copies: left }] : [])), ...made]);
+}
+
 export function forgetPurchases(ids: readonly string[]): void {
   const now = readPurchases();
   const left = now.filter((p) => !ids.includes(p.id));
@@ -199,6 +223,19 @@ export const boughtHere = (all: readonly Purchase[], token: Token & { chainId: n
 /** Whether My items has the token `account` bought here: from the purchase that stands, or because its reads got it. */
 export const inMyItems = (all: readonly Purchase[], token: Token & { chainId: number }, account: string): boolean =>
   !!boughtHere(all, token, account) || arrived.has(`${account.toLowerCase()}|${tokenId(token)}`);
+
+/** The same, for the copies of an item bought here: once none of them is waited for with no token of its own. */
+export const copiesInMyItems = (all: readonly Purchase[], item: { contractAddress: string; itemId: string; chainId: number }, account: string): boolean => {
+  const [owner, copies] = [account.toLowerCase(), goalId({ kind: "copies", ...item, copies: 0 }, item.chainId)];
+  const its = `${item.chainId}|${item.contractAddress.toLowerCase()}-`;
+  const isCopy = (id: string) => id === copies || (id.startsWith(its) && itemIdFromTokenId(id.slice(its.length)) === item.itemId);
+  const mine = all.filter((p) => p.account === owner && isCopy(p.id));
+  return mine.every((p) => p.kind === "token" && p.standing === "done") && (mine.length > 0 || [...arrived].some((key) => key.startsWith(`${owner}|`) && isCopy(key.slice(owner.length + 1))));
+};
+
+/** A copy made here, for its own page while the server doesn't know the token. `standing` says whether it is shown. */
+export const mintedHere = (all: readonly Purchase[], token: Token, account: string) =>
+  all.find((p): p is Purchase & { kind: "token"; item: ItemLook } => p.kind === "token" && p.item !== undefined && p.account === account.toLowerCase() && keyOf(p) === keyOf(token));
 
 /** What was confirmed of the token no longer tells how it is: another change of it was. */
 export function forgetConfirmed(token: Token): void {

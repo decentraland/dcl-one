@@ -38,7 +38,8 @@ import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from
 import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
-import { confirmBought, startBuying, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { confirmBought, confirmMinted, startBuying, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { decodeTokenId } from "@shop/detail/lib/token-id";
 import { markListingCancelled } from "../market/lib/dead-listings";
 import { patchManageCaches } from "../seller/lib/manage-cache";
 import type { EvmAddress } from "@shop/model/address";
@@ -1556,6 +1557,28 @@ describe("the token route (one existing copy)", () => {
   describe("when the account bought it here and its reads still say its seller has it", () => {
     const bought = (account: string, chainId = 137) => (startBuying({ contractAddress: COLLECTION, tokenId: TOKEN_ID, chainId }, account), confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId));
     const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
+
+    it("should have a page for a copy just made that the server doesn't know, until it does", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      let there = false;
+      const nfts = () => ({ data: there ? [catalogFixtures.tokenNft(me, false)] : [], total: there ? 1 : 0 });
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      const itemId = decodeTokenId(TOKEN_ID).itemId;
+      confirmBought({ kind: "copies", contractAddress: COLLECTION, itemId, copies: 1 }, me, 137);
+      confirmMinted({ contractAddress: COLLECTION, itemId }, [TOKEN_ID], `0x${"d".repeat(64)}`, { name: "Fresh Hat", image: "", category: "wearable", rarity: "epic" }, me, 137);
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": nfts } });
+      expect(await screen.findByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /Fresh Hat/ })).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      expect(screen.queryByRole("link", { name: /transfer|sell/i })).toBeNull();
+      there = true;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
+    });
 
     it("should not take the token of another chain at its address for it", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
