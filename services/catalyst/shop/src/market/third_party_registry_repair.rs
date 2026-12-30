@@ -1,5 +1,8 @@
 //! Classify old provider versions without withdrawing the current registry.
-//! The archive must prove each old log against a checkpoint in the publication.
+//! Checkpoints near the head are the only ones kept, so an old event has none
+//! of its own. The archive must hold every one in the window, at its provider
+//! and block time, in blocks whose headers match the logs, between two reads
+//! of the published tip.
 
 use anyhow::ensure;
 use sqlx::PgPool;
@@ -18,45 +21,27 @@ pub(super) async fn backfill_reviews(
     if remaining < 4 {
         return Ok(0);
     }
-    let window_span = window_blocks.saturating_sub(1);
-    let Some((head, hash, from, first_uncovered)) =
-        sqlx::query_as::<_, (i64, String, i64, Option<i64>)>(
-        "SELECT p.block_number,p.block_hash,old.block_number,uncovered.block_number
+    let Some((head, hash, from)) = sqlx::query_as::<_, (i64, String, i64)>(
+        "SELECT p.block_number,p.block_hash,old.block_number
          FROM shop.chain_cursor c
          JOIN shop.chain_checkpoint p ON (p.indexer,p.network,p.block_number)=(c.indexer,c.network,c.folded_block)
          CROSS JOIN LATERAL (
              SELECT block_number FROM shop.third_party_registry_event
              WHERE is_review IS NULL AND block_number<=p.block_number ORDER BY block_number LIMIT 1
          ) old
-         LEFT JOIN LATERAL (
-             SELECT e.block_number FROM shop.third_party_registry_event e
-             WHERE e.is_review IS NULL AND e.block_number BETWEEN old.block_number AND p.block_number
-               AND e.block_number-old.block_number<=$2 AND NOT EXISTS (
-                 SELECT 1 FROM shop.chain_checkpoint known
-                 WHERE (known.indexer,known.network,known.block_number)=(c.indexer,c.network,e.block_number)
-               )
-             ORDER BY e.block_number LIMIT 1
-         ) uncovered ON true
-         WHERE c.indexer=$1 AND c.network='matic' AND c.chain_id=$3 AND c.full_history
+         WHERE c.indexer=$1 AND c.network='matic' AND c.chain_id=$2 AND c.full_history
            AND c.quarantined_at IS NULL AND c.diverged_at IS NULL AND c.rebuild_requested_at IS NULL",
     )
     .bind(INDEXER_THIRD_PARTY_REGISTRY)
-    .bind(i64::try_from(window_span).unwrap_or(i64::MAX))
     .bind(index.chain_id())
     .fetch_optional(pool)
     .await?
     else {
         return Ok(0);
     };
-    if first_uncovered == Some(from) {
-        return Ok(0);
-    }
     let from = u64::try_from(from)?;
     let tip = u64::try_from(head)?;
-    let mut to = tip.min(from.saturating_add(window_span));
-    if let Some(block) = first_uncovered {
-        to = to.min(u64::try_from(block - 1)?);
-    }
+    let to = tip.min(from.saturating_add(window_blocks.saturating_sub(1)));
     let before = source.header(tip).await?;
     ensure!(
         before.value.hash.eq_ignore_ascii_case(&hash),
@@ -70,7 +55,7 @@ pub(super) async fn backfill_reviews(
     let mut logs = Vec::new();
     let mut ids = Vec::new();
     let mut reviews = Vec::new();
-    let mut hashes = Vec::new();
+    let mut times = Vec::new();
     let mut reached = batch.reached;
     let mut used = before.requests + batch.requests;
     for group in batch
@@ -97,7 +82,7 @@ pub(super) async fn backfill_reviews(
                 logs.push(event.index);
                 ids.push(event.id);
                 reviews.push(matches!(event.change, Change::Reviewed { .. }));
-                hashes.push(header.value.hash.clone());
+                times.push(header.value.timestamp);
             }
         }
     }
@@ -128,41 +113,28 @@ pub(super) async fn backfill_reviews(
         anchored,
         "registry review publication changed during repair"
     );
-    let (missing, unproven): (bool, bool) = sqlx::query_as(
-        "WITH archive AS (
-             SELECT * FROM unnest($1::bigint[],$2::integer[],$3::text[],$4::boolean[],$5::text[])
-                 AS a(block_number,log_index,provider_id,is_review,block_hash)
-         ), proven AS (
-             SELECT a.* FROM archive a
-             JOIN shop.chain_checkpoint p ON p.indexer=$8 AND p.network='matic'
-                AND (p.block_number,p.block_hash)=(a.block_number,a.block_hash)
-         ), fixed AS (
+    let missing: bool = sqlx::query_scalar(
+        "WITH fixed AS (
              UPDATE shop.third_party_registry_event e SET is_review=a.is_review
-             FROM proven a
-             WHERE (e.block_number,e.log_index,e.provider_id)=(a.block_number,a.log_index,a.provider_id)
+             FROM unnest($1::bigint[],$2::integer[],$3::text[],$4::boolean[],$5::bigint[])
+                 AS a(block_number,log_index,provider_id,is_review,block_time)
+             WHERE (e.block_number,e.log_index,e.provider_id,e.block_time)
+                   =(a.block_number,a.log_index,a.provider_id,a.block_time)
                AND e.block_number BETWEEN $6 AND $7 AND e.is_review IS NULL
              RETURNING e.block_number,e.log_index
-         ), remaining AS (
-             SELECT e.block_number,e.log_index,e.provider_id FROM shop.third_party_registry_event e
-             WHERE e.block_number BETWEEN $6 AND $7 AND e.is_review IS NULL
-               AND NOT EXISTS (SELECT 1 FROM fixed f WHERE (f.block_number,f.log_index)=(e.block_number,e.log_index))
          )
          SELECT EXISTS (
-                 SELECT 1 FROM remaining e WHERE NOT EXISTS (
-                    SELECT 1 FROM archive a
-                    WHERE (e.block_number,e.log_index,e.provider_id)=(a.block_number,a.log_index,a.provider_id))
-                ), EXISTS (
-                 SELECT 1 FROM remaining e JOIN archive a USING(block_number,log_index,provider_id)
-                )",
+             SELECT 1 FROM shop.third_party_registry_event e
+             WHERE e.block_number BETWEEN $6 AND $7 AND e.is_review IS NULL
+               AND NOT EXISTS (SELECT 1 FROM fixed f WHERE (f.block_number,f.log_index)=(e.block_number,e.log_index))
+         )",
     )
-    .bind(blocks).bind(logs).bind(ids).bind(reviews).bind(hashes)
+    .bind(blocks).bind(logs).bind(ids).bind(reviews).bind(times)
     .bind(i64::try_from(from)?).bind(i64::try_from(reached)?)
-    .bind(INDEXER_THIRD_PARTY_REGISTRY)
     .fetch_one(&mut *tx).await?;
-    ensure!(!missing, "registry review archive omitted an indexed event");
     ensure!(
-        !unproven,
-        "registry review archive block has no matching published checkpoint"
+        !missing,
+        "registry review archive does not match an indexed event"
     );
     owner.check(&mut tx).await?;
     tx.commit().await?;

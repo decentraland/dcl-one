@@ -862,7 +862,8 @@ mod tests {
         async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
             let mut value = repair_header(number);
             if self.forked_block == Some(number) {
-                value.hash = repair_header(number + 100).hash;
+                let sibling = repair_header(number + 100);
+                (value.hash, value.timestamp) = (sibling.hash, sibling.timestamp);
             }
             if number == self.tip
                 && self.changed_tip_read
@@ -978,18 +979,17 @@ mod tests {
             "UPDATE shop.chain_cursor SET last_block=$2::bigint+2,folded_block=$2,folded_at=timezone('UTC',now())
              WHERE indexer=$1 AND network='matic'",
         ).bind(index.indexer()).bind(tip as i64).execute(&mut *tx).await.unwrap();
-        let checkpoint =
+        // As in production, only recent checkpoints exist: none at an old event.
+        sqlx::query(
             "INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time)
-            VALUES ($1,'matic',$2,$3,$2)";
-        for block in [POLYGON.start_block, POLYGON.start_block + 1, tip] {
-            sqlx::query(checkpoint)
-                .bind(index.indexer())
-                .bind(block as i64)
-                .bind(repair_header(block).hash)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-        }
+             VALUES ($1,'matic',$2,$3,$2)",
+        )
+        .bind(index.indexer())
+        .bind(tip as i64)
+        .bind(repair_header(tip).hash)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
 
         let flags = || {
@@ -1013,6 +1013,8 @@ mod tests {
 
         let mut settings = Settings::for_tests();
         settings.market.indexes.third_party_registry_enabled = true;
+        settings.market.historical_admin_token = Some("historical-repair-test".into());
+        settings.eth_network = "ethereum".into();
         let state = Arc::new(MarketplaceState::new(
             pool.clone(),
             crate::http::Outbound::for_tests(),
@@ -1021,6 +1023,20 @@ mod tests {
         let path = format!("/lambdas/third-party-integrations/providers/{ID}");
         let current_provider = get(&state, &path).await;
         assert_eq!(current_provider.0, StatusCode::OK);
+        let historical_head = || async {
+            crate::market::market_router(state.clone())
+                .oneshot(
+                    Request::post("/v1/historical/head")
+                        .header("content-type", "application/json")
+                        .header("authorization", "Bearer historical-repair-test")
+                        .body(Body::from(r#"{"squid":"registry","chain":"polygon"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(historical_head().await, StatusCode::SERVICE_UNAVAILABLE);
 
         let archive = |logs, changed_tip_read| RepairArchive {
             logs,
@@ -1034,7 +1050,7 @@ mod tests {
         for (source, expected) in [
             (
                 archive(vec![logs[0].clone(), logs[2].clone()], None),
-                "archive omitted an indexed event",
+                "does not match an indexed event",
             ),
             (
                 archive(wrong_branch, None),
@@ -1074,50 +1090,13 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("no matching published checkpoint"),
+                .contains("does not match an indexed event"),
             "{error:#}"
         );
         assert_eq!(flags().await.unwrap(), pending);
 
         let source = archive(logs, None);
-        sqlx::query("DELETE FROM shop.chain_checkpoint WHERE indexer=$1 AND network='matic' AND block_number=$2")
-            .bind(index.indexer()).bind(START + 1).execute(pool).await.unwrap();
-        assert_eq!(
-            index
-                .after_publish(pool, &source, &owner, 10, 10)
-                .await
-                .unwrap(),
-            4
-        );
-        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
-        let request_count = source.tip_reads.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            index
-                .after_publish(pool, &source, &owner, 10, 10)
-                .await
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            source.tip_reads.load(std::sync::atomic::Ordering::Relaxed),
-            request_count
-        );
-        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
-
-        sqlx::query(checkpoint)
-            .bind(index.indexer())
-            .bind(START + 1)
-            .bind(repair_header(POLYGON.start_block + 1).hash)
-            .execute(pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE shop.third_party_registry_event SET is_review=NULL WHERE block_number=$1",
-        )
-        .bind(START)
-        .execute(pool)
-        .await
-        .unwrap();
+        // A small budget classifies a shorter prefix, and the next run goes on.
         assert_eq!(
             index
                 .after_publish(pool, &source, &owner, 10, 4)
@@ -1152,6 +1131,17 @@ mod tests {
             flags().await.unwrap(),
             [Some(false), Some(true), Some(false)]
         );
+        assert_eq!(historical_head().await, StatusCode::OK);
+        let tip_reads = || source.tip_reads.load(std::sync::atomic::Ordering::Relaxed);
+        let read = tip_reads();
+        assert_eq!(
+            index
+                .after_publish(pool, &source, &new_owner, 10, 10)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(tip_reads(), read, "a finished repair reads no chain");
         assert_eq!(get(&state, &path).await, current_provider);
         db.drop().await;
     }

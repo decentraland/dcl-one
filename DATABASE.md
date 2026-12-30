@@ -10391,10 +10391,14 @@ the earlier block after proving the hashes share an ancestor. The wearable read
 and marketplace heads check pending NFT transfers by block interval. The LAND cursor keeps the published
 hash when it writes its fold marker. The third-party writer marks review
 events explicitly. Old registry versions have a null review flag until the
-registry job classifies them from an archive window bracketed by the published
-checkpoint. Each event block must match an indexed checkpoint in that
-publication. The replay stops before the first block without a checkpoint and
-leaves omitted events pending. Existing
+registry job classifies them from an archive window, read between two headers
+of the published block that match its checkpoint. Only the newest 64
+checkpoints are kept, so old event blocks have none. Each archived log must
+instead name its block's canonical hash, and the window must hold every
+pending event, at the same provider and block time, or nothing is written.
+Those headers come from the same endpoint as the logs: one that answers for an
+old block from another branch, with the same block time, while agreeing on the
+published block could set a wrong flag. Existing
 current-provider readers continue using the same state snapshots. Historical
 readers require every relevant version through their block to be classified.
 A review without a stored root reads as unapproved, as in the registry squid.
