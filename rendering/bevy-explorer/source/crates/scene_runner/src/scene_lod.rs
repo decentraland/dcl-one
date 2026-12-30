@@ -694,13 +694,9 @@ pub struct Descriptor {
 }
 
 impl Descriptor {
-    /// A server needs one load per model even when it has many placements.
-    pub(crate) fn model_hashes(&self) -> HashSet<&str> {
-        self.assets
-            .iter()
-            .take(MAX_STAND_IN_MODELS)
-            .map(|a| a.hash.as_str())
-            .collect()
+    /// Startup preloading needs only the hashes, independent of the stand-in rendering limit.
+    pub(crate) fn model_hashes(&self) -> impl Iterator<Item = &str> {
+        self.assets.iter().map(|asset| asset.hash.as_str())
     }
 }
 
@@ -3320,6 +3316,16 @@ mod tests {
                 z: 1.0,
             },
         }
+    }
+
+    #[test]
+    fn startup_hashes_include_models_after_repeated_placements() {
+        let mut assets: Vec<_> = (0..MAX_STAND_IN_MODELS)
+            .map(|_| asset("tree", 0.0))
+            .collect();
+        assets.push(asset("rock", 1.0));
+        let descriptor = Descriptor { assets };
+        assert!(descriptor.model_hashes().any(|hash| hash == "rock"));
     }
 
     /// The descriptor's entries become models by the files the scene deployed: an entry the

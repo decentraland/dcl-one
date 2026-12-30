@@ -1243,10 +1243,31 @@ pub struct IpfsContext {
     num_slots: usize,
 }
 
+/// Resolve the filename as the asset reader sees it. Replacing the last path component
+/// can remove repeated separators and dot segments. The scene id must also survive intact.
+fn scene_file_path(scene_hash: &str, file: &str) -> Result<(PathBuf, IpfsPath), anyhow::Error> {
+    let read_path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+        scene_hash.to_owned(),
+        file.to_owned(),
+    )));
+    let path = IpfsPath::new_from_path(&read_path)?
+        .filter(|path| path.scene_hash() == Some(scene_hash))
+        .ok_or_else(|| {
+            anyhow!("readFile: {file:?} has no path of its own in the scene's content")
+        })?;
+    Ok((read_path, path))
+}
+
 impl IpfsContext {
-    /// Files deployed by this entity, without the client's fallback to remote URLs.
-    pub fn content_map(&self, entity: &str) -> Option<&ContentMap> {
+    fn content_map(&self, entity: &str) -> Option<&ContentMap> {
         self.entities.get(entity).map(|entity| &entity.collection)
+    }
+
+    /// Look up a requested asset exactly as deployed, without the client's URL fallback.
+    pub fn deployed_file_hash(&self, scene_hash: &str, file: &str) -> Option<Cow<'_, str>> {
+        let map = self.content_map(scene_hash)?;
+        let (_, path) = scene_file_path(scene_hash, file).ok()?;
+        map.hash(path.content_path()?)
     }
 
     /// The prefix an entity's content hashes are fetched under (`{prefix}{hash}`): the
@@ -2149,17 +2170,7 @@ impl IpfsIo {
         scene_hash: &str,
         file: &str,
     ) -> Result<(PathBuf, String), anyhow::Error> {
-        let read_path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
-            scene_hash.to_owned(),
-            file.to_owned(),
-        )));
-        // check what the reader will take from the path: the content server chose the scene's id,
-        // and with a separator in it that is another scene and file
-        let path = IpfsPath::new_from_path(&read_path)?
-            .filter(|path| path.scene_hash() == Some(scene_hash))
-            .ok_or_else(|| {
-                anyhow!("readFile: {file:?} has no path of its own in the scene's content")
-            })?;
+        let (read_path, path) = scene_file_path(scene_hash, file)?;
         if path.content_path().is_some_and(ipfs_path::is_url) {
             anyhow::bail!("readFile: {file:?} is a url; a scene reads only its own content files");
         }

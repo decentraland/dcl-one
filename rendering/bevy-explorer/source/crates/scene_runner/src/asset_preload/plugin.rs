@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use bevy::{
     asset::{
@@ -158,10 +158,9 @@ fn asset_load_on_insert(
             report(file, LoadingState::Loading);
         }
         let context = ipfas.ipfs().context.blocking_read();
-        let content = context.content_map(&scene_hash);
         let mut has_model = false;
         for file in &asset_load.assets {
-            if content.is_some_and(|map| map.hash(file).is_some()) {
+            if context.deployed_file_hash(&scene_hash, file).is_some() {
                 report(file, LoadingState::Finished);
                 has_model |= is_model(&file.to_lowercase());
             } else {
@@ -292,16 +291,19 @@ fn preload_startup_models(
         let Ok(context) = ipfas.ipfs().context.try_read() else {
             continue;
         };
-        let mut placed = descriptor.model_hashes();
-        let content = context.content_map(&scene.hash);
-        let handles: Vec<_> = list
-            .assets
-            .iter()
-            .filter_map(|file| {
-                let hash = content?.hash(file)?;
-                if !is_model(&file.to_lowercase()) || !placed.remove(hash.as_ref()) {
-                    return None;
+        // Bound the lookup by the requested models, even for a large descriptor.
+        let mut requested = HashMap::new();
+        for file in &list.assets {
+            if is_model(&file.to_lowercase()) {
+                if let Some(hash) = context.deployed_file_hash(&scene.hash, file) {
+                    requested.entry(hash).or_insert(file);
                 }
+            }
+        }
+        let handles: Vec<_> = descriptor
+            .model_hashes()
+            .filter_map(|hash| requested.remove(hash))
+            .filter_map(|file| {
                 ipfas
                     .load_content_file_with_settings::<Gltf, GltfLoaderSettings>(
                         file,

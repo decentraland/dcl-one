@@ -355,7 +355,8 @@ fn check_server_preloads(available: bool) {
         SCENE.to_owned(),
         ContentMap::from_content(
             [
-                ("a.glb", "a"),
+                ("models/a.glb", "a"),
+                ("models/tree.glb", "tree"),
                 ("alias.glb", "a"),
                 ("unplaced.glb", "b"),
                 ("unrequested.glb", "c"),
@@ -369,7 +370,7 @@ fn check_server_preloads(available: bool) {
         None,
     );
     let path = PathBuf::from(&ipfs.server_lod_descriptor(SCENE).unwrap());
-    let assets = ["a", "a", "c", STEP_HASH, "unknown"].map(|hash| {
+    let assets = ["a", "a", "c", STEP_HASH, "unknown", "tree"].map(|hash| {
         serde_json::json!({
             "hash": hash,
             "position": {"x":0, "y":0, "z":0},
@@ -387,7 +388,8 @@ fn check_server_preloads(available: bool) {
     let root = app.world().get::<ContainerEntity>(entity).unwrap().root;
     let request = || AssetLoad {
         assets: [
-            "A.glb",
+            "models//A.glb",
+            "models/./tree.glb",
             "alias.glb",
             "unplaced.glb",
             STEP_FILE,
@@ -397,10 +399,13 @@ fn check_server_preloads(available: bool) {
         .to_vec(),
     };
     app.world_mut().entity_mut(entity).insert(request());
-    assert_eq!(
-        reported_for(&app, entity, "A.glb"),
-        [LoadingState::Loading, LoadingState::Finished]
-    );
+    for file in ["models//A.glb", "models/./tree.glb"] {
+        assert_eq!(
+            reported_for(&app, entity, file),
+            [LoadingState::Loading, LoadingState::Finished],
+            "{file}"
+        );
+    }
     assert_eq!(
         reported_for(&app, entity, "missing.glb").last(),
         Some(&LoadingState::NotFound)
@@ -424,9 +429,9 @@ fn check_server_preloads(available: bool) {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(model("a.glb").is_none());
+        assert!(model("models/a.glb").is_none());
         assert_eq!(
-            reported_for(&app, entity, "A.glb"),
+            reported_for(&app, entity, "models//A.glb"),
             [LoadingState::Loading, LoadingState::Finished]
         );
         return;
@@ -441,9 +446,9 @@ fn check_server_preloads(available: bool) {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(model("a.glb").is_none());
+    assert!(model("models/a.glb").is_none());
     app.world_mut().entity_mut(entity).insert(request());
-    while model("a.glb").is_none() {
+    while model("models/a.glb").is_none() {
         app.update();
         assert!(
             Instant::now() < deadline,
@@ -451,6 +456,7 @@ fn check_server_preloads(available: bool) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(model("models/tree.glb").is_some());
     for skipped in [
         "alias.glb",
         "unplaced.glb",
@@ -466,7 +472,7 @@ fn check_server_preloads(available: bool) {
         .tick_number = crate::renderer_context::STARTUP_TICKS + 1;
     app.update();
     app.update();
-    assert!(model("a.glb").is_none());
+    assert!(model("models/a.glb").is_none());
     app.world_mut().entity_mut(entity).insert(request());
     assert!(server.get_handle::<Descriptor>(path).is_none());
 }
