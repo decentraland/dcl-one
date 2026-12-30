@@ -1849,12 +1849,18 @@ describe("Discounts, issuance and the listing import", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
-    it("never offers an email account to pay for the copies, nor speaks of a wallet", async () => {
-      const { wallet } = await open(<IssueModal item={publishable} onClose={() => {}} />, busy, { who: "web2" });
-      await issue();
-      expect(await screen.findByRole("alert")).not.toHaveTextContent(/wallet|POL/);
+    it.each<[string, React.ReactElement, () => Promise<void>]>([
+      ["the copies", <IssueModal item={publishable} onClose={() => {}} />, issue],
+      ["the collection's permission", <PrimaryListModal item={publishable} onClose={() => {}} />, async () => {
+        fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+        await press("Enable & put on sale");
+      }],
+    ])("tells an email account to try again later, with no wallet nor fee to pay, for %s", async (_, dialog, ask) => {
+      const { wallet, relay } = await open(dialog, refuse({ code: "high_congestion", message: "gas price 900 gwei is over the cap", not_sent: true }), { who: "web2", minter: false });
+      await ask();
+      expect((await screen.findByRole("alert")).textContent).toBe("This can't be done with no network fee right now, and nothing was sent. Try again later.");
       expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
-      expect(wallet.sent).toHaveLength(0);
+      expect([relay.posts, wallet.sent.length]).toEqual([1, 0]);
     });
 
     it("asks before the wallet pays to let the Shop sell a collection, and signs the listing after it", async () => {

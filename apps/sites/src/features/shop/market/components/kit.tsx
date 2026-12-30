@@ -3,6 +3,7 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import { payInstead } from "@shop/checkout/lib/relay-refusal";
 import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
@@ -223,6 +224,9 @@ export type WriteState = { kind: "idle" } | { kind: "working"; label: string } |
 const unanswered = (error: unknown): error is OutcomeUnknownError | MetaTransactionError => error instanceof OutcomeUnknownError || (error instanceof MetaTransactionError && !error.notSent);
 const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
 
+/** The relay sent nothing, for reasons of its own. */
+const NOT_COVERED = "This can't be done with no network fee right now, and nothing was sent. Try again later.";
+
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
   if (unanswered(error)) {
@@ -230,6 +234,8 @@ export function writeFailureText(error: unknown): string {
   }
   const limit = relayLimitText(error);
   if (limit) return limit;
+  // The relay's own words are for operators. Where its owner may pay instead, the dialog offers that before this is read.
+  if (error instanceof MetaTransactionError && payInstead(error)) return NOT_COVERED;
   if (declined(error)) return "The request was declined. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
