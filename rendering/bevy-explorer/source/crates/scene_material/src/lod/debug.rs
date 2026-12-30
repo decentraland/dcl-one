@@ -15,8 +15,11 @@ pub(super) fn register(app: &mut App) {
                 ("Active fade slots", "slots"),
                 ("Inline overflows", "overflow"),
                 ("Tag writes last frame", "tag_writes"),
-                ("Fade endpoint writes", "endpoint_writes"),
-                ("Recent peak endpoint writes", "peak_endpoint_writes"),
+                ("Fade endpoint writes last frame", "endpoint_writes"),
+                (
+                    "Peak endpoint writes (last 600 frames)",
+                    "peak_endpoint_writes",
+                ),
             ],
             actions: &[
                 ("Toggle lantern", "/debug_lod --example"),
@@ -60,7 +63,8 @@ struct LodCommand {
     /// Toggle the textured lantern in front of the player camera.
     #[arg(long)]
     example: bool,
-    /// Per-group selection at the last completed update. Use alone.
+    /// Show each group's selection. Use alone. Distance is from the last time
+    /// the selector measured the group. The camera may have moved since then.
     /// During fades, count visible renderers tagged for each level. Overlap
     /// includes levels seen by different cameras.
     #[arg(long, exclusive = true)]
