@@ -1,4 +1,4 @@
-import type { AppSettings } from '/shared/types/settings';
+import type { AppSettings, SettingsChanges } from '/shared/types/settings';
 import type { EditorConfig } from '/shared/types/config';
 
 /**
@@ -7,7 +7,7 @@ import type { EditorConfig } from '/shared/types/config';
 export interface BaseTabProps {
   settings: AppSettings;
   /** Saves only what the user changed. */
-  updateSettings: (changes: Partial<AppSettings>) => void;
+  updateSettings: (changes: SettingsChanges) => void;
 }
 
 export interface ScenesTabProps extends BaseTabProps {

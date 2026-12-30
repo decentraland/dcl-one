@@ -32,7 +32,10 @@ let trackedVisit: Location | null = null;
 function useTrackVisit(state: VisitState | null, location: Location) {
   const sent = useRef(false);
   useEffect(() => {
-    if (!state || sent.current || trackedVisit === location) return;
+    if (trackedVisit === location) sent.current = true;
+    // Joining through sign-in replaces the location: it is still the same visit.
+    if (sent.current) trackedVisit = location;
+    if (!state || sent.current) return;
     sent.current = true;
     trackedVisit = location;
     void analytics.track('Creator Fund Viewed', { state });

@@ -2,7 +2,7 @@ import { isRejectedWithValue, type SerializedError } from '@reduxjs/toolkit';
 import type { Events } from '/shared/types/analytics';
 import type { Project } from '/shared/types/projects';
 import type { DeployOptions } from '/shared/types/deploy';
-import type { AppSettings } from '/shared/types/settings';
+import { mergeSettings, type AppSettings, type SettingsChanges } from '/shared/types/settings';
 import type { OptimizeResult, OptimizeScanResult } from '/shared/types/optimizer';
 import type { Info } from '/@/lib/deploy';
 import type { WorldSettings } from '/@/lib/worlds';
@@ -370,11 +370,11 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
   [workspaceActions.updateSettings.fulfilled.type]: {
     eventName: 'App Settings Changed',
     getPayload: (
-      action: ActionWithPayload<void, Partial<AppSettings>>,
+      action: ActionWithPayload<void, SettingsChanges>,
       getState: GetState,
     ): Events['App Settings Changed'] | null => {
       const previous = getState().workspace.settings;
-      const changed = changedSettings(previous, { ...previous, ...action.meta.arg });
+      const changed = changedSettings(previous, mergeSettings(previous, action.meta.arg));
       return changed.length > 0 ? { changed } : null;
     },
   },

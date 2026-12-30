@@ -51,9 +51,9 @@ const EditorTab: React.FC<EditorTabProps> = ({
 
   const handlePreviewOptionChange = useCallback(
     (option: keyof typeof settings.previewOptions, checked: boolean) => {
-      updateSettings({ previewOptions: { ...settings.previewOptions, [option]: checked } });
+      updateSettings({ previewOptions: { [option]: checked } });
     },
-    [settings.previewOptions, updateSettings],
+    [updateSettings],
   );
 
   const handleRendererChange = useCallback(

@@ -56,16 +56,16 @@ export function PreviewOptions({
 
   const handleChange = useCallback(
     (newOptions: Partial<PreviewOptionsProps['options']>) => () => {
-      onChange({ ...options, ...newOptions });
+      onChange(newOptions);
     },
-    [onChange, options],
+    [onChange],
   );
 
   const handleClientSelect = useCallback(
     (client: PREVIEW_CLIENT) => () => {
-      onChange({ ...options, client });
+      onChange({ client });
     },
-    [onChange, options],
+    [onChange],
   );
 
   // Closing on the instant of mouseleave drops the flyout while the pointer is still crossing

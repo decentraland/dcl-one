@@ -224,7 +224,7 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform, more }) => {
                 className={styles.chip}
                 onClick={() => void perform({ type: 'setBrush', brush: { stamp: st.id } })}
               >
-                {t(st.name)}
+                {st.custom ? st.name : t(st.name)}
               </button>
             ))}
           </div>

@@ -2,14 +2,14 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AppSettings } from '/shared/types/settings';
+import type { AppSettings, SettingsChanges } from '/shared/types/settings';
 import { LANGUAGES } from '/shared/types/translation';
 
 import { createTestStore } from '../../../../../../tests/utils/testStore';
 import GeneralTab from './component';
 
 function renderTab(settings: Partial<AppSettings>) {
-  const updateSettings = vi.fn<(changes: Partial<AppSettings>) => void>();
+  const updateSettings = vi.fn<(changes: SettingsChanges) => void>();
   render(
     <Provider store={createTestStore()}>
       <GeneralTab

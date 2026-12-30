@@ -2,8 +2,9 @@ import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   DEPENDENCY_UPDATE_STRATEGY,
   DEFAULT_DEPENDENCY_UPDATE_STRATEGY,
+  mergeSettings,
 } from '/shared/types/settings';
-import type { AppSettings } from '/shared/types/settings';
+import type { AppSettings, SettingsChanges } from '/shared/types/settings';
 import { watchlistFor, withWatchlist } from '/shared/types/analytics-watchlist';
 
 import * as fs from '../services/fs';
@@ -63,13 +64,12 @@ const ONE_TIME_MARKERS = [
  * has since changed.
  * One-time markers already set on disk stay set.
  */
-export async function updateAppSettings(changes: Partial<AppSettings>) {
+export async function updateAppSettings(changes: SettingsChanges) {
   await setConfig(config => {
     const stored = config.settings ?? {};
     const { aiDataSharing, aiSharingPending, analyticsWatchlist } = stored;
     const next: AppSettings = {
-      ...stored,
-      ...changes,
+      ...mergeSettings(stored, changes),
       aiDataSharing,
       aiSharingPending,
       analyticsWatchlist,

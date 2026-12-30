@@ -126,3 +126,20 @@ export interface ReleaseNotes {
   version: string;
   content: string;
 }
+
+/** The settings to save: only what the user changed, also inside `previewOptions`. */
+export type SettingsChanges = Partial<Omit<AppSettings, 'previewOptions'>> & {
+  previewOptions?: Partial<PreviewOptions>;
+};
+
+/** `settings` with `changes` made. Preview options that `changes` leaves out stay as they are. */
+export function mergeSettings(settings: AppSettings, changes: SettingsChanges): AppSettings {
+  const { previewOptions, ...others } = changes;
+  return {
+    ...settings,
+    ...others,
+    ...(previewOptions && {
+      previewOptions: { ...settings.previewOptions, ...previewOptions },
+    }),
+  };
+}

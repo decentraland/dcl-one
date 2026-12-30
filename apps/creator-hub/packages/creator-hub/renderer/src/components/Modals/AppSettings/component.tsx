@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { deepEqual as equal } from '/shared/deep-equal';
+import { mergeSettings, type SettingsChanges } from '/shared/types/settings';
 import {
   loadEditors,
   setDefaultEditor,
@@ -88,8 +89,8 @@ export function AppSettings({
   );
 
   const handleUpdateSettings = useCallback(
-    (changes: Partial<typeof settings>) => {
-      setSettings(current => ({ ...current, ...changes }));
+    (changes: SettingsChanges) => {
+      setSettings(current => mergeSettings(current, changes));
       updateAppSettings(changes);
     },
     [updateAppSettings],

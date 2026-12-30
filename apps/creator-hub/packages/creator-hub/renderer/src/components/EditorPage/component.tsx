@@ -719,8 +719,8 @@ export function EditorPage() {
   );
 
   const handleChangePreviewOptions = useCallback(
-    (options: PreviewOptionsProps['options']) => {
-      updateAppSettings({ previewOptions: options });
+    (previewOptions: Partial<PreviewOptionsProps['options']>) => {
+      updateAppSettings({ previewOptions });
     },
     [updateAppSettings],
   );

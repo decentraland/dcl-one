@@ -626,6 +626,31 @@ describe('EarnPage', () => {
       });
     });
 
+    it('should not report another visit when the language changes after a cancelled sign-in', async () => {
+      const store = createTestStore();
+      render(
+        <Provider store={store}>
+          <MemoryRouter initialEntries={['/earn']}>
+            <RemountOnLocaleChange>
+              <EarnPage />
+            </RemountOnLocaleChange>
+          </MemoryRouter>
+        </Provider>,
+      );
+      const pick = (language: 'en' | 'es') =>
+        act(() => {
+          store.dispatch(workspaceActions.updateSettings.fulfilled(undefined, '', { language }));
+        });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in to join Creator Fund' }));
+      auth.isSigningIn = false;
+      pick('es');
+
+      expect(screen.queryByRole('button', { name: 'Sign in to join Creator Fund' })).toBeNull();
+      expect(tracked('Creator Fund Viewed')).toEqual([{ state: 'signed_out' }]);
+      pick('en');
+    });
+
     it.each([
       ['joined', 'active'],
       ['suspended', 'suspended'],

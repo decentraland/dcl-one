@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AppSettings } from '/shared/types/settings';
+import type { AppSettings, SettingsChanges } from '/shared/types/settings';
 import { DeploymentError } from '/@/lib/deploy';
 import { getInitialDeploymentStatus } from '../deployment/utils';
 
@@ -218,7 +218,7 @@ describe('App Settings Changed analytics', () => {
   });
 
   describe('when only the changed settings are saved', () => {
-    const event = (arg: Partial<AppSettings>) =>
+    const event = (arg: SettingsChanges) =>
       payload(
         workspaceActions.updateSettings.fulfilled.type,
         { meta: { arg } },
@@ -227,6 +227,12 @@ describe('App Settings Changed analytics', () => {
 
     it('should name them and not the settings that were left out', () => {
       expect(event({ language: 'es' })).toEqual({ changed: ['language'] });
+    });
+
+    it('should name one changed preview option and not the others', () => {
+      expect(event({ previewOptions: { debugger: true } })).toEqual({
+        changed: ['previewOptions.debugger'],
+      });
     });
 
     it('should send no event when the value is the stored one', () => {

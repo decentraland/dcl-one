@@ -130,3 +130,13 @@ describe('when a screen saves one setting', () => {
     });
   });
 });
+
+describe('when one preview option is saved', () => {
+  it('should keep the other stored ones', async () => {
+    disk.config = { settings: { previewOptions: { debugger: false, showWarnings: false } } };
+
+    await updateAppSettings({ previewOptions: { debugger: true } });
+
+    expect(disk.config.settings.previewOptions).toEqual({ debugger: true, showWarnings: false });
+  });
+});

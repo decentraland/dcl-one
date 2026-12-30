@@ -2,7 +2,8 @@ import type { PreviewOptions } from '/shared/types/settings';
 
 export type PreviewOptionsProps = {
   options: PreviewOptions;
-  onChange: (options: PreviewOptions) => void;
+  /** Gets only the options that changed. */
+  onChange: (changes: Partial<PreviewOptions>) => void;
   onShowMobileQR: () => void;
   supportsMultiInstance: boolean;
   supportsMcp: boolean;
