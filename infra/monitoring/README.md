@@ -85,11 +85,6 @@ source and network. Check which consumers are enabled before inferring impact.
   rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
   head without a publication. Check lag and source alerts during catch-up.
 
-`CatalystIndexFilterChanged` warns when the running release asks the chain for
-other contracts or topics than the history was read with. The index keeps
-serving, but the blocks it read before can lack logs. Follow
-[A changed filter](../../DATABASE.md#market-chain-index-cursors).
-
 Mirror age measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
 
@@ -104,6 +99,11 @@ increase resets the timer. A single burst clears before the warning fires.
 Check provider batch refusals, provider latency and the oldest unread receipt
 in `shop.sale_execution`. Receipt collection precedes the publication transaction.
 The counter covers work from cancelled and rolled-back folds.
+
+`CatalystIndexFilterChanged` warns when the running release asks the chain for
+other contracts or topics than the history was read with. The index keeps
+serving, but the blocks it read before can lack logs. Follow
+[A changed filter](../../DATABASE.md#market-chain-index-cursors).
 
 An unavailable height or age is `NaN`. A configured source with no row or
 usable head, including an enabled index missing its RPC, sets
