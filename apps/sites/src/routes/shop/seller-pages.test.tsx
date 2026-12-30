@@ -248,7 +248,8 @@ describe("Store settings: the owner's own store", () => {
       fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
       storeRead = () => new Response("busy", { status: 503 });
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/shop\/items\/creator\//));
+      // The page and not the address, which changes before the form leaves the screen.
+      expect(await screen.findByTestId("creator-page")).toBeInTheDocument();
       expect(deployed).toHaveLength(1);
       await act(() => router.navigate("/shop/store-settings"));
       expect(await screen.findByTestId("shop-error")).toBeInTheDocument();
@@ -666,7 +667,8 @@ describe("My store", () => {
       expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
       expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
       expect(skeletons).not.toHaveBeenCalled();
-    });
+      // Each of the two failed reads is tried again after about 2 s.
+    }, 20_000);
 
     it("doesn't call the items up to date when their status or a collection failed too, and Try again reads those as well", async () => {
       const STATUS = /^\/v3\/catalog\/shop$/;
