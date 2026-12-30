@@ -752,6 +752,41 @@ describe('the in-world purchase with MANA', () => {
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
     })
 
+    it.each(['before it asks for the MANA', 'once the MANA is approved'] as const)('ends with the reason when the sign-in changes %s, and another purchase can start', async (when) => {
+      on()
+      const w = world()
+      splitShop(w)
+      let changed = false
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed, login: () => (changed ? { ...LOGIN, identity: { ...LOGIN.identity, expiration: new Date(Date.now() + 7_200_000).toISOString() } } : LOGIN) })
+      await p.open()
+      const method = await p.until('method')
+      if (when === 'before it asks for the MANA') {
+        const read = w.chain.allowances.get.bind(w.chain.allowances)
+        vi.spyOn(w.chain.allowances, 'get').mockImplementation((key) => {
+          changed = true
+          return read(key)
+        })
+        method.handlers.onPay?.('split')
+      } else {
+        method.handlers.onPay?.('split')
+        const relay = w.relay.fetchImpl
+        w.relay.fetchImpl = (async (...a: Parameters<typeof fetch>) => {
+          const answer = await relay(...a)
+          changed = true
+          return answer
+        }) as typeof fetch
+        ;(await p.until('authorize')).handlers.onAuthorize?.()
+      }
+      const { view, handlers } = await p.until('failed')
+      expect(view).toEqual({ step: 'failed', message: 'Your sign-in changed meanwhile. Open the item again to buy it.', retry: false })
+      expect(relayedTo(w)).toEqual(when === 'before it asks for the MANA' ? [] : [MANA])
+      expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      handlers.onClose?.()
+      p.shown.length = 0
+      await p.open()
+      await p.until('method')
+    })
+
     describe('when the listing ends after it was shown', () => {
       const end = (w: World) => w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
       const listed = (w: World, opts: Parameters<typeof page>[1] = {}) => {

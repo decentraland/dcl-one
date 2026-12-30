@@ -27,7 +27,7 @@ import { EARLIER_ENDED } from '@shop/checkout/chain/attempts'
 import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
-import type { CartLine, PurchaseOffer } from '@shop/model/purchase'
+import type { CartLine, GroupFailure, PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { SHOP_PROTOCOL, TERMINAL_STATES, type ShopBuyRequest, type ShopLine, type ShopOperationState, type ShopWalletKind } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -110,9 +110,11 @@ export const noManaSpent = (message: string): string => {
   return /no mana was spent/i.test(said) ? said : `${said}${/[.!?]$/.test(said) ? '' : '.'} No MANA was spent for it.`
 }
 /** A part of a checkout whose item is no longer available, after another part was bought. */
-export const GONE_PART = 'One of the items is no longer available, so it wasn’t bought.'
-/** The same once a credit was issued for it. */
-export const GONE_PART_HELD = `${GONE_PART} The Credits it held come back on their own.`
+export const GONE_PART_START = 'One of the items is no longer available'
+export const GONE_PART = `${GONE_PART_START}, so it wasn’t bought.`
+/** The same, `failure` saying whether a credit was issued for it, and whether an earlier try may have bought it. */
+export const gonePart = (failure: Pick<GroupFailure, 'creditsHeld' | 'maybeSent'>): string =>
+  `${failure.maybeSent ? `${GONE_PART_START}. Your earlier try may have gone through, so check My Items before you try again.` : GONE_PART}${failure.creditsHeld ? ' The Credits it held come back on their own.' : ''}`
 /** How a MANA sale that didn't go is said once another part was bought. */
 export const manaPart = (ran: { message: string; gone?: true }): string => (ran.gone ? GONE_PART : noManaSpent(ran.message))
 /** A sale that can't be built for MANA, for one item or several. */

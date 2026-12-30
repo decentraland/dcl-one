@@ -1659,6 +1659,52 @@ describe('a purchase of several items (the cart)', () => {
     })
   })
 
+  it('says that an earlier try may have gone through, in a part no longer available and to the purchase started again', async () => {
+    const message = 'This item is no longer available. Your earlier try may have gone through, so check My Items before you try again.'
+    const part = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: trades,
+      run: async (_deps, group) =>
+        group.key.call.kind === 'accept' ? { status: 'confirmed', txHash: TX } : { status: 'failed', failure: { kind: 'refused', message, final: true, gone: true, creditsHeld: true, maybeSent: true }, released: [] }
+    })
+    await part.checkout('7', '8')
+    ;(await part.until('confirm')).handlers.onConfirm?.()
+    expect((await part.until('failed')).view).toMatchObject({
+      message:
+        'Part of your purchase went through. One of the items is no longer available. Your earlier try may have gone through, so check My Items before you try again. The Credits it held come back on their own. What wasn’t bought is still in your cart.'
+    })
+
+    const before: (boolean | undefined)[] = []
+    const t = setup({
+      run: async (deps, group) => {
+        before.push(deps.maybeSentBefore)
+        const lost: GroupResult = { status: 'failed', failure: { kind: 'rejected', message: 'It may have gone through.', maybeSent: true }, released: [] }
+        if (before.length === 1 || before.length === 2) {
+          deps.store.dispatch(group.keyId, { type: 'authorize' })
+          deps.store.dispatch(group.keyId, { type: 'failed', failure: lost.failure })
+          return lost
+        }
+        return { status: 'confirmed', txHash: TX }
+      }
+    })
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('failed')).handlers.onRetry?.()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('failed')).handlers.onClose()
+    // Closed and bought anew from the item: the same buyer's earlier tries still count.
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(before).toEqual([false, true, true])
+    // Bought at last: a later purchase of the same item starts clean.
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(before[3]).toBe(false)
+  })
+
   it('stops at a group that fails after another went out: what went stands, and the rest stays in the cart', async () => {
     const t = setup({
       items: ITEMS,
