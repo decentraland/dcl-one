@@ -10449,6 +10449,20 @@ After a batch refusal, the worker starts individual
 receipt retries only within the first 120 seconds of evidence preparation.
 Hashes deferred past that budget remain unread for the five-minute retry path.
 
+A pass folds one window at a time. While the inputs reach past the last one,
+it starts another for up to 60 seconds. Each window commits on its own and
+checks the lease first. A replay therefore waits for the scheduler about once
+a minute.
+
+A pass with nothing owed reads its inputs and ends, with no provider request
+and no write. The publication must be less than a minute old and cover the
+inputs at the current version, with no pending change and with its latest
+sales and exclusion coverage in place. No receipt or creator retry may be
+due, and the creator standings must be current. `sale_fold/owed.sql` also
+looks for any NFT, sale, trade, collection, store or NAME event, or LAND
+transfer, between the published block and the lowest folded one. Readers take
+those logs up to the published block, so a skipped pass hides none of them.
+Only the block number and its time can trail, by up to a minute and one pass.
 
 The fold groups payments by currency. UTC-day rows keep gross volume, counts, NAME fees, creator earnings, venue fees, store fees and burns. The original NAME controller and fees paid to the registered Ethereum MANA burners contribute to burns separately from venue fees. Item and wallet rows keep priced activity per day. Wallet totals use the wallet's days, and first-purchase rows date the first buyer, seller and item relationship for cumulative distinct counts. Recomputing a day replaces its rows and recomputes all affected wallets. A rewind or same-height repair records the earliest affected block. The fold keeps the preceding executions and replaces groups for both removed and replacement UTC days. A newly backfilled collection keeps the prefix before the earliest late collection. Changes to covered collections bound the replay at the earliest old or new collection start.
 

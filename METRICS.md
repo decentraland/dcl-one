@@ -371,6 +371,18 @@ The early, middle and late changes first affected blocks 15,218,397, 15,304,628 
 
 Each cold trial ran separately after restarting a private server and evicting the clone's relation files (zero resident pages and zero Shop blocks in PostgreSQL shared buffers before the trial). Each warm round ran five independently prewarmed clones concurrently on the shared host. All 30 final publications settled 600 executions and agreed on row digests for executions, assets, payments, payouts, day and account aggregates, first purchases, last sales and covered collections.
 
+**Pacing.** The trials ran one 96-sale window per scheduled pass, with the pause after each. A scheduled pass runs the windows of a replay back to back for up to 60 seconds; the trials do not cover that. `index_tests::sale_refold` asserts the counts below, over 200 orders with one receipt each and then over the finished publication.
+
+| Work | One window per pass, always in full | Scheduled pass |
+| --- | ---: | ---: |
+| Replay of 200 sales, three windows: scheduled passes | 3 | 1 |
+| Pauses while sales are withheld | 2 | 0 |
+| HTTP requests of the replay | 30 | 30 |
+| HTTP requests of a pass with nothing owed | 4 | 0 |
+| Write transactions of a pass with nothing owed | 1 | 0 |
+
+A pass counts as having nothing owed only while no indexed event of its network lies past the published block, so a network with frequent transfers skips fewer passes. The share skipped in production was not measured.
+
 ### Ethereum bid history completion
 
 #### Single-transaction baseline

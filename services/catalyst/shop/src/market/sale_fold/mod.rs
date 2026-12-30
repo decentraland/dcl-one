@@ -45,6 +45,10 @@ pub(super) const RPC_READS_IN_FLIGHT: usize = 2;
 /// boundary instead of interrupting a statement or abandoning COMMIT.
 const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How long one scheduled pass goes on to the next window of a replay. The
+/// network's sales are withheld until the last one.
+const REPLAY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Track cancellations and errors as well as successful folds. A dropped
 /// transaction can still have server-side rollback work outstanding.
 struct FoldTimer {
@@ -933,11 +937,16 @@ pub(super) async fn rollups(
     Ok(())
 }
 
+/// One window, with an idle pass run in full.
 #[cfg(test)]
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
     let jobs = crate::jobs::Jobs::new();
     let ctx = super::market_tests::job_ctx(&jobs).await;
-    scheduled_pass(pool, rpc, net, &ctx).await
+    let limits = PassLimits {
+        reuse: chrono::Duration::zero(),
+        ..PassLimits::SCHEDULED
+    };
+    run_pass(pool, rpc, net, &ctx, limits).await.map(drop)
 }
 
 #[cfg(test)]
@@ -948,7 +957,11 @@ pub(super) async fn pass_without_retry_budget(
 ) -> anyhow::Result<()> {
     let jobs = crate::jobs::Jobs::new();
     let ctx = super::market_tests::job_ctx(&jobs).await;
-    run_pass(pool, rpc, net, &ctx, std::time::Duration::ZERO).await
+    let limits = PassLimits {
+        retry: std::time::Duration::ZERO,
+        reuse: chrono::Duration::zero(),
+    };
+    run_pass(pool, rpc, net, &ctx, limits).await.map(drop)
 }
 
 pub(super) async fn scheduled_pass(
@@ -957,7 +970,71 @@ pub(super) async fn scheduled_pass(
     net: ChainNet,
     ctx: &crate::jobs::JobContext,
 ) -> anyhow::Result<()> {
-    run_pass(pool, rpc, net, ctx, FoldReads::RETRY_BUDGET).await
+    pass_within(pool, rpc, net, ctx, REPLAY_BUDGET).await
+}
+
+/// Folds one window, then the next at once while the inputs reach past it and
+/// `budget` has not run out. A window without the lease ends in an error.
+pub(super) async fn pass_within(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    net: ChainNet,
+    ctx: &crate::jobs::JobContext,
+    budget: std::time::Duration,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    while run_pass(pool, rpc, net, ctx, PassLimits::SCHEDULED).await? && started.elapsed() < budget
+    {
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct PassLimits {
+    /// How long rejected receipt batches are retried one by one.
+    retry: std::time::Duration,
+    /// The age up to which a publication with nothing owed stands.
+    reuse: chrono::Duration,
+}
+
+impl PassLimits {
+    const SCHEDULED: Self = Self {
+        retry: FoldReads::RETRY_BUDGET,
+        reuse: chain_walk::PUBLICATION_REUSE,
+    };
+}
+
+/// Whether the standing publication serves as well as the one a pass would
+/// leave: it covers these inputs, and nothing below or past it is owed.
+async fn idle(
+    c: &mut PgConnection,
+    net: ChainNet,
+    start: &Inputs,
+    previous: Option<&Marker>,
+    pending: &[InputChange],
+    reuse: chrono::Duration,
+) -> sqlx::Result<bool> {
+    let now = Utc::now().naive_utc();
+    let Some(standing) = previous.filter(|m| {
+        pending.is_empty()
+            && start.factory.is_none()
+            && start.rows.iter().all(|r| r.dirty_from.is_none())
+            && m.input_version == PUBLICATION_VERSION
+            && start.covers(m)
+            && m.last_sale_matches()
+            && m.last_sale_through >= Some(m.block_number)
+            && m.published_at
+                .is_some_and(|at| at <= now && now - at < reuse)
+    }) else {
+        return Ok(false);
+    };
+    let owed: bool = sqlx::query_scalar(include_str!("owed.sql"))
+        .bind(net.db_name())
+        .bind(standing.block_number)
+        .bind(start.common)
+        .fetch_one(c)
+        .await?;
+    Ok(!owed)
 }
 
 struct PreparedFold {
@@ -980,7 +1057,7 @@ async fn prepare(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,
-    retry_budget: std::time::Duration,
+    limits: PassLimits,
 ) -> anyhow::Result<Option<PreparedFold>> {
     let mut c = pool.acquire().await?;
     let Ok(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
@@ -988,6 +1065,18 @@ async fn prepare(
     };
     let previous = marker(&mut c, net).await?;
     let pending = changes(&mut c, net).await?;
+    if idle(
+        &mut c,
+        net,
+        &start,
+        previous.as_ref(),
+        &pending,
+        limits.reuse,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
     drop(c);
     let initial = casts::to_i64(nft_index::deployments::Deployments::mainnet(net).start)? - 1;
     let mut anchors = Vec::new();
@@ -1109,7 +1198,7 @@ async fn prepare(
     let mut reads = FoldReads {
         rpc,
         headers: blocks,
-        retry_until: std::time::Instant::now() + retry_budget,
+        retry_until: std::time::Instant::now() + limits.retry,
     };
     let creators = creators::prepare(pool, &mut reads, net, from, to).await?;
     let receipts = settlements::prepare(pool, &reads, net, from, to).await?;
@@ -1139,17 +1228,18 @@ async fn prepare(
     }))
 }
 
+/// Folds one window; whether the inputs reach past it.
 async fn run_pass(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,
     ctx: &crate::jobs::JobContext,
-    retry_budget: std::time::Duration,
-) -> anyhow::Result<()> {
+    limits: PassLimits,
+) -> anyhow::Result<bool> {
     let mana = listings::mana_token(net.chain_id()).context("missing MANA deployment")?;
     let deadline = tokio::time::Instant::now() + PASS_TIMEOUT;
     let stage = async {
-        let Some(plan) = prepare(pool, rpc, net, retry_budget).await? else {
+        let Some(plan) = prepare(pool, rpc, net, limits).await? else {
             return Ok(None);
         };
         Ok::<_, anyhow::Error>(Some((plan, pool.acquire().await?)))
@@ -1159,7 +1249,7 @@ async fn run_pass(
         .await?
         .context("sales accounting evidence timed out")??
     else {
-        return Ok(());
+        return Ok(false);
     };
     let PreparedFold {
         start,
@@ -1485,7 +1575,7 @@ async fn run_pass(
             .handle([net.db_name(), reason])
             .increment(1);
     }
-    Ok(())
+    Ok(to < start.common)
 }
 
 /// Whether `$1` has a collection created by its nft walk's last block time

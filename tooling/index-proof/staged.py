@@ -30,7 +30,7 @@ def history(source):
 
 def lean():
     fold = rust(FOLD / 'mod.rs').split('async fn run_pass(', 1)[1].split('\n}', 1)[0]
-    sequence(fold, 'prepare(pool, rpc, net, retry_budget).await?', 'sqlx::Connection::begin',
+    sequence(fold, 'prepare(pool, rpc, net, limits).await?', 'sqlx::Connection::begin',
              'ORDER BY indexer FOR UPDATE', 'changes(&mut tx, net).await? == pending',
              'sales history changed during fold', 'marker(&mut tx, net).await? == previous',
              '(a.epoch, a.revision) == (b.epoch, b.revision) && a.required_from == b.required_from && a.required_to == b.required_to',
