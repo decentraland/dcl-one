@@ -141,13 +141,7 @@ pub(crate) fn wind_padding(wind: Option<&material::Wind>) -> f32 {
     wind.map_or(0.0, |wind| wind_reach(wind) / smallest)
 }
 
-// The material bindings and shader definitions must agree on every target.
-const RANKED_LANDSCAPE: bool = cfg!(ranked_landscape);
-
 fn embed_shaders(app: &mut App) {
-    if RANKED_LANDSCAPE {
-        scene_material::init_lod_buffer(app.world_mut());
-    }
     embedded_asset!(app, "landscape_tree.wgsl");
     embedded_asset!(app, "soft_shadows.wgsl");
     embedded_asset!(app, "landscape_tree_bake.wgsl");
@@ -721,8 +715,6 @@ fn update_trees(
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, ranked_landscape))]
-mod depth_tests;
 #[cfg(test)]
 mod spawn_tests;
 

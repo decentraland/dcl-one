@@ -110,11 +110,6 @@ fn tile_debug_color(tile: &SceneImposter) -> Vec4 {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-
     use bevy::{
         asset::RenderAssetUsages,
         core_pipeline::{
@@ -124,7 +119,6 @@ mod tests {
         pbr::NotShadowCaster,
         render::{
             camera::{RenderTarget, ScalingMode},
-            gpu_readback::{Readback, ReadbackComplete},
             mesh::MeshBuilder,
             render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
         },
@@ -340,27 +334,7 @@ mod tests {
         // Let the render schedule apply any ECS tag changes before requesting the next read.
         app.update();
         app.update();
-        let (tx, rx) = mpsc::sync_channel(1);
-        let readback = app
-            .world_mut()
-            .spawn(Readback::texture(target.clone()))
-            .observe(move |event: Trigger<ReadbackComplete>| {
-                let _ = tx.try_send(event.event().0.clone());
-            })
-            .id();
-        let start = Instant::now();
-        let pixels = loop {
-            app.update();
-            if let Ok(pixels) = rx.try_recv() {
-                break pixels;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "timed out reading the GPU render target"
-            );
-        };
-        app.world_mut().despawn(readback);
-        pixels
+        pipeline_test::read_target(app, target)
     }
 
     fn sample_colors(pixels: &[u8]) -> [[u8; 4]; 4] {

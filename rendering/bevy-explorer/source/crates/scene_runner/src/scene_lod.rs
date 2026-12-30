@@ -28,6 +28,7 @@
 
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext, LoadState},
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, DiagnosticsStore, RegisterDiagnostic},
     ecs::{component::HookContext, system::SystemParam, world::DeferredWorld},
     math::FloatOrd,
     platform::collections::{HashMap, HashSet},
@@ -349,13 +350,12 @@ fn handoff_evictions(
 pub struct SceneLodPlugin;
 
 /// Optional partners held for first coverage in the last admission pass.
-#[derive(Resource, Default, PartialEq)]
-struct PartnerWait(usize);
+const HELD_PARTNERS: DiagnosticPath = DiagnosticPath::const_new("lod/held_partners");
 
 impl Plugin for SceneLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LodTint>()
-            .init_resource::<PartnerWait>()
+            .register_diagnostic(Diagnostic::new(HELD_PARTNERS))
             .init_resource::<SceneLodHysteresis>()
             .init_resource::<ImposterTiling>()
             .init_asset::<Descriptor>()
@@ -549,7 +549,7 @@ fn lod_state(
     lods: Query<&SceneLod>,
     handoffs: Query<&Children, With<SceneHandoff>>,
     pairs: Query<(&GroupState, &scene_material::lod::Selection), With<SceneLodPair>>,
-    waiting: Res<PartnerWait>,
+    diagnostics: Res<DiagnosticsStore>,
 ) {
     let Some(Ok(command)) = input.take() else {
         return;
@@ -597,7 +597,11 @@ fn lod_state(
     near["colliders"] = json!(counts[0][4]);
     let mut far = level_counts(counts[1]);
     far["selected"] = json!(selected[1]);
-    far["partners_waiting"] = json!(waiting.0);
+    let held = diagnostics
+        .get(&HELD_PARTNERS)
+        .and_then(Diagnostic::value)
+        .unwrap_or_default() as usize;
+    far["partners_waiting"] = json!(held);
     far["max"] = json!(config.far_lods_cap());
     let health = ipfs.far_lod_status();
     far["missing"] = json!(health.missing);
@@ -737,8 +741,9 @@ pub enum Visuals {
     Loading,
     Shown,
     /// No drawable mesh, including completed containers without a scene material.
-    /// A far LOD can retry in place after a service outage. Otherwise the
-    /// stand-in must leave its band and return before it tries again.
+    /// After a service outage a far LOD retries in place unless the server
+    /// is known to lack its mesh. A near LOD retries when it spawns again
+    /// after leaving the keep ring.
     Nothing,
 }
 
@@ -1192,6 +1197,19 @@ fn eviction_order(key: LoadPriority) -> (bool, std::cmp::Reverse<LoadPriority>) 
     (!key.is_behind, std::cmp::Reverse(key))
 }
 
+struct VisualChanges {
+    start: Vec<Entity>,
+    stop: Vec<Entity>,
+    held_partners: usize,
+}
+
+#[cfg(test)]
+impl VisualChanges {
+    fn actions(self) -> (Vec<Entity>, Vec<Entity>) {
+        (self.start, self.stop)
+    }
+}
+
 /// The visuals of `level` to start and to stop this frame, keeping at most `max` started. Those
 /// whose models are known and that are in the level's band (`in_draw_band`) start, nearest first
 /// (by the download key: ring, then distance), while there is a free place. With none free, one
@@ -1209,7 +1227,7 @@ fn visual_changes(
     covered: &HashSet<&str>,
     rings: &Rings,
     max_starts: usize,
-) -> (Vec<Entity>, Vec<Entity>, usize) {
+) -> VisualChanges {
     // Evict a redundant far level before sacrificing a scene's only coverage.
     let mut started = lods
         .iter()
@@ -1312,7 +1330,11 @@ fn visual_changes(
             None => break,
         }
     }
-    (start, stop, waiting)
+    VisualChanges {
+        start,
+        stop,
+        held_partners: waiting,
+    }
 }
 
 /// The visuals to start and to stop this frame: near LODs under the near LOD count, then far LODs
@@ -1324,13 +1346,13 @@ fn lod_visual_changes(
     rings: &Rings,
     (near_cap, far_cap): (usize, usize),
     far_max_starts: usize,
-) -> (Vec<Entity>, Vec<Entity>, usize) {
+) -> VisualChanges {
     let far_shown = lods
         .iter()
         .filter(|(_, lod, _)| lod.level == LodLevel::Far && lod.shown())
         .map(|(_, lod, _)| lod.hash.as_str())
         .collect();
-    let (mut start, mut stop, _) = visual_changes(
+    let mut changes = visual_changes(
         lods,
         LodLevel::Near,
         near_cap,
@@ -1342,7 +1364,7 @@ fn lod_visual_changes(
     let covered: HashSet<_> = lods
         .iter()
         .filter(|(entity, lod, _)| {
-            lod.level == LodLevel::Near && lod.shown() && !stop.contains(entity)
+            lod.level == LodLevel::Near && lod.shown() && !changes.stop.contains(entity)
         })
         .map(|(_, lod, _)| lod.hash.as_str())
         .collect();
@@ -1358,10 +1380,10 @@ fn lod_visual_changes(
                 return partition.0.parcel_distance <= rings.near_keep;
             }
             match (&lod.state, &lod.visuals) {
-                (LodState::Ready(_), Visuals::Off) => !start.contains(entity),
-                (LodState::Ready(_), Visuals::Loading) => stop.contains(entity),
+                (LodState::Ready(_), Visuals::Off) => !changes.start.contains(entity),
+                (LodState::Ready(_), Visuals::Loading) => changes.stop.contains(entity),
                 (LodState::Ready(_), Visuals::Shown) => {
-                    partition.0.parcel_distance > rings.live || stop.contains(entity)
+                    partition.0.parcel_distance > rings.live || changes.stop.contains(entity)
                 }
                 (LodState::Ready(_), Visuals::Nothing) | (LodState::Nothing, _) => true,
                 _ => false,
@@ -1369,7 +1391,7 @@ fn lod_visual_changes(
         })
         .map(|(_, lod, _)| lod.hash.as_str())
         .collect();
-    let (far_start, far_stop, waiting) = visual_changes(
+    let far = visual_changes(
         lods,
         LodLevel::Far,
         far_cap,
@@ -1378,9 +1400,10 @@ fn lod_visual_changes(
         rings,
         far_max_starts,
     );
-    start.extend(far_start);
-    stop.extend(far_stop);
-    (start, stop, waiting)
+    changes.start.extend(far.start);
+    changes.stop.extend(far.stop);
+    changes.held_partners = far.held_partners;
+    changes
 }
 
 /// Starts a stand-in once it may (`may_start`). A far LOD names the mesh the variants client
@@ -1700,7 +1723,7 @@ fn update_lod_visuals(
     config: Res<AppConfig>,
     ipfs: Res<IpfsResource>,
     mut seen_recoveries: Local<u32>,
-    mut held: ResMut<PartnerWait>,
+    mut diagnostics: Diagnostics,
 ) {
     let far_status = ipfs.far_lod_status();
     if far_status.recoveries != *seen_recoveries {
@@ -1718,7 +1741,7 @@ fn update_lod_visuals(
         Some(left) if left.is_zero() => 1,
         Some(_) => 0,
     };
-    let (start, stop, waiting) = lod_visual_changes(
+    let changes = lod_visual_changes(
         &lods
             .iter()
             .map(|(entity, lod, partition, ..)| (entity, lod, partition))
@@ -1727,8 +1750,8 @@ fn update_lod_visuals(
         (config.near_lods_cap(), config.far_lods_cap()),
         far_max_starts,
     );
-    held.set_if_neq(PartnerWait(waiting));
-    for root in stop {
+    diagnostics.add_measurement(&HELD_PARTNERS, || changes.held_partners as f64);
+    for root in changes.stop {
         let Ok((_, mut lod, _, children, mut lookup)) = lods.get_mut(root) else {
             continue;
         };
@@ -1737,7 +1760,7 @@ fn update_lod_visuals(
         *lookup = SceneResourceLookup::default();
         commands.entity(root).insert(Visibility::Hidden);
     }
-    for root in start {
+    for root in changes.start {
         let Ok((_, mut lod, ..)) = lods.get_mut(root) else {
             continue;
         };
@@ -2252,22 +2275,12 @@ mod tests {
             .collect()
     }
 
-    fn lod_visual_changes(
-        lods: &[LodRow<'_>],
-        rings: &Rings,
-        caps: (usize, usize),
-        max_starts: usize,
-    ) -> (Vec<Entity>, Vec<Entity>) {
-        let (start, stop, _) = super::lod_visual_changes(lods, rings, caps, max_starts);
-        (start, stop)
-    }
-
     fn near_changes(
         rows: &[(Entity, SceneLod, Partition)],
         max: usize,
     ) -> (Vec<Entity>, Vec<Entity>) {
         let rings = AppConfig::default().rings();
-        let (start, stop, _) = visual_changes(
+        visual_changes(
             &as_rows(rows),
             LodLevel::Near,
             max,
@@ -2275,8 +2288,8 @@ mod tests {
             &HashSet::new(),
             &rings,
             usize::MAX,
-        );
-        (start, stop)
+        )
+        .actions()
     }
 
     /// A near LOD starts its colliders part whatever the facing, within the start ring only; a
@@ -2413,7 +2426,7 @@ mod tests {
         rows.push(far(&mut world, "second"));
         let (rings, caps) = (AppConfig::default().rings(), (1, 5));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
             (vec![rows[0].0, rows[3].0], vec![])
         );
     }
@@ -2427,11 +2440,11 @@ mod tests {
         let rows = [(world.spawn_empty().id(), lod, at_ring(8, false))];
         let (rings, caps) = (AppConfig::default().rings(), (1, 5));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, 0),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, 0).actions(),
             (vec![], vec![])
         );
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
             (vec![rows[0].0], vec![])
         );
     }
@@ -2461,7 +2474,7 @@ mod tests {
         ] {
             let rows = [near(&mut world, state, visuals), far(&mut world)];
             assert_eq!(
-                lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+                lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
                 (vec![rows[1].0], vec![])
             );
         }
@@ -2471,7 +2484,7 @@ mod tests {
             far(&mut world),
         ];
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
             (vec![rows[1].0], vec![])
         );
     }
@@ -2494,11 +2507,11 @@ mod tests {
         ];
         let (rings, caps) = (AppConfig::default().rings(), (1, 2));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, 1),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, 1).actions(),
             (vec![rows[2].0], vec![rows[1].0])
         );
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
             (vec![rows[2].0, rows[3].0], vec![rows[1].0, rows[0].0])
         );
     }
@@ -2521,11 +2534,11 @@ mod tests {
         ];
         let (rings, caps) = (AppConfig::default().rings(), (1, 5));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
             (vec![], vec![])
         );
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, (1, 0), usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, (1, 0), usize::MAX).actions(),
             (vec![], vec![rows[1].0])
         );
         let rows = [
@@ -2533,7 +2546,7 @@ mod tests {
             far(&mut world, Visuals::Off),
         ];
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX).actions(),
             (vec![rows[1].0], vec![])
         );
     }
@@ -2551,7 +2564,8 @@ mod tests {
         rows[2].1.hash = "other".into();
         rows[2].1.visuals = Visuals::Shown;
         let rings = AppConfig::default().rings();
-        let changes = |rows: &[_], cap| lod_visual_changes(&as_rows(rows), &rings, (1, cap), 1);
+        let changes =
+            |rows: &[_], cap| lod_visual_changes(&as_rows(rows), &rings, (1, cap), 1).actions();
         assert_eq!(changes(&rows, 1), (vec![], vec![]));
 
         // A sole level has first claim on a free slot and can reclaim a partner's slot.
@@ -2575,8 +2589,10 @@ mod tests {
         rows[2].1.level = LodLevel::Far;
         rows[2].1.hash = "distant".into();
         let rings = AppConfig::default().rings();
-        let changes =
-            |rows: &[_]| super::lod_visual_changes(&as_rows(rows), &rings, (1, 2), usize::MAX);
+        let changes = |rows: &[_]| {
+            let plan = lod_visual_changes(&as_rows(rows), &rings, (1, 2), usize::MAX);
+            (plan.start, plan.stop, plan.held_partners)
+        };
 
         // Two free slots. Enqueuing both would let the closer partner download first.
         assert_eq!(changes(&rows), (vec![rows[2].0], vec![], 1));
@@ -2626,7 +2642,7 @@ mod tests {
         let expected = (vec![rows[3].0], vec![rows[1].0]);
         for _ in 0..2 {
             assert_eq!(
-                lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX),
+                lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX).actions(),
                 expected
             );
             rows.swap(0, 1);
@@ -2634,7 +2650,7 @@ mod tests {
         // One parcel farther sideways breaks the tie. Distance takes priority.
         rows[0].2 = partition(2);
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX).actions(),
             (vec![rows[3].0], vec![rows[0].0])
         );
     }
@@ -2653,7 +2669,7 @@ mod tests {
         rows[2].1.hash = "other".into();
         let rings = AppConfig::default().rings();
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &rings, (0, 1), usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, (0, 1), usize::MAX).actions(),
             (vec![], vec![rows[0].0])
         );
     }
@@ -2713,7 +2729,7 @@ mod tests {
             lod.level = LodLevel::Far;
         }
         let rings = AppConfig::default().rings();
-        let (start, stop, _) = visual_changes(
+        visual_changes(
             &as_rows(rows),
             LodLevel::Far,
             max,
@@ -2721,8 +2737,8 @@ mod tests {
             &HashSet::new(),
             &rings,
             usize::MAX,
-        );
-        (start, stop)
+        )
+        .actions()
     }
 
     /// With every place taken by far LODs in view (those of a place the player left), one in a
@@ -3897,7 +3913,7 @@ mod tests {
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<SceneMaterial>>()
         .init_resource::<LodTint>()
-        .init_resource::<PartnerWait>()
+        .register_diagnostic(Diagnostic::new(HELD_PARTNERS))
         .init_resource::<CurrentImposterScene>()
         .init_resource::<CurrentSceneLoading>()
         .init_resource::<PortableScenes>()

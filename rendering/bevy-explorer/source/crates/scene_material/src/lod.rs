@@ -49,7 +49,9 @@ impl Plugin for LodPlugin {
         app.init_resource::<LodSettings>()
             .init_resource::<IsolatedView>()
             .register_diagnostic(Diagnostic::new(TAG_WRITES))
-            .register_diagnostic(Diagnostic::new(ENDPOINT_WRITES))
+            .register_diagnostic(
+                Diagnostic::new(ENDPOINT_WRITES).with_max_history_length(ENDPOINT_HISTORY),
+            )
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
@@ -225,6 +227,8 @@ impl Selection {
 
 const TAG_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/tag_writes");
 const ENDPOINT_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/endpoint_writes");
+/// Keep a burst across several one-second HUD polls even at high frame rates.
+const ENDPOINT_HISTORY: usize = 600;
 
 fn select(
     settings: Res<LodSettings>,
@@ -469,27 +473,6 @@ mod tests {
 
     #[cfg(not(feature = "webgl2"))]
     #[test]
-    fn repeated_material_setup_preserves_the_shared_tile() {
-        let mut world = World::new();
-        type Buffers = Assets<bevy::render::storage::ShaderStorageBuffer>;
-        world.init_resource::<Buffers>();
-        crate::init_lod_buffer(&mut world);
-        let id = crate::lod_noise_buffer().id();
-        world
-            .resource_mut::<Buffers>()
-            .get_mut(id)
-            .unwrap()
-            .data
-            .as_mut()
-            .unwrap()[4096] = 42;
-        crate::init_lod_buffer(&mut world);
-        let buffers = world.resource::<Buffers>();
-        assert_eq!(buffers.len(), 1);
-        assert_eq!(buffers.get(id).unwrap().data.as_ref().unwrap()[4096], 42);
-    }
-
-    #[cfg(not(feature = "webgl2"))]
-    #[test]
     fn a_plaza_sized_fade_keeps_meshes_and_tags_stable() {
         let mut app = App::new();
         app.add_plugins((TransformPlugin, LodPlugin))
@@ -550,7 +533,12 @@ mod tests {
         assert!(ticks(&app, &mut meshes)
             .iter()
             .all(|(_, _, tag)| tag & FADE == 0));
-        for _ in 0..bevy::diagnostic::DEFAULT_MAX_HISTORY_LENGTH {
+        // A panel poll one second later at 240 fps must still see the burst.
+        for _ in 0..240 {
+            app.update();
+        }
+        assert_eq!(endpoints(&app), (Some(0.), 1000.));
+        for _ in 240..ENDPOINT_HISTORY {
             app.update();
         }
         assert_eq!(endpoints(&app), (Some(0.), 0.));
