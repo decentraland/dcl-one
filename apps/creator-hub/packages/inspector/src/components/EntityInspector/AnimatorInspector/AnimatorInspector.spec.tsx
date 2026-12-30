@@ -120,6 +120,21 @@ describe('AnimatorInspector', () => {
       expect(inspector.components.Animator.get(entity).states).toEqual([state('walk', true)]);
     });
 
+    it.each([
+      [
+        'the animations fail to load',
+        { renderer: { getEntityAnimations: async () => Promise.reject(new Error('x')) } },
+      ],
+      ['the scene is gone', { components: undefined }],
+    ])('should not reject when %s', async (_case, broken) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await expect(addAnimatorToPlaced({ ...sdk, ...broken } as never, entity)).resolves.toBe(
+        undefined,
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    });
+
     it('should add none when it was removed while its model loaded', async () => {
       const added = addAnimatorToPlaced(sdk, entity);
       inspector.engine.removeEntity(entity);

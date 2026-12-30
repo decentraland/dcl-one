@@ -55,12 +55,13 @@ export function getShownStates(
 
 /**
  * Gives an item that was just placed an Animator, so its model stands still until an animation is
- * chosen. It does nothing for a model without animations or an item that has an Animator.
+ * chosen. It does nothing for a model without animations or an item that has an Animator. It never
+ * rejects: the item is already placed, and without an Animator it only plays its first animation.
  */
 export async function addAnimatorToPlaced(sdk: SdkContextValue, entity: Entity): Promise<void> {
-  const { Animator, GltfContainer } = sdk.components;
-  if (!GltfContainer.has(entity) || Animator.has(entity)) return;
   try {
+    const { Animator, GltfContainer } = sdk.components;
+    if (!GltfContainer.has(entity) || Animator.has(entity)) return;
     const animations = await sdk.renderer.getEntityAnimations(entity);
     if (!animations.length || !GltfContainer.has(entity) || Animator.has(entity)) return;
     await initializeAnimatorComponent(sdk, entity, animations);
