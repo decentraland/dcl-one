@@ -102,6 +102,7 @@ import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
 import { boughtHere, mintedHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
 import { mintedRow, useArrivals } from "../market/lib/arrivals";
+import { useReadAgain, useRedraw } from "../market/lib/readAgain";
 import { BoughtTokenNote } from "../market/components/BoughtNotice";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
 import "./itemdetail.css";
@@ -390,7 +391,8 @@ export default function ItemDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
+  const tokenRead = { key: isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, fetcher: (signal: AbortSignal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)) };
+  const tokenQ = useShopQuery(tokenRead.key, tokenRead.fetcher, { staleMs: 0 });
   // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
   // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
   // below), never by the placeholder shown until it is read.
@@ -414,17 +416,26 @@ export default function ItemDetail() {
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
   const listingScope = marketplace ? "all" : "primary";
+  const listingRead = {
+    key: !isTokenRoute && validContract && pageItemId ? itemListingKey(contractAddress, pageItemId, listingScope) : null,
+    fetcher: (signal: AbortSignal) => (marketplace ? fetchUnifiedListingForItem : fetchPrimaryListingForItem)(contractAddress, pageItemId!, shopReads(signal)),
+  };
   const listingQ = useShopQuery(
-    !isTokenRoute && validContract && pageItemId ? itemListingKey(contractAddress, pageItemId, listingScope) : null,
-    (signal) => (marketplace ? fetchUnifiedListingForItem : fetchPrimaryListingForItem)(contractAddress, pageItemId!, shopReads(signal)),
+    listingRead.key,
+    listingRead.fetcher,
     // Pending to on (web3 and signed-out visitors with the rollout on): the primary answer stays on screen until the wider one
     // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
   const ownedKey = isTokenRoute && validContract && account ? ["owned-token", contractAddress, routeTokenId, account] : null;
-  const ownedQ = useShopQuery(ownedKey, (signal) => fetchOwnedToken(account!, contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
+  const ownedRead = { key: ownedKey, fetcher: (signal: AbortSignal) => fetchOwnedToken(account!, contractAddress, routeTokenId!, shopReads(signal)) };
+  const ownedQ = useShopQuery(ownedRead.key, ownedRead.fetcher, { staleMs: 0 });
   const collectionQ = useShopQuery(validContract ? ["collection-meta", contractAddress] : null, (signal) => fetchCollection(contractAddress, shopReads(signal)), { staleMs: 5 * 60_000 });
-  const ownedCountQ = useShopQuery(!isTokenRoute && validContract && account && routeItemId ? ["owned-count", contractAddress, routeItemId, account] : null, (signal) => fetchOwnedItemCount(account!, contractAddress, routeItemId!, shopReads(signal)), { staleMs: 30_000 });
+  const ownedCountRead = {
+    key: !isTokenRoute && validContract && account && routeItemId ? ["owned-count", contractAddress, routeItemId, account] : null,
+    fetcher: (signal: AbortSignal) => fetchOwnedItemCount(account!, contractAddress, routeItemId!, shopReads(signal)),
+  };
+  const ownedCountQ = useShopQuery(ownedCountRead.key, ownedCountRead.fetcher, { staleMs: 30_000 });
 
   const listing = isTokenRoute ? null : (listingQ.data ?? null);
   // A sale the owner just signed, changed or took down shows before the reads have it, and they are asked again until they do.
@@ -485,7 +496,8 @@ export default function ItemDetail() {
   const bookKey = tokenIsLand ? null : salesKey;
   const listings = useItemListings(bookKey, isTokenRoute ? routeTokenId : null);
   const resaleKey = isTokenRoute && salesKey && routeTokenId ? ([...salesKey, routeTokenId] as const) : null;
-  const resaleQ = useShopQuery(resaleKey && ["token-resale", ...resaleKey], (signal) => fetchTokenResale(...resaleKey!, shopReads(signal)), { staleMs: 0 });
+  const resaleRead = { key: resaleKey && ["token-resale", ...resaleKey], fetcher: (signal: AbortSignal) => fetchTokenResale(...resaleKey!, shopReads(signal)) };
+  const resaleQ = useShopQuery(resaleRead.key, resaleRead.fetcher, { staleMs: 0 });
   const tokenResale: UnifiedListing | null = saleChanged || resaleQ.isFetching || resaleQ.error ? null : (resaleQ.data ?? null);
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
   // asset on its chain: both are passed or read by contract and ID alone.
@@ -829,6 +841,8 @@ export default function ItemDetail() {
   // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
   // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
+  // A LAND's page reads its own.
+  useReadAgain(account ?? null, landPage ? [] : [tokenRead, ownedRead, resaleRead, listingRead, ownedCountRead], !!buyNow || !!walletReview, useRedraw());
   // A purchase changes the item's stock and the copies the buyer owns, and a token bought is no longer for sale: the page
   // reads them again once the dialog is gone.
   const closeBuyNow = () => {
