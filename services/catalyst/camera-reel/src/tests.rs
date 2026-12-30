@@ -757,6 +757,30 @@ fn ranking_repair_backs_off_only_after_a_clean_scan() {
     assert_eq!(pass.next_delay(false), minute);
 }
 
+/// The fee-free relay locks the hash of a wallet: an upload that is still
+/// writing its files must not hold that key.
+#[tokio::test]
+async fn an_upload_leaves_the_wallets_own_lock_free() {
+    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let hash = s.hash(&hash_bytes_v1(tag().as_bytes()));
+    let photo = image(&owner, &hash, &hash, false, "");
+    let mut upload = s.db().pool().begin().await.unwrap();
+    crate::db::Database::insert_image_within_limit_on(&mut upload, &photo, 500, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut other = s.db().pool().begin().await.unwrap();
+    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(&owner)
+        .fetch_one(&mut *other)
+        .await
+        .unwrap();
+    assert!(free);
+}
+
 #[tokio::test]
 async fn ranking_repair_after_cutover_finds_rows_restored_while_idle() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
