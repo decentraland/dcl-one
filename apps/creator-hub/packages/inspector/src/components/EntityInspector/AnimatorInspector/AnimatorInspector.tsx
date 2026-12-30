@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { PBAnimationState, PBAnimator } from '@dcl/ecs';
@@ -12,15 +12,8 @@ import { CoreComponents } from '../../../lib/sdk/components';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
 import { TextField, CheckboxField, RangeField, InfoTooltip } from '../../ui';
-import { useArrayState } from '../../../hooks/useArrayState';
-import {
-  fromNumber,
-  toNumber,
-  isValidSpeed,
-  isValidWeight,
-  initializeAnimatorComponent,
-  mapAnimationsToStates,
-} from './utils';
+import { fromNumber, toNumber, isValidSpeed, isValidWeight, getShownStates } from './utils';
+import { useAnimations } from './useAnimations';
 import type { Props } from './types';
 
 type ChangeEvt = React.ChangeEvent<HTMLInputElement>;
@@ -29,58 +22,15 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
   const { Animator, GltfContainer } = sdk.components;
 
   const hasAnimator = useHasComponent(entityId, Animator);
-  const [componentValue, setComponentValue, isComponentEqual] = useComponentValue<PBAnimator>(
-    entityId,
-    Animator,
-  );
+  const [componentValue, setComponentValue] = useComponentValue<PBAnimator>(entityId, Animator);
   const [gltfValue] = useComponentValue(entityId, GltfContainer);
-
-  const [states, _, updateStates, _2, setStates] = useArrayState<PBAnimationState>(
-    componentValue === null ? [] : componentValue.states,
+  const animations = useAnimations(entityId, gltfValue?.src);
+  // Only shown, and written with the first edit: to add or correct the Animator when the item is
+  // selected would be an edit.
+  const states = useMemo(
+    () => getShownStates(hasAnimator ? componentValue.states : null, animations),
+    [hasAnimator, componentValue, animations],
   );
-
-  useEffect(() => {
-    if (!gltfValue || hasAnimator) return;
-
-    const checkAndInitializeAnimator = async () => {
-      try {
-        const animations = await sdk.renderer.getEntityAnimations(entityId);
-
-        // only add Animator component if there are actual animations
-        if (animations.length > 0) {
-          await initializeAnimatorComponent(sdk, entityId, animations);
-        }
-      } catch (error) {
-        console.warn('Failed to check animations or initialize animator component:', error);
-      }
-    };
-
-    void checkAndInitializeAnimator();
-  }, [sdk, entityId, gltfValue, hasAnimator]);
-
-  useEffect(() => {
-    if (!gltfValue || !hasAnimator) return;
-
-    const loadAnimations = async () => {
-      try {
-        const animations = await sdk.renderer.getEntityAnimations(entityId);
-        if (animations.length && (!states.length || states[0].clip !== animations[0].name)) {
-          setStates(mapAnimationsToStates(animations));
-        }
-      } catch (error) {
-        console.warn('Failed to load animations:', error);
-      }
-    };
-
-    void loadAnimations();
-  }, [sdk, entityId, gltfValue, hasAnimator, states]);
-
-  useEffect(() => {
-    if (isComponentEqual({ states })) {
-      return;
-    }
-    setComponentValue({ states });
-  }, [states]);
 
   const handleRemove = useCallback(async () => {
     sdk.operations.removeComponent(entityId, Animator);
@@ -96,12 +46,13 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
   const handleStateChange = useCallback(
     (newValue: Partial<PBAnimationState>, idx: number) => {
-      updateStates(idx, { ...states[idx], ...newValue });
+      if (!Animator.has(entityId)) sdk.operations.addComponent(entityId, Animator.componentId);
+      setComponentValue({ states: states.with(idx, { ...states[idx], ...newValue }) });
     },
-    [states, updateStates],
+    [sdk, entityId, Animator, states, setComponentValue],
   );
 
-  if (!hasAnimator || !states.length) return null;
+  if (!states.length) return null;
 
   return (
     <Container
@@ -119,7 +70,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
       }
       component={Animator}
       entity={entityId}
-      onRemoveContainer={handleRemove}
+      onRemoveContainer={hasAnimator ? handleRemove : undefined}
     >
       {states.map(($, idx) => (
         <React.Fragment key={idx}>

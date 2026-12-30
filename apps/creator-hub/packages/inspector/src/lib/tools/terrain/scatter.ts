@@ -41,7 +41,7 @@ export type ScatterCopies = Map<string, ScatterCopy[]>;
 
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
-function parseGlb(bytes: Uint8Array): { json: any; bin: Uint8Array<ArrayBuffer> | null } {
+export function parseGlb(bytes: Uint8Array): { json: any; bin: Uint8Array<ArrayBuffer> | null } {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (dv.getUint32(0, true) !== GLB_MAGIC) throw new Error(t('Not a GLB file'));
   let json: any = null;

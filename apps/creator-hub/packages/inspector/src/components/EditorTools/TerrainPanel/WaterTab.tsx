@@ -155,7 +155,11 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
         />
         {body.empty && (
           <p className={styles.hint}>
-            {t('Below the ground where it was placed: raise the level to see it.')}
+            {body.covered
+              ? t(
+                  'Under other water: raise its level, or lower or remove the water over it, to see it.',
+                )
+              : t('Below the ground where it was placed: raise the level to see it.')}
           </p>
         )}
       </div>

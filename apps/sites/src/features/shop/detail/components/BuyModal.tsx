@@ -15,7 +15,7 @@
 //   - "Buy Item" with the price in MANA for a resale, which nothing else pays: no Credits, no packs and nothing to choose;
 //   - the approval a self-custody wallet grants, the progress, a purchase still being confirmed, "Purchase complete!"
 //     and the error.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -47,7 +47,10 @@ import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
+import { readBoughtToken } from "../../market/lib/arrivals";
+import { confirmBought, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
@@ -84,6 +87,8 @@ const TEXT = {
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
   success: "Your purchase was successful! You can find it in My Items.",
+  /** A copy bought from its owner whose transaction isn't known here: My items has it once the server does. */
+  successAlone: "Your purchase was successful!",
   continueShopping: "Continue shopping",
   tryInWorld: "Try in world",
   goToBackpack: "Go to backpack",
@@ -254,6 +259,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
   // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
   const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, shopCheckout: "buy_now", takesResales: true, changed });
+  const confirm = () => {
+    const { chainId, contract: contractAddress, token } = line.asset;
+    if (token.kind === "token" && co.account) startBuying({ chainId, contractAddress, tokenId: token.tokenId }, co.account);
+    void co.confirm();
+  };
   // The pack checkout's own confirmation, on the same terms.
   const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
@@ -366,6 +376,26 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     return trade ? readSellerPermission(trade.chainId as typeof tokenChain, listedTokens(trade), services.reader) : "moved";
   });
   const stopped = changed ? null : seller.stop;
+  // A copy bought from its owner: My items shows it at once, from what this dialog saw.
+  const qc = useQueryClient();
+  const tradeId = line.listing?.tradeId ?? null;
+  const boughtIn = phase === "complete" && tokenId !== null && buyer ? (result?.status === "confirmed" ? result.txHash : null) : undefined;
+  // One this page didn't send, found done after a reload, may still be missing from My items, or have been sold since.
+  const [kept, setKept] = useState<string | null>(null);
+  const purchases = usePurchases();
+  const token = { chainId: tokenChain, contractAddress: tokenContract, tokenId: tokenId ?? "" };
+  const promised = boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
+  const success = promised ? TEXT.success : TEXT.successAlone;
+  // Before the finished screen paints, so it is read out once.
+  useLayoutEffect(() => {
+    if (boughtIn === undefined || !buyer || tokenId === null) return;
+    if (!confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain) || !boughtIn) return;
+    setKept(boughtIn);
+    readBoughtToken(qc, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
+  }, [boughtIn, buyer, tokenChain, tokenContract, tokenId, tradeId, qc]);
+  useEffect(() => {
+    if (phase === "error" && buyer && tokenId !== null) stopBuying({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, buyer);
+  }, [phase, buyer, tokenChain, tokenContract, tokenId]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
@@ -409,7 +439,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     // A listing the page has moved from since the top-up started is never paid for on its own, nor one only MANA pays:
     // the buyer agreed to a price in Credits.
     if (changed || manaOnly || resume.account !== co.account?.toLowerCase() || cartLine.id !== resume.lineId || priceChanged || cartLine.method) return;
-    void co.confirm();
+    confirm();
   }, [resume, phase, cartLine, co, priceChanged, onResumeUsed, changed, manaOnly]);
 
   // The page moved to another listing while an approval step was open: none is started and none goes on. The split goes
@@ -437,7 +467,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       co.acceptChanges();
       return;
     }
-    void co.confirm();
+    confirm();
   };
 
   // The method step's pick. Credits or MANA alone is the line's own method, which the checkout prices and pays; the
@@ -465,7 +495,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
       return;
     }
     if (chosen === "combined") void combined.start();
-    else if (chosen === selected) void co.confirm();
+    else if (chosen === selected) confirm();
   };
 
   // MANA the purchase's contract may not take yet: Authorize, then Buy. The page moving to another listing ends the first.
@@ -482,7 +512,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
     steps || manaOnly
@@ -707,7 +737,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               </DialogCtas>
             }
           >
-            {TEXT.success}
+            {success}
           </CompleteBody>
         ) : null}
     </DialogShell>

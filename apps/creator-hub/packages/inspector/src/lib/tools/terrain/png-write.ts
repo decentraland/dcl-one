@@ -67,13 +67,60 @@ export async function encodePngGrey16(
   dv.setUint32(0, width);
   dv.setUint32(4, height);
   header.set([16, 0, 0, 0, 0], 8); // 16 bits, greyscale, deflate, no filter, no interlace
-  const parts = [
-    Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  return join([
+    SIGNATURE,
     chunk('IHDR', header),
     ...Object.entries(text).map(([key, value]) => chunk('tEXt', latin1(`${key}\0${value}`))),
     chunk('IDAT', await deflate(raw)),
     chunk('IEND', new Uint8Array()),
-  ];
+  ]);
+}
+
+/** The most bytes one stored deflate block holds. */
+const MAX_STORED = 0xffff;
+
+/**
+ * A small 8-bit RGBA PNG of `pixels` (row-major, top row first), made at once: its pixels are
+ * stored uncompressed, since the browser only compresses asynchronously.
+ */
+export function encodeSmallPngRgba(width: number, height: number, pixels: Uint8Array): Uint8Array {
+  const stride = 1 + width * 4;
+  const raw = new Uint8Array(height * stride); // each row's first byte stays 0: no filter
+  // untranslated: an error for developers
+  if (raw.length > MAX_STORED) throw new Error('Image too large to store uncompressed');
+  for (let y = 0; y < height; y++) {
+    raw.set(pixels.subarray(y * width * 4, (y + 1) * width * 4), y * stride + 1);
+  }
+  let a = 1;
+  let b = 0;
+  for (const byte of raw) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  // The zlib header, one final stored block (its length and the length's complement), Adler-32.
+  const data = new Uint8Array(7 + raw.length + 4);
+  const zlib = new DataView(data.buffer);
+  data.set([0x78, 0x01, 1]);
+  zlib.setUint16(3, raw.length, true);
+  zlib.setUint16(5, ~raw.length & 0xffff, true);
+  data.set(raw, 7);
+  zlib.setUint32(7 + raw.length, ((b << 16) | a) >>> 0);
+  const header = new Uint8Array(13);
+  const dv = new DataView(header.buffer);
+  dv.setUint32(0, width);
+  dv.setUint32(4, height);
+  header.set([8, 6, 0, 0, 0], 8); // 8 bits, RGBA, deflate, no filter, no interlace
+  return join([
+    SIGNATURE,
+    chunk('IHDR', header),
+    chunk('IDAT', data),
+    chunk('IEND', new Uint8Array()),
+  ]);
+}
+
+const SIGNATURE = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function join(parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
   for (const part of parts) {

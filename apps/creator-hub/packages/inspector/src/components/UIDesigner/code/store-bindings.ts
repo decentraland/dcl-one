@@ -15,6 +15,7 @@ import {
   addStateProperty,
   canEditStateType,
   findStateNodes,
+  isValidDefault,
   removeStateProperty,
   setStatePropertyType,
   setStatePropertyValue,
@@ -66,7 +67,7 @@ import {
 } from './platform-convention';
 import { pbBackgroundPatchToErgoFields, pbToErgonomicText } from './ecs-shape';
 import { boundTransformKeys, uiTransformPatchFields } from './transform-patch';
-import { bindsName, declaresInside, isModuleName, isNameTaken } from './identifiers';
+import { bindsName, declaresInside, exportsName, isModuleName, isNameTaken } from './identifiers';
 import { relativeImport } from './imports';
 import { findComponentFn, findComponentName, isLayerableProp } from './parse-adapter';
 import { coalesceRequiredAttr } from './required-attrs';
@@ -515,7 +516,7 @@ function guardStateNames(what: string): boolean {
   const component = findComponentFn(program, activeComponentName());
   // A name another function keeps to itself, such as the `{ state }` a handler takes, is no clash.
   const taken = ['state', 'State'].find(
-    n => isModuleName(program, n) || declaresInside(component, n),
+    n => isModuleName(program, n) || exportsName(program, n) || declaresInside(component, n),
   );
   if (!taken) return true;
   set({
@@ -566,6 +567,15 @@ export async function setStateVariableValueUnlocked(
   rawDefault: string,
 ): Promise<void> {
   if (!state.program) return;
+  if (!isValidDefault(type, rawDefault)) {
+    set({
+      error: t("Can't set {name} to {value}: type a hex color, such as #ff0000.", {
+        name,
+        value: rawDefault,
+      }),
+    });
+    return;
+  }
   const edits = setStatePropertyValue(state.program as any, name, type, rawDefault);
   if (edits.length) await applySourceEdits(edits);
 }

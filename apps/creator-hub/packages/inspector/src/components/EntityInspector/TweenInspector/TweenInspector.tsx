@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
 import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { EasingFunction } from '@dcl/ecs';
@@ -14,7 +14,14 @@ import { CoreComponents } from '../../../lib/sdk/components';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
 import { TextField, CheckboxField, InfoTooltip, Dropdown, RangeField } from '../../ui';
-import { fromTween, toTween, fromTweenSequence, toTweenSequence, withModeDefaults } from './utils';
+import {
+  addTweenSequence,
+  fromTween,
+  toTween,
+  fromTweenSequence,
+  toTweenSequence,
+  withModeDefaults,
+} from './utils';
 import {
   ContinuousTweenType,
   UNSUPPORTED_TWEEN_TYPE,
@@ -77,7 +84,6 @@ const EasingFunctionMapOption: Record<string, string> = {
 export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const { Tween, TweenSequence, GltfContainer } = sdk.components;
   const hasTween = useHasComponent(entity, Tween);
-  const hasTweenSequence = useHasComponent(entity, TweenSequence);
   const { getInputProps: getTweenInputProps } = useComponentInput(
     entity,
     Tween,
@@ -105,14 +111,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     });
   }, []);
 
-  useEffect(() => {
-    if (!hasTween) return;
-    if (!hasTweenSequence) {
-      sdk.operations.addComponent(entity, TweenSequence.componentId);
-      void sdk.operations.dispatch();
-    }
-  }, [hasTween, hasTweenSequence]);
-
   // Bypasses the per-field input so the whole mode is replaced in one write; the input hook
   // re-derives its state from the engine value afterwards.
   const handleTypeChange = useCallback(
@@ -125,7 +123,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     [sdk, entity, Tween],
   );
 
-  if (!hasTween || !hasTweenSequence) return null;
+  if (!hasTween) return null;
 
   const playing = getTweenInputProps('playing', e => e.target.checked);
   const loop = getTweenSequenceInputProps('loop', e => e.target.checked);
@@ -336,6 +334,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             label={t('Loop')}
             checked={!!loop.value}
             {...loop}
+            onChange={e => {
+              addTweenSequence(sdk, entity);
+              loop.onChange?.(e);
+            }}
           />
         )}
       </Block>

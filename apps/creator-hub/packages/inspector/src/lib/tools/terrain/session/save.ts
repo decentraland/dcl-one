@@ -9,7 +9,14 @@ import type { ScatterCopy, WaterBody } from '../codec';
 import { encodeScatter, scatterPath } from '../codec';
 import type { BakedGrass } from '../grass';
 import { GRASS_CARD_PATH, bakeGrass, grassCardBytes } from '../grass';
-import { WATER_NORMAL_PATH, bakeWater, waterNormalBytes, waterProbe, wetParcels } from '../water';
+import {
+  WATER_NORMAL_PATH,
+  bakeWater,
+  coveredWater,
+  waterNormalBytes,
+  waterProbe,
+  wetParcels,
+} from '../water';
 import type { WaterProbe } from '../water';
 import { bakeScatter } from '../scatter';
 import { followWater, moveDryPoints } from './water-points';
@@ -137,10 +144,20 @@ export function installSave(shared: Shared): void {
     ecs: EcsEdit[],
     baked?: TerrainField,
   ) => {
-    if (!shared.field || bodies.length === 0) return;
+    if (!shared.field) return;
     const ground = baked ?? shared.bakedNow();
+    const { water } = shared.settings;
+    const covered = coveredWater(ground, water);
+    // A change to one body may cover others, or uncover some that were not drawn.
+    const others = water.filter(
+      ({ id }) =>
+        !bodies.some(body => body.id === id) && covered.has(id) === shared.waterEntities.has(id),
+    );
     await putWater(
-      bodies.map(body => ({ body, baked: bakeWater(ground, body) })),
+      [...bodies, ...others].map(body => ({
+        body,
+        baked: covered.has(body.id) ? null : bakeWater(ground, body),
+      })),
       parent,
       files,
       ecs,
@@ -171,6 +188,7 @@ export function installSave(shared: Shared): void {
         }
         continue;
       }
+      shared.waterMaterials.set(baked.path, baked.materials);
       if (baked.path === existing?.src) continue;
       addFile(files, baked.path, baked.bytes);
       const transform = atOrigin(baked.origin.x, baked.origin.y, baked.origin.z);
@@ -276,10 +294,11 @@ export function installSave(shared: Shared): void {
     const kept = parcels.filter(p => shared.chunks.has(parcelKey(p)));
     if (ground) quantizeParcels(live, kept);
     shared.touch(kept, ground);
-    if (ground) {
-      const baked = shared.bakedNow().clone();
-      if (shared.settled) moveDryPoints(shared, baked, shared.settled, what.waterWas);
-      shared.settled = baked;
+    const withWater = what.water ?? ground;
+    const waterGround = ground || withWater ? shared.bakedNow().clone() : null;
+    if (ground && waterGround) {
+      if (shared.settled) moveDryPoints(shared, waterGround, shared.settled, what.waterWas);
+      shared.settled = waterGround;
     }
     const scattered =
       (what.scatter ?? true) &&
@@ -289,12 +308,14 @@ export function installSave(shared: Shared): void {
       parcels: kept,
       ground,
       grass: true,
-      water: (what.water ?? ground) ? followWater(shared) : [],
+      water: withWater ? followWater(shared) : [],
     });
     bake.catch(() => {}); // awaited by the save, which reports it
     return {
       field: live.clone(),
-      baked: scattered ? shared.bakedNow().clone() : null,
+      baked: scattered ? (waterGround ?? shared.bakedNow().clone()) : null,
+      waterGround,
+      groundChanges: shared.groundChanges,
       bake,
       edits: new Set(shared.waitingEdits),
       held: shared.heldEdit,
@@ -358,7 +379,16 @@ export function installSave(shared: Shared): void {
       }
       await putGrass(parcel, grassOf.get(key) ?? null, shared.root, files, ecs);
     }
-    await putWater(baked.water, shared.root, files, ecs);
+    const { water } = shared.settings;
+    const same = JSON.stringify(baked.water.map(({ body }) => body)) === JSON.stringify(water);
+    if (baked.water.length === 0 || same) await putWater(baked.water, shared.root, files, ecs);
+    else {
+      // The water changed while this save waited: the bake would bring back what it was. It goes
+      // on this save's ground, not a later stroke's, unless the ground was raised with it since.
+      const raised = snap.groundChanges !== shared.groundChanges;
+      const on = raised ? undefined : (snap.waterGround ?? undefined);
+      await saveWater(water, shared.root, files, ecs, on);
+    }
     shared.countUseSoon();
     shared.setState({ triangles: shared.totalTriangles() });
     return { files, ecs };

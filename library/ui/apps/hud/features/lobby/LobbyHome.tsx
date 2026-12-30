@@ -27,6 +27,7 @@ import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
 import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
 import { eventDestination } from '@explorer-core/features/events/eventsApi'
 import { placeTeleport } from '@explorer-core/features/places/placesApi'
+import { isLandingPlace } from '@explorer-core/features/map/home'
 import { LobbyLayout, familyTitle, widgetFamily, widgetSpan } from '@explorer-core/features/lobby/layout'
 import { loadLayout, saveLayout } from '@explorer-core/features/lobby/layoutStorage'
 import { fetchCrowd, type LobbyPlace } from '@explorer-core/features/lobby/lobbyApi'
@@ -255,6 +256,9 @@ export function LobbyHome({
 
   const landing = useLanding(session.homeScene())
   const places = usePlaces()
+  // the landing card, while it is on the board, already offers the home place
+  const homeCard = saved.all.some((p) => widgetFamily(p.widget) === 'Landing') ? landing.dest : null
+  const recent = homeCard == null ? places.recent : (places.recent?.filter((p) => !isLandingPlace(homeCard, p)) ?? null)
   const eventStore = session.events.data.store
   const eventsQuery = eventStore.queries.lobby
   const events = useMemo(() => splitEvents(lobbyEvents(eventStore)), [eventStore])
@@ -368,7 +372,7 @@ export function LobbyHome({
   const ctx: LobbyWidgetContext = {
     welcomeName: profile?.name || null,
     landing: { ...landing, title: landing.place?.title ?? (landing.dest ? offlineTitle(landing.dest) : '') },
-    recent: places.recent,
+    recent,
     recommended: places.recommended,
     live,
     upcoming: events.upcoming,
