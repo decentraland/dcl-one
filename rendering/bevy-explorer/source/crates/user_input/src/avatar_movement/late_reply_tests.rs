@@ -383,6 +383,20 @@ fn the_tick_before_the_loop_has_the_frames_keys_and_what_the_scene_moves_by() {
 
 #[test]
 fn a_key_the_hud_takes_in_its_frame_is_not_in_the_tick() {
-    let (_, tick) = sent_before_the_loop(true);
+    let (app, tick) = sent_before_the_loop(true);
     assert!(pressed(&tick).is_empty());
+
+    // by the schedule, not by chance: what takes the keys and what sends them are ordered
+    let schedules = app.world().resource::<Schedules>();
+    let schedule = schedules.get(PreUpdate).unwrap();
+    let ids = ["handle_set_ui_focus", "send_action_events"].map(|name| {
+        let mut systems = schedule.systems().unwrap();
+        let found = systems.find(|(_, system)| system.name().contains(name));
+        let (id, _) = found.unwrap();
+        id
+    });
+    let unordered = schedule.graph().conflicting_systems();
+    assert!(!unordered
+        .iter()
+        .any(|(a, b, _)| ids.contains(a) && ids.contains(b)));
 }
