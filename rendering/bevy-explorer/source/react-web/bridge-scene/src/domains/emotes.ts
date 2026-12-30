@@ -78,34 +78,34 @@ const tokenUrnByItem = new Map<string, string>()
 // Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
 // assignments stay current.
 let ownedCache: { address: string; elements: CatalogElement[] } | null = null
-// Bumped on an account change, so a read asked for the previous account caches nothing.
-let account = 0
 identity.onChange(() => {
-  account += 1
   ownedCache = null
   tokenUrnByItem.clear()
 })
+/** The player a request is for, as the identity hub guards a pending reply: false once that account is gone (another
+ *  player, a sign-out, the same address signing in again). */
+const playerSession = (): (() => boolean) => identity.session(() => getPlayer()?.userId ?? null)
 // Reads overlap (an opening's and the one after a purchase): each is numbered, and one that answers after a newer one
 // caches nothing and answers the newer list.
 let reads = 0
 let newestAnswered = 0
-async function getOwned(base: string, address: string, fresh = false): Promise<CatalogElement[]> {
+// A read whose account is gone (`current`) caches nothing and keeps no token.
+async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<CatalogElement[]> {
   const cached = (): CatalogElement[] | null => (ownedCache?.address === address ? ownedCache.elements : null)
   const before = cached()
   if (before != null && !fresh) return before
-  const requestedFor = account
   const read = ++reads
   let elements: CatalogElement[]
   try {
     elements = await fetchOwned(base, address)
   } catch (e) {
     // the list as it stands now: another read may have filled it meanwhile
-    const stands = requestedFor === account ? cached() : null
+    const stands = current() ? cached() : null
     if (stands == null) throw e
     console.error('[emotes] read again failed, the list read before stands', e)
     return stands
   }
-  if (requestedFor !== account) return elements
+  if (!current()) return elements
   if (read < newestAnswered) return cached() ?? elements
   newestAnswered = read
   ownedCache = { address, elements }
@@ -164,9 +164,10 @@ export function registerEmotes(ctx: Ctx): void {
   // Assign an emote to a wheel slot: rebuild the 10-slot emoteUrns array (preserving the rest) with
   // the chosen emote (token form for collection emotes) at `slot`, in the Backpack's draft.
   ctx.on('equipEmote', async (msg) => {
+    const current = playerSession()
     const me = getPlayer()
     if (me == null) return
-    if (!isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
+    if (!isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId, current).catch(() => [])
     const look = currentLook()
     if (look == null) return
     // Seed from the effective slots (base defaults for a fresh profile's empty wheel) so equipping
@@ -180,17 +181,17 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('getEmotes', async (msg) => {
     // The account this answer is for: an account change while it is read (a sign-out, another sign-in, the same address
     // signing in again) drops it whole, a failure too, so the next account's list is never replaced by the last one's.
-    const askedFor = account
+    const current = playerSession()
     const player = getPlayer()
     const base = await catalystBase()
-    if (askedFor !== account) return
+    if (!current()) return
 
     // Owned custom emotes from the catalog (cached per address; read again when `fresh`).
-    const owned = player != null ? await getOwned(base, player.userId, msg.fresh === true).catch((e: unknown) => {
-      if (askedFor === account) console.error('[emotes] read failed', e)
+    const owned = player != null ? await getOwned(base, player.userId, current, msg.fresh === true).catch((e: unknown) => {
+      if (current()) console.error('[emotes] read failed', e)
       return null
     }) : null
-    if (askedFor !== account) return
+    if (!current()) return
 
     // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).

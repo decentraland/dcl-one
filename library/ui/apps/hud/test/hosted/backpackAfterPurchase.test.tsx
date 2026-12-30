@@ -24,6 +24,11 @@ const emote = (urn: string): Emote => ({ urn, name: urn, rarity: 'rare' })
 const page = (h: Harness, urns: string[], failed = false): void =>
   act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: urns.map(wearable), total: urns.length, failed, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
 const emotes = (h: Harness, urns: string[]): void => act(() => h.driver.emit({ kind: 'emotes', emotes: urns.map(emote) }))
+/** Answers a quiet read whole, as the bridge does: its page and its emotes (the session reads one at a time). */
+const answered = (h: Harness, urns: string[] = []): void => {
+  page(h, urns)
+  emotes(h, [])
+}
 
 function bought(operation: string, items: Array<{ contract: string; itemId: string; quantity?: number }>, over: Record<string, unknown> = {}): void {
   act(() => {
@@ -78,16 +83,16 @@ describe('the Backpack after a purchase in this page', () => {
     expect(h.session().emotes.loading).toBe(false)
     expect(h.driver.last('getEmotes')).toEqual({ kind: 'getEmotes', fresh: true })
     expect(h.driver.last('catalogQuery')).toMatchObject({ catalog: 'wearables', ...QUERY })
-    page(h, [])
+    answered(h)
     wait(6_000)
     expect(reads(h).pages).toBe(2)
-    page(h, [])
+    answered(h)
     wait(12_000)
     expect(reads(h).pages).toBe(3)
-    page(h, [])
+    answered(h)
     wait(24_000)
     expect(reads(h).pages).toBe(4)
-    page(h, [])
+    answered(h)
     wait(30_000)
     expect(reads(h).pages).toBe(5)
     // Shown, with its token: nothing more is read.
@@ -105,7 +110,7 @@ describe('the Backpack after a purchase in this page', () => {
     wait(3_000)
     emotes(h, [`urn:decentraland:matic:collections-v2:${BOW}:0`])
     expect(h.session().emotes.list.map((e) => e.urn)).toEqual([`urn:decentraland:matic:collections-v2:${BOW}:0`])
-    page(h, [])
+    answered(h)
     wait(10 * 60_000)
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
   })
@@ -122,7 +127,7 @@ describe('the Backpack after a purchase in this page', () => {
     // The opening reads the owned emotes again (and the Backpack's page asks its own page as it shows).
     expect(reads(h)).toEqual({ pages: 0, emotes: 1 })
     act(() => h.session().backpack.query(QUERY))
-    page(h, [])
+    answered(h)
     emotes(h, [])
     wait(3_000)
     expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
@@ -153,7 +158,7 @@ describe('the Backpack after a purchase in this page', () => {
   describe('bought while the Backpack is closed, its count then unknown', () => {
     const hat = `urn:decentraland:matic:collections-v2:${HAT}:7`
     const copies = (h: Harness, amount: number): void =>
-      act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [{ ...wearable(hat), amount }], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
+      (act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [{ ...wearable(hat), amount }], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage)), emotes(h, []))
     const openOn = (h: Harness, amount: number): void => {
       act(() => h.session().backpack.toggle())
       h.driver.emit({ kind: 'wearables', equipped: [] })
@@ -195,7 +200,7 @@ describe('the Backpack after a purchase in this page', () => {
     const h = await signedIn()
     const hat = `urn:decentraland:matic:collections-v2:${HAT}:7`
     const copies = (amount: number): void =>
-      act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [{ ...wearable(hat), amount }], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
+      (act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [{ ...wearable(hat), amount }], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage)), emotes(h, []))
     act(() => h.session().backpack.toggle())
     h.driver.emit({ kind: 'wearables', equipped: [] })
     act(() => h.session().backpack.query(QUERY))
@@ -220,7 +225,7 @@ describe('the Backpack after a purchase in this page', () => {
     bought('op-1', [{ contract: HAT, itemId: '7' }])
     for (let i = 0; i < 30; i++) {
       wait(30_000)
-      if (h.driver.sentOf('catalogQuery').length > 0) page(h, [])
+      if (h.driver.sentOf('catalogQuery').length > 0) answered(h)
     }
     const after = reads(h).pages
     expect(after).toBeGreaterThan(10)
@@ -287,11 +292,11 @@ describe('the Backpack when the player comes back to this tab', () => {
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
     expect(h.session().backpack.loading).toBe(false)
     for (const [ms, n] of [[3_000, 2], [6_000, 3], [12_000, 4], [24_000, 5]] as const) {
-      page(h, [])
+      answered(h)
       wait(ms)
       expect(reads(h).pages).toBe(n)
     }
-    page(h, [])
+    answered(h)
     wait(10 * 60_000)
     expect(reads(h).pages).toBe(5)
   })
@@ -303,7 +308,7 @@ describe('the Backpack when the player comes back to this tab', () => {
     comeBack()
     expect(reads(h).pages).toBe(1)
     act(() => h.driver.emit({ kind: 'profile', profile: { address: OTHER, name: 'Other', hasClaimedName: false, isGuest: true } }))
-    page(h, [])
+    answered(h)
     wait(60_000)
     expect(reads(h).pages).toBe(1)
   })

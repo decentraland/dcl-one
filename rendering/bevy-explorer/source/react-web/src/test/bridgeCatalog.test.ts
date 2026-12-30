@@ -12,13 +12,12 @@ vi.mock('../../bridge-scene/src/http', () => http)
 const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-// Each account change (a sign-out, another sign-in, the same address signing in again) told to every listener.
-const accounts = vi.hoisted(() => ({ listeners: [] as Array<() => void>, change: (): void => accounts.listeners.forEach((fn) => fn()) }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: (fn: () => void) => accounts.listeners.push(fn) } }))
+// The real identity hub: an account change is what it observes (another player, a sign-out), as the scene feeds it.
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player.current }))
 
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => ({}) }))
 
+const { identity } = await import('../../bridge-scene/src/identity')
 const { registerCatalog } = await import('../../bridge-scene/src/domains/catalog')
 const { registerEmotes } = await import('../../bridge-scene/src/domains/emotes')
 
@@ -37,6 +36,10 @@ const query = { kind: 'catalogQuery', catalog: 'wearables', page: 0, pageSize: 1
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Answers a test queued and never used go with it.
+  http.getJson.mockReset()
+  http.getJson.mockImplementation(async () => undefined)
+  http.catalystBase.mockReset()
   http.catalystBase.mockImplementation(async () => 'https://peer.test')
   player.current = { userId: '0xme' }
   look.current = null
@@ -178,51 +181,59 @@ describe('bridge emotes list', () => {
   })
 
   describe('after an account change', () => {
-    const A = '0x00000000000000000000000000000000000000aa'
-    const B = '0x00000000000000000000000000000000000000bb'
+    // Accounts of their own in each test: the scene's caches and the identity hub outlive a test.
+    let n = 0
+    let A = ''
+    let B = ''
+    beforeEach(() => {
+      n += 2
+      A = `0x${n.toString(16).padStart(40, '0')}`
+      B = `0x${(n + 1).toString(16).padStart(40, '0')}`
+    })
     const OWNED_B = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000002:0'
     const element = (urn: string) => ({ urn, name: urn, rarity: 'rare', individualData: [{ tokenId: '7' }] })
+    /** As the scene feeds the hub: the player it now has. */
+    const playing = (address: string | null): void => {
+      player.current = address == null ? null : { userId: address }
+      identity.observe(address)
+    }
+    const switches: Array<[string, () => void]> = [
+      ['another account signed in', () => playing(B)],
+      ['another account, before the scene told the hub', () => (player.current = { userId: B })],
+      ['a sign-out', () => (identity.logout(), playing(null))],
+      ['a sign-out and the same address back', () => (identity.logout(), playing(null), playing(A))]
+    ]
+    const ends: Array<[string, (release: (v: unknown) => void, fail: (e: unknown) => void) => void]> = [
+      ['answers', (release) => release({ elements: [element(OWNED)], totalAmount: 1 })],
+      ['fails', (_release, fail) => fail(new Error('503'))]
+    ]
 
-    it.each([
-      ['answers', (release: (v: unknown) => void, _fail: (e: unknown) => void) => release({ elements: [element(OWNED)], totalAmount: 1 })],
-      ['fails', (_release: (v: unknown) => void, fail: (e: unknown) => void) => fail(new Error('503'))]
-    ])("a read for the previous account that %s after the new one loaded sends nothing, and the new account's list stands", async (_name, end) => {
-      player.current = { userId: A }
-      let release = (_v: unknown): void => {}
-      let fail = (_e: unknown): void => {}
-      http.getJson
-        .mockReturnValueOnce(new Promise((resolve, reject) => ((release = resolve), (fail = reject))))
-        .mockResolvedValueOnce({ elements: [element(OWNED_B)], totalAmount: 1 })
-      const { sent, ask } = start()
-      const stale = ask({ kind: 'getEmotes', fresh: true })
-      await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
-      accounts.change()
-      player.current = { userId: B }
-      await ask({ kind: 'getEmotes' })
-      end(release, fail)
-      await stale
-      // The cached list is B's: asking again reads nothing and answers it.
-      await ask({ kind: 'getEmotes' })
-      expect(http.getJson).toHaveBeenCalledTimes(2)
-      expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }, { owned: [OWNED_B], failed: undefined }])
-    })
+    it.each(switches.flatMap(([change, act]) => ends.map(([end, finish]) => [change, end, act, finish] as const)))(
+      'a read asked before %s that %s afterwards sends nothing and caches nothing',
+      async (_change, _end, change, end) => {
+        playing(A)
+        let release = (_v: unknown): void => {}
+        let fail = (_e: unknown): void => {}
+        http.getJson.mockReturnValueOnce(new Promise((resolve, reject) => ((release = resolve), (fail = reject))))
+        const { sent, ask } = start()
+        const stale = ask({ kind: 'getEmotes', fresh: true })
+        await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
+        change()
+        end(release, fail)
+        await stale
+        expect(sent.filter((m) => m.kind === 'emotes')).toEqual([])
+        // Nothing of it was kept: the player there now reads its own.
+        http.getJson.mockResolvedValueOnce({ elements: [element(OWNED_B)], totalAmount: 1 })
+        if (player.current != null) {
+          await ask({ kind: 'getEmotes' })
+          expect(http.getJson).toHaveBeenCalledTimes(2)
+          expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }])
+        }
+      }
+    )
 
-    it('a request asked before an account change that resolves its server after it reads and sends nothing', async () => {
-      player.current = { userId: A }
-      let base = (_v: string): void => {}
-      http.catalystBase.mockReturnValueOnce(new Promise((resolve) => (base = resolve)))
-      const { sent, ask } = start()
-      const stale = ask({ kind: 'getEmotes', fresh: true })
-      accounts.change()
-      player.current = { userId: B }
-      base('https://peer.test')
-      await stale
-      expect(http.getJson).not.toHaveBeenCalled()
-      expect(sent.filter((m) => m.kind === 'emotes')).toEqual([])
-    })
-
-    it('the same address signing in again drops the read it had running before', async () => {
-      player.current = { userId: A }
+    it("a read for the previous account that ends after the new one loaded leaves the new account's list standing", async () => {
+      playing(A)
       let release = (_v: unknown): void => {}
       http.getJson
         .mockReturnValueOnce(new Promise((resolve) => (release = resolve)))
@@ -230,13 +241,27 @@ describe('bridge emotes list', () => {
       const { sent, ask } = start()
       const stale = ask({ kind: 'getEmotes', fresh: true })
       await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
-      // signed out, then the same address signed in again
-      accounts.change()
-      accounts.change()
-      await ask({ kind: 'getEmotes', fresh: true })
+      playing(B)
+      await ask({ kind: 'getEmotes' })
       release({ elements: [element(OWNED)], totalAmount: 1 })
       await stale
-      expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }])
+      await ask({ kind: 'getEmotes' })
+      expect(http.getJson).toHaveBeenCalledTimes(2)
+      expect(ownedOf(sent)).toEqual([{ owned: [OWNED_B], failed: undefined }, { owned: [OWNED_B], failed: undefined }])
+    })
+
+    it('a request asked before an account change that resolves its server after it reads and sends nothing', async () => {
+      playing(A)
+      let base = (_v: string): void => {}
+      http.catalystBase.mockReturnValueOnce(new Promise((resolve) => (base = resolve)))
+      const { sent, ask } = start()
+      const stale = ask({ kind: 'getEmotes', fresh: true })
+      identity.logout()
+      playing(null)
+      base('https://peer.test')
+      await stale
+      expect(http.getJson).not.toHaveBeenCalled()
+      expect(sent.filter((m) => m.kind === 'emotes')).toEqual([])
     })
   })
 

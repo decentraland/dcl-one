@@ -3,7 +3,10 @@
 // final (about half a minute at most on Polygon). So while the Backpack is open and doesn't show yet what was bought,
 // it reads again, quietly: after 3 s, then 6, 12 and 24 s later, then every 30 s, for ten minutes from the purchase.
 // Coming back to this tab with the Backpack open (from a purchase on the web Shop, say) reads at once and then on the
-// same schedule for a minute. Nothing is read while it is closed: each opening reads its page and the owned emotes.
+// same schedule for a minute. The desktop HUD's window can't tell the page that the player came back, so there an open
+// Backpack reads every 10 s, for five minutes from opening it or from the last touch, waiting longer after a read that
+// failed. Nothing is read while it is closed: each opening reads its page and the owned emotes. The session reads one
+// at a time, and a read that brings nothing new changes nothing on screen.
 
 import { useEffect, useRef, useState } from 'react'
 import { inShell, onShellMessage } from '@explorer-core/lib/shell'
@@ -15,6 +18,11 @@ export const BOUGHT_FOR_MS = 10 * 60_000
 export const RETURN_FOR_MS = 60_000
 const FIRST_READ_MS = 3_000
 const LAST_READ_MS = 30_000
+/** The desktop HUD's read of an open Backpack: how often, for how long after opening it or the last touch, and the
+ *  longest wait after reads that failed. */
+export const POLL_EVERY_MS = 10_000
+export const POLL_FOR_MS = 5 * 60_000
+const POLL_LONGEST_MS = 80_000
 
 /** An item's `<contract>:<item id>`, lowercase, from its collections-v2 urn (a token's too); null for any other urn. */
 export function boughtKey(urn: string): string | null {
@@ -55,11 +63,16 @@ export interface BoughtRefresh {
   /** What the Backpack shows now: its page of wearables and its emotes. */
   wearables: readonly Shown[]
   emotes: readonly Shown[]
-  /** Reads the Backpack's page and its emotes again, keeping what they show until the answers come. */
-  reread: () => void
+  /** Reads the Backpack's page and its emotes again, keeping what they show until the answers come; false, reading
+   *  nothing, while the last read is unanswered. */
+  reread: () => boolean
+  /** How many of these reads in a row failed. */
+  failures: () => number
+  /** Read every 10 s while open: a host whose page can't tell that the player came back (the desktop HUD). */
+  poll?: boolean
 }
 
-export function useBoughtRefresh({ account, open, wearables, emotes, reread }: BoughtRefresh): void {
+export function useBoughtRefresh({ account, open, wearables, emotes, reread, failures, poll = false }: BoughtRefresh): void {
   // Each item bought and not shown yet, by its key: when its purchase was heard and the copies the Backpack must show for
   // it. That is the copies it showed then plus those bought, or, for an item it wasn't showing, those bought: a count
   // alone can't tell a new copy from one held before that already reaches it.
@@ -72,6 +85,8 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread }: B
   const [restarts, setRestarts] = useState(0)
   const rereadRef = useRef(reread)
   rereadRef.current = reread
+  const failuresRef = useRef(failures)
+  failuresRef.current = failures
   const shownRef = useRef<{ wearables: readonly Shown[]; emotes: readonly Shown[] }>({ wearables, emotes })
   shownRef.current = { wearables, emotes }
 
@@ -140,4 +155,33 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread }: B
     next()
     return () => clearTimeout(timer)
   }, [open, restarts])
+
+  // The desktop HUD: every 10 s while open, for five minutes from opening or from the last touch; after reads that
+  // failed, only once 20, 40 or 80 s have passed since the last one.
+  useEffect(() => {
+    if (!open || !poll) return
+    let until = Date.now() + POLL_FOR_MS
+    let last = Date.now()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const next = (): void => {
+      timer = setTimeout(() => {
+        timer = undefined
+        const now = Date.now()
+        if (now >= until) return
+        if (now - last >= Math.min(POLL_EVERY_MS * 2 ** failuresRef.current(), POLL_LONGEST_MS) && rereadRef.current()) last = now
+        next()
+      }, POLL_EVERY_MS)
+    }
+    const touched = (): void => {
+      until = Date.now() + POLL_FOR_MS
+      if (timer === undefined) next()
+    }
+    const touches = ['pointerdown', 'keydown', 'wheel'] as const
+    for (const type of touches) window.addEventListener(type, touched, { capture: true, passive: true })
+    next()
+    return () => {
+      clearTimeout(timer)
+      for (const type of touches) window.removeEventListener(type, touched, { capture: true })
+    }
+  }, [open, poll])
 }
