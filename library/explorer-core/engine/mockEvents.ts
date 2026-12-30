@@ -82,12 +82,8 @@ export function mockEventList(msg: GetEventsRequest, now: number = Date.now()): 
   const events = all(now)
   if (msg.list === 'live') return events.filter((e) => e.live)
   if (msg.list === 'highlight') return events.filter((e) => e.highlighted).slice(msg.offset ?? 0, (msg.offset ?? 0) + (msg.limit ?? 10))
-  const from = msg.from != null ? Date.parse(msg.from) : -Infinity
   const to = msg.to != null ? Date.parse(msg.to) : Infinity
-  return events.filter((e) => {
-    const start = Date.parse(e.next_start_at ?? '')
-    return start >= from && start <= to
-  })
+  return events.filter((e) => Date.parse(e.next_start_at ?? '') <= to)
 }
 
 export function setMockReminder(eventId: string, attending: boolean): void {

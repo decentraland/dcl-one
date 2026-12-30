@@ -69,6 +69,8 @@ pub async fn op_walk_player_to(
                 to,
                 stop_threshold,
                 timeout,
+                // a scene's walk always obeys the scene's input modifier
+                ignore_input_modifiers: false,
                 response: sx,
             })?;
     }

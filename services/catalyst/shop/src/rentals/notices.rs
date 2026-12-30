@@ -20,6 +20,7 @@ use std::time::Duration;
 use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::index::INDEXER_RENTALS;
@@ -448,6 +449,28 @@ async fn drain_ended(
     Ok(Pass::Emitted(emitted))
 }
 
+/// Starts, then ends: a failing kind is logged and never starves the other.
+/// A cancelled pass starts no further kind.
+async fn run_once(
+    pool: &PgPool,
+    base: &str,
+    hint: &mut Option<EndHint>,
+    cancel: &CancellationToken,
+) -> (anyhow::Result<Pass>, anyhow::Result<Pass>) {
+    let started = run_started(pool, base).await;
+    let ended = if cancel.is_cancelled() {
+        Ok(Pass::Emitted(0))
+    } else {
+        drain_ended(pool, base, hint).await
+    };
+    for (kind, pass) in [(KIND_STARTED, &started), (KIND_ENDED, &ended)] {
+        if let Err(e) = pass {
+            tracing::warn!(kind, error = %e, "rental notices pass failed");
+        }
+    }
+    (started, ended)
+}
+
 pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     tracing::info!(
         "rental notifications run while the rentals index is published; \
@@ -472,10 +495,9 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
                     .lock()
                     .take()
                     .and_then(|(prior, hint)| (prior == owner).then_some(hint));
-                let started = run_started(&pool, &base).await?;
-                let ended = drain_ended(&pool, &base, &mut hint).await?;
+                let (started, ended) = run_once(&pool, &base, &mut hint, &ctx.cancel).await;
                 *cached.lock() = hint.map(|h| (owner, h));
-                match (started, ended) {
+                match (started?, ended?) {
                     (Pass::Emitted(s), Pass::Emitted(e)) => {
                         if s + e > 0 {
                             tracing::info!(started = s, ended = e, "rental notifications emitted");
@@ -547,6 +569,48 @@ mod tests {
             "SELECT address FROM social.notifications WHERE type = 'rental_ended' ORDER BY occurred_at"
         ).fetch_all(pool).await.unwrap();
         assert_eq!(recipients, [b, a]);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_failing_start_never_starves_the_ends() {
+        let Some(db) = PrivateDb::create("rentstuck").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let t = 1_700_000_000_i64;
+        seed(pool, KIND_STARTED, None, 0, -1).await.unwrap();
+        seed(pool, KIND_ENDED, Some(t), 0, -1).await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, \
+             contract_address, token_id, signer, tenant, rental_days, price_per_day, is_extension, signature, tx_hash) \
+             VALUES ('ethereum', 1, 0, $1, '0xa', 'rented', $2, 7, \
+                     '0x00000000000000000000000000000000000000a1', '0xc', 1, 1, false, 'a', '0x1')",
+        )
+        .bind(t)
+        .bind(LAND_REGISTRY_MAINNET.to_ascii_lowercase())
+        .execute(pool)
+        .await
+        .unwrap();
+        publish(pool, INDEXER_RENTALS, "ethereum", 3, t + DAY + 1).await;
+        sqlx::query("ALTER TABLE shop.notification_cursor ADD CONSTRAINT stuck CHECK (producer <> 'rental_started' OR block_number = 0)")
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let cancel = CancellationToken::new();
+        let (started, ended) = run_once(pool, "", &mut None, &cancel).await;
+        assert!(started.is_err());
+        assert_eq!(ended.unwrap(), Pass::Emitted(1));
+
+        sqlx::query("ALTER TABLE shop.notification_cursor DROP CONSTRAINT stuck")
+            .execute(pool)
+            .await
+            .unwrap();
+        cancel.cancel();
+        let (started, ended) = run_once(pool, "", &mut None, &cancel).await;
+        assert_eq!(started.unwrap(), Pass::Emitted(1), "late, not lost");
+        assert_eq!(ended.unwrap(), Pass::Emitted(0));
         db.drop().await;
     }
 

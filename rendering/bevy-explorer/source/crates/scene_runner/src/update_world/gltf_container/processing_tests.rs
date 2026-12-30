@@ -928,6 +928,75 @@ fn a_shared_mesh_that_loads_again_is_converted_again() {
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
 
+/// A triangle with one morph target, mesh and target image in main-world memory only, as the
+/// scene loader loads them.
+fn loaded_morph_triangle(app: &mut App) -> (Mesh, AssetId<Image>) {
+    use bevy::{
+        asset::RenderAssetTransferPriority,
+        render::mesh::morph::{MorphAttributes, MorphTargetImage},
+    };
+    let target = MorphTargetImage::new(
+        [(0..3).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))].into_iter(),
+        3,
+        RenderAssetUsages::MAIN_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .expect("a morph target image");
+    let target = app.world().resource::<AssetServer>().add(target.0);
+    let mut mesh = triangle();
+    mesh.set_morph_targets(target.clone());
+    mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    (mesh, target.id())
+}
+
+#[test]
+fn a_drawn_morph_mesh_uploads_its_targets_once() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (mesh, target) = loaded_morph_triangle(&mut app);
+    let (_, mesh) = spawn_drawn_mesh(&mut app, root, "morph", mesh);
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "morph"), mesh.id());
+    let image = app.world().resource::<Assets<Image>>().get(target).unwrap();
+    assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+    // morph meshes are converted for each use: another use leaves the uploaded image alone,
+    // whose data the renderer has taken
+    let mut cursor = app
+        .world()
+        .resource::<Events<AssetEvent<Image>>>()
+        .get_cursor_current();
+    let drawn = renderer_mesh(&mut app, root, &mesh).expect("a mesh");
+    assert_eq!(drawn.handle().id(), mesh.id());
+    app.update();
+    let events = app.world().resource::<Events<AssetEvent<Image>>>();
+    assert!(!cursor
+        .read(events)
+        .any(|event| *event == AssetEvent::Modified { id: target }));
+}
+
+/// As the loader leaves a mesh whose targets it could not read.
+#[test]
+fn morph_weights_without_targets_are_dropped() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (morphed, _) = loaded_morph_triangle(&mut app);
+    spawn_drawn_mesh(&mut app, root, "morphed", morphed);
+    spawn_drawn_mesh(&mut app, root, "targetless", triangle());
+    let nodes = ["morphed", "targetless"].map(|name| node(&mut app, name));
+    for node in nodes {
+        app.world_mut().entity_mut(node).insert(morph_weights(0.5));
+    }
+    give_context(&mut app, root);
+    app.update();
+
+    assert_eq!(
+        nodes.map(|node| drawn_weights(&app, node)),
+        [Some(vec![0.5]), None]
+    );
+}
+
 /// A triangle with joints and weights, in main-world memory only, as the scene loader loads it.
 fn loaded_jointed_triangle() -> Mesh {
     let mut mesh = triangle()
@@ -1021,21 +1090,24 @@ fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<Pro
     let world = app.world_mut();
     world.resource_scope(|world, mut shared: Mut<SharedMeshes>| {
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-            let asset_server = world.resource::<AssetServer>().clone();
-            let mut lookup = world
-                .get_mut::<SceneResourceLookup>(root)
-                .expect("a lookup");
-            shared
-                .get_or_convert(
-                    mesh,
-                    false,
-                    true,
-                    &mut lookup,
-                    false,
-                    &mut meshes,
-                    &asset_server,
-                )
-                .map(|(mesh, ..)| mesh)
+            world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                let asset_server = world.resource::<AssetServer>().clone();
+                let mut lookup = world
+                    .get_mut::<SceneResourceLookup>(root)
+                    .expect("a lookup");
+                shared
+                    .get_or_convert(
+                        mesh,
+                        false,
+                        true,
+                        &mut lookup,
+                        false,
+                        &mut meshes,
+                        &mut images,
+                        &asset_server,
+                    )
+                    .map(|(mesh, ..)| mesh)
+            })
         })
     })
 }
@@ -1611,6 +1683,161 @@ fn a_node_linked_in_the_tick_its_masks_change_is_linked_with_its_new_collider() 
     );
 }
 
+fn morph_weights(value: f32) -> MeshMorphWeights {
+    MeshMorphWeights::new(vec![value]).unwrap()
+}
+
+/// A scene entity linked to a node whose mesh has a skin and morph weights of 0.5: the node and
+/// the entity.
+fn linked_morph_node(app: &mut App) -> (Entity, Entity) {
+    app.add_systems(PostUpdate, update_gltf_linked_morph_weights);
+    let (root, container) = spawn_written_nodes(app, &["door", "leaf", "frame"]);
+    process_loaded(app, root, container);
+    let leaf = node(app, "leaf");
+    app.world_mut()
+        .entity_mut(leaf)
+        .insert((SkinnedMesh::default(), morph_weights(0.5)));
+    // the weights are not new when the entity is linked: the link itself copies them
+    app.update();
+
+    let linked = app
+        .world_mut()
+        .spawn((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId {
+                    id: 513,
+                    generation: 0,
+                },
+            },
+            GltfNodeRequest("door/leaf".to_owned()),
+            ChildOf(container),
+        ))
+        .id();
+    app.update();
+    (leaf, linked)
+}
+
+fn drawn_weights(app: &App, entity: Entity) -> Option<Vec<f32>> {
+    app.world()
+        .get::<MeshMorphWeights>(entity)
+        .map(|weights| weights.weights().to_vec())
+}
+
+#[test]
+fn a_linked_node_keeps_the_nodes_skin_and_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+    assert_eq!(
+        app.world().get::<Mesh3d>(linked),
+        app.world().get::<Mesh3d>(leaf)
+    );
+    assert!(app.world().get::<SkinnedMesh>(linked).is_some());
+    assert_eq!(drawn_weights(&app, linked), Some(vec![0.5]));
+
+    // an animation changes the node's weights
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), Some(vec![1.0]));
+}
+
+#[test]
+fn a_node_linked_again_leaves_the_first_nodes_skin_and_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+
+    app.world_mut()
+        .entity_mut(linked)
+        .insert(GltfNodeRequest("door/frame".to_owned()));
+    app.update();
+    let frame = node(&mut app, "frame");
+    assert_eq!(
+        app.world().get::<Mesh3d>(linked),
+        app.world().get::<Mesh3d>(frame)
+    );
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    // the first node's animation goes on
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), None);
+}
+
+#[test]
+fn a_linked_entity_with_its_own_mesh_does_not_get_the_nodes_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+
+    let own = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(triangle());
+    set_mesh(
+        &mut app.world_mut().commands().entity(linked),
+        Mesh3d(own),
+        None,
+        None,
+    );
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+}
+
+/// The scene changes a linked entity's `MeshRenderer` and then writes back the one the link gave
+/// it.
+#[test]
+fn a_linked_entity_given_its_nodes_mesh_back_draws_it_again() {
+    use crate::update_world::mesh_renderer::{
+        tests::{a_box, init_renderer_resources},
+        update_mesh,
+    };
+
+    let mut app = written_app();
+    init_renderer_resources(&mut app);
+    app.add_systems(Update, update_mesh.after(update_gltf_linked_visibility));
+    let (leaf, linked) = linked_morph_node(&mut app);
+    let node_mesh = app.world().get::<Mesh3d>(leaf).cloned();
+    assert!(node_mesh.is_some());
+
+    app.world_mut().entity_mut(linked).insert(a_box());
+    app.update();
+    let drawn = app.world().get::<Mesh3d>(linked);
+    assert!(drawn.is_some() && drawn != node_mesh.as_ref());
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    // the node's animation goes on meanwhile
+    app.world_mut().entity_mut(leaf).insert(morph_weights(0.75));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    let src = app
+        .world_mut()
+        .query::<&GltfDefinition>()
+        .single(app.world())
+        .unwrap()
+        .0
+        .src
+        .clone();
+    app.world_mut()
+        .entity_mut(linked)
+        .insert(MeshDefinition::Gltf {
+            src,
+            name: "leaf".to_owned(),
+        });
+    app.update();
+    assert_eq!(app.world().get::<Mesh3d>(linked), node_mesh.as_ref());
+    assert!(app.world().get::<SkinnedMesh>(linked).is_some());
+    assert_eq!(drawn_weights(&app, linked), Some(vec![0.75]));
+
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), Some(vec![1.0]));
+}
+
 /// The container's masks are written where the model cannot follow them: it is loaded again,
 /// and the model still shown keeps the collider it has.
 fn assert_loaded_again(
@@ -1987,6 +2214,7 @@ impl LinkedGem {
                     gltf_entity: node,
                     gltf_parent: container,
                     scene_parent: (container, SceneEntityId::ROOT),
+                    mesh_definition: None,
                 },
             ))
             .id();

@@ -54,7 +54,7 @@ describe("applyDefaultFraming", () => {
   });
 
   it("leaves the CMS draft preview frameable", () => {
-    expect(framed("/blog/preview")).toEqual([null, null]);
+    for (const path of ["/blog/preview", "/blog/preview/", "/Blog/Preview"]) expect(framed(path), path).toEqual([null, null]);
     expect(framed("/blog/preview-not")).toEqual(["frame-ancestors 'self'", "SAMEORIGIN"]);
   });
 });

@@ -8,7 +8,7 @@
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
 import { isShopApiError } from "../api/client";
-import { readPages } from "../api/pages";
+import { readPages, type PagesOptions } from "../api/pages";
 import { type ShopClient } from "../api/shop";
 
 export type { NftResult };
@@ -195,22 +195,31 @@ export async function fetchLandNfts(
   return { results: body?.data ?? [], total: body?.total ?? 0 };
 }
 
-/** One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). */
+/**
+ * One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). The rental is the newest one open or
+ * taken: the node answers only an open one unless it is asked, and an ended one is how its lessor claims the LAND back.
+ */
 export async function fetchNftResult(
   contractAddress: string,
   tokenId: string,
   { client, signal }: { client: ShopClient; signal?: AbortSignal },
 ): Promise<NftResult | null> {
-  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1 }, { signal });
+  const body = await client.market.nfts<NftsResponseBody>({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1, rentalStatus: ["open", "executed"] }, { signal });
   return body?.data?.[0] ?? null;
 }
 
+/** A page of the account's own LAND, parcels and estates together, the newest first. */
+export async function fetchOwnedLandPage(owner: string, page: { first: number; skip: number }, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<{ results: NftResult[]; total: number }> {
+  const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, sortBy: "newest", ...page }, { signal });
+  return { results: body?.data ?? [], total: body?.total ?? 0 };
+}
+
 /** The account's own LAND, parcels and estates, for the map's "Owned by me" layer. */
-export async function fetchOwnedLand(owner: string, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<NftResult[]> {
+export async function fetchOwnedLand(owner: string, { client, signal, sleep }: { client: ShopClient } & PagesOptions): Promise<NftResult[]> {
   const { rows } = await readPages(async (page) => {
     const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, ...page }, { signal });
     return { data: body?.data ?? [], total: body?.total ?? 0 };
-  }, 1000, { signal });
+  }, 1000, { signal, sleep });
   return rows;
 }
 

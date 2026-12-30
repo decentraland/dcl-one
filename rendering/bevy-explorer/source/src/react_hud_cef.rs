@@ -52,6 +52,8 @@ use system_bridge::{SystemApi, SystemBridge};
 
 // The HUD's console commands (`/hud_*`), registered in every native build with the HUD.
 mod automation;
+// `/drag_at` asks it which HUD command holds the mouse (src/automation.rs)
+pub(crate) use automation::HudCalls;
 mod diagnostics;
 
 pub struct ReactHudCefPlugin {

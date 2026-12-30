@@ -1,4 +1,5 @@
-// An offer on a token on Ethereum, as an email account's in-app wallet may sign it: the one thing that wallet signs there.
+// An offer on a token on Ethereum, as an email account's in-app wallet may sign it. The other thing that wallet signs there
+// is a listing of its own token (`ethereumListing.ts`).
 // A signed bid lets its marketplace take the MANA it names, out of the account's allowance, for as long as it is open, so it
 // is held to more than `signingIntent.ts` asks of any bid: this build's own Ethereum chain, the newest marketplace (the node
 // takes bids on no other), one token and never any copy of an item, and an Estate only with the fingerprint of what it
@@ -16,6 +17,8 @@ export function checkEthereumBid(intent: SigningIntent, typedData: unknown, buil
   const { account, asset, chainId, priceWei } = intent;
   if (!isEthereumChain(chainId) || chainId !== buildChainId) mismatch("chain");
   if (asset.kind !== "token" || !isTokenContract(asset.contract, chainId, account)) mismatch("contract");
+  // A used NAME is bought, but no offer on one is made from here yet.
+  if (asset.contract.toLowerCase() === landNetwork(chainId).nameRegistrar.toLowerCase()) mismatch("contract");
   if (priceWei <= 0n || priceWei > OFFERS_CEILING) mismatch("intent");
   const estate = asset.contract.toLowerCase() === landNetwork(chainId).estate.toLowerCase();
   if (estate ? !WORD.test(asset.extra ?? "") : (asset.extra ?? "0x") !== "0x") mismatch("intent");

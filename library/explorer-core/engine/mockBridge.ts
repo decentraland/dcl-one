@@ -64,9 +64,8 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
   const midnight = new Date()
   midnight.setHours(0, 0, 0, 0)
   // a template with every field the protocol has, from the mock's own events
-  const template = mockEventList({ ...msg, from: undefined, to: undefined }).find((e) => !e.live && !e.highlighted && e.community_id == null)
+  const template = mockEventList({ ...msg, to: undefined }).find((e) => !e.live && !e.highlighted && e.community_id == null)
   if (template == null) return []
-  const from = msg.from != null ? Date.parse(msg.from) : -Infinity
   const to = msg.to != null ? Date.parse(msg.to) : Infinity
   return REFERENCE_EVENTS.flatMap((day, d) =>
     day.map(([name, user_name, hour], i) => {
@@ -80,7 +79,7 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
         : {}
       return { ...template, id: `ref-${d}-${i}`, name, user_name, image: `https://picsum.photos/seed/ref${d}${i}/680/368`, start_at: at, next_start_at: at, finish_at: until, next_finish_at: until, recurrent: false, recurrent_dates: [at], attending: false, world: false, server: null, scene_name: name, place_id: 'place-2', ...detail }
     })
-  ).filter((e) => Date.parse(e.next_start_at ?? '') >= from && Date.parse(e.next_start_at ?? '') <= to)
+  ).filter((e) => Date.parse(e.next_start_at ?? '') <= to)
 }
 
 const badgeImg = (seed: string): string => `https://picsum.photos/seed/${seed}/96/96`
@@ -839,6 +838,15 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const tellLobbyStagePresets = (): void => reply({ kind: 'lobbyStagePresets', ids: LOBBY_STAGE_PRESETS.map((p) => p.id) })
 
   let mockBeforePreview: Set<string> | null = null
+  let mockPreviewed = ''
+  const mockWorn = (): string => equippedNow().map((w) => w.urn).sort().join()
+  const mockRestorePreview = (): void => {
+    if (mockBeforePreview == null) return
+    const set = mockBeforePreview
+    mockBeforePreview = null
+    for (const w of wardrobe()) w.equipped = set.has(w.urn)
+    reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors })
+  }
   // A saved outfit's work takes a moment, as the scene's does, so the slot's busy state shows.
   const outfitWork = (slot: number, action: 'save' | 'delete' | 'preview' | 'equip', work: () => void): void => {
     reply({ kind: 'outfitBusy', slot, action, busy: true })
@@ -1240,6 +1248,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       for (let done = 0; done <= total; done++) setTimeout(() => reply(at(done, 'running')), 3000 + done * 500)
       setTimeout(() => reply(at(total, 'ready')), 3000 + (total + 1) * 500)
     }
+    // ?perfissue=1 → the engine detects a freeze: the performance issue report offer (the toast).
+    if (new URLSearchParams(location.search).get('perfissue') === '1') {
+      setTimeout(() => reply({ kind: 'performanceIssue', issue: { type: 'freeze', seconds: 2.5 } }), 3000)
+    }
     // ?mockpins=1 → two quest pins on both maps.
     if (new URLSearchParams(location.search).get('mockpins') === '1') reply({ kind: 'mapPins', pins: MOCK_MAP_PINS })
     // ?mockportables=1 → the portables list, so the rail button and its popover are exercisable.
@@ -1250,10 +1262,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const scene = 'bafkreigenesisplazahash'
       const realm = 'https://realm-provider.decentraland.org/main'
       for (const [ty, allowed] of [['Fetch', true], ['OpenUrl', false], ['MovePlayer', true]] as const) {
-        reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, allowed })
+        reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, isPortable: false, allowed })
       }
       // and the scene holding the camera, for the list's "In force now"
-      reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, allowed: true, inForce: true })
+      reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, isPortable: false, allowed: true, inForce: true })
+      // with ?mockportables=1 the jetpack too: it changes the movement, and its saved refusal is used
+      if (new URLSearchParams(location.search).get('mockportables') === '1') {
+        const jetpack = { kind: 'permissionUsed', sceneName: 'Jetpack', scene: 'bafkmockjetpack-sw-male', realm, isPortable: true } as const
+        reply({ ...jetpack, ty: 'SetLocomotion', allowed: true, inForce: true })
+        reply({ ...jetpack, ty: 'OpenUrl', allowed: false })
+      }
       setTimeout(
         () =>
           reply({
@@ -1565,6 +1583,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'saveOutfit') {
+      // an outfit on preview is not the player's look, as in the scene
+      if (mockWorn() === mockPreviewed) mockRestorePreview()
       outfitWork(msg.slot, 'save', () => {
         // Capture the full current look (equippedNow includes the off-catalog item), so a saved slot
         // equals the equipped set and shows the "matches current look" marker.
@@ -1586,23 +1606,19 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'restoreOutfitPreview') {
-      if (mockBeforePreview != null) {
-        const set = mockBeforePreview
-        mockBeforePreview = null
-        for (const w of wardrobe()) w.equipped = set.has(w.urn)
-        reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors })
-      }
+      mockRestorePreview()
       return
     }
     if (msg.kind === 'equipOutfit' || msg.kind === 'previewOutfit') {
       if (msg.kind === 'equipOutfit') mockBeforePreview = null
-      else mockBeforePreview ??= new Set(equippedNow().map((w) => w.urn))
+      else if (mockBeforePreview == null || mockWorn() !== mockPreviewed) mockBeforePreview = new Set(equippedNow().map((w) => w.urn))
       outfitWork(msg.slot, msg.kind === 'equipOutfit' ? 'equip' : 'preview', () => {
         // Reflect the outfit's wearables as equipped so the Wearables tab updates too.
         const found = mockOutfits.outfits.find((o) => o.slot === msg.slot)
         if (found) {
           const set = new Set(found.outfit.wearables)
           for (const w of wardrobe()) w.equipped = set.has(w.urn)
+          if (msg.kind === 'previewOutfit') mockPreviewed = mockWorn()
           reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors })
         }
       })
@@ -1678,7 +1694,15 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         kind: 'permissionRules',
         scene: msg.scene,
         realm: 'https://realm-provider.decentraland.org/main',
-        rules: { scene: [{ ty: 'MovePlayer', allow: 'Allow' }], realm: [], global: [{ ty: 'OpenUrl', allow: 'Deny' }] }
+        rules: { scene: [{ ty: 'MovePlayer', allow: 'Allow' }], realm: [], global: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+        // ?mockportables=1 → the listed jetpack, and a startup portable the portables list leaves out
+        portables:
+          new URLSearchParams(location.search).get('mockportables') === '1'
+            ? [
+                { scene: 'bafkmockjetpack-sw-male', sceneName: 'Jetpack', kind: 'smartWearable', rules: [{ ty: 'OpenUrl', allow: 'Deny' }] },
+                { scene: 'b64-mockmovement', sceneName: 'Movement scene', kind: 'scene', rules: [{ ty: 'SendLocalFilePaths', allow: 'Allow' }] }
+              ]
+            : []
       })
       return
     }
@@ -1986,7 +2010,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const all = postsOf(msg.id)
       all.unshift({ id: `${msg.id}-new${all.length}`, author: 'Mojito', authorAddress: o.userId, hasClaimedName: true, official: false, text: msg.content, timestamp: Date.now(), likes: 0, likedByMe: false })
       setTimeout(() => {
-        reply({ kind: 'communityPostCreated', id: msg.id, ok: true })
+        reply({ kind: 'communityPostCreated', id: msg.id, ok: true, idempotencyKey: msg.idempotencyKey })
         reply({ kind: 'communityPosts', id: msg.id, page: 1, posts: all.slice(0, MOCK_POSTS_PAGE), total: all.length })
       }, 400)
       return

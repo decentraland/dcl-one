@@ -4,6 +4,53 @@ use comms::SetCurrentScene;
 
 use super::*;
 
+#[test]
+fn listed_scenes_stop_at_the_last_needed_pointer() {
+    let placed = |hash: &str| PointerResult::Exists {
+        hash: hash.to_owned(),
+        urn: None,
+    };
+    let pointers = [
+        PointerResult::Nothing,
+        placed("b"),
+        placed("a"),
+        placed("c"),
+    ];
+    let mut remaining = pointers.iter();
+    let urns = ["a", "b", "a"].map(|id| format!("urn:decentraland:entity:{id}"));
+    let (paths, lookup) = missing_scene_urns(&urns, &mut remaining);
+    assert!(paths.is_empty());
+    assert!(lookup.is_empty());
+    assert_eq!(remaining.as_slice(), &pointers[3..]);
+}
+
+#[test]
+fn a_missing_scene_leaves_later_matches_and_request_order_intact() {
+    let urns = [
+        "bad",
+        "urn:decentraland:entity:a",
+        "urn:decentraland:entity:b",
+        "urn:decentraland:entity:c",
+        "urn:decentraland:entity:a?=&baseUrl=https://example.org/",
+    ]
+    .map(str::to_owned);
+    let placed = PointerResult::Exists {
+        hash: "b".to_owned(),
+        urn: None,
+    };
+    let (paths, lookup) = missing_scene_urns(&urns, std::iter::once(&placed));
+    assert_eq!(
+        paths
+            .iter()
+            .map(|path| path.context_free_hash().unwrap().unwrap())
+            .collect::<Vec<_>>(),
+        ["a", "c", "a"]
+    );
+    assert_eq!(lookup.len(), 2);
+    assert_eq!(lookup["a"], urns[4]);
+    assert_eq!(lookup["c"], urns[3]);
+}
+
 /// The load distances of an app without stand-ins, with the ring radius the app's own wiring
 /// gives them (`SceneLoadDistance::set_ring`): the live keep ring, or none for a negative load.
 fn load_distance(load: f32, unload: f32) -> SceneLoadDistance {
@@ -84,6 +131,57 @@ fn spawn_current_scene(world: &mut World, state: SceneLoading) -> Entity {
 }
 
 #[test]
+fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
+    #[derive(Component)]
+    struct Item;
+
+    // Reuse the world so each new scene can regrow the same table and archetype.
+    let mut world = lifecycle_world();
+    let current = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
+    for (count, keep_one) in [(256, false), (257, false), (512, false), (512, true)] {
+        let root = world
+            .spawn((SceneHash("departed".to_owned()), SceneLoading::SceneSpawned))
+            .id();
+        world
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("departed".to_owned(), root);
+        let first = world.spawn((Item, ChildOf(root))).id();
+        for _ in 1..count {
+            world.spawn((Item, ChildOf(root)));
+        }
+        let survivor = keep_one.then(|| world.spawn((Item, ChildOf(current))).id());
+        let archetype = world.entity(first).archetype().id();
+        let table = world.archetypes()[archetype].table_id();
+        let capacities = |world: &World| {
+            (
+                world.storages().tables[table].capacity(),
+                world.archetypes()[archetype].capacity(),
+            )
+        };
+        let before = capacities(&world);
+        if count == 256 {
+            assert!(before.0 < 512 && before.1 < 512);
+        }
+
+        world.run_system_once(process_scene_lifecycle).unwrap();
+
+        assert!(world.get_entity(first).is_err());
+        if let Some(entity) = survivor {
+            assert_eq!(world.get::<ChildOf>(entity).unwrap().parent(), current);
+        }
+        let after = capacities(&world);
+        for (old, new) in [(before.0, after.0), (before.1, after.1)] {
+            if old >= 512 && !keep_one {
+                assert_eq!(new, 0);
+            } else {
+                assert_eq!(new, old);
+            }
+        }
+    }
+}
+
+#[test]
 fn failed_current_scene_does_not_defer_other_scenes() {
     let mut world = lifecycle_world();
     let current = spawn_current_scene(&mut world, SceneLoading::Failed);
@@ -102,6 +200,26 @@ fn failed_current_scene_does_not_defer_other_scenes() {
     );
     // and the neighbouring scene is no longer deferred behind it
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
+}
+
+// A landing in the scene waits on this (`handle_out_of_world`, restricted_actions).
+#[test]
+fn a_listed_scene_without_state_is_spawned_again() {
+    for entity_gone in [false, true] {
+        let mut world = lifecycle_world();
+        let stale = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
+        world.entity_mut(stale).remove::<SceneLoading>();
+        if entity_gone {
+            world.despawn(stale);
+        }
+
+        world.run_system_once(process_scene_lifecycle).unwrap();
+
+        let current = world.resource::<LiveScenes>().scenes["current"];
+        assert_ne!(current, stale, "entity gone: {entity_gone}");
+        assert!(world.entity(current).contains::<SceneLoading>());
+        assert_eq!(spawned_hashes(&world), vec!["current".to_owned()]);
+    }
 }
 
 fn spawn_live_neighbour(world: &mut World) -> Entity {
@@ -1408,7 +1526,7 @@ fn change_realm_to(app: &mut App, realm: CurrentRealm) {
 }
 
 /// Runs the app until `done`, for work that ends on another thread.
-fn run_until(app: &mut App, done: impl Fn(&App) -> bool) {
+fn run_until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     for _ in 0..5000 {
         if done(app) {
             return;
@@ -1476,6 +1594,36 @@ fn a_realm_change_to_a_city_lands_on_its_spawn_point_where_the_player_stands() {
         Some(Vec3::new(8.0, 0.0, -8.0))
     );
     assert_eq!(*landing_target(&app), RealmInitialLocation::None);
+}
+
+#[test]
+fn a_bake_keeps_the_requested_focus_far_from_a_world_spawn() {
+    let (mut app, player) = realm_app(RealmInitialLocation::None);
+    let location = IVec2::splat(48);
+    let focus = Vec3::new(768.0, 0.0, -768.0);
+    app.world_mut()
+        .entity_mut(player)
+        .insert(Transform::from_translation(focus));
+    app.world_mut()
+        .resource_mut::<ScenePointers>()
+        .set_bake_clip(IVec2::splat(32), IVec2::splat(63));
+    change_realm_to(
+        &mut app,
+        live_realm(&["urn:decentraland:entity:lobby"], Some(IVec2::ZERO)),
+    );
+    assert_eq!(landing_position(&app, player), Some(focus));
+    let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+    pointers.insert(
+        location,
+        PointerResult::Exists {
+            hash: "lobby".into(),
+            urn: None,
+        },
+    );
+    pointers.set_all_scenes_known();
+    assert!(pointers
+        .crc(IVec2::splat(32), 5)
+        .is_some_and(|key| key != 0));
 }
 
 #[test]
@@ -1630,12 +1778,13 @@ fn teleport_to_realm(
     app: &mut App,
     realm: String,
 ) -> common::rpc::RpcResultReceiver<Result<(), String>> {
-    *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
+    let target = RealmInitialLocation::Parcel {
         parcel: IVec2::new(3, 4),
         spawn_point: door(),
     };
     let (response, answer) = common::rpc::RpcResultSender::channel();
-    app.world_mut().send_event(ipfs::ChangeRealmEvent {
+    app.world_mut().send_event(ipfs::ChangeRealmEvent::Request {
+        target,
         new_realm: realm,
         content_server_override: None,
         response,
@@ -1656,11 +1805,8 @@ fn a_realm_change_that_fails_leaves_no_landing_for_the_next_one() {
         .local_addr()
         .unwrap();
     let mut answer = teleport_to_realm(&mut app, format!("http://{closed}"));
-    run_until(&mut app, |app| {
-        *landing_target(app) == RealmInitialLocation::None
-    });
-
-    assert!(matches!(answer.try_recv(), Ok(Err(_))));
+    run_until(&mut app, |_| matches!(answer.try_recv(), Ok(Err(_))));
+    assert_eq!(*landing_target(&app), RealmInitialLocation::None);
     assert_eq!(landing_spawn_point(&app, player), None);
     assert_eq!(landing_position(&app, player), None);
 
@@ -2256,4 +2402,143 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         storage_root(None, || "https://realm/about:1:2".to_owned()),
         "https://realm/about:1:2"
     );
+}
+
+fn pointers_with(scenes: &[(&str, &[(i32, i32)])]) -> ScenePointers {
+    let mut pointers = ScenePointers::default();
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(7));
+    for (hash, parcels) in scenes {
+        for &(x, y) in *parcels {
+            pointers.insert(
+                IVec2::new(x, y),
+                PointerResult::Exists {
+                    hash: (*hash).to_owned(),
+                    urn: None,
+                },
+            );
+        }
+    }
+    pointers.set_all_scenes_known();
+    pointers
+}
+
+/// Parcels which sit at the same slots, in another order, at different levels: a key that is
+/// linear in its children gives both the same weight, and the scene cancels out of the tile.
+#[test]
+fn redeploying_a_scene_changes_every_tile_over_it() {
+    for parcels in [
+        &[(1, 0), (2, 0)][..],
+        &[(1, 1), (2, 1), (1, 2), (2, 2)],
+        &[(0, 1), (0, 2)],
+    ] {
+        let mut old = pointers_with(&[("old", parcels)]);
+        let mut new = pointers_with(&[("new", parcels)]);
+        for level in 0..=3 {
+            let (x, y) = parcels[0];
+            let parcel = IVec2::new(x, y);
+            let key = old.crc(parcel, level).unwrap();
+            assert_ne!(key, 0, "{parcels:?} at level {level}");
+            assert_ne!(
+                Some(key),
+                new.crc(parcel, level),
+                "{parcels:?} at level {level}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_late_parcel_answer_changes_cached_imposter_keys() {
+    let mut pointers = pointers_with(&[("old", &[(1, 2)])]);
+    let parcel = IVec2::new(1, 2);
+    for hash in [Some("updated"), None, Some("new")] {
+        let before = pointers.crc(parcel, 3).unwrap();
+        pointers.insert(
+            parcel,
+            hash.map_or(PointerResult::Nothing, |hash| PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            }),
+        );
+        assert_ne!(pointers.crc(parcel, 3), Some(before));
+        assert_eq!(pointers.crc(parcel, 0), Some(hash.map_or(0, scene_key)));
+    }
+}
+
+#[test]
+fn expanding_the_realm_moves_cached_tile_origins() {
+    let mut pointers = pointers_with(&[("old", &[(0, 0)])]);
+    let old = pointers.crc(IVec2::ZERO, 1);
+    let parcel = IVec2::new(-2, 0);
+    pointers.insert(
+        parcel,
+        PointerResult::Exists {
+            hash: "new".to_owned(),
+            urn: None,
+        },
+    );
+    assert_ne!(pointers.crc(parcel, 1), old);
+    assert_eq!(pointers.crc(IVec2::ZERO, 1), old);
+}
+
+#[test]
+fn swapping_two_scenes_changes_the_tile() {
+    let mut a = pointers_with(&[("one", &[(1, 0)]), ("two", &[(2, 0)])]);
+    let mut b = pointers_with(&[("two", &[(1, 0)]), ("one", &[(2, 0)])]);
+    assert_ne!(a.crc(IVec2::ZERO, 2), b.crc(IVec2::ZERO, 2));
+}
+
+#[test]
+fn a_tile_without_scenes_has_key_0() {
+    let mut pointers = pointers_with(&[("scene", &[(0, 0)])]);
+    for level in 0..=2 {
+        assert_eq!(pointers.crc(IVec2::splat(4), level), Some(0));
+    }
+    assert_ne!(pointers.crc(IVec2::ZERO, 3), Some(0));
+}
+
+/// A realm with nothing inside the bake clip is told from one that has not loaded.
+#[test]
+fn a_bake_clip_outside_the_realm_is_empty_once_that_is_known() {
+    let clip = (IVec2::splat(32), IVec2::splat(63));
+    let unbounded = (IVec2::MAX, IVec2::MIN);
+    let mut pointers = ScenePointers::default();
+    pointers.set_bake_clip(clip.0, clip.1);
+    assert!(!pointers.bake_clip_is_empty(), "no realm yet");
+
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(2));
+    assert!(pointers.bake_clip_is_empty(), "outside the realm's map");
+    assert_eq!(pointers.crc(clip.0, 5), Some(0));
+
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(40));
+    assert!(!pointers.bake_clip_is_empty(), "partly inside it");
+
+    // a world whose about has no map is bounded by its scenes
+    pointers.set_realm(unbounded.0, unbounded.1);
+    let scene = PointerResult::Exists {
+        hash: "scene".to_owned(),
+        urn: None,
+    };
+    pointers.insert(IVec2::ZERO, scene);
+    assert!(
+        !pointers.bake_clip_is_empty(),
+        "its scenes are still placed"
+    );
+    pointers.set_all_scenes_known();
+    assert!(pointers.bake_clip_is_empty(), "none of them is in the clip");
+    assert!(pointers.bake_is_resolved());
+    assert_eq!(pointers.scene_parcels("scene").count(), 0);
+    pointers.set_realm(clip.0, clip.1);
+    assert!(!pointers.bake_is_resolved(), "new realm still loading");
+    for parcel in [clip.0, clip.1, IVec2::ZERO] {
+        pointers.insert(
+            parcel,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+    }
+    let parcels = pointers.scene_parcels("scene").collect::<HashSet<_>>();
+    assert_eq!(parcels, HashSet::from_iter([clip.0, clip.1]));
 }

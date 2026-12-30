@@ -35,6 +35,7 @@ class KeyTest(unittest.TestCase):
                            'library/vendor/rusty_enet/src/lib.rs': 'pub fn host() {}\n',
                            'library/vendor/basisu/src/lib.rs': 'pub fn transcode() {}\n',
                            'library/dcl-satellite-tiles/src/lib.rs': 'pub fn tile_jpeg() {}\n',
+                           'library/dcl-imposter-tiles/src/lib.rs': 'pub fn scene_key() {}\n',
                            'rendering/bevy-explorer/scene-runtime/scene_rewrite/src/lib.rs': 'pub fn rewrite() {}\n',
                            'rendering/bevy-explorer/source/Cargo.lock': 'version = 4\n',
                            'rendering/bevy-explorer/source/Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n',
@@ -649,7 +650,7 @@ class WorkflowTest(unittest.TestCase):
     CALL = re.compile(r"""(?<![/\w-])cargo['"]?,?\s*['"]?(\+\S+\s+)?(-\S+\s+([^-\s]\S*\s+)?)*(build|test|check|clippy|run|doc|nextest|rustc|bench|[btcrd])\b""")
     # Scripts the native jobs run that call Cargo, and why their units are still named.
     CARGO_SCRIPTS = {'apps/bevy-explorer/build-headless.py': 'writes CARGO_MESSAGES',
-                     'tooling/bevy-test-bin.py': 'runs already-compiled lib test binaries from native-tests.jsonl without calling Cargo',
+                     'tooling/bevy-test-bin.py': 'runs recorded binaries and wraps the matching workspace command checked in the workflow',
                      'tooling/dev-regressions.py': 'runs no Cargo with --bevy-artifacts'}
 
     def test_every_cargo_call_of_a_native_job_writes_its_messages(self):

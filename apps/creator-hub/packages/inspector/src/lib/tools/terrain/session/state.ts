@@ -209,8 +209,11 @@ export type TerrainState = {
   /** The asset packs' nature models, or null when not listed (yet, or not allowed). */
   catalogModels: ToolCatalogModel[] | null;
   water: TerrainWaterView[];
-  /** Where the pointer is in Water mode: the level water put there would fill to, or `runs-off`. */
-  waterHover: number | 'runs-off' | null;
+  /**
+   * What a click would do under the pointer in Water mode: the level it would fill to, and
+   * whether that water is open (no hollow holds it, so it spreads to the scene's edge).
+   */
+  waterHover: { level: number; open: boolean } | null;
   edges: EdgeSettings;
   meshDetail: MeshDetail;
   cellSize: CellSize;
@@ -359,8 +362,12 @@ export const GUIDE_REACH = 40;
 export const RUNOFF_COLOR: [number, number, number] = [1, 0.4, 0.3];
 /** How far over the water the hover outline is drawn, so the ground doesn't hide it. */
 export const OUTLINE_LIFT = 0.03;
+export const NO_TERRAIN_HINT =
+  'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.';
 /** Most copy markers the cursor draws. */
 export const MAX_COPY_MARKERS = 150;
+/** Sides of a copy marker: it is 30 cm wide, and there can be many. */
+export const COPY_MARKER_SEGMENTS = 8;
 /** Size steps of `[` and `]`. */
 export const RADIUS_STEP = 1.2;
 export const STRENGTH_STEP = 0.1;

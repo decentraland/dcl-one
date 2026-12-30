@@ -941,6 +941,7 @@ a.saleItem:focus-visible .saleName {
 
 .sparkCell {
   min-width: 0;
+  text-align: center;
 }
 
 .spark {
@@ -1255,6 +1256,7 @@ a.saleItem:focus-visible .saleName {
 
 .discount {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--dcl-space-16);
   padding: var(--dcl-space-12) var(--dcl-space-16);
@@ -1288,7 +1290,7 @@ a.saleItem:focus-visible .saleName {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
@@ -1342,7 +1344,16 @@ a.saleItem:focus-visible .saleName {
   display: flex;
   align-items: center;
   gap: var(--dcl-space-8);
+  min-width: 0;
+}
+
+.discountActions > button {
   flex: none;
+}
+
+/* Why it couldn't be ended: a line of its own, under the discount it is about. */
+.discountFailure {
+  flex: 1 1 100%;
 }
 
 /* ---- Sales chart ---- */
@@ -1562,6 +1573,15 @@ a.saleItem:focus-visible .saleName {
 }
 
 @media (max-width: 720px) {
+  .discountInfo {
+    flex-basis: 0;
+  }
+
+  /* The question goes under the discount it is about. */
+  .discountActions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
 
   .title {
     font-size: 26px;
@@ -1653,12 +1673,4 @@ a.saleItem:focus-visible .saleName {
   .sortArrow {
     transition: none;
   }
-}
-
-/* A read that failed: its message, and the retry under it. */
-.failed {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--dcl-space-8);
 }

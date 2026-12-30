@@ -142,8 +142,11 @@ are external. Explorer images: pipeline.
   16 waiting readers make every other picture that is not stored answer 503, those the origin could serve
   included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
   wait. A drawn picture does not
-  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
-  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  age out: `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds what is kept (5 GiB under any `NODE_POSTURE`; 0, the
+  default without one, sets no bound). Whatever it is, a replaced profile's pictures go once they and
+  the replacement are 30 days old, sooner where the history prune runs. Set it on the worker as well as
+  on `serve`:
+  each process evicts only after its own writes, the worker after the
   pictures it draws and `serve` after the origin's pictures it copies. Several workers on
   one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
   which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
@@ -610,9 +613,8 @@ that producers have switched, particularly during listener downtime.
    invalid values with HTTP 400. Omit the header for an unkeyed operation.
    Credits grants take `idempotencyKey` in the JSON body instead. The grant
    handler trims surrounding whitespace, treats an empty result as unkeyed
-   and accepts up to 200 printable, non-space ASCII characters. Grants
-   reserve the case-insensitive `mana-topup:` prefix for recovery. It
-   requires a valid transaction hash and records a purchase.
+   and accepts up to 200 printable, non-space ASCII characters. Keys are
+   case-sensitive and identify a grant across both operator interfaces.
 4. Serialize decisions for each affected wallet, including linked wallets.
    Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
    and the original result on a duplicate. Replay never restores an old
@@ -687,6 +689,13 @@ docker load --input .cache/images/apis && docker load --input .cache/images/site
 python3 tooling/image-smoke.py
 ```
 
+After publishing a main push, the optional DEV notification dispatches `release-dev.yml`
+on the receiver's main branch with `action=published`. Configure the receiver first,
+restrict the `dev-release-dispatch` environment to main and provide its
+`DEV_RELEASE_DISPATCH_TOKEN` with Actions write on the receiver only. Set the repository
+variable `DEV_RELEASE_REPOSITORY` last. A failed dispatch warns and leaves the scheduled
+release check in place. Remove the variable to stop sending notifications.
+
 ## Build and transfer reuse
 
 - PRs build and smoke-test AMD64 only unless they change an
@@ -708,8 +717,8 @@ python3 tooling/image-smoke.py
   package's dependency restore, import and toolchain build: nothing is left to compile.
   Container revision labels are still rebuilt for each commit. `cast-bot` has no
   dependency cache: when the APIs entry misses, it compiles whole beside `catalyst`.
-- In Bevy CI the compile job (`apis-sites-compile.yml`) runs beside the web build, and
-  the image build starts after both. The compile job looks for the three compiled closures
+- Main pushes compile in `apis-sites-main.yml` independently of the web queue.
+  PRs compile in Bevy CI and start image builds after compilation and the selected web job. The compile job looks for the three compiled closures
   under their exact keys without a download. When one is missing and this run can save it
   (the first attempt of a main push or of a PR), the job compiles the packages and saves
   the five cache groups, with the keys, the export checks and the save gate of the image
@@ -727,8 +736,9 @@ python3 tooling/image-smoke.py
   The APIs, Sites app and UI gallery runtime caches require an exact identity for every event.
 - A Sites cache miss rebuilds the pnpm dependency sets; the Node toolchain
   substitutes from cache.nixos.org on both architectures.
-  Fully cold ARM64 main/tag dependency builds have not been timed. They retain the
-  100-minute job limit; a timeout saves no replacement cache, so another run may
+  Fully cold ARM64 main/tag dependency builds have not been timed. Tag and manual builds retain the
+  100-minute job limit; main builds get 175 minutes, which include the wait of up to 75 minutes
+  for the web build. A timeout saves no replacement cache, so another run may
   also start cold and publication remains blocked until a successful build.
 - Cache quota and idle eviction apply; dependency keys remain stable across
   source-only changes. Runtime caches exclude Cargo target trees. Hosted image
@@ -1156,6 +1166,16 @@ retention and token-remint behavior.
 Apply the schema before starting Pulse. Its root process holds a PostgreSQL session
 lease and commits a fresh UUID/epoch binding before opening admissions; another Pulse
 for that audience cannot acquire the lease concurrently. Database errors fail closed.
+
+While the database cannot be reached or another Pulse holds the lease, a starting Pulse
+stays up and retries about every three seconds. It logs `Pulse is waiting to start` with
+the reason. It answers `/metrics` only once it holds the lease, so use that port for
+readiness. A liveness or startup probe on it would restart a process that is only waiting.
+Wrong settings, a refused login or server certificate and a missing database or table still
+end the process, and so does losing the lease. Two outages look like one of these and end it
+too, so its supervisor must restart it: a stopped PostgreSQL reached over a Unix socket, and a
+pooler such as PgBouncer that cannot reach its server.
+
 The local development launcher waits for the schema-ready API before starting Pulse.
 
 The APIs image carries the data behind the `region` label of Pulse's
@@ -1164,7 +1184,7 @@ The APIs image carries the data behind the `region` label of Pulse's
 hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
 at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
 says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
-4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+4.0, attribution to GeoNames) from the checked-in snapshot in `infra/containers/geo/`. The folder also holds
 `NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
 how to move the pins.
 

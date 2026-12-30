@@ -1,7 +1,8 @@
 // The pre-approve check against Ethereum mainnet's newest marketplace as it records trades: on a fork
 // (ETH_FORK_RPC_URL, an anvil started with --fork-url on mainnet), a listing open now (read from the public Marketplace
-// API) reads live; cancelled by its signer it reads ended, and accepted by a buyer it reads sold. It also logs which of
-// the generations' keys the contract wrote. Skipped unless ETH_FORK_RPC_URL is set: it needs a fork and the network.
+// API) reads live; cancelled by its signer it reads ended, and accepted by a buyer it reads sold. With the seller's
+// permission off it reads as not selling and the contract refuses the sale, which runs once it is on again. It also logs
+// which of the generations' keys the contract wrote. Skipped unless ETH_FORK_RPC_URL is set: it needs a fork and the network.
 import { createPublicClient, createTestClient, encodeFunctionData, http, parseAbi, type Hex } from "viem";
 import { mainnet } from "viem/chains";
 import { afterAll, describe, expect, it } from "vitest";
@@ -54,19 +55,26 @@ describe.skipIf(!FORK)("the pre-approve check on mainnet's newest marketplace, o
     expect(venue).toBeTruthy();
     // viem keeps a block number a few seconds; the check reads the head as it stands.
     const head = async () => chain.getBlockNumber({ cacheTime: 0 });
-    expect(await venueState(venue, 1, await head(), async () => {})).toMatchObject({ kind: "live" });
+    expect(await venueState(venue, BUYER, 1, await head(), async () => {})).toMatchObject({ kind: "live" });
 
     const before = await test.snapshot();
     await send(trade.signer as Hex, market, encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChainTrade(trade, BUYER)]] } as never));
     console.info("after cancelSignature, the slots:", JSON.stringify(await slots(trade), (_, v) => (typeof v === "bigint" ? v.toString() : v)));
-    expect(await venueState(venue, 1, await head(), async () => {})).toEqual({ kind: "ended", cause: "listing-ended" });
+    expect(await venueState(venue, BUYER, 1, await head(), async () => {})).toEqual({ kind: "ended", cause: "listing-ended" });
     await test.revert({ id: before });
 
     const price = BigInt(trade.received[0] && "amount" in trade.received[0] ? trade.received[0].amount : "0");
     await send(MANA_HOLDER, manaToken(1).address as Hex, encodeFunctionData({ abi: parseAbi(["function transfer(address,uint256) returns (bool)"]), functionName: "transfer", args: [BUYER, price] }));
     await send(BUYER, manaToken(1).address as Hex, encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [market, price] }));
-    await send(BUYER, market, encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, BUYER)]] } as never));
+    const accept = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "accept", args: [[onChainTrade(trade, BUYER)]] } as never);
+    const permit = (on: boolean) => send(trade.signer as Hex, landNetwork(1).land as Hex, encodeFunctionData({ abi: parseAbi(["function setApprovalForAll(address,bool)"]), functionName: "setApprovalForAll", args: [market, on] }));
+    await permit(false);
+    expect(await venueState(venue, BUYER, 1, await head(), async () => {})).toEqual({ kind: "ended", cause: "not-selling" });
+    await expect(chain.call({ account: BUYER, to: market, data: accept })).rejects.toThrow(/revert/i);
+    await permit(true);
+    expect(await venueState(venue, BUYER, 1, await head(), async () => {})).toMatchObject({ kind: "live" });
+    await send(BUYER, market, accept);
     console.info("after accept, the slots:", JSON.stringify(await slots(trade), (_, v) => (typeof v === "bigint" ? v.toString() : v)));
-    expect(await venueState(venue, 1, await head(), async () => {})).toEqual({ kind: "ended", cause: "sold" });
+    expect(await venueState(venue, BUYER, 1, await head(), async () => {})).toEqual({ kind: "ended", cause: "sold" });
   });
 });

@@ -35,7 +35,7 @@ use crate::gatekeeper::livekit::{AccessToken, build_adapter_url, join_grants};
 use crate::rooms::{ResolveError, RoomRequest, WORLD_ROOM_PREFIX};
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::SignedPath;
-use crate::signed_fetch::{EXPLORER_METADATA_KEYS, map_auth_error_api, require_verified};
+use crate::signed_fetch::{EXPLORER_METADATA_KEYS, map_auth_error_api, require_verified_handshake};
 use crate::world_identity::{SceneId, WorldName};
 use crate::worlds_envelope::ApiError;
 
@@ -533,7 +533,7 @@ async fn mint(
     headers: &HeaderMap,
     explorer_handshake: bool,
 ) -> Result<Json<CommsAdapterResponse>, ApiError> {
-    let auth = require_verified(
+    let auth = require_verified_handshake(
         headers,
         "post",
         path,

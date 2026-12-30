@@ -67,6 +67,12 @@ describe('bundleWatchIgnored', () => {
     expect(ignored(path.join(root, 'assets', 'scene', 'main.composite'))).toBe(false)
   })
 
+  it('watches a level whatever its name is', () => {
+    for (const file of ['', 'level.json']) {
+      expect(ignored(path.join(root, 'assets', 'levels', 'dist', file))).toBe(false)
+    }
+  })
+
   it('skips version control, editor and agent folders, such as synced agent skills', () => {
     expect(ignored(path.join(root, '.claude'))).toBe(true)
     expect(ignored(path.join(root, '.claude', 'skills', 'add-3d-models', 'SKILL.md'))).toBe(true)
@@ -85,6 +91,7 @@ describe('bundleWatchIgnored', () => {
   it('skips dependencies, build output and generated files', () => {
     expect(ignored(path.join(root, 'node_modules', 'x', 'index.ts'))).toBe(true)
     expect(ignored(path.join(root, 'dist', 'index.js'))).toBe(true)
+    expect(ignored(path.join(root, 'assets', 'dist', 'index.js'))).toBe(true)
     expect(ignored(path.join(root, 'bin', 'index.js'))).toBe(true)
     expect(ignored(path.join(root, 'main.crdt'))).toBe(true)
     expect(ignored(path.join(root, 'types.d.ts'))).toBe(true)

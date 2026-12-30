@@ -38,7 +38,6 @@ pub mod posters;
 mod projection_reload;
 pub mod realm_provider;
 pub mod registry;
-pub mod runtime_config;
 pub mod satellite;
 pub mod satellite_maps;
 #[cfg(test)]
@@ -182,23 +181,17 @@ impl Sources {
     }
 }
 
-/// The realm document's `comms.adapter`. `COMMS_ADAPTER` when it names one;
-/// left at its offline default while `COMMS_FIXED_ADAPTER` is set, the
-/// adapter this node's `/about` derives from that one setting
-/// (`content::about_comms::build_comms_config`), as upstream's realm provider
-/// derives its own from the connector URL alone. Otherwise the two documents
-/// of one node disagree and a client reading `adapter` first joins no room.
-fn realm_comms_adapter(adapter: &str, fixed_adapter: Option<&str>) -> String {
+/// Only derive an adapter from a fixed address if the primary was omitted.
+/// Match the form advertised by `content::about_comms::build_comms_config`.
+fn realm_comms_adapter(adapter: Option<&str>, fixed_adapter: Option<&str>) -> String {
     const OFFLINE: &str = "offline:offline";
-    let adapter = value_or(adapter, OFFLINE.into());
-    let fixed = value_or(fixed_adapter.unwrap_or_default(), String::new());
-    let fixed = fixed.as_str();
-    if adapter != OFFLINE || fixed.is_empty() || fixed == OFFLINE {
-        adapter
-    } else if fixed.starts_with("archipelago:") {
-        format!("archipelago:{fixed}")
-    } else {
-        format!("fixed-adapter:{fixed}")
+    if let Some(adapter) = adapter {
+        return adapter.to_string();
+    }
+    match fixed_adapter {
+        None | Some(OFFLINE) => OFFLINE.into(),
+        Some(fixed) if fixed.starts_with("archipelago:") => format!("archipelago:{fixed}"),
+        Some(fixed) => format!("fixed-adapter:{fixed}"),
     }
 }
 
@@ -217,7 +210,7 @@ pub struct Settings {
     pub network_id: u64,
     /// `COMMS_ADAPTER` / `COMMS_FIXED_ADAPTER` for the realm doc's `comms` block.
     pub comms_adapter: String,
-    pub comms_fixed_adapter: String,
+    pub comms_fixed_adapter: Option<String>,
     /// `BFF_URL`, `/bff` by default.
     pub bff_url: String,
     /// The one app whose flags document is mirrored (`explorer`).
@@ -337,6 +330,7 @@ impl Settings {
             .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
         let land = crate::land_authz::Settings::for_network(&config.node.eth_network, None)
             .unwrap_or_else(crate::land_authz::Settings::for_tests);
+        let (adapter, fixed) = config.explore.realm_adapters();
         Self {
             sources,
             public_url: public_url.clone(),
@@ -349,14 +343,8 @@ impl Settings {
                 .unwrap_or("main")
                 .to_string(),
             network_id: network_id(&config.node.eth_network),
-            comms_adapter: realm_comms_adapter(
-                &config.explore.comms_adapter,
-                config.explore.comms_fixed_adapter.as_deref(),
-            ),
-            comms_fixed_adapter: value_or(
-                config.explore.comms_fixed_adapter.as_deref().unwrap_or(""),
-                "offline:offline".into(),
-            ),
+            comms_adapter: realm_comms_adapter(adapter, fixed),
+            comms_fixed_adapter: fixed.map(str::to_string),
             bff_url: value_or(&config.explore.bff_url, "/bff".into()),
             feature_flags_app: "explorer".into(),
             events_flags_url: value_or(&config.explore.events_feature_flags_url, String::new()),
@@ -460,7 +448,7 @@ impl Settings {
             realm_name: "main".into(),
             network_id: 1,
             comms_adapter: "offline:offline".into(),
-            comms_fixed_adapter: "offline:offline".into(),
+            comms_fixed_adapter: None,
             bff_url: "/bff".into(),
             feature_flags_app: "explorer".into(),
             events_flags_url: String::new(),
@@ -703,8 +691,6 @@ pub struct State {
     pub world_manifest: world_manifest::WorldManifestState,
     pub posters: posters::PosterState,
     pub opensea: opensea::Runtime,
-    /// The operator's runtime key/value map (process state).
-    pub runtime_config: runtime_config::RuntimeConfigState,
     /// `GET /asset-bundle-registry/denylist`'s read of `content.denylist`.
     pub registry_denylist: registry::LocalDenylist,
     /// The ONE EIP-1654 validator, attached after construction (`attach_eip1654`).
@@ -785,7 +771,6 @@ impl State {
             world_manifest: world_manifest::WorldManifestState::default(),
             posters: posters::PosterState::default(),
             opensea: opensea::Runtime::default(),
-            runtime_config: runtime_config::RuntimeConfigState::default(),
             registry_denylist: Default::default(),
             eip1654: std::sync::OnceLock::new(),
             contract_checks: Default::default(),
@@ -1083,23 +1068,26 @@ mod realm_comms_adapter_tests {
     #[test]
     fn the_realm_adapter_follows_the_fixed_adapter_when_only_that_is_set() {
         let derived = |adapter, fixed| realm_comms_adapter(adapter, fixed);
-        assert_eq!(derived("offline:offline", None), "offline:offline");
-        assert_eq!(derived("", Some("  ")), "offline:offline");
+        assert_eq!(derived(None, None), "offline:offline");
         assert_eq!(
-            derived("offline:offline", Some("archipelago:wss://node.example/ws")),
+            derived(
+                Some("offline:offline"),
+                Some("archipelago:wss://node.example/ws")
+            ),
+            "offline:offline"
+        );
+        assert_eq!(
+            derived(None, Some("archipelago:wss://node.example/ws")),
             "archipelago:archipelago:wss://node.example/ws"
         );
         assert_eq!(
-            derived(
-                "offline:offline",
-                Some("livekit:wss://sfu.example?access_token=t")
-            ),
+            derived(None, Some("livekit:wss://sfu.example?access_token=t")),
             "fixed-adapter:livekit:wss://sfu.example?access_token=t"
         );
         // An adapter that names one is advertised as set.
         assert_eq!(
             derived(
-                "fixed-adapter:archipelago:wss://node.example/ws",
+                Some("fixed-adapter:archipelago:wss://node.example/ws"),
                 Some("archipelago:wss://node.example/ws")
             ),
             "fixed-adapter:archipelago:wss://node.example/ws"

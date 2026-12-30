@@ -230,7 +230,8 @@ export function ShopCollectionBadge({
   name,
   image,
   rarity,
-  label
+  label,
+  wrap = false
 }: {
   href: string
   linkComponent: ShopCardLinkComponent
@@ -239,6 +240,8 @@ export function ShopCollectionBadge({
   image?: string | null
   rarity?: RarityTagRarity
   label?: (name: ReactNode) => ReactNode
+  /** The whole line on as many lines as it takes, where the name must be read in full; one line cut short otherwise. */
+  wrap?: boolean
 }) {
   if (!name) return null
   const display = (
@@ -247,7 +250,7 @@ export function ShopCollectionBadge({
     </span>
   )
   return (
-    <Anchor className={detail.root} href={href} data-testid="creator" data-kind="collection">
+    <Anchor className={detail.root} href={href} data-testid="creator" data-kind="collection" data-wrap={wrap || undefined}>
       <ItemThumb image={image} rarity={rarity} size={32} className={detail.thumb} />
       <span className={detail.name} data-testid="creator-name">
         {label ? label(display) : display}

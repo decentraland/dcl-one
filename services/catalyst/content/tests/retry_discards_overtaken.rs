@@ -1,8 +1,9 @@
 //! With history pruning on, the retry worker discards a failed entity a newer active entity of
-//! its type overtook on any of its pointers: its record goes and no deployment row is written,
-//! where it would only have landed as a superseded row the prune removes. With pruning off, or
-//! when the newer entity is this node's own scene (whose superseded rows the prune keeps), the
-//! entity is deployed as a superseded row. A discard that fails backs off like a failed attempt.
+//! its type overtook on any of its pointers, a scene once that holds on each of its parcels: its
+//! record goes and no deployment row is written, where it would only have landed as a superseded
+//! row the prune removes. With pruning off, or when the newer entity is this node's own scene
+//! (whose superseded rows the prune keeps), the entity is deployed as a superseded row, as is a
+//! scene that newer ones cover only in part. A discard that fails backs off like a failed attempt.
 //! A retry cycle walks every due record in its database, so each test runs over a fresh database
 //! of its own.
 
@@ -195,9 +196,9 @@ async fn an_overtaken_failure_is_discarded_and_the_others_are_deployed() {
     let now = chrono::Utc::now().timestamp_millis();
     node.deploy(&scene(&["10,10", "10,11"], now)).await;
 
-    // An older failure sharing one parcel with the newer scene (the other is free), an older
-    // one on free parcels only, and one newer than the scene on a parcel it holds.
-    let (overtaken, overtaken_id) = scene(&["10,10", "10,12"], now - 60_000);
+    // An older failure whose parcel the newer scene holds, an older one on free parcels only,
+    // and one newer than the scene on a parcel it holds.
+    let (overtaken, overtaken_id) = scene(&["10,10"], now - 60_000);
     let (free, free_id) = scene(&["10,20"], now - 60_000);
     let (later, later_id) = scene(&["10,11"], now + 60_000);
     let stats = node
@@ -220,16 +221,64 @@ async fn an_overtaken_failure_is_discarded_and_the_others_are_deployed() {
         !node.recorded(&overtaken_id).await,
         "its failure record is gone"
     );
-    assert_eq!(
-        node.active_on("10,12").await,
-        None,
-        "the free parcel stays free"
-    );
     for (id, pointer) in [(free_id, "10,20"), (later_id, "10,11")] {
         assert!(node.deployed(&id).await);
         assert!(!node.recorded(&id).await);
         assert_eq!(node.active_on(pointer).await, Some(id));
     }
+}
+
+/// Its row is what shows, on the parcel no scene serves, that older scenes were replaced.
+#[tokio::test]
+async fn a_scene_newer_ones_cover_in_part_is_stored_and_its_other_parcel_stays_empty() {
+    let Some(node) = Node::new().await else {
+        return;
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let newer = scene(&["10,10"], now);
+    node.deploy(&newer).await;
+    let (wide, wide_id) = scene(&["10,10", "10,12"], now - 60_000);
+
+    let stats = node.retry(&[(wide, wide_id.clone(), "scene")], true).await;
+    node.deploy(&scene(&["10,12"], now - 120_000)).await;
+    assert_eq!(node.active_on("10,12").await, None);
+    assert_eq!(counts(&stats), (0, 1, 0));
+    assert!(node.superseded(&wide_id).await, "history, not active");
+    assert!(!node.recorded(&wide_id).await);
+    assert_eq!(node.active_on("10,10").await, Some(newer.1));
+}
+
+#[tokio::test]
+async fn a_scene_newer_ones_cover_in_part_still_replaces_the_older_one() {
+    let Some(node) = Node::new().await else {
+        return;
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let newer = scene(&["10,10"], now);
+    node.deploy(&newer).await;
+    node.deploy(&scene(&["10,12"], now - 120_000)).await;
+    let (wide, wide_id) = scene(&["10,10", "10,12"], now - 60_000);
+
+    let stats = node.retry(&[(wide, wide_id, "scene")], true).await;
+    assert_eq!(node.active_on("10,12").await, None);
+    assert_eq!(counts(&stats), (0, 1, 0));
+    assert_eq!(node.active_on("10,10").await, Some(newer.1));
+}
+
+#[tokio::test]
+async fn a_scene_several_newer_ones_cover_is_discarded() {
+    let Some(node) = Node::new().await else {
+        return;
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    node.deploy(&scene(&["10,10"], now)).await;
+    node.deploy(&scene(&["10,12"], now - 1_000)).await;
+    let (wide, wide_id) = scene(&["10,10", "10,12"], now - 60_000);
+
+    let stats = node.retry(&[(wide, wide_id.clone(), "scene")], true).await;
+    assert_eq!(counts(&stats), (1, 0, 0));
+    assert!(!node.deployed(&wide_id).await);
+    assert!(!node.recorded(&wide_id).await);
 }
 
 #[tokio::test]
@@ -480,6 +529,25 @@ async fn a_timestamp_postgres_cannot_hold_is_left_to_validation() {
             "{timestamp}"
         );
     }
+}
+
+/// The database cannot compare such a pointer, so the entity is refused, not retried.
+#[tokio::test]
+async fn a_failure_with_a_nul_in_a_pointer_is_refused() {
+    let Some(node) = Node::new().await else {
+        return;
+    };
+    let (body, id) = scene(&["10,10\0"], chrono::Utc::now().timestamp_millis());
+
+    let stats = node.retry(&[(body, id.clone(), "scene")], true).await;
+    assert_eq!(counts(&stats), (0, 0, 1));
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM content.failed_deployments WHERE entity_id = $1")
+            .bind(&id)
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+    assert_eq!(reason, "Deployment rejected");
 }
 
 #[tokio::test]

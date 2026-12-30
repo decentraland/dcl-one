@@ -662,7 +662,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     } else if configured_public_base.is_none() {
         tracing::warn!(
-            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix"
+            "PUBLIC_URL is invalid. Events avatar redirects will use the request host without a path prefix, and scene requests are not checked against the signed realm host"
         );
     }
     // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
@@ -778,12 +778,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // The /about comms block (the old COMMS_WS_CONNECTOR_URL/COMMS_STATS_URL
-    // probes): archipelago's core status as a module call, advertised when
-    // COMMS_FIXED_ADAPTER is set.
+    // Worlds still use the configured SFU probe when Genesis is offline.
+    let (_, genesis_fixed) = config.explore.realm_adapters();
+    let attach_genesis = genesis_fixed.is_some();
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
-        fixed_adapter: config.explore.comms_fixed_adapter.as_deref(),
+        fixed_adapter: config.explore.configured_fixed_adapter(),
         version: config.about_comms.comms_version.as_deref(),
         commit_hash: config.about_comms.comms_commit_hash.as_deref(),
         max_users: config.about_comms.max_users,
@@ -1024,14 +1024,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: {
-            shop::credits::trial::refuse_all_buyers_without_relay(
-                config.shop.credits_trial_mode,
-                config.shop.credits_trial_all_buyers,
-                config.shop.credits_trial_relay_all_wallets,
-            )?;
-            config.shop.credits_trial_relay_all_wallets
-        },
+        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_all_buyers: config.shop.credits_trial_all_buyers,
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),
@@ -1060,13 +1054,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
@@ -1080,6 +1067,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
+    samples
+        .relay
+        .get_or_init(|| shop::evm::metrics::GasBalances::new(&economy_state));
 
     let price = Arc::new(price::State::new(
         pool.clone(),
@@ -1173,7 +1163,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     )
     .await?;
-    let mut camera_reel = camera_reel::State::new(
+    let camera_reel = camera_reel::State::new(
         pool.clone(),
         storage.clone(),
         camera_reel::Settings {
@@ -1190,26 +1180,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
         eip1654.clone(),
     );
-    // Trial startup also requires Credits writes. Both upload and leased
-    // ranking repair can publish, even when this replica accepts no uploads.
-    let credits = &stage5_ops.credits;
-    if credits.settings.trial.is_some() && credits.settings.writes_enabled {
-        camera_reel
-            .db
-            .attach_photo_receipt(|conn, photo, event, owner, created| {
-                Box::pin(shop::credits::goals::record_trial_photo(
-                    conn, photo, event, owner, created,
-                ))
-            });
-    }
-    if !shop::credits::goals::can_skip_photo_scan(
-        credits,
-        config.shop.credits_trial_photo_scan_disabled,
-    )
-    .await
-    {
-        shop::credits::goals::spawn_job(credits, &jobs);
-    }
     let camera_reel = Arc::new(camera_reel);
     let withheld = camera_reel
         .load_withheld()
@@ -1386,38 +1356,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             ..badges::presence::Settings::default()
         }
     };
-    let presence_badge_store = presence_badges.then(|| {
+    let room_event_store = presence_badges.then(|| {
         Arc::new(badges::presence::EventSink::new(
             pool.clone(),
             presence_badge_settings.clone(),
         )) as Arc<dyn comms::gatekeeper::events::RoomEventStore>
     });
-    let room_event_store = if stage5_ops.credits.settings.writes_enabled {
-        let roster = live_presence.clone();
-        let events_mirror = explore
-            .settings
-            .events_upstream
-            .as_ref()
-            .map(|source| source.base().to_owned());
-        shop::credits::goals::rooms::spawn(
-            &stage5_ops.credits,
-            &jobs,
-            events_mirror.clone(),
-            move |room, sid, wallet| {
-                roster
-                    .session_observed_at(room, sid, wallet)
-                    .map(|at| at.naive_utc())
-            },
-        );
-        Some(Arc::new(adapters::CreditsRoomEvents {
-            credits: stage5_ops.credits.clone(),
-            events_mirror,
-            badges: presence_badge_store,
-        })
-            as Arc<dyn comms::gatekeeper::events::RoomEventStore>)
-    } else {
-        presence_badge_store
-    };
     // One referral state: comms credits `/ws` logins to it, social serves it.
     let referral = Arc::new(communities::referral::Referral::new(
         pool.clone(),
@@ -1453,14 +1397,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     samples.comms.get_or_init(|| {
         comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
     });
-    match about_comms {
+    if let Some(about) = &about_comms {
+        about.spawn_jobs(&jobs, http_client.raw().clone());
+    }
+    match about_comms.filter(|_| attach_genesis) {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
-            about.spawn_jobs(&jobs, http_client.raw().clone());
             tracing::info!(adapter = %about.settings.fixed_adapter, sfu_probe = %about.sfu.target(), "/about advertises comms");
             content.attach_about_comms(about);
         }
-        None => tracing::info!("COMMS_FIXED_ADAPTER unset: /about carries no comms block"),
+        None => tracing::info!("no active fixed adapter: /about carries no comms block"),
     }
 
     let outfits = shop::outfits::State::new(
@@ -1492,6 +1438,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                         .max(1),
                 ),
                 collections_chain_id: config.economy.collections_chain_id,
+                relay_minimum: alloy_primitives::U256::from_str_radix(
+                    &config.economy.min_sale_value_in_wei,
+                    10,
+                )
+                .map(shop::types::ManaWei::new)
+                .context("MIN_SALE_VALUE_IN_WEI")?,
             },
             eip1654.clone(),
         )
@@ -1559,8 +1511,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let subscriptions = Arc::new(shop::subscriptions::State::new(
         pool.clone(),
         Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
+        market.clone(),
         shop::subscriptions::Settings {
-            shop_base_url: config.shop.shop_base_url.clone(),
+            links: shop::subscriptions::Links {
+                shop_url: config.shop.shop_base_url.clone(),
+                assets_url: config.shop_email_assets_url(),
+                preferences_url: config.social.account_base_url.clone(),
+            },
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
             skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
@@ -1584,6 +1541,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
     );
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
+    shop::market::moderation::follow(&jobs, &market.pool);
     explore
         .live
         .set_population(Arc::new(adapters::CommsPopulation::new(
@@ -1614,25 +1572,19 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         let communities = social.communities.clone();
         let market = market.clone();
-        let credits = stage5_ops.credits.clone();
         let reload = move || {
-            let (communities, market, credits) =
-                (communities.clone(), market.clone(), credits.clone());
+            let (communities, market) = (communities.clone(), market.clone());
             async move {
-                let (social, shop, goals) = tokio::join!(
-                    communities.load_flags(),
-                    market.refresh_feature_flags(),
-                    credits.goal_flags.refresh()
-                );
+                let (social, shop) =
+                    tokio::join!(communities.load_flags(), market.refresh_feature_flags(),);
                 social?;
                 shop?;
-                goals?;
                 Ok(())
             }
         };
         if let Err(error) = reload().await {
-            // Moderation requires its initial local read. The purchase and
-            // reward gates can instead remain closed until the next reload.
+            // Moderation requires its initial local read. Purchase gates
+            // can remain closed until the next reload.
             social.communities.load_flags().await?;
             tracing::warn!(%error, "initial feature flag read incomplete");
         }
@@ -1660,8 +1612,17 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    comms_stage
+        .gatekeeper
+        .deny_list
+        .attach_operator_entries(Arc::new(adapters::ExplorerDenyListEntries(
+            explorer_api.denylist.clone(),
+        )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
+    explore
+        .places
+        .set_world_names(Arc::new(adapters::WorldsNames(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -1843,6 +1804,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .with_domains(ops::admin::console::Domains {
             credits: Some(stage5_ops.credits.clone()),
             price: Some(price.clone()),
+            market: Some(market.clone()),
             comms: Some(comms_stage.gatekeeper.clone()),
             social_rpc: Some(social.rpc.clone()),
             communities: Some(social.communities.clone()),
@@ -2242,7 +2204,6 @@ mod shop_cors_mount_tests {
             shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ));
@@ -2271,8 +2232,9 @@ mod shop_cors_mount_tests {
         let subscriptions = Arc::new(shop::subscriptions::State::new(
             pool.clone(),
             Arc::new(UnconfiguredMailer),
+            market.clone(),
             shop::subscriptions::Settings {
-                shop_base_url: String::new(),
+                links: shop::subscriptions::Links::default(),
                 delivery_interval: std::time::Duration::from_secs(60),
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),
@@ -2385,20 +2347,13 @@ mod registry_mount_tests {
     use super::registry_profiles;
     use crate::content::{ContentState, Settings as ContentSettings};
     use crate::http::Outbound;
+    use crate::storage::Storage;
 
-    /// Both halves of `/asset-bundle-registry` as `serve` composes them:
-    /// building the app panics on an overlapping route, and each half still
-    /// answers its own paths.
-    #[tokio::test]
-    async fn the_registry_prefix_serves_profiles_and_gateway_reads_together() {
-        let Some(pool) = crate::db::scratch::pool(4).await else {
-            return;
-        };
-        let files = std::env::temp_dir().join(format!(
-            "catalyst-registry-mount-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let storage = Arc::new(crate::storage::Storage::from_config(&files).await.unwrap());
+    async fn registry_api(
+        pool: &sqlx::PgPool,
+        files: &std::path::Path,
+        storage: Arc<Storage>,
+    ) -> crate::explore::api::Shared {
         let content = Arc::new(ContentState::new(
             pool.clone(),
             ContentSettings::for_tests(),
@@ -2412,10 +2367,180 @@ mod registry_mount_tests {
         settings.mirrors_enabled = false;
         settings.ab_cdn_enabled = false;
         settings.ab_cdn_cache_dir = files.join("ab-cdn");
-        let api =
-            crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
-                .await
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap()
+    }
+
+    /// The owner can move the entrance without changing the scenes or the settings version.
+    /// The Registry and the realm manifest that Bevy reads must both follow each edit.
+    #[tokio::test]
+    async fn signed_spawn_edits_reach_both_world_manifests_without_redeployment() {
+        use crate::shared::identity::Address;
+        use crate::shared::signed_fetch::test_support::{address, signed_headers};
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let label = format!("w{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let name = format!("{label}.dcl.eth");
+        let files = std::env::temp_dir().join(format!("catalyst-registry-spawn-{label}"));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let api = registry_api(&pool, &files, storage.clone()).await;
+        let (market, names) = crate::chain_index::graph::test_support::index_with_names().await;
+        names.set(&Address::parse(&address()).unwrap(), &label);
+        let policy = policy::Policy::new(
+            pool.clone(),
+            policy::PersonalWorldsPolicy::disabled(),
+            Some(market),
+        )
+        .with_subgraph_names();
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        assert!(api.attach_world_layouts(Arc::new(super::adapters::WorldsLayouts(core.clone()))));
+        let app =
+            crate::explore::api::router(api).nest("/worlds-content-server", core::router(core));
+        sqlx::query(
+            "INSERT INTO worlds.worlds (name, owner, spawn_coordinates, settings_version)
+             VALUES ($1, $2, '0,0', 7)",
+        )
+        .bind(&name)
+        .bind(address())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO worlds.world_scenes
+               (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+               VALUES ($1, $1, '[]', '{"metadata":{"scene":{"base":"0,0"}}}', $2,
+                       ARRAY['0,0','1,0','2,0','3,0','4,0'], 1)"#,
+        )
+        .bind(&name)
+        .bind(address())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let world = format!("/worlds-content-server/world/{name}");
+        let settings = format!("{world}/settings");
+        let registry = format!("/asset-bundle-registry/worlds/{name}/manifest");
+        // Neither edit equals the base (0,0) or the centroid (2,0).
+        for x in [1, 3] {
+            let form = format!(
+                "--field\r\nContent-Disposition: form-data; name=\"spawn_coordinates\"\r\n\r\n{x},0\r\n--field--\r\n"
+            );
+            let mut request = Request::put(&settings)
+                .header("content-type", "multipart/form-data; boundary=field")
+                .body(Body::from(form))
                 .unwrap();
+            request
+                .headers_mut()
+                .extend(signed_headers("put", &settings, "{}", true).await);
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{bytes:?}");
+            let reply: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(reply["settings"]["settings_version"], 7);
+            assert_eq!(reply["settings"]["spawn_coordinates"], format!("{x},0"));
+
+            for (path, spawn) in [
+                (
+                    format!("{world}/manifest"),
+                    json!({"x": x.to_string(), "y": "0"}),
+                ),
+                (registry.clone(), json!({"x": x, "y": 0})),
+            ] {
+                let request = Request::get(&path).body(Body::empty()).unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+                let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(manifest["spawn_coordinate"], spawn, "{path}");
+                assert_eq!(manifest["total"], 5, "{path}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Places leaves out the Worlds whose names the worlds core refuses: a
+    /// name of the list, in any case, and a configured one.
+    #[tokio::test]
+    async fn places_shows_only_the_worlds_whose_names_the_worlds_core_allows() {
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!("catalyst-names-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let policy =
+            policy::Policy::new(pool.clone(), policy::PersonalWorldsPolicy::disabled(), None)
+                .with_name_deny_list(Arc::new(core::names::NameDenyList::new(
+                    "configured.dcl.eth",
+                )));
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        let listed = core::names::BANNED_NAMES_LIST;
+        crate::explore::api::lists::set_local(&pool, listed, "harbour", true)
+            .await
+            .unwrap();
+        for name in ["Harbour.dcl.eth", "configured.dcl.eth", "meadow.dcl.eth"] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES (lower($1), '0,0', $2)",
+            )
+            .bind(name)
+            .bind(json!({"world": true, "world_name": name}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let explore = Arc::new(crate::explore::ExploreState::new(
+            pool.clone(),
+            crate::explore::Settings::for_tests(),
+            None,
+        ));
+        explore
+            .places
+            .set_world_names(Arc::new(super::adapters::WorldsNames(core)));
+        let request = Request::get("/api/world_names")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::explore::router(explore)
+            .oneshot(request)
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"], json!(["meadow.dcl.eth"]), "{body}");
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Both halves of `/asset-bundle-registry` as `serve` composes them:
+    /// building the app panics on an overlapping route, and each half still
+    /// answers its own paths.
+    #[tokio::test]
+    async fn the_registry_prefix_serves_profiles_and_gateway_reads_together() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!(
+            "catalyst-registry-mount-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let api = registry_api(&pool, &files, storage).await;
         let market = Arc::new(crate::shop::market::MarketplaceState::new(
             pool,
             Outbound::for_tests(),

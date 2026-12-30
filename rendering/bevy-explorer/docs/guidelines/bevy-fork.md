@@ -107,9 +107,19 @@ across workers:
   keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
+- **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
+  replaces `EntitySpecializationTicks` for 3D materials.
+  A mesh can become visible with a material added after the `PostUpdate` specialization
+  scan. The main, prepass and shadow passes specialize it from the current mesh and material
+  until the next scan supplies its first change tick. Only then can they reuse a cached pipeline.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). Per-material specialization and queue
+  systems read `VisibleMaterialGroups` in visibility order. Main and prepass consumers
+  run after `group_visible_materials` in `PrepareMeshes`. Shadow consumers run after
+  `group_shadow_materials`, which follows `prepare_lights` in `ManageViews` and uses
+  each light view's own caster list. Drop both passes together with type-erased materials.
 - **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
   view bind groups once per frame. Their layouts
   depend only on the render device. Each material still specializes its own prepass pipelines.
@@ -220,15 +230,19 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
-  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy
+  `bevy_transform`, `bevy_text`, `bevy_ecs`, `bevy_pbr`) run in Explorer CI ("Test the patched Bevy
   crates"): they are git dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation
   -p bevy_transform -p bevy_text --lib --features
-  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
+  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes`,
   and `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
+  visible_material_groups`. For the `bevy_ecs` table shrink tests, run
+  `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_ecs --lib -- storage::table::tests::shrink::`.
+  Check that five tests passed. Cargo also exits successfully when the filter selects none.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
@@ -253,18 +267,41 @@ across workers:
   so a target accessor's declared `count` never sizes an allocation: a zero-filled or sparse
   target holds at most one displacement per vertex. Upstream reads the full `count`; keep this
   patch on migration until upstream bounds it too.
+- A primitive's morph-target image takes the glTF's `load_meshes` usage and transfer priority
+  (patch 0048); upstream gives it the default usage. Scenes and wearables load meshes cpu-side
+  only, so a mesh sent to the GPU goes through `common::util::upload_mesh`, which sends its
+  target image too: a morph mesh whose target image is not in the render world is not drawn.
 - Texture decode is skipped when `load_materials` is empty, with a 1x1 placeholder under the
   normal label: headless servers keep geometry without pixels.
 - `Rgba16Unorm` textures are converted to 8-bit, preserving sampler and sRGB (the web can't
   sample 16-bit).
-- `reduce_image_sizes` feature: textures over a per-dimension cap are resized at load
-  (1024 on wasm, 8192 on native).
+- `reduce_image_sizes` feature: standalone images enter the CPU resizer above 1024 pixels
+  per dimension on wasm or 8192 on native. Embedded glTF images enter above 4 MiB of decoded
+  data on either platform. Both loaders use `Image::resize_for_load`, which scales the target
+  by the pixel stride. The glTF feature also enables the image loader feature.
+- Before either resize decision, `Image::check_compressed_dimensions` rejects a compressed
+  image with a side over `Image::MAX_LOAD_DIMENSION` (8192 pixels). Explorer checks the same
+  limit in its BC KTX2 variant reader before unpacking. An oversized compressed image embedded
+  in a glTF fails the entire model load even below 4 MiB. Explorer retries a failed converted
+  GLB variant with the original model.
+  Accepted blocks keep their dimensions and full GPU cost even on wasm. An 8192 × 8192 BC7
+  level occupies 64 MiB before smaller mip levels.
 - Smaller: glTF textures load sequentially rather than in parallel; non-embedded textures honour
   `render_asset_usages`; samplers survive downsizing; unique mesh names; default image format
   guessing.
 
 ## ECS, app and scene
 
+- `World::shrink_table_to` and `World::shrink_archetype_to`
+  ([upstream #26421](https://github.com/bevyengine/bevy/pull/26421), **throwaway**).
+  The 0.16 port uses `ThinColumn`, the existing array layout helpers and `usize` capacities.
+  On web, Explorer checks main-world tables and archetypes independently after a batch of
+  scene despawns. Empty ones with capacity for at least 512 entities release their arrays
+  completely, including the table's component and tick columns. Even a small allocation per
+  column can prevent the allocator from merging adjacent free blocks. A vector can reach
+  512 slots after just 257 rows. Loading another scene can grow those arrays again.
+  Scene UI entities removed by `DespawnWith` are still live during the scan. Their storage
+  can qualify on a later scene unload. Ordinary despawns and the render world keep their capacity.
 - `HierarchyPropagatePlugin`, `Propagate<C>`, `PropagateStop<C>`, `PropagateOver<C>` (upstream
   #17575): propagate a component down the hierarchy.
 - `children!` accepts more than twelve children (upstream #18865, #21099).
@@ -477,6 +514,10 @@ repository root.
 - **`repin bevy`** rebuilds the source from its upstream commit and series, records the tree ids
   and `rev`, and names that `rev` in both Cargo files. Use it after a change of `commit`, after a
   change of the series by hand, and after an `export` that stopped before its last write.
+- **Avatar preview.** After export or repin, copy the new revision into
+  `rendering/avatar-preview/Cargo.toml` and `Cargo.lock` if they use the changed source.
+  This separate workspace repeats only the patches it uses. The integration guard checks
+  those pins against the Explorer's.
 - **No workflow files.** A tree must hold nothing under `.github/workflows/`: GitHub refuses
   the push of such a commit from the CI job's token. A source whose upstream has a `.github`
   directory lists it in `exclude`; the tool fails a tree that still holds a workflow file.

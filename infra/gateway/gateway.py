@@ -351,7 +351,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     host_aliases = {"peer": "", "worlds": "", "abcdn": "/ab-cdn", "abgen-cdn": "/ab-cdn",
                     "asset-bundle-registry-abgen": "/asset-bundle-registry",
                     "rpc-social-service-ea": "/social-rpc", "market": "/shop",
-                    "storage": "/world-storage", "comms-gatekeeper-local": "/comms-gatekeeper"}
+                    "storage": "/world-storage", "comms-gatekeeper-local": "/comms-gatekeeper",
+                    "dcl-name-stats": "/worlds-content-server"}
     # A host whose path already carries its prefix is not prefixed again, except
     # badges.: upstream's own paths start with /badges (/badges/<id>/tiers), so
     # only a second segment the badges router mounts counts as prefixed. No
@@ -474,7 +475,9 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # A buffered PUT or DELETE can have committed before a reset. With
         # active membership let clients decide whether a request is safe to retry.
         if active and (route in buffered or route in pinned):
-            extra = "proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n" + extra
+            # Any proxy_hide_header here replaces the http-level one, so repeat it.
+            extra = ("proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n"
+                     "proxy_hide_header Referrer-Policy;\n") + extra
         if stream:
             extra += "\nproxy_request_buffering off;"
         # Public locations inherit the complete trusted header set. Only the
@@ -486,7 +489,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
                 + location(("^~ " if final else "") + path + "/", proxy(target, extra)))
 
     security_headers = ('add_header X-Content-Type-Options nosniff always;\n'
-                        'add_header Referrer-Policy strict-origin-when-cross-origin always;\n'
+                        'add_header Referrer-Policy $gateway_referrer_policy always;\n'
                         'add_header Cross-Origin-Opener-Policy $coop_fallback always;')
     locations = location("= /_gateway/healthz", 'access_log off; return 200 "ok\\n";')
     readiness = ""
@@ -548,6 +551,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
             proxy_set_header Connection $connection_keepalive;
             proxy_ignore_headers X-Accel-Redirect;
             proxy_pass_header X-Accel-Redirect;
+            # The public hop selects the policy from the API's own value.
+            proxy_pass_header Referrer-Policy;
         }}
     }}
 """
@@ -793,6 +798,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
                 proxy_set_header If-Match $http_if_match;
                 proxy_set_header If-None-Match $http_if_none_match;
                 proxy_hide_header Content-Type;
+                proxy_hide_header Referrer-Policy;
                 proxy_buffer_size 32k; proxy_buffers 4 32k; proxy_busy_buffers_size 32k;
                 proxy_read_timeout 30s;
                 proxy_next_upstream off;
@@ -866,6 +872,23 @@ http {{
         "~^/v1/0x[0-9a-fA-F]{{40}}/(collections|items)[|]" "";
         "~[|]$" "*";
         default "";
+    }}
+    # A second policy would override the preview's no-referrer and expose its
+    # token to same-origin requests. Emit one policy, allowing only known
+    # restrictive upstream values in place of the gateway default. A location
+    # with a proxy_hide_header of its own must repeat this one.
+    proxy_hide_header Referrer-Policy;
+    # A gateway error has no upstream header. The preview URL still contains the token.
+    # A link in another case, or with a trailing slash, contains it whichever service answers.
+    map $uri $gateway_referrer_policy {{
+        "~*^/blog/preview/?$" no-referrer;
+        default $upstream_referrer_policy;
+    }}
+    map $upstream_http_referrer_policy $upstream_referrer_policy {{
+        no-referrer no-referrer;
+        same-origin same-origin;
+        strict-origin strict-origin;
+        default strict-origin-when-cross-origin;
     }}
     map $upstream_http_cross_origin_opener_policy $coop_fallback {{
         "" "same-origin";

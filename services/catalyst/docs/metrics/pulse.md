@@ -2,7 +2,9 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
-Every family on this page except `pulse_enet_socket_errors_total` (below) renders from start-up,
+The port opens once Pulse holds its deployment lease, so a target that is down can be a Pulse that
+is [waiting to start](../comms/comms-crate.md#deployment-generation-ownership).
+Every family on this page except `pulse_enet_socket_errors_total` (below) renders once it opens,
 before its first event. The largest is `pulse_peer_rtt_seconds`: 14 transport and region pairs of
 13 series each (182 series). The shared `process_*` families are extra.
 This page does not list every family Pulse registers. These have no section here:
@@ -15,7 +17,7 @@ denominator for `pulse_cluster_lookups_refused_total`, which covers all four loo
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
-says otherwise. Every series renders from process start, a counter or gauge at 0 and a histogram or
+says otherwise. Every series renders as soon as the port opens, a counter or gauge at 0 and a histogram or
 summary with a count of 0, so a rate or a ratio reads `0`, not `no data`, before its first event.
 A gauge reads 0 until its first pass or event sets it, which is also its value while the feature it
 measures (clustering, NATS, scene listeners) is off. The exception is
@@ -235,8 +237,7 @@ the ranges overlap, the most specific listing answers. If a file is missing, unr
 malformed, Pulse logs one warning, resolves every address as `unknown` and starts normally.
 
 The `foundation-apis` image carries pinned copies in `share/dcl-one/geo` and sets
-`PULSE_GEO_DB_DIR` to that folder (`pulseGeoDb` in `infra/containers/images.nix`). Both sources are
-fetched with `pkgs.fetchurl` by hash:
+`PULSE_GEO_DB_DIR` to that folder (`pulseGeoDb` in `infra/containers/images.nix`). Nix checks the hash of each source.
 
 - The npm package at one version. The URL is
   `https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-<version>.tgz`.
@@ -244,12 +245,11 @@ fetched with `pkgs.fetchurl` by hash:
   `nix store prefetch-file <url>` prints for the `.tgz`. Upstream has deprecated npm publishing:
   the package's README opens with a notice about data bugs. The data at the pinned version is what
   Pulse ships today, and the source to replace it with is still to be decided.
-- `countryInfo.txt` from one Wayback Machine snapshot, because GeoNames serves only the current
-  file. The URL is
-  `https://web.archive.org/web/<timestamp>id_/https://download.geonames.org/export/dump/countryInfo.txt`
-  (`id_` asks for the file as archived); `https://archive.org/wayback/available?url=download.geonames.org/export/dump/countryInfo.txt`
-  lists a snapshot's timestamp. Update the timestamp in the file name and URL, and set `hash` the same
-  way.
+- `infra/containers/geo/countryInfo.txt` contains the unmodified GeoNames table.
+  Its bytes match the archived 20261118110012 snapshot. To refresh, download
+  `https://download.geonames.org/export/dump/countryInfo.txt` to that path and preserve
+  the original line endings. Review the changed rows and update `countryInfo.sha256`
+  in `infra/containers/images.nix` using `nix hash file infra/containers/geo/countryInfo.txt`.
 
 After an update, check the files against the code with the ignored test
 `PULSE_GEO_DB_DIR=<folder with the three files> cargo test -p catalyst-comms --lib -- --ignored real_data`

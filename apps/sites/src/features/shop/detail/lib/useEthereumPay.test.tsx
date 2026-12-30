@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landChainId } from "@/data/lib/shop/land-chain";
@@ -31,7 +31,7 @@ vi.mock("../components/EthereumPay", () => ({
   },
 }));
 
-const { useEthereumPay } = await import("./useEthereumPay");
+const { useBuysOnEthereum, useEthereumPay, useSendsOnEthereum } = await import("./useEthereumPay");
 
 const ITEM = { name: "Parcel 1,2", kind: "LAND" };
 const legacy: EthereumPayListing = { tradeId: null, chainId: CHAIN, contractAddress: landNetwork(CHAIN).land, tokenId: "42", price: 5n as ManaWei, quoted: 5n as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN]!.address };
@@ -92,10 +92,17 @@ describe("useEthereumPay", () => {
     expect(screen.getByText("buy")).toBeInTheDocument();
   });
 
+  it("should sell a used NAME, with no offers or sales of it yet", () => {
+    const name = { ...TOKEN, contractAddress: landNetwork(CHAIN).nameRegistrar };
+    show({ ...legacy, contractAddress: name.contractAddress }, name);
+    expect(screen.getByText("buy")).toBeInTheDocument();
+    const { result } = renderHook(() => [useBuysOnEthereum(name), useSendsOnEthereum(name), useBuysOnEthereum(TOKEN), useSendsOnEthereum(TOKEN)]);
+    expect(result.current).toEqual([true, false, true, true]);
+  });
+
   it.each([
     ["the account can't send on Ethereum", false, legacy, TOKEN],
     ["the token is on another chain", true, { ...legacy, chainId: 137 }, { ...TOKEN, chainId: 137 as typeof CHAIN }],
-    ["it is a used NAME", true, { ...legacy, contractAddress: landNetwork(CHAIN).nameRegistrar }, { ...TOKEN, contractAddress: landNetwork(CHAIN).nameRegistrar }],
     ["the page hasn't read its token", true, null, null],
   ])("should offer nothing and load nothing when %s", (_when, on, listing, token) => {
     capability.on = on;

@@ -26,7 +26,7 @@ it("repairs upstream content, validates links and pinned media, and detects drif
   const revisedPage = "player/decentraland-in-world/overview.md";
   const originalOverview = "# Overview\r\n\r\nExplore Genesis City and it's archipelago of off-map Worlds.\r\n";
   write(source, revisedPage, originalOverview);
-  write(source, "creator/README.md", '# Creator\n\n![\x01](images/pic.webp)\n\n\\\x01src="../images/wearables-and-emotes/creating-wearables/19\\_skin\\_uv.png"width="600"/>\n\n![Revocations Committee](https://github.com/lordlikedao/documentation/blob/main/static/images/DAO%20Organizational%20Chart/Revocation.png?raw=true)\n');
+  write(source, "creator/README.md", '---\ndescription: >-\n  Build scenes,\n  wearables and emotes.\n---\n# Creator\n\n![\x01](images/pic.webp)\n\n\\\x01src="../images/wearables-and-emotes/creating-wearables/19\\_skin\\_uv.png"width="600"/>\n\n![Revocations Committee](https://github.com/lordlikedao/documentation/blob/main/static/images/DAO%20Organizational%20Chart/Revocation.png?raw=true)\n');
   write(source, "creator/images/pic.webp", "image");
   write(source, "player/images/favicon.ico", "icon");
   write(source, "player/images/DAO Organizational Chart/Revocation.webp", "chart");
@@ -44,6 +44,9 @@ it("repairs upstream content, validates links and pinned media, and detects drif
   expect(creator).toContain(`![Avatar skin UV map](/docs/${fallback})`);
   expect(creator).toContain("/docs/player/images/DAO%20Organizational%20Chart/Revocation.webp");
   expect(creator).not.toContain("\x01");
+  expect(creator.startsWith("> Build scenes, wearables and emotes.\n")).toBe(true);
+  const index = JSON.parse(fs.readFileSync(path.join(output, "search-index.json"), "utf8")) as { url: string; description: string }[];
+  expect(index.find((entry) => entry.url === "/docs/creator/")?.description).toBe("Build scenes, wearables and emotes.");
   const overview = fs.readFileSync(path.join(output, "player/decentraland-in-world/overview/index.md"), "utf8");
   expect(overview).toContain("and its off-map Worlds");
   expect(run(true).status).toBe(0);
@@ -142,4 +145,37 @@ it("should flag upstream additions that would duplicate Scene Insights guidance"
     if (!line || upstream.has(line)) continue;
     expect(() => updateCommsDocs(insightsSource, upstreamInsights + "\n" + line)).toThrow("upstream already contains");
   }
+});
+
+const particlesSource = "creator/sdk7/3d-essentials/particle-system.md";
+const upstreamParticles = [
+  "The engine enforces a per-scene particle budget and will automatically scale down emission rates across all active particle systems in the scene if the total particle count would exceed the limit. Plan your scenes accordingly:",
+  [
+    "- Prefer fewer, visually impactful systems over many low-impact ones.",
+    "- Use `maxParticles` to cap individual systems.",
+    "- Use `active` or `playbackState` to disable systems that are off-screen or out of range.",
+    "- Short `lifetime` values keep the live-particle count lower than a high emission `rate` alone suggests.",
+  ].join("\n"),
+  "The engine caps the number of maximum particles that are rendered at any given time to 1000. If you're emitting more particles than that, you may not be seeing all of them.",
+  "Also keep in mind that particles can only be seen by a player while they're standing inside your scene. Players who are looking at the scene from the outside will not see any particles until they step in.",
+].join("\n\n");
+
+it("should generate the committed particle budget section from the mirror", () => {
+  const page = fs.readFileSync("content/docs/creator/sdk7/3d-essentials/particle-system/index.md", "utf8");
+  const section = page.split("## Performance\n")[1].split("## Particle Lab")[0].trim();
+  expect(section).toContain("currently about 5000 live particles");
+  expect(section).toContain("A system with `loop: false` emits its rate for one second only");
+  expect(section).toContain("A paused system (`PS_PAUSED`) still counts in full");
+  expect(updateCommsDocs(particlesSource, upstreamParticles)).toBe(section);
+});
+
+it.each([
+  ["creator/scene-editor/interactivity/smart-items-advanced", "## About loading levels", "## About click triggers"],
+  ["creator/sdk7/architecture/composites", "## Load and unload levels", "## Related pages"],
+])("should generate the committed section on levels of %s from the mirror", (page, start, end) => {
+  const committed = fs.readFileSync(`content/docs/${page}/index.md`, "utf8");
+  const section = committed.slice(committed.indexOf(start), committed.indexOf(end) + end.length);
+  const upstream = `- **Spawn Entity**: Creates a new copy of an item in the scene.\n\n${end}`;
+  expect(section).toContain("Levels are experimental");
+  expect(updateCommsDocs(`${page}.md`, upstream)).toContain(section);
 });

@@ -116,12 +116,15 @@ pub struct NodeConfig {
     pub http_server_port: u16,
 
     /// Direct backend proxies allowed to supply a single, overwritten X-Real-IP
-    /// for referral quotas, the `/contents` rate limit and the per-source budget
-    /// of contract-wallet signature checks, and the `x-original-path` signed
-    /// requests are verified against. Empty trusts only a loopback peer; behind
-    /// an unlisted proxy, signed requests on paths it rewrote are refused. These
-    /// are the backend proxy networks, not the proxy's own upstream CDN
-    /// networks.
+    /// for the limits per client address, and the `x-original-path` signed
+    /// requests are verified against. A loopback peer needs no entry for
+    /// `x-original-path` and for the limits that read the request's headers
+    /// (Builder, World uploads and others). It needs one for those that read the
+    /// socket peer (referral quotas, `/contents`, deployments, sign-ins, the
+    /// budget of contract-wallet signature checks and others): with an empty list
+    /// they trust no peer. Behind any other unlisted proxy, signed requests on
+    /// paths it rewrote are refused. These are the backend proxy networks, not
+    /// the proxy's own upstream CDN networks.
     #[arg(long, env = "HTTP_TRUSTED_PROXY_CIDRS", value_delimiter = ',')]
     pub http_trusted_proxy_cidrs: Vec<ipnet::IpNet>,
 
@@ -162,6 +165,18 @@ pub struct NodeConfig {
     /// it unless given. Defaults to http://<bind address>.
     #[arg(long, env = "PUBLIC_URL")]
     pub public_url: Option<String>,
+
+    /// The gateway's base domain, as the gateway is given it. With a public
+    /// `PUBLIC_URL`, scene requests signed for this host or a subdomain of it
+    /// are accepted beside those signed for the `PUBLIC_URL` host.
+    #[arg(long, env = "GATEWAY_DOMAIN")]
+    pub gateway_domain: Option<String>,
+
+    /// The gateway's extra apex hosts, as the gateway is given them (words
+    /// separated by spaces or commas). With a public `PUBLIC_URL`, scene
+    /// requests signed for one of these hosts are accepted too.
+    #[arg(long, env = "GATEWAY_HOST_ALIASES")]
+    pub gateway_host_aliases: Option<String>,
 
     #[arg(long, env = "CONTENT_URL")]
     pub content_url: Option<String>,
@@ -575,11 +590,12 @@ pub struct WritesConfig {
     /// The data plane's write switch, the one list of what it gates. Off by
     /// default: each write route below answers 503 with `Retry-After` and
     /// each job below does not run, while the reads keep answering. Places:
-    /// favorites, likes and reports. Events: creating, editing and deleting
-    /// events, RSVPs, poster uploads, event profile settings and
-    /// subscriptions. Marketplace: signed trades, local lists and picks,
-    /// cancellations, federated bids, orders and trades, moderation and
-    /// disputes, coupons and the coupon-sync job, campaign images. Shop: MANA
+    /// favorites, likes, the place-vote-power job and reports. Events:
+    /// creating, editing and deleting events, RSVPs, poster uploads, event
+    /// profile settings and subscriptions. Marketplace: signed trades, local
+    /// lists and picks, cancellations, federated bids, orders and trades,
+    /// moderation and disputes, coupons and the coupon-sync job, campaign
+    /// images. Shop: MANA
     /// actions and executions, NAME custody, outfits and notify
     /// subscriptions. Also the economy relay's transactions
     /// (OPS_WRITES_ENABLED decides them in trial mode), the price override

@@ -1,7 +1,7 @@
-// The confirmations before a chat link changes the realm, leaves the HUD or moves the player. Their texts and
-// fields are unity-explorer's ChangeRealmPrompt, ExternalUrlPrompt and TeleportPrompt; their look is the design
-// system's Explorer modal. The popup layer draws the scrim, scales the card with the HUD, traps the focus and
-// cancels on Escape.
+// The confirmations before a chat link changes the realm, leaves the HUD or moves the player, and before a link on
+// a player's profile leaves the HUD. Their texts and fields are unity-explorer's ChangeRealmPrompt,
+// ExternalUrlPrompt and TeleportPrompt; their look is the design system's Explorer modal. The popup layer draws the
+// scrim, scales the card with the HUD, traps the focus and cancels on Escape.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { DEFAULT_REALM, isNativeHud } from '@hud-host'

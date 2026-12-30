@@ -1,1 +1,6 @@
-export { EditorToolButtons, EditorToolOverlay, EditorToolPanel } from './EditorTools';
+export {
+  EditorToolButtons,
+  EditorToolOverlay,
+  EditorToolPanel,
+  useEditorTools,
+} from './EditorTools';

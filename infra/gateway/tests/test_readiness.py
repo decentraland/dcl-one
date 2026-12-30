@@ -696,7 +696,7 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(membership.sample(samples), expected)
             answer = health.ResolutionError.TEMPORARY
             self.assertEqual(membership.sample(samples), expected)
-            membership.pods_expire = 0
+            membership.pods_seen -= health.POD_DNS_LIMIT
             empty = {"apis": [], "primary": [cast], "connector": [], "rollout": []}
             self.assertEqual(membership.sample(samples), empty)
             answer = (A, B)
@@ -704,6 +704,101 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(membership.sample(samples), expected)
             answer = health.ResolutionError.MISSING
             self.assertEqual(membership.sample(samples), empty)
+
+    def test_pods_outlast_a_dns_outage_only_while_they_serve(self):
+        """After ten seconds without DNS an address stays while it has a role, for a minute in all."""
+        cfg = config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                     GATEWAY_CONNECTOR_UPSTREAMS="pods:5210")
+        gone, core, slow = (False, False), (health.CORE_ONLY, False), (None, None)
+        api, both, owner = (True, False), (True, True), (False, True)
+
+        def play(*rounds):
+            """The API pool, the connector and the core-only pool after each (second, DNS answer, A, B)."""
+            membership = health.Membership(cfg)
+            samples = Mock()
+            with patch.object(health, "time") as clock, patch.object(health.sys, "stderr", io.StringIO()) as log:
+                for now, pods, *states in rounds:
+                    clock.monotonic.return_value = now
+                    lookup = {("pods:5210", True): pods, ("a:1",): "192.0.2.9:1"}
+                    probes = {(ip, path): ok for ip, state in zip((A, B), states)
+                              for path, ok in ((health.READY, state[0]), (health.CONNECTOR, state[1]))}
+                    samples.collect.side_effect = [lookup, probes]
+                    if membership.had_connector:
+                        # A lone successor is asked again at once.
+                        samples.collect.side_effect = [lookup, probes, probes]
+                    result = membership.sample(samples)
+            return result["apis"], result["connector"], result.get("independent"), log.getvalue()
+
+        down = health.ResolutionError.TEMPORARY
+        start = [(0, (A, B), both, api), (1, (A, B), both, api)]
+        for name, rounds, expected in [
+            ("both serve", [(30, down, both, api), (60, down, both, api)], ([A, B], [A], None)),
+            ("a minute has passed", [(60, down, both, api), (61, down, both, api)], ([], [], None)),
+            ("one stops: another program at its address is not admitted",
+             [(12, down, both, gone), (13, down, both, api), (14, down, both, api)], ([A], [A], None)),
+            # The last DNS answer came at second 1.
+            ("a failed address can qualify again up to ten seconds",
+             [(9, down, both, gone), (10, down, both, api), (10.9, down, both, api), (12, down, both, api)],
+             ([A, B], [A], None)),
+            ("and not from ten seconds on",
+             [(10.5, down, both, gone), (11, down, both, api), (11.9, down, both, api), (12.5, down, both, api)],
+             ([A], [A], None)),
+            ("one timeout changes nothing", [(12, down, both, slow), (13, down, both, api)], ([A, B], [A], None)),
+            ("two timeouts drop it",
+             [(12, down, both, slow), (13, down, both, slow), (14, down, both, api), (15, down, both, api)],
+             ([A], [A], None)),
+            ("one stops in the first ten seconds and comes back",
+             [(3, down, both, gone), (4, down, both, api), (5, down, both, api)], ([A, B], [A], None)),
+            ("the connector moves to a pod that serves",
+             [(12, down, gone, both), (13, down, gone, both)], ([B], [B], None)),
+            ("a connector owner that isn't ready stays, and is ready again",
+             [(12, down, owner, api), (13, down, owner, api), (14, down, both, api), (15, down, both, api)],
+             ([A, B], [A], None)),
+            ("storage fails on every pod, then recovers",
+             [(12, down, core, core), (13, down, core, core)], ([], [], [A, B])),
+            ("one timeout without storage",
+             [(12, down, core, core), (13, down, core, core), (14, down, slow, slow), (15, down, core, core),
+              (16, down, core, core)], ([], [], [A, B])),
+            ("two timeouts without storage",
+             [(12, down, core, core), (13, down, core, core), (14, down, slow, slow), (15, down, slow, slow),
+              (16, down, core, core), (17, down, core, core)], ([], [], None)),
+            ("storage is back", [(12, down, core, core), (13, down, core, core), (14, down, api, api),
+                                 (15, down, api, api)], ([A, B], [], None)),
+            ("DNS is back: a dropped address qualifies again",
+             [(12, down, both, gone), (13, down, both, api), (14, (A, B), both, api), (15, (A, B), both, api)],
+             ([A, B], [A], None)),
+            ("DNS says the name is gone", [(12, health.ResolutionError.MISSING, both, api)], ([], [], None)),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(play(*start, *rounds)[:3], expected)
+        self.assertIn("gateway excluding pods:5210: DNS lookup pending", play(*start, (61, down, both, api))[3])
+
+    def test_no_release_is_complete_without_a_recent_dns_answer(self):
+        """A pod of the old release that DNS no longer lists can still run."""
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                              GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        old, new = health.Deployment("a" * 40, 2), health.Deployment("b" * 40, 2)
+        c, down = "192.0.2.3:5210", health.ResolutionError.TEMPORARY
+        every, samples, reported = (A, B, c), Mock(), {}
+
+        def answers(now, pods, first):
+            ready, report = {"slow": (None, None), "old": (True, old)}[first]
+            probes = {**{(ip, health.READY): True for ip in (B, c)}, **{(ip, health.REPORT): new for ip in (B, c)},
+                      **{(ip, health.CONNECTOR): ip == B for ip in every},
+                      (A, health.READY): ready, (A, health.REPORT): report}
+            return [{("pods:5210", True): pods}, probes, probes]
+
+        with patch.object(health, "time") as clock, patch.object(health.sys, "stderr", io.StringIO()):
+            for now, pods, first in [(0, every, "old"), (1, every, "old"), (9, down, "slow"), (10, down, "slow"),
+                                     (11, down, "old"), (12, down, "old"), (13, every, "old"), (14, every, "old"),
+                                     (15, (B, c), "old"), (16, (B, c), "old")]:
+                clock.monotonic.return_value = now
+                samples.collect.side_effect = answers(now, pods, first)
+                result = membership.sample(samples)
+                reported[now] = (result["apis"], result["rollout"])
+        self.assertEqual(reported[12], ([B, c], []))
+        self.assertEqual(reported[14], ([A, B, c], []))
+        self.assertEqual(reported[16], ([B, c], [new.revision]))
 
     def test_rollout_needs_one_connector_and_two_matching_reports_from_every_expected_pod(self):
         membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
