@@ -153,8 +153,8 @@ test.describe('Blocks', () => {
   });
 
   test('draw a cylinder and shade a face smooth', async () => {
-    // Free ground near the camera: inside the parcels whatever the viewport's shape.
-    await Blocks.draw('Cylinder', await Blocks.at(0.44, 0.78), await Blocks.at(0.48, 0.84), 40);
+    // Free ground right of the blocks: clear of the railings whatever the viewport's shape.
+    await Blocks.draw('Cylinder', await Blocks.at(0.68, 0.5), await Blocks.at(0.73, 0.55), 40);
     await expect(Hierarchy.getId('Cylinder')).resolves.toBeGreaterThan(0);
 
     // The top, picked by drawing, starts flat.

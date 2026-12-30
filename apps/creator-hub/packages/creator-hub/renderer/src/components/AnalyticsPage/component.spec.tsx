@@ -177,7 +177,10 @@ describe('AnalyticsPage', () => {
       fireEvent.change(container.querySelector('input')!, { target: { value: 'nothing' } });
 
       expect(
-        await screen.findByRole('heading', { level: 2, name: en.analytics.empty_list.search.title }),
+        await screen.findByRole('heading', {
+          level: 2,
+          name: en.analytics.empty_list.search.title,
+        }),
       ).toBeTruthy();
     });
 

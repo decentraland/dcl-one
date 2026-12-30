@@ -55,7 +55,14 @@ export function UnpublishWorldModal({
             onClick={unpublish}
             disabled={loading}
           >
-            {loading ? <Loader size={24} color="inherit" /> : t('modal.confirm')}
+            {loading ? (
+              <Loader
+                size={24}
+                color="inherit"
+              />
+            ) : (
+              t('modal.confirm')
+            )}
           </DialogButton>
         </>
       }
