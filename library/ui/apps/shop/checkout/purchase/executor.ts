@@ -793,7 +793,9 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
 async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[], keep?: (call: SignedCall) => void): Promise<GroupResult> {
   const { store } = deps;
   let authorized = false;
-  const sellable = sellerCheck(deps.ctx, group.key.chainId, lines.flatMap((l) => (l.acquisition === "trade" ? [l.trade] : [])));
+  // Unit by unit, as the sale takes them: a listing bought twice needs two of its uses left.
+  const listed = toUnits(lines).flatMap((u) => (u.acquisition === "trade" ? [u] : []));
+  const sellable = sellerCheck(deps.ctx, group.key.chainId, listed.map((u) => u.trade), listed.flatMap((u) => u.coupon ?? []));
   const check = sellable && ((sent?: AlreadySent) => sellable(sent ?? (authorized ? "authorized" : undefined)));
   const ctx: RailContext = check ? { ...deps.ctx, check } : deps.ctx;
   const keyId = group.keyId;
@@ -861,8 +863,8 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         }
       } else {
         // A managed wallet signs it without a step of ours: the review is read before the signature and once it is back.
-        await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review, check });
-        authorized = true;
+        const granted = await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review, check });
+        authorized ||= granted;
       }
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.

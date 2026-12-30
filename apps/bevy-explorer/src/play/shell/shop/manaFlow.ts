@@ -15,6 +15,7 @@ import type { ChainReader } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
 import { reviewCart, type ResolvedLine } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
 import type { ApprovalRequest, GroupResult } from '@dcl/one-ui/apps/shop/checkout/purchase/executor'
 import type { RailContext } from '@dcl/one-ui/apps/shop/checkout/purchase/rail'
+import { SellerStoppedError } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
 import { purchaseIntent } from '@dcl/one-ui/apps/shop/checkout/purchase/intent'
 import { confirmIntent, intentProvider } from '@shop/market/lib/intentProvider'
@@ -828,7 +829,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     working: ShellPurchaseView,
     progress?: ShopPaymentProgress
   ): Promise<boolean> =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       let answered = false
       let state: 'ready' | 'waiting' | 'failed' = 'ready'
       let message: string | undefined
@@ -886,12 +887,18 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           const landed = await getAuthorizationStatus(request.auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false)
           if (!landed) {
             await attempt.authorize(() =>
-              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review })
+              setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review, check: request.check })
             )
           }
           await request.inEffect?.()
         } catch (e) {
           if (answered) return
+          // What it is for can't be bought any more: the purchase ends with that reason, as there is nothing to authorize for.
+          if (e instanceof SellerStoppedError) {
+            answered = true
+            reject(e)
+            return
+          }
           state = 'failed'
           message = authorizeFailure(e)
           retry = !relayOff(e)

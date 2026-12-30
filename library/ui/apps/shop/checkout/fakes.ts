@@ -10,7 +10,9 @@ import { ENDPOINTS, SHOP_API_PREFIX, type EndpointName } from "@shop/api/endpoin
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ShopTransport, TransportRequest } from "@shop/api/signer";
 import { sameAddress } from "@shop/model/address";
+import { SIGNATURES_ABI } from "@shop/market/lib/signatureKeys";
 import { CHAIN } from "@shop/model/chain";
+import { MULTICALL3, MULTICALL_ABI } from "@shop/model/multicall";
 import { BOOK, ITEM, TOKEN } from "@shop/payment/fixtures";
 import { AGGREGATOR_ABI, ERC20_ABI, ERC721_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import type { ManaEvidence, ManaExecution } from "./chain/manaEvidence";
@@ -141,6 +143,8 @@ export type FakeChain = ChainReader & {
   /** `${chainId}:${collection}:${tokenId}` -> who holds it: `BOOK.reseller`, unset. */
   owners: Map<string, string>;
   manaBalances: Map<string, bigint>;
+  /** What `contract` keeps of a signature (`signatureKeys`), or with no key of every one, unless a test says: not cancelled, no use taken, index 0. */
+  signatures: { functionName: string; contract: string; arg?: string; result: bigint | boolean }[];
   calls: { chainId: number; to: string; data: Hex }[];
   /** The finalized block's time (unix seconds) `finalizedTime` answers; this moment's, unless a test sets it. */
   chainTime: number | null;
@@ -160,6 +164,7 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
   const manaBalances = new Map<string, bigint>();
   const approvals = new Map<string, boolean>();
   const owners = new Map<string, string>();
+  const signatures: FakeChain["signatures"] = [];
   const calls: FakeChain["calls"] = [];
   const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000));
   return {
@@ -169,6 +174,7 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
     allowances,
     approvals,
     owners,
+    signatures,
     manaBalances,
     calls,
     chainTime: null,
@@ -201,6 +207,16 @@ export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {})
       if (selector === "0x70a08231") {
         const { args } = decodeFunctionData({ abi: ERC20_ABI, data });
         return encodeFunctionResult({ abi: ERC20_ABI, functionName: "balanceOf", result: manaBalances.get(`${chainId}:${String(args[0]).toLowerCase()}`) ?? 0n });
+      }
+      if (sameAddress(to, MULTICALL3)) {
+        const { args } = decodeFunctionData({ abi: MULTICALL_ABI, data });
+        const results = args![1]!.map(({ target, callData }) => {
+          if (sameAddress(target, MULTICALL3)) return { success: true, returnData: encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "getCurrentBlockTimestamp", result: nowSeconds() }) };
+          const { functionName, args: [arg] = [] } = decodeFunctionData({ abi: SIGNATURES_ABI, data: callData });
+          const kept = signatures.find((s) => s.functionName === functionName && sameAddress(s.contract, target) && (s.arg === undefined || s.arg.toLowerCase() === String(arg).toLowerCase()));
+          return { success: true, returnData: encodeFunctionResult({ abi: SIGNATURES_ABI, functionName, result: kept?.result ?? (functionName === "cancelledSignatures" ? false : 0n) } as never) };
+        });
+        return encodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", result: results });
       }
       if (selector === "0x05dec3e4") {
         return encodeFunctionResult({ abi: MARKETPLACE_ABI, functionName: "manaUsdAggregator", result: "0x00000000000000000000000000000000000a99e9" });

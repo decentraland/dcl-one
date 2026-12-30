@@ -116,6 +116,7 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["POST /shop-api/v1/picks/{}", ["POST /marketplace-api/v1/picks/{}"]],
   ["POST /shop-api/v1/rentals-listings", ["POST /signatures-api/v1/rentals-listings", "POST /v1/rentals-listings"]],
   ["POST /shop-api/v1/trades", ["POST /marketplace-api/v1/trades"]],
+  ["POST /shop-api/v1/transaction-effects", ["POST /marketplace-api/v1/transaction-effects"]],
   ["POST /shop-api/v1/transak/widget-url", ["POST /marketplace-api/v1/transak/widget-url"]],
   ["POST /shop-api/v1/wert/sign", ["POST /marketplace-api/v1/wert/sign"]],
   ["PUT /shop-api/v1/lists/{}", ["PUT /marketplace-api/v1/lists/{}"]],

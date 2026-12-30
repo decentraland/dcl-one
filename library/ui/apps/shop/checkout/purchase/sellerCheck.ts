@@ -1,11 +1,15 @@
-// A purchase of a token somebody owns reads, before each of its requests, whether its seller lets the marketplace take it
-// (`readSellerPermission`). One that can't be sold stops there: nothing more is asked of the buyer or sent.
+// A purchase of signed listings reads, before each of its requests, whether they still stand (`signedSaleEnded`) and, for a
+// token somebody owns, whether its seller lets the marketplace take it (`readSellerPermission`). One that can't be sold
+// stops there: nothing more is asked of the buyer or sent.
 
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 import { refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
+import type { ChainId } from "@shop/model/chain";
 import { decodeFunctionData, type Hex } from "viem";
+import { signedSaleEnded } from "../lib/listingEnded";
 import { readSellerPermission, type ListedToken, type SellerPermission } from "../lib/sellerPermission";
+import { getOnChainCoupon, getOnChainTrade, type ListingCoupon, type SignedTrade } from "./encoding";
 import type { RailContext } from "./rail";
 
 type Stop = Exclude<SellerPermission, "on">;
@@ -59,14 +63,28 @@ export function tokensOfCall(marketplace: string, data: Hex): ListedToken[] | nu
 }
 
 /**
- * The check a purchase of `trades` makes before each of its requests, or undefined for one that sells no token: an item not
- * minted yet takes nothing from its seller. The error says it is the page's own, so no other way of sending is tried.
+ * The check a purchase of `trades`, with the coupon of each if any, makes before each of its requests; undefined for one of
+ * no signed listing. An item not minted yet takes nothing from its seller, so it needs no permission. Trades of one
+ * marketplace, as a call takes them. The error says it is the page's own, so no other way of sending is tried.
  */
-export function sellerCheck(ctx: Pick<RailContext, "reader" | "wait">, chainId: number, trades: readonly Listing[]): ((sent?: AlreadySent) => Promise<void>) | undefined {
-  const tokens = trades.flatMap((trade) => listedTokens(trade));
-  if (tokens.length === 0) return undefined;
+export function sellerCheck(
+  ctx: Pick<RailContext, "reader" | "wait" | "buyer">,
+  chainId: ChainId,
+  trades: readonly SignedTrade[],
+  coupons: readonly ListingCoupon[] = [],
+): ((sent?: AlreadySent) => Promise<void>) | undefined {
+  if (trades.length === 0) return undefined;
+  // Prepared by the first check, whose caller ends the purchase on a listing that can't be read.
+  const prepare = () => ({
+    tokens: trades.flatMap((trade) => listedTokens(trade)),
+    sale: { marketplace: trades[0]!.contract, trades: trades.map((trade) => getOnChainTrade(trade, ctx.buyer)), coupons: coupons.map((coupon) => getOnChainCoupon(coupon)) },
+  });
+  let prepared: ReturnType<typeof prepare> | undefined;
   return async (sent) => {
-    const answer = await readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {});
+    const { tokens, sale } = (prepared ??= prepare());
+    // Read at once: a listing that ended says so, whatever its seller's permission is.
+    const permission = tokens.length > 0 ? readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {}) : "on";
+    const answer = (await signedSaleEnded(chainId, sale, ctx.reader)) ? "moved" : await permission;
     if (answer !== "on") throw refusedBeforeWallet(new SellerStoppedError(answer, sent));
   };
 }
