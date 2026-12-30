@@ -26,6 +26,8 @@
 //! scene's content is first on screen. The live scene's containers made before then name the
 //! same files and share the loaded glTFs.
 
+use std::sync::Arc;
+
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext, LoadState},
     diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, DiagnosticsStore, RegisterDiagnostic},
@@ -657,8 +659,9 @@ pub struct SceneLod {
     /// of them except confirmed conflicts once its entity definition is loaded. A far LOD's track the scan ring
     /// (`Rings::scan`) and change together with its material clip.
     pub parcels: Vec<IVec2>,
-    /// Keep the uncut definition only during a conflict, so a later pointer can restore it.
-    unclipped: Option<Vec<IVec2>>,
+    /// Original near definition or far listing while clipped. Its connected regions
+    /// determine height even when a parcel is out of range or changes hands.
+    unclipped: Option<Arc<[IVec2]>>,
     /// A pair has a single tile owner, the originals with their current clip.
     paired_far: bool,
     pub state: LodState,
@@ -685,7 +688,7 @@ impl SceneLod {
                 return false;
             }
             let clipped = self.parcels.iter().copied().filter(keep).collect();
-            self.unclipped = Some(std::mem::replace(&mut self.parcels, clipped));
+            self.unclipped = Some(std::mem::replace(&mut self.parcels, clipped).into());
         }
         true
     }
@@ -1068,9 +1071,13 @@ fn update_scene_lods(
                         }
                     }
                 }
-            } else if rescan && lod.level == LodLevel::Far && lod.parcels != scene.parcels {
-                lod.parcels.clone_from(&scene.parcels);
-                clips.refresh(entity, &lod);
+            } else if rescan && lod.level == LodLevel::Far {
+                let full = pointers.full_footprint(hash, scene.parcels.len());
+                if lod.parcels != scene.parcels || lod.unclipped != full {
+                    lod.parcels.clone_from(&scene.parcels);
+                    lod.unclipped = full;
+                    clips.refresh(entity, &lod);
+                }
             }
             let visuals = if matches!(lod.state, LodState::Nothing) {
                 Visuals::Nothing
@@ -1100,6 +1107,10 @@ fn update_scene_lods(
                 LodLevel::Far => scene.parcels.clone(),
             };
             existing.insert((hash.as_str(), level), Visuals::Off);
+            let unclipped = match level {
+                LodLevel::Near => None,
+                LodLevel::Far => pointers.full_footprint(hash, parcels.len()),
+            };
             commands.spawn((
                 SceneLod {
                     hash: hash.clone(),
@@ -1107,7 +1118,7 @@ fn update_scene_lods(
                     urn: scene.urn.clone(),
                     base: scene.base,
                     parcels,
-                    unclipped: None,
+                    unclipped,
                     paired_far: false,
                     state: LodState::Pending,
                     visuals: Visuals::Off,
@@ -1416,7 +1427,7 @@ fn start_scene_lods(
     mut commands: Commands,
     mut lods: Query<(Entity, &mut SceneLod, Option<&Partition>)>,
     definitions: Res<Assets<EntityDefinition>>,
-    pointers: Res<ScenePointers>,
+    mut pointers: ResMut<ScenePointers>,
     descriptors: Res<Assets<Descriptor>>,
     live_scenes: Res<LiveScenes>,
     contexts: Query<(), With<RendererSceneContext>>,
@@ -1516,6 +1527,9 @@ fn start_scene_lods(
                     lod.state = LodState::Nothing;
                     continue;
                 };
+                // The definition can precede or follow a partial listing. Only the
+                // realm can supply the base that admits a far mesh.
+                pointers.set_placement(&lod.hash, None, &parcels);
                 // The pointer change may predate the definition download.
                 lod.parcels = parcels;
                 lod.reconcile_near(&pointers);
@@ -3875,7 +3889,7 @@ mod tests {
                 urn: None,
             },
         );
-        pointers.set_base("scene", IVec2::ZERO);
+        pointers.set_placement("scene", Some(IVec2::ZERO), &[IVec2::ZERO]);
         world.insert_resource(pointers);
         world.spawn((
             PrimaryUser::default(),
@@ -4464,7 +4478,7 @@ mod tests {
                 urn: None,
             },
         );
-        pointers.set_base("other", parcel);
+        pointers.set_placement("other", Some(parcel), &[parcel]);
         let other = world
             .spawn((
                 SceneLod {
@@ -5014,9 +5028,11 @@ mod tests {
         assert_eq!(pending.level, LodLevel::Near);
         assert!(pending.covered_parcels().is_empty());
 
-        world
-            .resource_mut::<ScenePointers>()
-            .set_base("new", IVec2::ZERO);
+        world.resource_mut::<ScenePointers>().set_placement(
+            "new",
+            Some(IVec2::ZERO),
+            &[IVec2::ZERO],
+        );
         schedule.run(&mut world);
         let (_, far) = lods
             .iter(&world)
@@ -5195,6 +5211,69 @@ mod tests {
     }
 
     #[test]
+    fn far_height_survives_walking_away_and_reassigning_the_middle_parcel() {
+        use scene_material::SceneBound;
+
+        let (mut world, _) = world_with_live_scene();
+        world.resource_mut::<AppConfig>().far_lod_ring = 12;
+        let player = world
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(&world)
+            .unwrap();
+        let strip = [IVec2::new(10, 0), IVec2::new(11, 0), IVec2::new(12, 0)];
+        let mut pointers = world.resource_mut::<ScenePointers>();
+        pointers.set_realm(IVec2::splat(-20), IVec2::splat(20));
+        for &parcel in &strip {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: "scene".into(),
+                    urn: None,
+                },
+            );
+        }
+        pointers.set_placement("scene", Some(strip[0]), &strip);
+        let mut schedule = Schedule::default();
+        schedule.add_systems(update_scene_lods);
+        schedule.run(&mut world);
+        let (far, lod) = world.query::<(Entity, &SceneLod)>().single(&world).unwrap();
+        assert_eq!(lod.level, LodLevel::Far);
+        let bounds = lod.clip_bounds(None);
+        world.entity_mut(far).insert(bounds);
+        let mut lod = world.get_mut::<SceneLod>(far).unwrap();
+        lod.state = LodState::Ready(Vec::new());
+        lod.visuals = Visuals::Shown;
+        let check = |world: &World, parcels: &[IVec2]| {
+            assert_eq!(
+                world.get::<SceneLod>(far).unwrap().covered_parcels(),
+                parcels
+            );
+            let bounds = &world.get::<StandInBounds>(far).unwrap().0;
+            assert_eq!(
+                SceneBound::new(bounds, 0.).data.rect_height,
+                BoundRegion::height_for_parcels(3)
+            );
+        };
+        check(&world, &strip);
+        world
+            .entity_mut(player)
+            .insert(player_at(IVec2::new(-2, 0)));
+        schedule.run(&mut world);
+        check(&world, &strip[..1]);
+        world.entity_mut(player).insert(player_at(IVec2::ZERO));
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(strip[1], PointerResult::Nothing);
+        world.resource_mut::<ScenePointers>().set_placement(
+            "scene",
+            Some(strip[0]),
+            &[strip[0], strip[2]],
+        );
+        schedule.run(&mut world);
+        check(&world, &[strip[0], strip[2]]);
+    }
+
+    #[test]
     fn low_plaza_reclips_loaded_materials_and_tile_exclusion_together() {
         use scene_material::{gltf_scene_material, SceneBound};
 
@@ -5230,7 +5309,7 @@ mod tests {
             );
         }
         let base = IVec2::new(-3, -2);
-        pointers.set_base("scene", base);
+        pointers.set_placement("scene", Some(base), &plaza);
         let mut schedule = Schedule::default();
         schedule.add_systems(update_scene_lods);
         schedule.run(&mut world);
@@ -5276,6 +5355,7 @@ mod tests {
                 parcels
             );
             let clip = SceneBound::new(&world.get::<StandInBounds>(far).unwrap().0, 1.25);
+            assert_eq!(clip.data.rect_height, BoundRegion::height_for_parcels(70));
             for (handle, flipped) in [(&normal, false), (&inverted, true)] {
                 let ext = &world
                     .resource::<Assets<SceneMaterial>>()
@@ -5325,6 +5405,49 @@ mod tests {
             .init_resource::<AppConfig>()
             .insert_resource(ipfs_resource());
         app
+    }
+
+    #[test]
+    fn definition_and_listing_can_arrive_in_either_order_without_changing_ownership() {
+        for listed in [false, true] {
+            let mut app = start_app();
+            let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+            pointers.set_realm(IVec2::ZERO, IVec2::ONE);
+            pointers.insert(IVec2::X, PointerResult::Nothing);
+            if listed {
+                pointers.set_placement("scene", Some(IVec2::ZERO), &[IVec2::ZERO]);
+            }
+            let before = pointers.generation();
+            let definition = app.world().resource::<AssetServer>().add(EntityDefinition {
+                id: "scene".into(),
+                metadata: Some(
+                    json!({"main": "game.js", "scene": {"base": "0,0", "parcels": ["0,0", "1,0"]}}),
+                ),
+                ..default()
+            });
+            app.update();
+            let world = app.world_mut();
+            let root = world
+                .spawn(lod(LodState::Definition(definition), Visuals::Off))
+                .id();
+            world.run_system_once(start_scene_lods).unwrap();
+            assert_eq!(world.get::<SceneLod>(root).unwrap().parcels, [IVec2::ZERO]);
+            let mut pointers = world.resource_mut::<ScenePointers>();
+            assert_ne!(pointers.generation(), before);
+            if !listed {
+                assert_eq!(pointers.base("scene"), None);
+                pointers.set_placement("scene", Some(IVec2::ZERO), &[IVec2::ZERO]);
+            }
+            assert_eq!(pointers.base("scene"), Some(IVec2::ZERO));
+            assert_eq!(
+                pointers.full_footprint("scene", 1).as_deref(),
+                Some(&[IVec2::ZERO, IVec2::X][..])
+            );
+            assert!(matches!(
+                pointers.get(IVec2::X),
+                Some(PointerResult::Nothing)
+            ));
+        }
     }
 
     #[test]

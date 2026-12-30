@@ -1,5 +1,6 @@
 use std::{
-    borrow::Borrow, collections::VecDeque, num::ParseIntError, str::FromStr, time::Duration,
+    borrow::Borrow, collections::VecDeque, num::ParseIntError, str::FromStr, sync::Arc,
+    time::Duration,
 };
 
 use analytics::segment_system::SegmentConfig;
@@ -1116,6 +1117,13 @@ impl PortableScenes {
 
 pub use common::partition::PARCEL_SIZE;
 
+#[derive(Debug)]
+struct ListedPlacement {
+    base: Option<IVec2>,
+    // A one-parcel mesh cannot be partially clipped.
+    parcels: Option<Arc<[IVec2]>>,
+}
+
 #[derive(Resource, Debug)]
 pub struct ScenePointers {
     pointers: HashMap<IVec2, PointerResult>,
@@ -1141,11 +1149,10 @@ pub struct ScenePointers {
     // listing every active scene), so a parcel none of them covers is empty rather than unknown;
     // there is no pointer request to answer for it.
     all_scenes_known: bool,
-    // each named scene's base parcel by hash, from its `scene.json` as the realm listed it: a far
-    // LOD is placed from it without loading the scene's entity definition. Cleared with the
-    // pointers; a hash a redeployment replaced keeps its entry until then
-    bases: HashMap<String, IVec2>,
-    // Bumped whenever the answer to `get` or `base` may have changed.
+    // Far meshes need their base and original region heights without downloading a
+    // definition. A new owner changes the clip while the original dimensions stay fixed.
+    placements: HashMap<String, ListedPlacement>,
+    // Bumped whenever a pointer or a listed placement may have changed.
     generation: u64,
 }
 
@@ -1162,7 +1169,7 @@ impl Default for ScenePointers {
             terrain: Default::default(),
             landscape: None,
             all_scenes_known: false,
-            bases: Default::default(),
+            placements: Default::default(),
             generation: 0,
         }
     }
@@ -1271,7 +1278,7 @@ impl ScenePointers {
         self.realm_bounds = (min_bound, max_bound);
         self.all_scenes_known = false;
         self.pointers.clear();
-        self.bases.clear();
+        self.placements.clear();
         self.generation += 1;
         self.crcs.clear();
         self.requested_levels = 0;
@@ -1496,21 +1503,46 @@ impl ScenePointers {
         res
     }
 
-    /// The realm may list a base after all its pointers resolved individually, in which
-    /// case there is no new parcel insertion to invalidate the stand-in scan.
-    pub(crate) fn set_base(&mut self, hash: &str, base: IVec2) {
-        if self.bases.insert(hash.to_owned(), base) != Some(base) {
-            self.generation += 1;
+    /// The listing can arrive after individual pointers or report fewer parcels
+    /// after a reassignment. Keep the largest footprint reported for this mesh.
+    pub(crate) fn set_placement(&mut self, hash: &str, base: Option<IVec2>, parcels: &[IVec2]) {
+        if let Some(existing) = self.placements.get_mut(hash) {
+            let base = base.or(existing.base);
+            let known = existing.parcels.as_deref().map_or(1, <[_]>::len);
+            if existing.base == base && known >= parcels.len() {
+                return;
+            }
+            existing.base = base;
+            if known < parcels.len() {
+                existing.parcels = Some(parcels.into());
+            }
+        } else {
+            self.placements.insert(
+                hash.to_owned(),
+                ListedPlacement {
+                    base,
+                    parcels: (parcels.len() > 1).then(|| parcels.into()),
+                },
+            );
         }
+        self.generation += 1;
     }
 
     /// The base parcel of a scene the pointers name, when the realm listed it with its
     /// `scene.json`.
     pub(crate) fn base(&self, hash: &str) -> Option<IVec2> {
-        self.bases.get(hash).copied()
+        self.placements
+            .get(hash)
+            .and_then(|placement| placement.base)
     }
 
-    /// Changes whenever `get` or `base` may have changed, so a reader can keep what it worked
+    /// Original region membership when a far mesh covers only part of its listing.
+    pub(crate) fn full_footprint(&self, hash: &str, retained: usize) -> Option<Arc<[IVec2]>> {
+        let full = self.placements.get(hash)?.parcels.as_ref()?;
+        (full.len() > retained).then(|| full.clone())
+    }
+
+    /// Changes whenever a pointer or placement may have changed, so a reader can keep what it worked
     /// out from the pointers until then. Change detection on the resource cannot tell, since
     /// `crc` and the terrain take it mutably.
     pub fn generation(&self) -> u64 {
@@ -2052,13 +2084,15 @@ fn load_active_entities(
                     };
                     info!("placed the realm's {} active scenes", scenes.len());
                     let scene_server = current_realm.config.city_loader_content_server.as_deref();
+                    let mut parcels = Vec::new();
                     for scene in scenes {
                         let urn = scene_server.map(|server| city_loader_urn(&scene.id, server));
-                        // a far LOD's mesh is relative to it (`scene_lod`)
-                        if let Some(base) = scene.base.as_deref().and_then(pointer_parcel) {
-                            pointers.set_base(&scene.id, base);
-                        }
-                        for parcel in scene.pointers.iter().filter_map(|p| pointer_parcel(p)) {
+                        parcels.clear();
+                        parcels.extend(scene.pointers.iter().filter_map(|p| pointer_parcel(p)));
+                        // Record the listed shape before filtering out any newer owners.
+                        let base = scene.base.as_deref().and_then(pointer_parcel);
+                        pointers.set_placement(&scene.id, base, &parcels);
+                        for &parcel in &parcels {
                             // the list can be a few seconds old: a parcel resolved on its own
                             // meanwhile keeps that answer
                             if pointers.pointers.contains_key(&parcel) {
@@ -2273,9 +2307,11 @@ fn load_active_entities(
                 .filter_map(|pointer| pointer_parcel(pointer))
                 .collect::<Vec<_>>();
             // a far LOD's mesh is relative to it (`scene_lod`)
-            if let Some(base) = pointer_parcel(&meta.scene.base) {
-                pointers.set_base(&active_entity.id, base);
-            }
+            pointers.set_placement(
+                &active_entity.id,
+                pointer_parcel(&meta.scene.base),
+                &parcels,
+            );
 
             // jump to target if we just resolved it
             if teleport_on_resolve

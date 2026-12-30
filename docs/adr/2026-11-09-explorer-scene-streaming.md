@@ -352,6 +352,10 @@ the same kind.
   stand-in excludes the parcels it can cover. A near LOD gets its complete footprint from
   its definition. A resolved ownership conflict clips the near visuals to the remaining
   parcels. Each retained parcel keeps the height limit of its original connected region.
+  For a far mesh the realm's listing supplies both the base and the footprint for height.
+  Store the largest footprint reported for that scene hash until the realm changes.
+  A later definition can fill in a partial listing. Walking away or reassigning a parcel
+  changes the horizontal clip without cutting the tops off buildings on retained land.
   Unresolved pointers and parcels beyond the known realm bounds do not shrink the definition
   or invalidate a handoff.
   The stand-in colliders cannot be clipped, so a partial replacement removes the whole
