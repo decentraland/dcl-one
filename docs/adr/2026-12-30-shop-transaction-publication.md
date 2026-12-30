@@ -37,3 +37,17 @@ a fresh check. An unavailable source or missing event leaves publication
 unconfirmed. The answer is a cue to refresh. It cannot grant permissions,
 prove current ownership, authorize settlement, change confirmations or
 write into an index.
+
+## Timing of Polygon publication
+
+The local relay can [advance the next Polygon walks](../../DATABASE.md#earlier-polygon-walks-after-a-local-relay-submission)
+after recording a verified paid call. It supplies no hash, wallet,
+target height or claim of inclusion to the indexers. Each walk verifies
+finalized history independently. Clients need no additional request.
+The public transaction check remains read-only.
+
+The lease holder groups messages with a local timer. A second attempt
+covers transactions still pending on the first pass. This trades an
+occasional redundant walk on a lease change for simpler coordination
+without shared scheduling state. Every missed message is recoverable
+through normal indexing.

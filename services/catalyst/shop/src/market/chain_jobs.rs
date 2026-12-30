@@ -264,13 +264,15 @@ pub fn spawn(jobs: &Jobs, network_config: NetworkConfig) {
 /// leases, which walks every projection and claims on the pool).
 pub fn spawn_with(jobs: &Jobs, network_config: NetworkConfig, leases: Option<Arc<dyn TakeLease>>) {
     let fleet = jobs.fleet_jobs();
+    let signal = (fleet && leases.is_some() && network_config.name == job_name(ChainNet::Matic))
+        .then(|| jobs.message_signal(PURCHASE));
     let cfgs: Vec<PeriodicCfg> = network_config
         .projections
         .iter()
         .map(|p| jobs.periodic_cfg(p.cfg.clone()))
         .collect();
     jobs.spawn(network_config.name.clone(), move |ctx| {
-        run(ctx, network_config, cfgs, leases, fleet)
+        run(ctx, network_config, cfgs, leases, fleet, signal)
     });
 }
 
@@ -372,6 +374,7 @@ async fn run(
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     fleet: bool,
+    signal: Option<Arc<tokio::sync::Notify>>,
 ) -> anyhow::Result<()> {
     if !fleet {
         ctx.set_state(Some(JobState::StoodDown));
@@ -385,6 +388,9 @@ async fn run(
         cfgs,
         leases,
         running: HashMap::new(),
+        signal,
+        purchase: PurchaseTimer::default(),
+        early: Vec::new(),
     };
     supervisor::run(driver).await;
     Ok(())
@@ -393,6 +399,9 @@ async fn run(
 /// Bind the shared scheduling loop to Shop's lease backend, provider
 /// cooldowns, pass factories and publication lifecycle.
 struct ShopDriver {
+    signal: Option<Arc<tokio::sync::Notify>>,
+    purchase: PurchaseTimer,
+    early: Vec<usize>,
     ctx: JobContext,
     network_config: Arc<NetworkConfig>,
     cfgs: Vec<PeriodicCfg>,
@@ -411,6 +420,46 @@ impl NetworkDriver for ShopDriver {
     type Checkpoint = Checkpoint;
     type Budget = Budget;
     type Done = Done;
+
+    fn signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.signal.clone()
+    }
+
+    fn on_signal(&mut self, slots: &[Slot]) {
+        if slots.iter().any(purchase_member) {
+            self.purchase.offer(Instant::now());
+        }
+    }
+
+    fn early_deadline(&self) -> Option<Instant> {
+        self.purchase.due
+    }
+
+    fn start_early(&mut self, slots: &mut [Slot], tasks: &mut JoinSet<Done>) {
+        let now = Instant::now();
+        self.purchase.fire(now);
+        self.early = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                (purchase_ready(slot, now)
+                    && self
+                        .network_config
+                        .cooldowns
+                        .until(&self.network_config.projections[i].url)
+                        .is_none())
+                .then_some(i)
+            })
+            .collect();
+        for n in 0..self.early.len() {
+            let i = self.early[n];
+            // Dispatch can already have invited this member to a shared pass.
+            if slots[i].phase == Phase::Idle && !self.ctx.cancel.is_cancelled() {
+                self.dispatch(i, slots, tasks, now);
+            }
+        }
+        self.early.clear();
+    }
 
     fn projection_count(&self) -> usize {
         self.network_config.projections.len()
@@ -453,7 +502,10 @@ impl NetworkDriver for ShopDriver {
         if defer_for_rpc(&self.network_config, i, slot) {
             return;
         }
-        let others = companions(&self.network_config, slots, i, now);
+        let mut others = companions(&self.network_config, slots, i, now);
+        if !self.early.is_empty() {
+            others.retain(|j| self.early.contains(j));
+        }
         let outcome = if others.is_empty() {
             alone_because(&self.network_config, slots, i, now)
         } else {
@@ -523,6 +575,54 @@ impl NetworkDriver for ShopDriver {
     async fn release(&mut self, acquisition: Acquisition) {
         acquisition.release().await;
     }
+}
+
+pub(crate) const PURCHASE: &str = "shop-polygon-purchase";
+
+#[derive(Default)]
+struct PurchaseTimer {
+    due: Option<Instant>,
+    earliest: Option<Instant>,
+    retry: bool,
+}
+
+impl PurchaseTimer {
+    // Do not move an armed deadline. A new hint during the trailing
+    // interval shares that attempt and earns at most one further try.
+    fn offer(&mut self, now: Instant) {
+        let first = now + Duration::from_secs(6);
+        self.due
+            .get_or_insert(first.max(self.earliest.unwrap_or(first)));
+        self.retry = true;
+    }
+
+    fn fire(&mut self, now: Instant) {
+        let next = now + Duration::from_secs(12);
+        self.earliest = Some(next);
+        self.due = std::mem::take(&mut self.retry).then_some(next);
+    }
+}
+
+fn purchase_member(slot: &Slot) -> bool {
+    slot.acquisition.as_ref().is_some_and(|a| {
+        healthy(a)
+            && a.guard.is_some()
+            && a.index.net() == ChainNet::Matic
+            && matches!(
+                a.index.indexer(),
+                chain_walk::INDEXER_NFT
+                    | chain_walk::INDEXER_TRADE_EVENTS
+                    | chain_walk::INDEXER_SALES
+            )
+    })
+}
+
+fn purchase_ready(slot: &Slot, now: Instant) -> bool {
+    slot.phase == Phase::Idle
+        && slot.invitable
+        && slot.due > now
+        && slot.shared_checkpoint().is_some_and(|c| c.full_history)
+        && purchase_member(slot)
 }
 
 fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> bool {
@@ -2674,6 +2774,34 @@ mod tests {
         assert_eq!(because(&config, &slots), "unplaced");
         slots[0].after_alone(true);
         assert_eq!(because(&config, &slots), "alone");
+    }
+
+    #[test]
+    fn purchase_bursts_never_extend_a_deadline_or_skip_the_gap() {
+        let mut t = PurchaseTimer::default();
+        let base = Instant::now();
+        let at = |seconds| base + Duration::from_secs(seconds);
+        for n in 0..6 {
+            t.offer(at(n));
+            assert_eq!(t.due, Some(at(6)));
+        }
+        t.fire(at(6));
+        assert_eq!(t.due, Some(at(18)));
+        t.fire(at(18));
+        assert_eq!(t.due, None);
+        for n in 19..30 {
+            t.offer(at(n));
+            assert_eq!(t.due, Some(at(30)));
+        }
+        t.fire(at(31));
+        for n in 32..43 {
+            t.offer(at(n));
+            assert_eq!(t.due, Some(at(43)));
+        }
+        t.fire(at(43));
+        assert_eq!(t.due, Some(at(55)));
+        t.fire(at(55));
+        assert_eq!(t.due, None);
     }
 
     #[tokio::test]

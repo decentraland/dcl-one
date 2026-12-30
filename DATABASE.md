@@ -19753,3 +19753,34 @@ release these slots before competing for the 16 publication slots shared
 by all chains. A publication slot covers pool acquisition and the whole
 read transaction. Admission never queues for a slot. Saturation returns
 429. These local limits make no fleet-wide quota guarantee.
+
+### Earlier Polygon walks after a local relay submission
+
+A Polygon purchase can be included while the Shop indexes are waiting
+for their next pass. After a successful local submission of a verified
+paid call, the relay can send the static `shop-polygon-purchase` topic
+through the existing job listener. The quota reservation must have
+matched and committed. A named request also requires ownership of the
+unsettled claim in the same transaction. The hint follows the commit.
+There is no wait for delivery, extra query in settlement, new storage
+or change to the public transaction check. The coalescing sender runs
+at most one notification statement per offer and can drop a hint.
+
+Only a Polygon supervisor holding an eligible lease arms a local timer.
+Actual messages count. Initial connection and listener recovery do not
+arm it. The first message allows an early pass after six seconds and
+one more twelve seconds after that attempt. An arrival during either
+wait shares the scheduled attempt. During the second wait it also
+allows one more try after that attempt. Attempts stay at least twelve
+seconds apart in a running supervisor. Restart or transfer to a different
+holder can shorten the gap. A split across owners or checkpoints can
+require separate walks.
+
+An early group admits only the NFT, trade events and sales indexes.
+Each member needs a healthy lease, an idle shareable checkpoint with
+full history, a successful prior publication and an available RPC
+endpoint. Ordinary timers take precedence when already due. The walk
+retains its own finality, canonical history, budget, publication and
+backoff rules. Sales accounting keeps its own timer. Lost or premature
+hints leave the ordinary schedule available. A late or reverted
+transaction can cost an early pass without producing any sale.
