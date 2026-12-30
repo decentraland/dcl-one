@@ -17,7 +17,8 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { AccountCell } from "../../components/AccountName";
 import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
-import { useEmailTrading, useTradesOnEthereum } from "../emailTrading";
+import { useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../emailTrading";
+import { useSignerAway } from "../signerAway";
 import { bidPrice, bidUsd, isBidExpired, isBidTrade, relayedAccept } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
 import { offerKey, useCancelledOffers, useCancelLockedOffers } from "../store/cancelledOffers";
@@ -49,8 +50,12 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
   const trades = useEmailTrading(asset ? { chainId: bid.chainId, category: asset.category } : null) === "on" && !!asset && relayedAccept(bid);
   // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
   const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
-  // And it accepts a signed one on its token there, once it may sell.
-  const reviews = useTradesOnEthereum(bid) && !web3 && isBidTrade(bid);
+  // And it accepts a signed one on its token there, once it may sell. One whose signer is gone reviews it too, and so does an
+  // account whose wallet isn't here: the review says what to do first (`signerAway.ts`).
+  const tradesNow = useTradesOnEthereum(bid);
+  const tradesLater = useTradesAfterSignIn(bid);
+  const walletAway = useSignerAway() === "web3";
+  const reviews = walletAway || ((tradesNow || tradesLater) && !web3 && isBidTrade(bid));
   // The bid its cancellation opened with: a refresh may put another bid in this row (the same row id, another bid on the
   // chain), which the open dialog never takes up.
   const [cancelling, setCancelling] = useState<Bid | null>(null);

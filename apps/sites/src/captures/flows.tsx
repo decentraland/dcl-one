@@ -31,6 +31,12 @@ const READS: CaptureAnswer[] = [
 
 // A dialog of the page's own (role) or a native one.
 const DIALOG = '[role="dialog"], dialog';
+// The cart page, once the drawer that led to it, which lists the same items and total, is closed and the prices are
+// checked: until then Checkout can't be pressed.
+const CART_PAGE = "body:not(:has(dialog[open])) .shop-cart:has(.shop-cart__sidebody button:enabled)";
+// The Ethereum order's dialog, once Buy can be pressed: while it asks to switch networks it already says how the order is
+// paid.
+const ORDER_BUY = ':is([role="dialog"], dialog):has([data-testid="order-buy"]:enabled)';
 const ITEM_PAGE = `/shop/item/${COLLECTION}/${ITEM_ID}`;
 const TOKEN_PAGE = `/shop/token/${COLLECTION}/${TOKEN_ID}`;
 
@@ -184,9 +190,9 @@ export const FLOWS: BuyFlow[] = [
     scenario: () => ({ session: "web2", entry: ITEM_PAGE, offers: offering((s) => storeMint(s)), holds: ["relay"] }),
     steps: [
       OPEN,
-      { id: "added", title: "Add to cart keeps them on the page", act: ADD_TO_CART, shows: ["Nacho Hat"] },
-      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total: 1 item"] },
-      { id: "processing", title: "Checkout sends it", act: { click: { role: "button", name: { pattern: "^checkout", flags: "i" } } }, shows: ["Nacho Hat"], release: "relay" },
+      { id: "added", title: "Add to cart keeps them on the page", act: ADD_TO_CART, shows: ["Shopping Cart (1)", "Nacho Hat"], within: DIALOG },
+      { id: "cart", title: "The cart lists it with its price", act: { click: { role: "link", name: { pattern: "cart", flags: "i" } } }, shows: ["Nacho Hat", "Total: 1 item"], within: CART_PAGE },
+      { id: "processing", title: "Checkout sends it", act: { click: { role: "button", name: { pattern: "^checkout", flags: "i" } } }, shows: ["Completing transaction..."], within: DIALOG, release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Your purchase was successful! You can find your item in the My Items tab.", "Nacho Hat"] },
     ],
   },
@@ -221,9 +227,9 @@ export const FLOWS: BuyFlow[] = [
       OPEN,
       { id: "method", title: "Buy asks how to pay", act: BUY_NOW, shows: ["Buy Item", "Credits Balance:", "Polygon MANA"], within: DIALOG },
       { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: MANA_ROW, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG, checked: { role: "checkbox", name: MANA_ROW, within: DIALOG } },
-      { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "Decentraland Collection Store"], within: DIALOG },
-      { id: "approving", title: "Approve sends the approval", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "relay" },
-      { id: "processing", title: "The sale is sent", shows: ["Completing transaction..."], within: DIALOG, release: "relay" },
+      { id: "approve", title: "Buy asks to authorize the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "Decentraland Collection Store"], within: DIALOG },
+      { id: "approving", title: "Authorize sends the authorization", act: { click: { role: "button", name: { pattern: "^authorize$", flags: "i" }, within: DIALOG } }, shows: ["Authorizing your MANA. The purchase comes next."], within: DIALOG, release: "relay" },
+      { id: "processing", title: "The sale is sent", shows: ["Complete your purchase", "Your purchase was sent", "Waiting for the transaction to confirm…"], within: DIALOG, release: "relay" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
     ],
   },
@@ -250,9 +256,9 @@ export const FLOWS: BuyFlow[] = [
       OPEN,
       { id: "method", title: "Buy asks how to pay", act: BUY_NOW, shows: ["Buy Item", "Credits Balance:", "Polygon MANA"], within: DIALOG },
       { id: "mana", title: "They pick MANA", act: { click: { role: "checkbox", name: MANA_ROW, within: DIALOG } }, shows: ["Polygon MANA"], within: DIALOG, checked: { role: "checkbox", name: MANA_ROW, within: DIALOG } },
-      { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "Decentraland Collection Store"], within: DIALOG },
-      { id: "approving", title: "Approve asks the wallet", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "signing", title: "The wallet signs the sale", shows: ["Completing transaction..."], within: DIALOG, release: "wallet" },
+      { id: "approve", title: "Buy asks to authorize the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "Decentraland Collection Store"], within: DIALOG },
+      { id: "approving", title: "Authorize asks the wallet", act: { click: { role: "button", name: { pattern: "^authorize$", flags: "i" }, within: DIALOG } }, shows: ["Authorize it in your wallet"], within: DIALOG, release: "wallet" },
+      { id: "signing", title: "The wallet signs the sale", shows: ["Complete your purchase", "Now confirm the purchase in your wallet"], within: DIALOG, release: "wallet" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
     ],
   },
@@ -265,9 +271,9 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the dialog with the price in MANA", act: BUY_NOW, shows: ["Buy Item", "Paid with MANA on Polygon."], within: DIALOG },
-      { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "Decentraland Marketplace"], within: DIALOG },
-      { id: "approving", title: "Approve asks the wallet", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "signing", title: "The wallet signs the sale", shows: ["Completing transaction..."], within: DIALOG, release: "wallet" },
+      { id: "approve", title: "Buy asks to authorize the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "Decentraland Marketplace"], within: DIALOG },
+      { id: "approving", title: "Authorize asks the wallet", act: { click: { role: "button", name: { pattern: "^authorize$", flags: "i" }, within: DIALOG } }, shows: ["Authorize it in your wallet"], within: DIALOG, release: "wallet" },
+      { id: "signing", title: "The wallet signs the sale", shows: ["Complete your purchase", "Now confirm the purchase in your wallet"], within: DIALOG, release: "wallet" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
     ],
   },
@@ -285,9 +291,9 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       OPEN,
       { id: "method", title: "Buy offers the Credits with MANA for the rest", act: BUY_NOW, shows: ["Buy Item", "Credits Balance:", "Polygon MANA"], within: DIALOG },
-      { id: "approve", title: "Buy asks to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Approve MANA spending", "Decentraland Credits"], within: DIALOG },
-      { id: "approving", title: "Approve asks the wallet", act: { click: { role: "button", name: { pattern: "^approve$", flags: "i" }, within: DIALOG } }, shows: ["Confirm in your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "signing", title: "The wallet signs the sale", shows: ["Completing transaction..."], within: DIALOG, release: "wallet" },
+      { id: "approve", title: "Buy asks to authorize the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "Decentraland Credits"], within: DIALOG },
+      { id: "approving", title: "Authorize asks the wallet", act: { click: { role: "button", name: { pattern: "^authorize$", flags: "i" }, within: DIALOG } }, shows: ["Authorize it in your wallet"], within: DIALOG, release: "wallet" },
+      { id: "signing", title: "The wallet signs the sale", shows: ["Complete your purchase", "Now confirm the purchase in your wallet"], within: DIALOG, release: "wallet" },
       { id: "complete", title: "The purchase completes", shows: ["Purchase complete!"], within: DIALOG },
     ],
   },
@@ -351,7 +357,7 @@ export const FLOWS: BuyFlow[] = [
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat", "Paid with MANA from your wallet on Ethereum"], within: DIALOG },
       { id: "approving", title: "Buy asks the wallet to approve the MANA", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["Complete your purchase", "Authorize MANA", "The purchase comes next."], within: DIALOG, release: "wallet" },
       { id: "confirming", title: "Then to send the purchase", shows: ["Buy Nacho Hat", "Now confirm the purchase in your wallet: Nacho Hat for 12 MANA.", "Waiting for your wallet…"], within: DIALOG, release: "wallet" },
-      { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is on its way to your wallet."], within: DIALOG },
+      { id: "complete", title: "The purchase completes", shows: ["Purchase complete!", "Your purchase was successful! Nacho Hat is yours. You can find it in My Items."], within: DIALOG },
     ],
   },
   {
@@ -359,11 +365,11 @@ export const FLOWS: BuyFlow[] = [
     title: "A wallet on Polygon is asked to switch to Ethereum",
     answers: READS,
     effects: { ...NOTHING, wallet: [{ switch: 1 }] },
-    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.POLYGON } }),
+    scenario: () => ({ session: "web3", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, order: ETHEREUM_ORDER_BOOK, mana: { 1: 100n * MANA }, declared: { marketplaceFeatures: true }, checkout: { walletChainId: CHAIN.POLYGON } }),
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy says the wallet is on another network", act: BUY_NOW, shows: ["Your wallet is on Polygon. This purchase runs on Ethereum."], within: DIALOG },
-      { id: "switched", title: "Switching to Ethereum lets them buy", act: { click: { role: "button", name: { pattern: "^switch to ethereum$", flags: "i" }, within: DIALOG } }, shows: ["Paid with"], within: DIALOG },
+      { id: "switched", title: "Switching to Ethereum lets them buy", act: { click: { role: "button", name: { pattern: "^switch to ethereum$", flags: "i" }, within: DIALOG } }, shows: ["Paid with"], within: ORDER_BUY },
     ],
   },
   {
@@ -375,7 +381,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
-      { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["You cancelled the request in your wallet. Nothing was bought."], within: DIALOG },
+      { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["The request was cancelled. Nothing was bought."], within: DIALOG },
     ],
   },
   {
@@ -424,14 +430,11 @@ export const FLOWS: BuyFlow[] = [
   },
   {
     id: "shop/buy/ethereum-web2",
-    title: "An email account on a token for sale on Ethereum",
+    title: "An email account that can't send on Ethereum, on a token for sale there",
     answers: READS,
     effects: NOTHING,
     scenario: () => ({ session: "web2", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 137: 100n * MANA }, declared: { marketplaceFeatures: true } }),
-    steps: [
-      TOKEN_OPEN,
-      { id: "guide", title: "Buy says what buying on Ethereum takes", act: BUY_NOW, shows: ["Some ETH on Ethereum, to pay the network fee (gas)"], within: DIALOG },
-    ],
+    steps: [{ id: "token", title: "The token page shows its price, and no Buy", shows: ["Nacho Hat #42", "Price"] }],
   },
 ];
 

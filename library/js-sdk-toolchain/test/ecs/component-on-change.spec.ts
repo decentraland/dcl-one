@@ -57,6 +57,21 @@ describe('onChange Component event', () => {
     await engine.update(1)
     expect(cb).toHaveBeenCalledWith(value)
   })
+  it('should not call a callback that was taken off, and go on with the others', async () => {
+    const other = engine.addEntity()
+    const [taken, stays] = [jest.fn(), jest.fn()]
+    for (const component of [Transform, GrowOnlyComponent]) {
+      component.onChange(other, taken)
+      component.onChange(other, stays)
+      component.__removeOnChange!(other, taken)
+      component.__removeOnChange!(entity, taken)
+    }
+    Transform.create(other)
+    GrowOnlyComponent.addValue(other, { timestamp: 1, text: 'boedo' })
+    await engine.update(1)
+    expect(taken).not.toHaveBeenCalled()
+    expect(stays).toHaveBeenCalledTimes(2)
+  })
   it('should return undefined if the component is deleted', async () => {
     console.log('-----------------------')
     engine.removeEntity(entity)

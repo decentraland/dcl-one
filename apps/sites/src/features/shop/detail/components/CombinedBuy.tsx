@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
+import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
@@ -40,7 +41,9 @@ import {
   setAuthorization,
   type ShopAuthorization,
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { formatAmount } from "@shop/checkout/lib/currency";
 import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { formatMana } from "@shop/model/money";
 import { webLock } from "@web-core/web-lock";
 import { isSettlementPending } from "@dcl/one-ui/apps/shop/checkout/purchase/gasless";
 import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -80,10 +83,14 @@ import { offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/mod
 import type { MixedPayment } from "@shop/payment/present";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
+import { manaNetworkOf } from "../../market/components/kit";
+import { confirmBought } from "../../market/lib/confirmed-sales";
 type CombinedPhase =
   | { kind: "review" }
   | { kind: "approve"; auth: ShopAuthorization }
-  | { kind: "working" }
+  /** `sent`: the sale is signed, and on its way. */
+  | { kind: "working"; sent?: boolean }
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
   | { kind: "error"; message: string; held?: HeldItem };
@@ -116,6 +123,10 @@ const UNKEPT = "This browser couldn't save this purchase's transaction. Once you
 const SPLIT_ITEM_HELD = "A purchase of this item with Credits and MANA is still confirming. Nothing was charged here.";
 const SPLITS_UNREADABLE = "This browser can't read your other purchases with Credits and MANA right now, so nothing was charged here.";
 const NO_WALLET_ACCOUNT = "Connect your wallet to pay with Credits and MANA.";
+/** While the wallet of such an account hasn't said which account it is on (`ShopWalletState.walletUnread`). */
+const CHECKING_ACCOUNT = "Checking your account…";
+/** What an account that is only guessed to be a wallet's is told instead of either (`ShopWalletState.signInUnknown`). */
+const SIGN_IN_AGAIN = "Sign in again to continue.";
 const OTHER_WALLET_ACCOUNT = "Your wallet is on another account than the one you're signed in with.";
 
 /** The exact grant's lock an approval took and hands to its sale: how to let it go, its name, and the terms it was for. */
@@ -223,6 +234,25 @@ type CombinedBuyRun = {
 
 type Terms = { offer: PurchaseOffer; mixed: MixedPayment; buyer: string };
 
+/** What `run` asks to be authorized to buy `name`, for its dialog's steps: exactly the MANA of the split. Null while it asks nothing. */
+export function splitAuthorization(run: CombinedBuyRun, name: string): AuthorizationAsked | null {
+  if (run.phase.kind !== "approve" || !run.agreed) return null;
+  const { auth } = run.phase;
+  const { credits, manaWei } = run.agreed;
+  return {
+    id: auth,
+    payment: "split",
+    auth,
+    exact: true,
+    amount: manaWei,
+    name,
+    price: <>{formatAmount(credits)} and <ShopManaText network={manaNetworkOf(auth.chainId)} amount={formatMana(manaWei, { group: true })} /></>,
+    grant: run.grant,
+    onAuthorized: run.approved,
+    onCancel: run.declined,
+  };
+}
+
 /**
  * The credits+MANA purchase itself, for the screen that draws it: Buy now's (BuyModal), which shows it on upstream's own
  * screens. The terms are the ones `start` saw: an approval in between never changes them.
@@ -245,8 +275,10 @@ export function useCombinedBuy({
   // A finished purchase spent MANA and Credits: the balances and the buyer's lists are read again, as the checkout does
   // after its own purchases. The item's page reads itself again once the dialog is gone (BuyModal's `onSent`), and once more
   // here when the purchase is only found done after that.
-  const finished = () => {
+  const finished = (buyer: string | null) => {
     invalidateAfterPurchase(qc);
+    const { chainId, contract, token } = line.asset;
+    if (buyer && token.kind === "item") confirmBought({ kind: "copies", contractAddress: contract, itemId: token.itemId, copies: 1 }, buyer, chainId);
     if (!mounted.current) invalidateShopQueries();
   };
   const [phase, setPhase] = useState<CombinedPhase>({ kind: "review" });
@@ -373,7 +405,9 @@ export function useCombinedBuy({
     [provider],
   );
   const busy = phase.kind === "working";
-  const blocked = !provider || !wallet.account ? NO_WALLET_ACCOUNT : wallet.accountMismatch ? OTHER_WALLET_ACCOUNT : null;
+  const noWallet = wallet.signInUnknown ? SIGN_IN_AGAIN : NO_WALLET_ACCOUNT;
+  const otherWallet = wallet.signInUnknown ? SIGN_IN_AGAIN : OTHER_WALLET_ACCOUNT;
+  const blocked = !provider || !wallet.account ? noWallet : wallet.accountMismatch ? otherWallet : wallet.walletUnread ? CHECKING_ACCOUNT : null;
 
   /** The rail context of the confirmation `review`: the press's own signs only what it confirmed. */
   function context(review: ReviewToken): RailContext | null {
@@ -471,7 +505,7 @@ export function useCombinedBuy({
       if (accountChanges.current === asked) activeAccount.current ??= accounts?.[0]?.toLowerCase() || null;
     }
     if (activeAccount.current?.toLowerCase() !== ctx.buyer.toLowerCase()) {
-      setPhase({ kind: "error", message: activeAccount.current ? OTHER_WALLET_ACCOUNT : NO_WALLET_ACCOUNT });
+      setPhase({ kind: "error", message: activeAccount.current ? otherWallet : noWallet });
       return;
     }
     await proveCreditsOver(ctx.buyer);
@@ -615,7 +649,7 @@ export function useCombinedBuy({
       setSent(null);
       if (settled.kind === "spent") {
         setPhase({ kind: "success", txHash: settled.txHash });
-        finished();
+        finished(ctx.buyer);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
       return true;
     };
@@ -670,6 +704,7 @@ export function useCombinedBuy({
         onBroadcast: ({ txHash }: { txHash: string }) => {
           sentHash = txHash;
           guard.current.broadcast(id, txHash);
+          setPhase({ kind: "working", sent: true });
         },
         // A revert of its hash settles nothing on its own (see below): what it says goes to the resolver.
         onReverted: ({ txHash }: { txHash: string | null }) => {
@@ -693,10 +728,12 @@ export function useCombinedBuy({
           dispatched = true;
         },
         // And the identity of the exact bytes it leaves as, recorded before they leave: only a revert of those is this sale's.
-        onEnvelope: (dispatchedAs: `0x${string}`) => {
+        onEnvelope: (dispatchedAs: `0x${string}`, by: "relay" | "wallet") => {
           // Its terms come first (`onDispatch`); bytes with none recorded before them are not sent.
           if (!kept.sale) throw new SplitNotRecorded(NOT_RECORDED);
           recordSale({ ...kept.sale, envelope: splitEnvelope(dispatchedAs) });
+          // The relay has the buyer's signature. The wallet is only now asked to send it: that is sent once it has a hash.
+          setPhase({ kind: "working", sent: by === "relay" });
         },
       };
       const hash =
@@ -740,7 +777,7 @@ export function useCombinedBuy({
             : isAuthorizationPending(e) || (stillPending && !dispatched)
               ? "Your MANA approval is still confirming, so nothing was bought. Try again in a moment."
               : isRejection(e) || isSignatureDeclined(e)
-                ? "You cancelled the request in your wallet. Nothing was charged."
+                ? "The request was cancelled. Nothing was charged."
                 : isRevertedTxError(e)
                   ? APPROVAL_REVERTED
                   : friendlyError(e, FALLBACK, { sale: true });
@@ -809,7 +846,7 @@ export function useCombinedBuy({
     setSent(null);
     if (settled.kind === "spent") {
       setPhase({ kind: "success", txHash: settled.txHash });
-      finished();
+      finished(account);
     } else if (settled.kind === "elsewhere") {
       // Its credit paid for something else: nothing was bought here, and there is no credit left to give back.
       setPhase({ kind: "error", message: SPENT_ELSEWHERE });

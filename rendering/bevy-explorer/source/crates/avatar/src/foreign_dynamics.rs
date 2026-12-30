@@ -324,8 +324,15 @@ fn foreign_movement(
 }
 
 /// The selected player's movement in the `/foreign_movement` report: its rendered transform, its
-/// animation state and, once a state arrived, the newest one and its playback. The comms
-/// end-to-end tool reads `position`, the rendered translation.
+/// animation state and, once a state arrived, the newest one and its playback.
+///
+/// `timeline.drawn_secs` is the real time, seconds since the engine started, of the frame that
+/// drew `position`. Commands run before a frame's poses are written, so that is the frame before
+/// the one that answers.
+///
+/// The comms end-to-end tool reads `position` (rendered translation in Bevy coordinates),
+/// `timestamp`, `age`, `timeline.lead_ms` and `timeline.drawn_secs`, along with the report's
+/// `count` and `wallet`.
 fn movement_report(
     report: &mut serde_json::Value,
     pose: Option<&Transform>,
@@ -378,6 +385,7 @@ fn movement_report(
     report["timeline"] = json!({
         "delay_target_ms": timeline.target_delay() * 1000.0,
         "lead_ms": timeline.step.map(|step| (sample.server_secs - step.t_play) * 1000.0),
+        "drawn_secs": timeline.stepped_secs,
         "rate": timeline.step.map(|step| step.rate),
         "buffered": timeline.buffer.points().len(),
         "offset_m": timeline.pose.map(|pose| pose.offset.length()),
@@ -436,6 +444,8 @@ pub(crate) struct RemoteTimeline {
     newest: Option<Received>,
     /// This frame's playhead, from [`advance_remote_playheads`].
     step: Option<PlayheadStep>,
+    /// The real time `step` was made at, seconds: the pose drawn from it is the avatar's then.
+    stepped_secs: Option<f64>,
     /// This frame's pose, from [`sample_remote_poses`].
     pose: Option<RenderedPose>,
     states: StateSampler,
@@ -497,6 +507,7 @@ impl RemoteTimeline {
             cadence: Cadence::default(),
             newest: None,
             step: None,
+            stepped_secs: None,
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
@@ -620,6 +631,7 @@ impl RemoteTimeline {
             self.delay
                 .advance_to(now_real, theta, dt_real, &playback.pace),
         );
+        self.stepped_secs = Some(now_real);
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
@@ -2220,18 +2232,30 @@ mod tests {
     }
 
     #[test]
-    fn the_movement_report_keeps_the_position_the_comms_end_to_end_tool_reads() {
+    fn the_movement_report_keeps_the_fields_the_comms_end_to_end_tool_reads() {
         let mut timeline = RemoteTimeline::new();
-        timeline.ingest(
-            received(5.0, Vec3::X),
-            1.0 / 60.0,
-            &mut PulseClock::default(),
-        );
-        let mut report = json!({});
+        let mut clock = PulseClock::default();
+        timeline.ingest(received(5.0, Vec3::X), 1.0 / 60.0, &mut clock);
         let rendered = Transform::from_xyz(1.0, 2.0, 3.0);
-        movement_report(&mut report, Some(&rendered), Some(&timeline), None, 6.0);
+        let report = |timeline: &RemoteTimeline| {
+            let mut report = json!({});
+            movement_report(&mut report, Some(&rendered), Some(timeline), None, 6.0);
+            report
+        };
+        // A state arrived and no frame has played it yet.
+        let waiting = report(&timeline);
+        assert!(waiting["timeline"]["lead_ms"].is_null());
+        assert!(waiting["timeline"]["drawn_secs"].is_null());
+
+        timeline.advance(5.75, 1.0 / 60.0, &clock.floor, &RemotePlayback::default());
+        let report = report(&timeline);
         assert_eq!(report["position"], json!([1.0, 2.0, 3.0]));
         assert_eq!(report["target"], json!([5.0, 0.0, 0.0]));
+        assert_eq!(report["timestamp"], json!(5.0));
+        assert_eq!(report["age"], json!(1.0));
+        assert!(report["timeline"]["lead_ms"].is_f64());
+        // The frame that drew the pose, not the later one that answers.
+        assert_eq!(report["timeline"]["drawn_secs"], json!(5.75));
     }
 
     /// A regular delta at `s`, at `x = s` and moving at `velocity`, as playback takes it in.

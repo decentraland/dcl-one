@@ -116,6 +116,7 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["POST /shop-api/v1/picks/{}", ["POST /marketplace-api/v1/picks/{}"]],
   ["POST /shop-api/v1/rentals-listings", ["POST /signatures-api/v1/rentals-listings", "POST /v1/rentals-listings"]],
   ["POST /shop-api/v1/trades", ["POST /marketplace-api/v1/trades"]],
+  ["POST /shop-api/v1/transaction-effects", ["POST /marketplace-api/v1/transaction-effects"]],
   ["POST /shop-api/v1/transak/widget-url", ["POST /marketplace-api/v1/transak/widget-url"]],
   ["POST /shop-api/v1/wert/sign", ["POST /marketplace-api/v1/wert/sign"]],
   ["PUT /shop-api/v1/lists/{}", ["PUT /marketplace-api/v1/lists/{}"]],
@@ -134,6 +135,11 @@ function shopUiRoutes(): Map<string, Set<string>> {
   const reportedSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/reported_tokens.rs"), "utf8");
   expect(reportedSource).toContain('pub const PATH: &str = "/v1/reported-tokens/{chain_id}/{contract}/{token_id}";');
   routes.set(`GET ${norm("/shop-api/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}")}`, new Set());
+  const market = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/mod.rs"), "utf8");
+  for (const path of ["/v3/catalog/item-listings", "/v3/catalog/token-resale"]) {
+    expect(market).toContain(`.route("${path}", get(`);
+    routes.set(`GET /shop-api${path}`, new Set([`GET /marketplace-api${path}`]));
+  }
   return routes;
 }
 

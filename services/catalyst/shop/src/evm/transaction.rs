@@ -33,7 +33,7 @@ use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
 use crate::market::moderation;
 use crate::shared::auth_relays::recovery::{Pending, Providers};
-use crate::types::{AssetId, is_hex_address};
+use crate::types::{AssetId, ManaUsdRate, is_hex_address};
 
 #[derive(Debug, Clone)]
 pub struct TransactionData {
@@ -747,7 +747,7 @@ impl TransactionComponent {
             .await
             .inspect_err(|_| super::metrics::validation("self_relay"))?;
         self.check_contract_address(contracts, tx).await?;
-        check_sale_price(settings, tx)?;
+        check_sale_price(settings, tx, self.sale_rate(settings, tx).await)?;
         let verified = self.check_meta_tx_signature(tx).await?;
         self.check_user_quota(settings.max_transactions_per_day, sender)
             .await?;
@@ -755,6 +755,22 @@ impl TransactionComponent {
             self.check_gas_price(settings).await?;
         }
         Ok(verified)
+    }
+
+    /// The rate the minimum weighs a dollar price of `tx` at: the one its purchase quote uses
+    /// (`mana::quote::mana_usd_rates`). `None` with no current one, or where no price is in dollars.
+    async fn sale_rate(&self, settings: &Settings, tx: &TransactionData) -> Option<ManaUsdRate> {
+        let (kind, _) = sale_target_call(settings, tx)?;
+        if kind != abi::SaleKind::OffChainMarketplace {
+            return None;
+        }
+        crate::mana::quote::mana_usd_rates(&self.pool)
+            .await
+            .inspect_err(
+                |error| tracing::warn!(%error, "no MANA/USD rate for the minimum sale value"),
+            )
+            .ok()?
+            .purchase
     }
 
     /// Refuses a meta-transaction whose `userAddress` is one of this node's relayer accounts,
@@ -1227,12 +1243,20 @@ pub(super) fn settled_assets(
 /// The minimum sale price, on every registered sale target of the relay's
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
 /// Accepted trades of a shape it cannot price are refused whatever the floor
-/// (`abi::SalePrice::Unpriceable`).
-fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
+/// (`abi::SalePrice::Unpriceable`). A price in dollars is compared as the MANA it
+/// settles for at `rate`; without one, as that many MANA, and a sale under the minimum that a
+/// rate could lift over it is refused as unavailable. The purchase quote offers no relayed
+/// MANA below the same minimum (`policy::Authoritative::with_relay_minimum`).
+fn check_sale_price(
+    settings: &Settings,
+    tx: &TransactionData,
+    rate: Option<ManaUsdRate>,
+) -> Result<(), ApiError> {
     let Some((kind, full_data)) = sale_target_call(settings, tx) else {
         return Ok(());
     };
-    let sale_price = match abi::sale_price(&full_data, settings.collections_chain_id, kind) {
+    let sale_price = match abi::sale_price_at(&full_data, settings.collections_chain_id, kind, rate)
+    {
         abi::SalePrice::NotASale => return Ok(()),
         abi::SalePrice::Unpriceable(reason) => {
             return Err(ApiError::InvalidTransaction(format!(
@@ -1244,6 +1268,19 @@ fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), Api
     let min = U256::from_str_radix(&settings.min_sale_value_in_wei, 10)
         .map_err(|e| ApiError::Internal(format!("bad MIN_SALE_VALUE_IN_WEI: {e}")))?;
     if sale_price < min {
+        // The rate that gives the most MANA for a dollar: a price still under the minimum passes at none.
+        let most_mana = ManaUsdRate::new(U256::from(1u64), 18);
+        let chain_id = settings.collections_chain_id;
+        if rate.is_none()
+            && matches!(abi::sale_price_at(&full_data, chain_id, kind, most_mana),
+                abi::SalePrice::Priced(price) if price >= min)
+        {
+            return Err(ApiError::RelayerUnavailable(
+                "The price of MANA isn't known right now, so this sale's price in dollars can't be compared with the \
+                 allowed minimum. Try again in a few minutes."
+                    .into(),
+            ));
+        }
         return Err(ApiError::InvalidSalePrice(format!(
             "The transaction data contains a sale price that's lower than the allowed minimum. Sale price: {sale_price} - \
              Minimum price: {min}"
@@ -1855,7 +1892,7 @@ mod tests {
                 settings.min_sale_value_in_wei = floor.into();
                 assert!(
                     matches!(
-                        check_sale_price(&settings, &tx),
+                        check_sale_price(&settings, &tx, None),
                         Err(ApiError::InvalidTransaction(_))
                     ),
                     "{what}, floor {floor}"
@@ -1884,14 +1921,14 @@ mod tests {
         let mut settings = Settings::for_tests();
         settings.min_sale_value_in_wei = "1000000000000000000".into();
         let accept = bid_accept_tx(hex_of(accept_of(vec![bid.clone()])));
-        assert!(check_sale_price(&settings, &accept).is_ok());
+        assert!(check_sale_price(&settings, &accept, None).is_ok());
         assert!(is_paid_call(&settings, &accept));
         // Cancelling the same signature sells nothing: a free call.
         let cancel = alloy_sol_types::SolCall::abi_encode(&abi::offchain::cancelSignatureCall {
             _trades: vec![bid],
         });
         let cancel = bid_accept_tx(hex_of(wrap_combined(cancel)));
-        assert!(check_sale_price(&settings, &cancel).is_ok());
+        assert!(check_sale_price(&settings, &cancel, None).is_ok());
         assert!(!is_paid_call(&settings, &cancel));
     }
 
@@ -1922,7 +1959,7 @@ mod tests {
             params: vec![format!("{:#x}", contracts.marketplace_v2), calldata.clone()],
         };
         assert!(matches!(
-            check_sale_price(&settings, &cheap),
+            check_sale_price(&settings, &cheap, None),
             Err(ApiError::InvalidSalePrice(_))
         ));
         let elsewhere = TransactionData {
@@ -1930,7 +1967,7 @@ mod tests {
             params: vec![CONTRACT.into(), calldata],
         };
         assert!(
-            check_sale_price(&settings, &elsewhere).is_ok(),
+            check_sale_price(&settings, &elsewhere, None).is_ok(),
             "the floor is a rule of the registered sale targets"
         );
     }

@@ -1,12 +1,15 @@
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer'
-import type { CrdtMessageHeader, IEngine, INetowrkEntity, ComponentDefinition } from '@dcl/ecs'
+import type { CrdtMessageHeader, Entity, IEngine, INetowrkEntity, ComponentDefinition } from '@dcl/ecs'
 import {
   CrdtMessageProtocol,
   CrdtMessageType,
+  DeleteComponent,
+  DeleteComponentNetwork,
   PutComponentOperation,
   PutNetworkComponentOperation,
   SyncComponents as _SyncComponents,
   NetworkEntity as _NetworkEntity,
+  NetworkParent as _NetworkParent,
   VideoEvent,
   AudioEvent,
   EngineInfo,
@@ -26,6 +29,7 @@ import {
   TriggerAreaResult
 } from '@dcl/ecs'
 import { LIVEKIT_MAX_SIZE } from '@dcl/ecs/dist/systems/crdt'
+import { getBuiltParts } from './level-parts'
 
 export const NOT_SYNC_COMPONENTS: ComponentDefinition<unknown>[] = [
   VideoEvent,
@@ -70,7 +74,18 @@ export function engineToCrdt(engine: IEngine): Uint8Array[] {
   const crdtBuffer = new ReadWriteByteBuffer()
   const networkBuffer = new ReadWriteByteBuffer()
   const NetworkEntity = engine.getComponent(_NetworkEntity.componentId) as INetowrkEntity
+  const SyncComponents = engine.getComponent(_SyncComponents.componentId) as typeof _SyncComponents
+  const builtParts = getBuiltParts(engine)
   const chunks: Uint8Array[] = []
+
+  /** Whether peers have this of a loaded level already, as they make its parts themselves. */
+  function isKnown(entity: Entity, componentId: number, timestamp: number): boolean {
+    const fromLevel = builtParts.get(entity)
+    if (!fromLevel) return false
+    if (timestamp <= 1 && fromLevel.has(componentId)) return true
+    if (componentId === _NetworkParent.componentId || componentId === SyncComponents.componentId) return false
+    return !SyncComponents.getOrNull(entity)?.componentIds.includes(componentId)
+  }
 
   for (const itComponentDefinition of engine.componentsIter()) {
     if (!shouldSyncComponent(itComponentDefinition)) {
@@ -109,13 +124,30 @@ export function engineToCrdt(engine: IEngine): Uint8Array[] {
         }
       }
 
-      if (networkEntity) {
+      if (networkEntity && !isKnown(message.entityId, message.componentId, message.timestamp)) {
         PutNetworkComponentOperation.write(
           networkEntity.entityId,
           message.timestamp,
           message.componentId,
           networkEntity.networkId,
           message.data,
+          networkBuffer
+        )
+      }
+    } else if (header.type === CrdtMessageType.DELETE_COMPONENT) {
+      const { entityId, componentId, timestamp } = DeleteComponent.read(crdtBuffer)!
+      const networkEntity = NetworkEntity.getOrNull(entityId)
+      // Only the parts of a level are made again with the component that is gone here
+      if (networkEntity && builtParts.has(entityId) && !isKnown(entityId, componentId, timestamp)) {
+        if (networkBuffer.currentWriteOffset() / 1024 > LIVEKIT_MAX_SIZE) {
+          chunks.push(networkBuffer.toCopiedBinary())
+          networkBuffer.resetBuffer()
+        }
+        DeleteComponentNetwork.write(
+          networkEntity.entityId,
+          componentId,
+          timestamp,
+          networkEntity.networkId,
           networkBuffer
         )
       }

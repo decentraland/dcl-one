@@ -308,8 +308,8 @@ frame-time snapshots, the frame-time breakdown and the memory tiers; a `performa
 build adds Render and Profiler, Bevy's per-pass render timings and the scope profiler
 ([profiling](profiling.md)).
 In **LOD**, **Debug imposters** colors the visible 3D proxies by the requested tile, so two
-neighbors sharing a fallback bake are distinguishable. Turning it off restores the original
-shaders. In any build, `/debug_imposters [true|false]` sets the same session toggle and replies
+neighbors sharing a fallback bake are distinguishable. Turning it off puts the original
+materials back. In any build, `/debug_imposters [true|false]` sets the same session toggle and replies
 with `debug imposters: true` or `debug imposters: false`. `/lod_state` reports `debug_imposters`
 along with tile counts, asset counts and VRAM.
 The room, voice, rendering, media and avatar sections appear with the plugins that
@@ -1037,7 +1037,8 @@ of the contract.
   invalid directive rejects the whole string. The debug panel's Log levels section shows both
   filters, applies directives and resets. The filter applies to every layer, so a filter that
   drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
-  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+  the profiler's spans, and one that drops `autopilot`, `perf_summary`, `scene_timing` or `perf`
+  drops benchmark log lines.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.

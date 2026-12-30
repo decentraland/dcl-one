@@ -3,7 +3,8 @@ import type { AuthIdentity } from "../auth/types";
 import { isIdentityExpired } from "../auth/expiry";
 import { getIdentity } from "../auth/session";
 import { catalystBase, postPublicJSON } from "./client";
-import { buildEntity, deployEntity, signEntityId } from "./deployment";
+import type { AuthLink } from "@web-core/auth/identity";
+import { buildEntity, deployEntity, signEntityId, type BuiltEntity } from "./deployment";
 
 export const profileName = /^[a-zA-Z0-9]{1,15}$/;
 
@@ -17,6 +18,7 @@ const profile = z.object({
   id: z.string().min(1),
   type: z.literal("profile"),
   pointers: z.array(z.string()),
+  timestamp: z.number().optional(),
   metadata: z.object({
     avatars: z.tuple([z.object({
       name: z.string().optional(),
@@ -26,20 +28,20 @@ const profile = z.object({
   }).passthrough(),
 });
 
-type Profile = z.infer<typeof profile>;
+export type Profile = z.infer<typeof profile>;
 export type Starter = { body: string; image: string; avatar: z.infer<typeof appearance> };
 
-async function active(pointers: string[], signal?: AbortSignal) {
+async function active(pointers: string[], signal?: AbortSignal, fetchImpl?: typeof fetch) {
   const timeout = AbortSignal.timeout(8000);
-  const raw = await postPublicJSON("/content/entities/active", { pointers }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const raw = await postPublicJSON("/content/entities/active", { pointers }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, fetchImpl });
   return z.array(profile).parse(raw);
 }
 
 // Only a successful empty result authorizes a new profile. An unnamed profile
 // can be completed without replacing its appearance or other metadata.
-export async function readProfile(signer: string, signal?: AbortSignal) {
+export async function readProfile(signer: string, signal?: AbortSignal, fetchImpl?: typeof fetch) {
   const pointer = signer.toLowerCase();
-  const rows = await active([pointer], signal);
+  const rows = await active([pointer], signal, fetchImpl);
   if (!rows.length) return null;
   if (rows.length !== 1 || !rows[0].pointers.includes(pointer)) throw new Error("Unexpected profile response");
   return rows[0];
@@ -76,6 +78,28 @@ export function currentAppearance(row: Profile | null): Starter | null {
   return { avatar, body: avatar.bodyShape, image: portrait(row.id) };
 }
 
+export type SignedProfile = { built: BuiltEntity; authChain: AuthLink[] };
+
+/** The account's profile entity over `metadata`, signed with its session's own key: no wallet is asked. */
+export async function signProfile(identity: AuthIdentity, metadata: unknown, timestamp: number): Promise<SignedProfile> {
+  const built = await buildEntity({ type: "profile", pointers: [identity.signer.toLowerCase()], files: new Map(), timestamp, metadata });
+  return { built, authChain: await signEntityId(identity, built.entityId) };
+}
+
+/** Whether `identity` is still the session signed in here, and good for `marginMs` more. */
+export function isCurrentSession(identity: AuthIdentity, marginMs = 0) {
+  const session = getIdentity();
+  return !isIdentityExpired(identity, Date.now() + marginMs) && session?.ephemeral.address === identity.ephemeral.address && session.signer === identity.signer;
+}
+
+export async function sendProfile(identity: AuthIdentity, { built, authChain }: SignedProfile) {
+  if (!isCurrentSession(identity)) throw new Error("Session changed");
+  await deployEntity({
+    contentUrl: catalystBase() + "/content", built, authChain,
+    fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15000) }),
+  });
+}
+
 export async function saveInitialProfile(identity: AuthIdentity, previous: Profile | null, starter: Starter, name: string) {
   if (!profileName.test(name)) throw new Error("Invalid profile name");
   const pointer = identity.signer.toLowerCase();
@@ -91,18 +115,7 @@ export async function saveInitialProfile(identity: AuthIdentity, previous: Profi
     description: "", tutorialStep: 0, hasClaimedName: false, hasConnectedWeb3: true,
     ...old, name, avatar, ethAddress: pointer, userId: pointer, version: (old?.version ?? 0) + 1,
   };
-  const built = await buildEntity({
-    type: "profile", pointers: [pointer], files: new Map(), timestamp,
-    metadata: { ...current?.metadata, avatars: [player] },
-  });
-  const authChain = await signEntityId(identity, built.entityId);
-  const session = getIdentity();
-  if (isIdentityExpired(identity) || session?.ephemeral.address !== identity.ephemeral.address || session.signer !== identity.signer) {
-    throw new Error("Session changed");
-  }
-  await deployEntity({
-    contentUrl: catalystBase() + "/content", built, authChain,
-    fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15000) }),
-  });
+  const signed = await signProfile(identity, { ...current?.metadata, avatars: [player] }, timestamp);
+  await sendProfile(identity, signed);
   if (!hasName(await readProfile(pointer))) throw new Error("Profile not confirmed");
 }

@@ -3,11 +3,11 @@
 // lagging index says how far behind it is. A fresh, complete answer renders nothing, or with `stamp`
 // a quiet "Updated N ago".
 
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { coarseDuration } from '../../../web-core/freshness/coarseDuration'
 import { needsNotice, type Freshness } from '../../../shop/discovery/freshnessState'
 import { t } from '../../../shop/discovery/intl'
-import { GeneralInfoButton } from '../../foundations/icons/general'
 import styles from './ShopIndexNotice.module.css'
 
 export function ShopIndexNotice({
@@ -46,22 +46,21 @@ export function ShopIndexNotice({
       ? t('freshness.asOf', { ago: `${coarseDuration(now - freshness.asOf)} ago` })
       : null
   return (
-    <div
+    <Alert
+      tone={freshness.kind === 'unavailable' ? 'warning' : 'info'}
       className={styles.index_notice}
-      role="status"
       data-testid="index-notice"
       data-kind={freshness.kind}
+      actions={
+        onRetry ? (
+          <Button variant="secondary" size="sm" onClick={onRetry}>
+            {t('freshness.retry')}
+          </Button>
+        ) : undefined
+      }
     >
-      <GeneralInfoButton aria-hidden="true" size={18} />
-      <p>
-        {text}
-        {asOf ? <span className={styles.asof}> {asOf}</span> : null}
-      </p>
-      {onRetry ? (
-        <Button variant="secondary" size="sm" onClick={onRetry}>
-          {t('freshness.retry')}
-        </Button>
-      ) : null}
-    </div>
+      {text}
+      {asOf ? ` ${asOf}` : null}
+    </Alert>
   )
 }

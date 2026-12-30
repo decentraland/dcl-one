@@ -67,9 +67,10 @@ export function isWorldName(name: string): boolean {
 
 /** The world a realm is, lowercased, from the realm's own name (`name.dcl.eth`) or its address on
  *  a worlds server (`…/world/name.dcl.eth`); null for a realm that is no world. A short name is
- *  not enough here: other realms have one too. */
+ *  not enough here: other realms have one too. Only the address's path counts: a link can carry
+ *  any query. */
 export function worldOfRealm(realm: string): string | null {
-  const name = /\/world\/([^/?#]+)\/?$/.exec(realm)?.[1] ?? realm
+  const name = /^[^?#]*\/world\/([^/?#]+)\/?(?:[?#]|$)/.exec(realm)?.[1] ?? realm
   return isFullWorldName(name) ? name.toLowerCase() : null
 }
 

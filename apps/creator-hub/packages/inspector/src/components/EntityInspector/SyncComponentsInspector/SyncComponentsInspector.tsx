@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
 import { cx } from '../../../lib/utils/cx';
 import { CrdtMessageType, type ISyncComponentsType } from '@dcl/ecs';
 
@@ -9,6 +9,7 @@ import { useChange } from '../../../hooks/sdk/useChange';
 import { analytics, Event } from '../../../lib/logic/analytics';
 import { getAssetByModel } from '../../../lib/logic/catalog';
 import { CoreComponents } from '../../../lib/sdk/components';
+import { addNetworkEntity } from '../../../lib/sdk/enum-entity';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
 import { CheckboxField, InfoTooltip } from '../../ui';
@@ -28,7 +29,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const { NetworkEntity, SyncComponents, GltfContainer } = sdk.components;
 
   const hasSyncComponents = useHasComponent(entity, SyncComponents);
-  const hasNetworkEntity = useHasComponent(entity, NetworkEntity);
   const [componentValue, setComponentValue] = useComponentValue<ISyncComponentsType>(
     entity,
     SyncComponents,
@@ -57,17 +57,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     }
   }, []);
 
-  useEffect(() => {
-    if (!hasNetworkEntity && hasSyncComponents) {
-      sdk.operations.addComponent(entity, NetworkEntity.componentId);
-      sdk.operations.updateValue(NetworkEntity, entity, {
-        entityId: sdk.enumEntity.getNextEnumEntityId(),
-        networkId: 0,
-      });
-      void sdk.operations.dispatch();
-    }
-  }, [entity, hasSyncComponents]);
-
   const handleRemove = useCallback(async () => {
     sdk.operations.removeComponent(entity, NetworkEntity);
     sdk.operations.removeComponent(entity, SyncComponents);
@@ -83,6 +72,8 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   const handleChange = useCallback(
     (componentId: number) => {
+      // An item can lack it, and to add it when the item is selected would be an edit.
+      addNetworkEntity(sdk.engine, entity);
       if (componentValue.componentIds.includes(componentId)) {
         setComponentValue({
           componentIds: componentValue.componentIds.filter($ => $ !== componentId),

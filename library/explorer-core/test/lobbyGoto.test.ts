@@ -49,6 +49,14 @@ describe('lobby go to', () => {
     expect(worldOfRealm('https://worlds.example/world/mana.dcl.eth')).toBe('mana.dcl.eth')
     expect(worldOfRealm('https://worlds.example/world/name.eth/')).toBe('name.eth')
     expect(worldOfRealm('https://worlds.example/world/Your.world.eth')).toBe('your.world.eth')
+    expect(worldOfRealm('https://worlds.example/world/arcade.my-guild.eth')).toBe('arcade.my-guild.eth')
+    expect(worldOfRealm('arcade.my-guild.eth')).toBe('arcade.my-guild.eth')
+    // the path alone: a query or a fragment names no world, and hides none
+    for (const tail of ['?x=/world/other.dcl.eth', '#/world/other.dcl.eth', '/?x=/world/other.dcl.eth#/world/other.dcl.eth']) {
+      expect(worldOfRealm(`https://worlds.example/world/mana.dcl.eth${tail}`)).toBe('mana.dcl.eth')
+      expect(worldOfRealm(`https://worlds.example/world/mana.dcl.eth/about${tail}`)).toBeNull()
+      expect(worldOfRealm(`https://realm.example${tail}`)).toBeNull()
+    }
     // Genesis City's realm, a preview's, and a short name any realm may have
     for (const realm of ['main', 'https://realm.example/main', 'http://localhost:8000', 'LocalPreview', '']) expect(worldOfRealm(realm)).toBeNull()
   })

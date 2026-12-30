@@ -92,7 +92,7 @@ export function signedInAs(from: string): () => boolean {
   return () => (held &&= sameSignIn(managedSignIn(from), now));
 }
 
-const SIGN_IN_ENDED = "Your wallet sign-in has ended. Sign in again.";
+const SIGN_IN_ENDED = "Your sign-in has ended. Sign in again.";
 
 /** A confirmed operation's signature: `live`, the confirmation it is for, and `signIn`, the sign-in it was confirmed under. */
 export type Confirmed = { live: () => boolean; signIn: ManagedSignIn | null };

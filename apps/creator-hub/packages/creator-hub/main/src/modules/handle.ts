@@ -21,6 +21,10 @@ const CONTENT_CHANNELS = new Set<keyof Ipc>([
   'electron.fetchAuthIdentity',
 ]);
 
+// Sent many times a second while a scene that logs every frame plays: a line each would push
+// everything else out of the log an issue report attaches. Their errors are still logged.
+const UNLOGGED_CHANNELS = new Set<keyof Ipc>(['console.pushSceneLogs']);
+
 /** Data URLs and binary values (an imported texture's bytes) are logged as their size alone. */
 function shortenData(value: unknown) {
   if (ArrayBuffer.isView(value)) return `[${value.byteLength} bytes]`;
@@ -58,7 +62,9 @@ export async function handle<T extends keyof Ipc>(
 ) {
   ipcMain.handle(channel, async (event, ...args) => {
     try {
-      log.info(`[IPC] channel=${channel} ${logArgs(channel, args)}`.trim());
+      if (!UNLOGGED_CHANNELS.has(channel)) {
+        log.info(`[IPC] channel=${channel} ${logArgs(channel, args)}`.trim());
+      }
       const value = await handler(event, ...(args as Parameters<Ipc[T]>));
       const result: IpcResult<typeof value> = {
         success: true,

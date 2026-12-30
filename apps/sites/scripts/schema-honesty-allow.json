@@ -30,6 +30,42 @@
     "why": "`referrerFromAddress` is the no-profile state, not a profile: `name: null` and `resolved: false`, the same value `fetchReferrerProfile` gives an address with no Catalyst profile. The invite page reads `name: null` as decentraland.org does when its profile query has no data (sites@17b3535a InvitePage.tsx: `getInviterName(null)` falls back to the generic title), so a failed read shows the page without a name and never an invented one."
   },
   {
+    "file": "src/data/lib/catalyst/assign-name.ts",
+    "rule": "fabricating-catch",
+    "text": "return \"failed\";",
+    "why": "`failed` is one of the named outcomes of this action, shown as a failure and never as a profile or a success. Here the profile could not be read, so there is nothing to send."
+  },
+  {
+    "file": "src/data/lib/catalyst/assign-name.ts",
+    "rule": "fabricating-catch",
+    "text": "return \"failed\";",
+    "why": "`failed` is one of the named outcomes of this action, shown as a failure and never as a profile or a success. Here the profile could not be read again right before sending, so this try is not sent."
+  },
+  {
+    "file": "src/data/lib/catalyst/assign-name.ts",
+    "rule": "fabricating-catch",
+    "text": "return \"failed\";",
+    "why": "`failed` is one of the named outcomes of this action, shown as a failure and never as a profile or a success. Here the content server refused the profile twice because it holds a newer one."
+  },
+  {
+    "file": "src/data/lib/catalyst/assign-name.ts",
+    "rule": "fabricating-catch",
+    "text": "return \"failed\";",
+    "why": "`failed` is one of the named outcomes of this action, shown as a failure and never as a profile or a success. Here the content server answered with a refusal no other branch names. A send with no answer reads the profile back instead, and answers `unconfirmed` when that can't tell."
+  },
+  {
+    "file": "src/data/lib/catalyst/assign-name.ts",
+    "rule": "fabricating-catch",
+    "text": "return \"not-ready\";",
+    "why": "Read from the refusal itself: the content server answered that the account does not own the NAME, and still did after about a minute of tries. The buyer is told to try again in a few minutes."
+  },
+  {
+    "file": "src/data/lib/catalyst/assign-name.ts",
+    "rule": "fabricating-catch",
+    "text": "return \"worn\";",
+    "why": "Read from the refusal itself: the content server answered that the avatar wears items the account does not own. The buyer is told to change them and try again."
+  },
+  {
     "file": "src/data/lib/catalyst/social/profile.ts",
     "rule": "fabricating-catch",
     "text": "return \"unknown\";",

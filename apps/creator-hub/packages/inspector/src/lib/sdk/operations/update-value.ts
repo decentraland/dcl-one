@@ -4,8 +4,10 @@ import type {
   LastWriteWinElementSetComponentDefinition,
   TransformType,
 } from '@dcl/ecs';
-import { CoreComponents } from '../components/types';
+import { CoreComponents, EditorComponentNames } from '../components/types';
+import { syncAdminItems } from './admin-items';
 import { syncAreaWithScale } from './area-size';
+import { syncPlatformTween } from './platform-tween';
 
 export function updateValue(engine: IEngine) {
   return function updateValue<T = unknown>(
@@ -25,10 +27,18 @@ export function updateValue(engine: IEngine) {
     // Transform writes go through (Transform panel and gizmo commits alike),
     // and it runs before the dispatch, so scale + area share one undo step.
     if (component.componentName === CoreComponents.TRANSFORM) {
-      const scale = (data as Partial<TransformType>).scale;
+      const { scale, position } = data as Partial<TransformType>;
       if (scale) {
         syncAreaWithScale(engine, entity, scale);
       }
+      if (position) {
+        syncPlatformTween(engine, entity);
+      }
+    }
+    if (component.componentName === EditorComponentNames.AdminTools) {
+      syncAdminItems(engine);
+    } else if (component.componentName === EditorComponentNames.Actions) {
+      syncAdminItems(engine, entity);
     }
   };
 }

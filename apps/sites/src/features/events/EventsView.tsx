@@ -200,7 +200,13 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   }, [missing, close]);
 
   const offset = start ? daysBetween(today, start) : readDayOffset(params);
-  const days = useMemo(() => visibleDays(now, zone, offset, columns), [now, zone, offset, columns]);
+  // A dated block already covers five columns from its last starting day. Preview from that
+  // same result and let only a committed navigation change the calendar query key.
+  const before = columns === 1 && offset > 0 ? 1 : 0;
+  const after = columns === 1 && offset < MAX_DAY_OFFSET ? 1 : 0;
+  const first = offset - before;
+  const count = before + columns + after;
+  const days = useMemo(() => visibleDays(now, zone, first, count), [now, zone, first, count]);
   const buckets = useMemo(
     () =>
       bucketByDay(
@@ -292,9 +298,9 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const allDays: AllEventsDay[] = days.map((day, i) => ({
     key: day.key,
-    label: dayLabel(day.date, offset + i, locale),
+    label: dayLabel(day.date, first + i, locale),
     fullLabel: dayFullLabel(day.date, locale),
-    isToday: offset + i === 0,
+    isToday: first + i === 0,
     cards: (buckets[i] ?? []).map((occurrence): ExperienceCardProps => {
       const { event } = occurrence;
       const href = eventHref(event.id, search);
@@ -388,7 +394,9 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
       <AllEvents
         sectionRef={calendarRef}
         id={ALL_EVENTS_ID}
-        days={allDays}
+        days={allDays.slice(before, before + columns)}
+        previousDay={before ? allDays[0] : undefined}
+        nextDay={after ? allDays[before + 1] : undefined}
         layout={layout}
         canGoBack={offset > 0}
         canGoForward={offset < MAX_DAY_OFFSET}
@@ -421,7 +429,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         controls={mine.active ? undefined : (
           <EventsDatePicker
             today={today}
-            value={days[0]?.key ?? today}
+            value={days[before]?.key ?? today}
             onSelect={(date) => setParams((prev) => withStartDate(prev, date, today), { preventScrollReset: true })}
           />
         )}

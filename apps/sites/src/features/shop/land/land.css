@@ -15,10 +15,17 @@
 .shop-land-page {
   display: grid;
   gap: var(--dcl-space-24);
+  box-sizing: border-box;
+  width: 100%;
   max-width: 1280px;
   margin: 0 auto;
   padding: var(--dcl-space-24) var(--dcl-space-16) var(--dcl-space-48);
   color: var(--dcl-neutrals-snow);
+}
+/* A page that is only a notice: as wide as the page, not as the notice. */
+.shop-land-page--notice {
+  box-sizing: border-box;
+  width: 100%;
 }
 .shop-land-page h1 {
   margin: 0;
@@ -364,38 +371,9 @@
 .shop-land-period > label {
   flex: 1;
 }
-.shop-land-period__price {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
-}
 .shop-land-period small {
   display: block;
   color: var(--dcl-transparencies-white-60);
-}
-.shop-land-form {
-  display: grid;
-  gap: var(--dcl-space-12);
-}
-.shop-land-cta-list {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.shop-land-cta-list a {
-  display: grid;
-  gap: 2px;
-  padding: 12px;
-  border-radius: 10px;
-  background: rgba(255,255,255,.06);
-  color: inherit;
-  text-decoration: none;
-}
-.shop-land-cta-list a span {
-  color: var(--dcl-transparencies-white-60);
-  font-size: var(--dcl-font-size-body-xs);
 }
 
 @media (max-width: 860px) {
