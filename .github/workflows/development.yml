@@ -269,8 +269,14 @@ jobs:
              awk '$1 == "MemAvailable:" { ok = $2 >= 10*1024*1024 } END { exit !ok }' /proc/meminfo &&
              mkdir -p .cache/dev && scratch=$(mktemp -d /dev/shm/dcl-postgres.XXXXXXXX); then
             if ln -sT "$scratch" "$data"; then
-              # Two processes with four test threads each share one disposable cluster.
-              printf '%s\n' CATALYST_TEST_BATCHES=1 CATALYST_TEST_JOBS=2 >> "$GITHUB_ENV"
+              # A third process can keep another batch of scratch databases until it exits.
+              jobs=2
+              if [[ "$(nproc)" == 4 && -z "${RUST_TEST_THREADS:-}" ]] &&
+                 df -Pk /dev/shm | awk 'NR == 2 { ok = $4 >= 7*1024*1024 } END { exit !ok }' &&
+                 awk '$1 == "MemAvailable:" { ok = $2 >= 11*1024*1024 } END { exit !ok }' /proc/meminfo; then
+                jobs=3
+              fi
+              printf '%s\n' CATALYST_TEST_BATCHES=1 "CATALYST_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
               echo "Disposable PostgreSQL storage is on tmpfs"
               exit 0
             fi
