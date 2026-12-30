@@ -3,7 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Documents } from '../../lib/sdk/levels';
 import type { TestScene } from '../../lib/sdk/levels/library/library.testing';
-import { addDoor, DOOR_FILES, openScene } from '../../lib/sdk/levels/library/library.testing';
+import {
+  addDoor,
+  addItem,
+  DOOR_FILES,
+  LAMP,
+  LAMP_FILES,
+  lock,
+  nameFolder,
+  openScene,
+  writeShared,
+} from '../../lib/sdk/levels/library/library.testing';
 import type { Storage } from '../../lib/logic/storage';
 import { createInMemoryStorage } from '../../lib/logic/storage';
 import { refreshUndoRedoState } from '../../redux/data-layer';
@@ -38,8 +48,9 @@ const setCard = vi.fn();
 const run = async (edit: () => Promise<unknown>) => void (await edit());
 
 /** The hook in a scene, with the levels of the scene as they are at each render. */
-async function open(shared: Storage) {
+async function open(shared: Storage, prepare = (_: TestScene) => {}) {
   const scene = await openScene(DOOR_FILES, shared);
+  prepare(scene);
   // The engine of the test is not connected to the host, which would file the edit.
   const getUndoRedoState = async () => ({ canUndo: true, canRedo: false });
   mocks.dataLayer = { ...scene.dataLayer, getUndoRedoState };
@@ -152,5 +163,73 @@ describe('My levels in the panel', () => {
     render(<>{result.current.dialog}</>);
     act(() => screen.getByRole('button', { name: 'Delete' }).click());
     await waitFor(() => expect(panel().levels.has(id)).toBe(false));
+  });
+
+  it('should try again and delete one that can’t be used, by its card', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { scene, panel, result } = await open(shared);
+    const id = await makeDoor(scene);
+    await act(() => panel().save(id));
+    const path = `~my-levels/${nameFolder('door', id)}/level.json`;
+    const content = await shared.readFile(path);
+    await writeShared(shared, path, '{');
+    act(() => void window.dispatchEvent(new Event('focus')));
+    act(() => panel().setIsShown(true));
+    await waitFor(() => expect(panel().broken).toHaveLength(1));
+    const [{ key }] = panel().broken;
+
+    await act(() => panel().place(key));
+    expect(mocks.toast.mock.lastCall?.slice(0, 2)).toEqual(['warning', 'Door can’t be placed']);
+    await act(() => panel().retry(key));
+    expect(mocks.toast.mock.lastCall?.slice(0, 2)).toEqual(['warning', 'Door still can’t be used']);
+    await shared.writeFile(path, content);
+    await act(() => panel().retry(key));
+    expect(mocks.toast).toHaveBeenLastCalledWith('success', 'Door can be used again');
+    expect(panel().levels.has(id)).toBe(true);
+
+    await writeShared(shared, path, '{');
+    act(() => void window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(panel().broken).toHaveLength(1));
+    act(() => panel().remove(key));
+    render(<>{result.current.dialog}</>);
+    act(() => screen.getByRole('button', { name: 'Delete' }).click());
+    await waitFor(() => expect(panel().broken).toEqual([]));
+    expect(await shared.exists(path)).toBe(false);
+  });
+
+  it('should convert the custom items later when their record can’t be read at first', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await addItem(shared, 'lamp', LAMP, { files: LAMP_FILES });
+    await writeShared(shared, '~my-levels/converted.json', '{}');
+    let unlock = () => {};
+    const { panel } = await open(shared, ({ fs }) => {
+      unlock = lock(fs, 'readFile', path => path.endsWith('converted.json'));
+    });
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        'error',
+        'My levels could not all be loaded',
+        'What became of your custom items can’t be read. Try again',
+      ),
+    );
+    expect(panel().levels.size).toBe(0);
+    unlock();
+    act(() => panel().setIsShown(true));
+    await waitFor(() => expect(panel().levels.has('lamp')).toBe(true));
+  });
+
+  it('should warn when what it places came without some of its files', async () => {
+    const harbor = await open(shared);
+    const id = await makeDoor(harbor.scene);
+    await harbor.scene.fs.rm('assets/textures/red wood.png');
+    await act(() => harbor.panel().save(id));
+    harbor.unmount();
+    const { panel } = await open(shared);
+    await act(() => panel().place(id));
+    expect(mocks.toast).toHaveBeenLastCalledWith(
+      'warning',
+      'Door came without files that My levels lacks',
+      'It may not look right without textures/red wood.png',
+    );
   });
 });

@@ -10,7 +10,7 @@ import { getMyCard, LevelsContext, MyLevelsContext } from './context';
 import { createContextValue } from './Levels.testing';
 import { GetVersionModal } from './GetVersionModal';
 import { openLevelMenu } from './LevelMenu';
-import { openMyLevelMenu } from './MyLevelMenu';
+import { openBrokenLevelMenu, openMyLevelMenu } from './MyLevelMenu';
 
 type Target = {
   canDrop: (item: unknown) => boolean;
@@ -43,6 +43,8 @@ const shared = (id: string, name: string) =>
     string,
     MyLevelsState['levels'] extends ReadonlyMap<string, infer T> ? T : never,
   ];
+
+const BROKEN = { key: '~box', folder: 'box', name: 'Box', reason: 'Its files are damaged' };
 
 const createPanel = (state: Partial<MyLevelsState> = {}): MyLevelsPanel => ({
   ...NO_MY_LEVELS,
@@ -122,6 +124,21 @@ describe('the section of My levels', () => {
       'Gate, Changed here',
       'A broken one, Can’t be used, `x` is missing',
     ]);
+  });
+
+  it('should have a card for a level that can’t be used, and no bar over all of them', () => {
+    const levels = new Map([shared('gate', 'Gate')]);
+    const panel = createPanel({ levels, broken: [BROKEN] });
+    show(<LevelsTab />, panel);
+    const card = getSection().getByRole('button', {
+      name: 'Box, Can’t be used, Its files are damaged',
+    });
+    fireEvent.doubleClick(card);
+    expect(panel.place).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/^Search/), { target: { value: 'bo' } });
+    expect(getSection().getAllByRole('listitem')).toHaveLength(1);
+    expect(getSection().getByRole('button', { name: /^Box/ })).toBeTruthy();
   });
 
   it('should have the room of the other one while the scene has none, which can still get one', () => {
@@ -243,6 +260,31 @@ describe('the menus', () => {
     openMyLevelMenu(event(), 'gate');
     fireEvent.click(await screen.findByText('Delete'));
     await waitFor(() => expect(panel.remove).toHaveBeenCalledWith('gate'));
+  });
+});
+
+describe('a level that can’t be used', () => {
+  it('should offer to try again and to delete it, in its menu', async () => {
+    const panel = createPanel({ broken: [BROKEN] });
+    show(<LevelsTab />, panel);
+    const event = new MouseEvent('contextmenu') as unknown as React.MouseEvent;
+    openBrokenLevelMenu(event, BROKEN.key);
+    fireEvent.click(await screen.findByText('Try again'));
+    await waitFor(() => expect(panel.retry).toHaveBeenCalledWith(BROKEN.key));
+    openBrokenLevelMenu(event, BROKEN.key);
+    fireEvent.click(await screen.findByText('Delete'));
+    await waitFor(() => expect(panel.remove).toHaveBeenCalledWith(BROKEN.key));
+  });
+
+  it('should say why in the preview, and offer the same there', () => {
+    const panel = createPanel({ broken: [BROKEN] });
+    show(<LevelPreview />, panel, select(getMyCard(BROKEN.key)));
+    expect(screen.getByText('Its files are damaged')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(panel.retry).toHaveBeenCalledWith(BROKEN.key);
+    expect(panel.remove).toHaveBeenCalledWith(BROKEN.key);
   });
 });
 

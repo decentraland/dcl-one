@@ -27,17 +27,38 @@ export const NO_RECORDS: Records = {
   savesNewLevels: false,
 };
 
+const isObject = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function parseRecords(text: string): Records {
+  const records = { ...NO_RECORDS, ...(JSON.parse(text) as Partial<Records>) };
+  const isValid =
+    isObject(records.items) &&
+    Object.values(records.items).every(item => typeof item?.folder === 'string') &&
+    isObject(records.notes);
+  if (!isValid) throw new Error('It has something else in it');
+  return records;
+}
+
 /**
  * Reads and changes the records, which another window can have changed too. Throws when they are
  * there and can't be read: items that were deleted would come back, and the rest would be lost.
  */
 export function createRecords(fs: LibraryFs) {
-  const read = async (): Promise<Records> => {
-    const isThere = (await listFolder(fs, LIBRARY_DIR)).some(({ name }) => name === NAME);
-    if (!isThere) return NO_RECORDS;
-    const text = new TextDecoder().decode(await fs.readFile(PATH));
+  const readText = async (): Promise<string | null> => {
     try {
-      return { ...NO_RECORDS, ...(JSON.parse(text) as Partial<Records>) };
+      const isThere = (await listFolder(fs, LIBRARY_DIR)).some(({ name }) => name === NAME);
+      return isThere ? new TextDecoder().decode(await fs.readFile(PATH)) : null;
+    } catch (cause) {
+      throw new Error('What became of your custom items can’t be read. Try again', { cause });
+    }
+  };
+
+  const read = async (): Promise<Records> => {
+    const text = await readText();
+    if (text === null) return NO_RECORDS;
+    try {
+      return parseRecords(text);
     } catch (error) {
       // Nothing can be made of it any more, now or later.
       console.error('What became of the custom items is not valid:', error);
@@ -50,8 +71,12 @@ export function createRecords(fs: LibraryFs) {
       const records = await read();
       const next = { ...records, ...edit(records) };
       const bytes = new TextEncoder().encode(JSON.stringify(next, null, 2));
-      await fs.writeFile(NEW_PATH, Buffer.from(bytes));
-      await fs.move(NEW_PATH, PATH);
+      try {
+        await fs.writeFile(NEW_PATH, Buffer.from(bytes));
+        await fs.move(NEW_PATH, PATH);
+      } catch (cause) {
+        throw new Error('What became of your custom items can’t be written. Try again', { cause });
+      }
       return next;
     },
   };

@@ -1,4 +1,5 @@
 import type { Entity } from '@dcl/ecs';
+import type { AssetComposite } from '@dcl/asset-packs';
 
 import { createLocalDataLayer } from '../../../data-layer/host';
 import { createEngineContext } from '../../../data-layer/host/utils/engine';
@@ -9,8 +10,10 @@ import type { EditorComponents, SdkComponents } from '../../components';
 import { EditorComponentNames } from '../../components';
 import { createOperations } from '../../operations';
 import { ROOT } from '../../tree';
+import { hash } from '../format';
 import { createLevelSession } from '../session';
-import { LIBRARY_DIR } from './store';
+import { createMyLevels } from './my-levels';
+import { hasLibrary, LIBRARY_DIR } from './store';
 
 const encode = (text: string) => Buffer.from(new TextEncoder().encode(text));
 
@@ -109,3 +112,96 @@ export function addDoor({ operations, GltfContainer, AudioSource, Script }: Test
   Script.create(door, { value: [{ path: 'assets/scripts/Door.ts', priority: 0, layout: LAYOUT }] });
   return door;
 }
+
+/** The folder of My levels that a level gets. */
+export const nameFolder = (slug: string, id: string) => `${slug}-${hash(id)}`;
+
+export const AT = { x: 1, y: 0, z: 1 };
+export const PICTURE = new Uint8Array([1, 2]);
+
+/** What the levels that are open in tabs give: none of them is, unless a test says so. */
+export function createTabs(scene: TestScene) {
+  const pictures = new Map<string, Uint8Array>();
+  const dirty = new Map<string, string>();
+  return {
+    pictures,
+    dirty,
+    getState: () => ({
+      tabs: [...dirty].map(([id, name]) => ({ id, name, isDirty: true, from: null })),
+      active: null,
+      pictures: new Map(),
+    }),
+    isDirty: async (id: string) => dirty.has(id),
+    replace: scene.session.replace,
+    setPicture: async (id: string, picture: Uint8Array) => void pictures.set(id, picture),
+  };
+}
+
+export async function openMyLevels(scene: TestScene) {
+  if (!hasLibrary(scene.fs)) throw new Error('No library');
+  const tabs = createTabs(scene);
+  const mine = createMyLevels({
+    fs: scene.fs,
+    session: scene.session,
+    documents: tabs,
+    drawThumbnail: async () => PICTURE,
+  });
+  await mine.load();
+  return { mine, tabs };
+}
+
+type ItemOptions = { id?: string; name?: string; files?: Record<string, string> };
+
+export const writeShared = (shared: Storage, path: string, content: unknown) =>
+  shared.writeFile(
+    path,
+    Buffer.from(typeof content === 'string' ? content : JSON.stringify(content)),
+  );
+
+export async function addItem(
+  shared: Storage,
+  folder: string,
+  composite: unknown,
+  { id = folder, name = folder, files = {} }: ItemOptions = {},
+) {
+  for (const [path, content] of Object.entries(files)) {
+    await writeShared(shared, `custom/${folder}/${path}`, content);
+  }
+  await writeShared(shared, `custom/${folder}/composite.json`, composite);
+  await writeShared(shared, `custom/${folder}/thumbnail.png`, 'png');
+  await writeShared(shared, `custom/${folder}/data.json`, {
+    id,
+    name,
+    category: 'custom',
+    tags: [],
+  });
+}
+
+export const compositeOf = (
+  components: Record<string, Record<string, unknown>>,
+): AssetComposite => ({
+  version: 1,
+  components: Object.entries(components).map(([name, data]) => ({
+    name,
+    data: Object.fromEntries(Object.entries(data).map(([entity, json]) => [entity, { json }])),
+  })),
+});
+
+/** Something else has the file open, as it happens on Windows. Returns what lets go of it. */
+export function lock(
+  fs: TestScene['fs'],
+  method: 'readFile' | 'move',
+  isLocked: (path: string) => boolean,
+) {
+  const own = fs[method] as (...paths: string[]) => Promise<unknown>;
+  Object.assign(fs, {
+    [method]: async (...paths: string[]) => {
+      if (isLocked(paths.at(-1)!)) throw new Error('EBUSY');
+      return own(...paths);
+    },
+  });
+  return () => void Object.assign(fs, { [method]: own });
+}
+
+export const LAMP = compositeOf({ 'core::GltfContainer': { 0: { src: '{assetPath}/lamp.glb' } } });
+export const LAMP_FILES = { 'lamp.glb': 'lamp' };

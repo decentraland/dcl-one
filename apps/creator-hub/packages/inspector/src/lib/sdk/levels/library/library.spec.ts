@@ -8,7 +8,7 @@ import { ROOT } from '../../tree';
 import { hashBytes } from '../../../utils/hash';
 import { buildContents, openContents } from '../document';
 import { createSceneReader, prepareIncoming } from './incoming';
-import { addDoor, DOOR_FILES, listFiles, openScene } from './library.testing';
+import { addDoor, DOOR_FILES, listFiles, nameFolder, openScene } from './library.testing';
 import type { TestScene } from './library.testing';
 import { getFingerprint, packLevel } from './package';
 import { toFile } from '../level';
@@ -72,12 +72,14 @@ describe('levels that all scenes share', () => {
   let shared: Storage;
   let scene: TestScene;
   let id: string;
+  let folder: string;
 
   beforeEach(async () => {
     shared = createInMemoryStorage();
     scene = await openScene(DOOR_FILES, shared);
     const top = await scene.session.create([addDoor(scene)], 'Red Door');
     id = scene.Link.get(top).level;
+    folder = nameFolder('red-door', id);
   });
 
   describe('when one is saved', () => {
@@ -95,22 +97,22 @@ describe('levels that all scenes share', () => {
           'files/textures/red wood.png',
           'level.json',
           'picture.jpg',
-        ].map(name => `~my-levels/red-door/${name}`),
+        ].map(name => `~my-levels/${folder}/${name}`),
       );
     });
 
     it('should not name a folder of the scene it is from', async () => {
       const text = new TextDecoder().decode(
-        await shared.readFile('~my-levels/red-door/level.json'),
+        await shared.readFile(`~my-levels/${folder}/level.json`),
       );
       expect(text).toContain('{assetPath}/models/door.gltf');
       expect(text).not.toContain('assets/');
     });
 
     it('should be listed with its name and size', async () => {
-      const { levels, problems } = await openStore(scene).read();
-      expect(problems).toEqual([]);
-      expect(levels.get(id)).toMatchObject({ name: 'Red Door', folder: 'red-door', parts: 1 });
+      const { levels, broken } = await openStore(scene).read();
+      expect(broken).toEqual([]);
+      expect(levels.get(id)).toMatchObject({ name: 'Red Door', folder, parts: 1 });
     });
 
     it('should be the same as the one in the scene', async () => {
@@ -129,8 +131,8 @@ describe('levels that all scenes share', () => {
       await save(scene, id);
 
       const files = await listFiles(shared);
-      expect(files).not.toContain('~my-levels/red-door/files/sounds/creak.mp3');
-      expect(files.every(path => path.startsWith('~my-levels/red-door/'))).toBe(true);
+      expect(files).not.toContain(`~my-levels/${folder}/files/sounds/creak.mp3`);
+      expect(files.every(path => path.startsWith(`~my-levels/${folder}/`))).toBe(true);
     });
   });
 
@@ -173,22 +175,24 @@ describe('levels that all scenes share', () => {
 
     it('should still have the old version when the editor closed between two moves', async () => {
       await save(scene, id);
-      await shared.move('~my-levels/red-door', `~my-levels/~old-${Date.now()}-1`);
+      await shared.move(`~my-levels/${folder}`, `~my-levels/~old-${Date.now()}-1-${folder}`);
       expect((await openStore(scene).read()).levels.get(id)?.name).toBe('Red Door');
 
       await save(scene, id);
       const files = await listFiles(shared);
-      expect(files.every(path => path.startsWith('~my-levels/red-door/'))).toBe(true);
+      expect(files.every(path => path.startsWith(`~my-levels/${folder}/`))).toBe(true);
     });
   });
 
   it('should keep an old version that is all there is while it can’t be read', async () => {
     await save(scene, id);
     const long = Date.now() - 2 * 60 * 60 * 1000;
-    await shared.move('~my-levels/red-door', `~my-levels/~old-${long}-1`);
+    await shared.move(`~my-levels/${folder}`, `~my-levels/~old-${long}-1-${folder}`);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const read = vi.spyOn(scene.fs, 'readFile').mockRejectedValue(new Error('EBUSY'));
-    expect((await openStore(scene).read()).levels.size).toBe(0);
+    const { levels, broken } = await openStore(scene).read();
+    expect(levels.size).toBe(0);
+    expect(broken).toMatchObject([{ name: 'red door' }]);
     read.mockRestore();
     expect((await openStore(scene).read()).levels.has(id)).toBe(true);
     vi.restoreAllMocks();
@@ -474,16 +478,6 @@ describe('levels that all scenes share', () => {
       await store.rename(id, 'Blue Door');
       expect((await store.read()).levels.get(id)!.name).toBe('Blue Door');
       expect(await getLibraryFingerprint(scene, id)).toBe(before);
-    });
-  });
-
-  describe('when a folder can’t be used', () => {
-    it('should list the others, and say what is wrong with it', async () => {
-      await save(scene, id);
-      await shared.writeFile('~my-levels/broken/level.json', Buffer.from('{'));
-      const { levels, problems } = await openStore(scene).read();
-      expect(levels.size).toBe(1);
-      expect(problems).toEqual([{ folder: 'broken', message: 'The file is not valid JSON' }]);
     });
   });
 });

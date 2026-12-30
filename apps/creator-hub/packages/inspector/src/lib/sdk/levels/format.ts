@@ -24,6 +24,8 @@ export type CompositeJson = {
 };
 
 export class LevelFormatError extends Error {}
+/** There is nothing wrong with the file, but this version of the editor can't read it. */
+export class NewerFormatError extends LevelFormatError {}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -39,7 +41,7 @@ export function parseLevelFile(text: string): LevelFile {
     throw new LevelFormatError('The file is not a level');
   }
   if (file.format > FORMAT) {
-    throw new LevelFormatError('The level was made with a newer Creator Hub');
+    throw new NewerFormatError('The level was made with a newer Creator Hub');
   }
   const { format, id, name, composite } = file;
   const isValid =

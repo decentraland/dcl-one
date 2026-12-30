@@ -5,7 +5,7 @@ import type { LevelDrop } from '../../lib/sdk/drag-drop';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
 import { cx } from '../../lib/utils/cx';
 import { useLevels, useMyLevels } from './context';
-import { FailedItemCard, MyLevelCard } from './MyLevelCard';
+import { BrokenLevelCard, FailedItemCard, MyLevelCard } from './MyLevelCard';
 import { Section } from './Section';
 import { SmallButton } from './SmallButton';
 
@@ -30,10 +30,12 @@ export function MySection({ term }: { term: string }) {
   const isMatch = ({ name }: { name: string }) => name.toLowerCase().includes(term);
   const all = [...mine.levels.values()].filter(isMatch).sort(byName);
   const failed = mine.failed.filter(isMatch).sort(byName);
+  const broken = mine.broken.filter(isMatch).sort(byName);
+  const count = all.length + failed.length + broken.length;
   return (
     <Section
       title="My levels"
-      count={all.length + failed.length}
+      count={count}
       hint="In all your scenes"
       isFolded={levels.card.isMineFolded}
       onFold={isMineFolded => levels.setCard({ isMineFolded })}
@@ -62,13 +64,19 @@ export function MySection({ term }: { term: string }) {
             level={level}
           />
         ))}
+        {broken.map(level => (
+          <BrokenLevelCard
+            key={level.key}
+            level={level}
+          />
+        ))}
         {failed.map(item => (
           <FailedItemCard
             key={item.id}
             item={item}
           />
         ))}
-        {!term && !all.length && !failed.length && (
+        {!term && count === 0 && (
           <li className={styles.intro}>
             Drag a level of this scene here to have it in all your scenes.
           </li>

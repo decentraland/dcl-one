@@ -5,10 +5,19 @@ import { hashBytes } from '../../../utils/hash';
 import { isSafeResourcePath } from '../../../utils/path-utils';
 import type { LevelInstanceComponent } from '../../components';
 import type { LevelFile } from '../format';
-import { FILE_NAME, parseLevelFile, toSlug } from '../format';
+import {
+  FILE_NAME,
+  hash,
+  LevelFormatError,
+  NewerFormatError,
+  parseLevelFile,
+  toSlug,
+} from '../format';
 import type { Level } from '../level';
 import { copyLevel, openLevel, saveLevel } from '../level';
 import { LEVEL_INSTANCE } from '../links';
+import { LevelFilesError, nameOf } from './find-files';
+import type { Before } from './find-lost';
 import type { LevelPackage } from './package';
 
 /** The host leads this folder to one that all scenes of the user share. */
@@ -47,10 +56,63 @@ export type MyLevel = {
   hashes: ReadonlyMap<string, string>;
 };
 
+/** Why a level can't be used, which is never a reason to hold up another one. */
+type Problem =
+  /** Something keeps it from being read, which can be over in a moment. */
+  | 'locked'
+  /** What is in its folder is no level any more, now or later. */
+  | 'damaged'
+  | 'newer'
+  /** Another folder has the same level. */
+  | 'copy';
+
+const REASONS: Record<Problem, string> = {
+  locked: 'It can’t be read right now. Try again',
+  damaged: 'Its files are damaged. Save it again from a scene that has it, or delete it',
+  newer: 'It was made with a newer Creator Hub',
+  copy: 'It is in My levels twice. Delete the one you don’t need',
+};
+
+const REFUSALS: Record<Problem, string> = {
+  locked: 'can’t be read right now. Try again, or delete it there',
+  damaged: 'is damaged. Save it again from a scene that has it, or delete it there',
+  newer: 'was made with a newer Creator Hub',
+  copy: 'is there twice. Delete the one you don’t need',
+};
+
+/** The system refuses to read something that is there. */
+class LockedError extends Error {}
+
+/** What was asked for needs a level that can't be used. */
+class BrokenLevelError extends Error {
+  constructor(name: string, problem: Problem, options?: ErrorOptions) {
+    super(`“${name}” in My levels ${REFUSALS[problem]}`, options);
+  }
+}
+
+/** A folder whose level can't be used. It has a card, or nobody could get rid of it. */
+export type BrokenLevel = {
+  /** What tells it from the others. No level has such an id. */
+  key: string;
+  folder: string;
+  name: string;
+  reason: string;
+};
+
 export type MyLevels = {
   levels: ReadonlyMap<string, MyLevel>;
-  /** The folders that can't be used, with the reason. */
-  problems: { folder: string; message: string }[];
+  broken: BrokenLevel[];
+};
+
+/** What is in a folder. */
+type Found = {
+  folder: string;
+  /** What tells its level from others, or null when nothing does. */
+  mark: string | null;
+  name: string | null;
+  level: MyLevel | null;
+  problem: Problem | null;
+  cause?: unknown;
 };
 
 const encode = (text: string) => Buffer.from(new TextEncoder().encode(text));
@@ -70,10 +132,28 @@ function countParts({ composite }: LevelFile): number {
   return Math.max(count - 1 - inside.size, 1);
 }
 
+/**
+ * A folder has this at the end of its name, so that its level is known while nothing in it can be
+ * read. A folder that got its name by hand has none, and is known by what is in it.
+ */
+const getMark = (id: string) => hash(id);
+const readMark = (folder: string) => /-([\da-f]{14})$/.exec(folder)?.[1] ?? null;
+
 const toSafeName = (id: string) => id.replace(/[^\w-]/g, '_');
 
-const getTemporaryName = (prefix: string) =>
-  `${prefix}${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+const getTemporaryName = (prefix: string, folder = 'level') =>
+  `${prefix}${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${getOwnName(folder)}`;
+
+/** The name of the folder before it was moved away. */
+const getOwnName = (folder: string) => folder.replace(/^~old-\d+-[^-]+-?/, '');
+const isOld = (folder: string) => folder.startsWith(OLD_PREFIX);
+
+/** A name for a level of which only the folder is known. */
+const guessName = (folder: string) =>
+  getOwnName(folder)
+    .replace(/-[\da-f]{14}$/, '')
+    .replace(/-/g, ' ')
+    .trim() || 'level';
 
 const isLeftover = (name: string) => {
   const time = Number(/^~(?:new|old)-(\d+)-/.exec(name)?.[1]);
@@ -89,6 +169,8 @@ function parseManifest(text: string): Map<string, string> {
   return hashes;
 }
 
+const getComposites = ({ file, inner }: MyLevel) => [file, ...inner].map(level => level.composite);
+
 /** What is in a folder, which is nothing when it isn't there. Throws when that can't be told. */
 export async function listFolder(fs: FileSystemInterface, path: string) {
   try {
@@ -99,22 +181,21 @@ export async function listFolder(fs: FileSystemInterface, path: string) {
   }
 }
 
-/** It is there, but something keeps it from being read, which can be over in a moment. */
-class UnreadableError extends Error {
-  constructor(folder: string, cause: unknown) {
-    super(`“${folder}” of My levels can’t be read. Try again`, { cause });
-  }
-}
-
 export type LevelStore = ReturnType<typeof createStore>;
 
 /** The levels of the user on disk. Another window can change them at any time. */
 export function createStore(fs: LibraryFs) {
   /** The level of each folder, as it was last read. */
-  const known = new Map<string, string>();
+  const known = new Map<string, { mark: string; name: string }>();
   const pathOf = (...names: string[]) => [LIBRARY_DIR, ...names].join('/');
 
-  const list = (path: string) => listFolder(fs, path);
+  const list = async (path: string) => {
+    try {
+      return await listFolder(fs, path);
+    } catch (cause) {
+      throw new LockedError('My levels can’t be read right now. Try again', { cause });
+    }
+  };
 
   const removeTree = async (path: string) => {
     for (const { name, isDirectory } of await list(path)) {
@@ -135,109 +216,165 @@ export function createStore(fs: LibraryFs) {
     }
   };
 
-  const readText = async (folder: string, ...names: string[]): Promise<string> => {
+  /** Null for a file that isn't there. Throws a `LockedError` when it can't be read. */
+  const readFile = async (path: string): Promise<Uint8Array | null> => {
     try {
-      return decode(await fs.readFile(pathOf(folder, ...names)));
-    } catch (error) {
-      throw new UnreadableError(folder, error);
+      return await fs.readFile(path);
+    } catch (cause) {
+      const name = nameOf(path);
+      const siblings = await list(path.slice(0, -name.length - 1));
+      if (!siblings.some(item => item.name === name)) return null;
+      throw new LockedError(`${path} can’t be read`, { cause });
     }
   };
 
-  const readFolder = async (folder: string): Promise<MyLevel> => {
-    const file = parseLevelFile(await readText(folder, FILE_NAME));
-    const hashes = parseManifest(await readText(folder, MANIFEST_NAME));
-    const inner = await Promise.all(
-      (await list(pathOf(folder, LEVELS_DIR)))
-        .filter(({ isDirectory }) => isDirectory)
-        .map(async ({ name }) =>
-          parseLevelFile(await readText(folder, LEVELS_DIR, name, FILE_NAME)),
-        ),
+  /** The hash of each file as it is on disk. */
+  const hashFiles = async (path: string, prefix = ''): Promise<[string, string][]> => {
+    const files: [string, string][] = [];
+    for (const { name, isDirectory } of await list(path)) {
+      if (name.startsWith('.')) continue;
+      const next = `${path}/${name}`;
+      if (isDirectory) files.push(...(await hashFiles(next, `${prefix}${name}/`)));
+      else {
+        const content = await readFile(next);
+        if (content) files.push([`${prefix}${name}`, await hashBytes(content)]);
+      }
+    }
+    return files;
+  };
+
+  /** From the list of them, or from the files themselves when that is gone or damaged. */
+  const readHashes = async (folder: string): Promise<Map<string, string>> => {
+    const manifest = await readFile(pathOf(folder, MANIFEST_NAME));
+    try {
+      if (manifest) return parseManifest(decode(manifest));
+    } catch (error) {
+      console.warn(`The list of files of "${folder}" is not valid:`, error);
+    }
+    return new Map(await hashFiles(pathOf(folder, FILES_DIR)));
+  };
+
+  const readLevelFile = async (...names: string[]): Promise<LevelFile> => {
+    const bytes = await readFile(pathOf(...names, FILE_NAME));
+    if (!bytes) throw new LevelFormatError('The file is missing');
+    return parseLevelFile(decode(bytes));
+  };
+
+  /** Null for a folder that is gone: another window can have moved it just now. */
+  const inspect = async (folder: string): Promise<Found | null> => {
+    try {
+      const file = await readLevelFile(folder);
+      const mark = getMark(file.id);
+      known.set(folder, { mark, name: file.name });
+      const inner = await Promise.all(
+        (await list(pathOf(folder, LEVELS_DIR)))
+          .filter(({ isDirectory, name }) => isDirectory && !name.startsWith('.'))
+          .map(({ name }) => readLevelFile(folder, LEVELS_DIR, name)),
+      );
+      const { id, name } = file;
+      const hashes = await readHashes(folder);
+      const level = { id, name, folder, parts: countParts(file), file, inner, hashes };
+      return { folder, mark, name, level, problem: null };
+    } catch (cause) {
+      if (!(await fs.existFile(pathOf(folder)))) return null;
+      const before = known.get(folder);
+      const problem =
+        cause instanceof LockedError
+          ? 'locked'
+          : cause instanceof NewerFormatError
+            ? 'newer'
+            : 'damaged';
+      return {
+        folder,
+        mark: before?.mark ?? readMark(folder),
+        name: before?.name ?? null,
+        level: null,
+        problem,
+        cause,
+      };
+    }
+  };
+
+  /** The best one of a level first. An old version only counts when there is no other. */
+  const inspectAll = async (folders: readonly string[]): Promise<Found[]> => {
+    const found = (await Promise.all(folders.map(inspect))).filter(item => item !== null);
+    const rank = ({ folder, problem }: Found) =>
+      Number(isOld(folder)) * 4 + Number(!!problem) * 2 + Number(!readMark(folder));
+    return found.sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        // The newest of the old ones has the highest time.
+        (isOld(a.folder) ? -1 : 1) * (a.folder < b.folder ? -1 : 1),
     );
-    known.set(folder, file.id);
-    return { id: file.id, name: file.name, folder, parts: countParts(file), file, inner, hashes };
   };
 
   const listFolders = async () =>
     (await list(LIBRARY_DIR))
       .filter(({ isDirectory, name }) => isDirectory && !name.startsWith('.'))
-      .map(({ name }) => name)
-      .sort();
+      .map(({ name }) => name);
 
-  /** The id of the level in a folder, or null when there is none in it that can be used. */
-  const readId = async (folder: string): Promise<string | null> => {
-    let text: string;
-    try {
-      text = await readText(folder, FILE_NAME);
-    } catch (error) {
-      // Another window can have moved it just now.
-      const isThere = (await list(pathOf(folder))).some(({ name }) => name === FILE_NAME);
-      if (!isThere) return null;
-      throw error;
-    }
-    try {
-      return parseLevelFile(text).id;
-    } catch {
-      return null;
-    }
+  /** The folders with the level of that id. Only opens the ones that can have it. */
+  const findAll = async (id: string): Promise<Found[]> => {
+    const mark = getMark(id);
+    const folders = (await listFolders()).filter(
+      name =>
+        !name.startsWith(NEW_PREFIX) && (known.get(name)?.mark ?? readMark(name) ?? mark) === mark,
+    );
+    return (await inspectAll(folders)).filter(found => found.mark === mark);
   };
 
-  /**
-   * The folders with the level of that id. Only reads the ones that can have it, and throws when
-   * one of those can't be read: a second level with the same id would come of taking it for gone.
-   */
-  const findFolders = async (id: string): Promise<string[]> => {
-    const folders = (await listFolders()).filter(
-      name => !name.startsWith(NEW_PREFIX) && (known.get(name) ?? id) === id,
-    );
-    const ids = await Promise.all(folders.map(readId));
-    const isOld = (name: string) => name.startsWith(OLD_PREFIX);
-    return folders
-      .filter((_, index) => ids[index] === id)
-      .sort((a, b) => Number(isOld(a)) - Number(isOld(b)));
+  const getLevel = ({ folder, name, level, problem, cause }: Found): MyLevel => {
+    if (level) return level;
+    throw new BrokenLevelError(name ?? guessName(folder), problem!, { cause });
+  };
+
+  const checkThere = (found: Found | null | undefined, { name }: Level): MyLevel => {
+    if (!found) throw new Error(`“${name}” is no longer in My levels`);
+    return getLevel(found);
   };
 
   const find = async (id: string): Promise<MyLevel | null> => {
-    const [folder] = await findFolders(id);
-    return folder === undefined ? null : await readFolder(folder);
+    const [found] = await findAll(id);
+    return found ? getLevel(found) : null;
   };
 
   const read = async (): Promise<MyLevels> => {
     const levels = new Map<string, MyLevel>();
-    const problems: MyLevels['problems'] = [];
+    const broken: BrokenLevel[] = [];
     const folders = await listFolders();
-    const isOld = (name: string) => name.startsWith(OLD_PREFIX);
-    const current = folders.filter(name => !name.startsWith(NEW_PREFIX) && !isOld(name));
-    const results = await Promise.allSettled(current.map(readFolder));
-    for (const [index, folder] of current.entries()) {
-      try {
-        const result = results[index];
-        if (result.status === 'rejected') throw result.reason;
-        const level = result.value;
-        const other = levels.get(level.id);
-        if (other) throw new Error(`"${other.folder}" has the same id`);
+    const owners = new Map<string, Found>();
+    for (const found of await inspectAll(folders.filter(name => !name.startsWith(NEW_PREFIX)))) {
+      const { folder, mark, name, level, cause } = found;
+      const owner = mark === null ? undefined : owners.get(mark);
+      if (owner && isOld(folder)) {
+        // The editor can have closed before it was deleted. It may be needed while the other one
+        // can't be used.
+        if (owner.level && isLeftover(folder)) await tidy(folder);
+        continue;
+      }
+      if (mark !== null && !owner) owners.set(mark, found);
+      if (level && !owner) {
         levels.set(level.id, level);
-      } catch (error) {
-        console.error(`Failed to read "${folder}" of My levels:`, error);
-        const reason = error instanceof Error ? error.message : `${error}`;
-        const message = error instanceof UnreadableError ? 'it can’t be read' : reason;
-        problems.push({ folder, message });
+        continue;
       }
-    }
-    // The editor can have closed after an old version was moved away and before the new one came.
-    for (const folder of folders.filter(isOld).reverse()) {
-      try {
-        const id = await readId(folder);
-        if (id !== null && !levels.has(id)) levels.set(id, await readFolder(folder));
-        else if (isLeftover(folder)) await tidy(folder);
-      } catch (error) {
-        // It may be all there is of that level.
-        console.error(`Failed to read "${folder}" of My levels:`, error);
-      }
+      const problem = owner ? 'copy' : found.problem!;
+      console.error(`"${folder}" of My levels can't be used (${problem}):`, cause);
+      broken.push({
+        key: `~${folder}`,
+        folder,
+        name: name ?? guessName(folder),
+        reason: REASONS[problem],
+      });
     }
     for (const folder of folders) {
       if (folder.startsWith(NEW_PREFIX) && isLeftover(folder)) await tidy(folder);
     }
-    return { levels, problems };
+    return { levels, broken };
+  };
+
+  const trash = async (folder: string) => {
+    if (await fs.existFile(pathOf(folder))) await fs.trash(pathOf(folder));
+    known.delete(folder);
   };
 
   const writeContents = async (
@@ -266,10 +403,10 @@ export function createStore(fs: LibraryFs) {
   };
 
   /** Moves a finished folder to the first name for the level that is free. */
-  const settle = async (from: string, name: string) => {
+  const settle = async (from: string, { id, name }: Level) => {
     const slug = toSlug(name);
     for (let count = 1; ; count++) {
-      const folder = count === 1 ? slug : `${slug}-${count}`;
+      const folder = `${count === 1 ? slug : `${slug}-${count}`}-${getMark(id)}`;
       if (await fs.existFile(pathOf(folder))) continue;
       try {
         await fs.move(pathOf(from), pathOf(folder));
@@ -294,41 +431,76 @@ export function createStore(fs: LibraryFs) {
       pictures: ReadonlyMap<string, Uint8Array>,
       { isNew = false }: { isNew?: boolean } = {},
     ): Promise<MyLevel> {
-      const { id, name } = content.main;
+      const { main } = content;
+      const { id } = main;
       const folder = getTemporaryName(NEW_PREFIX);
       try {
         await writeContents(folder, content, pictures);
-        const [before] = await findFolders(id);
-        if (before !== undefined && isNew) {
+        const [before] = await findAll(id);
+        if (before && isNew) {
           await tidy(folder);
-          return await readFolder(before);
+          return getLevel(before);
         }
-        if (before === undefined) {
-          const own = await settle(folder, name);
+        if (!before) {
+          const own = await settle(folder, main);
           // Another window can have written the same one in the meantime. Both keep the first.
-          const [first] = isNew ? await findFolders(id) : [own];
-          if (first !== own) await tidy(own);
-          return await readFolder(first);
+          const first = isNew ? (await findAll(id))[0] : await inspect(own);
+          if (first && first.folder !== own) await tidy(own);
+          return checkThere(first, main);
         }
-        const old = getTemporaryName(OLD_PREFIX);
-        await fs.move(pathOf(before), pathOf(old));
+        const old = getTemporaryName(OLD_PREFIX, before.folder);
+        try {
+          await fs.move(pathOf(before.folder), pathOf(old));
+        } catch (cause) {
+          throw new BrokenLevelError(before.name ?? guessName(before.folder), 'locked', { cause });
+        }
         let own: string;
         try {
-          own = await settle(folder, name);
+          own = await settle(folder, main);
         } catch (error) {
-          await fs.move(pathOf(old), pathOf(before));
+          await fs.move(pathOf(old), pathOf(before.folder));
           throw error;
         }
         await tidy(old);
-        return await readFolder(own);
+        return checkThere(await inspect(own), main);
       } catch (error) {
         await tidy(folder);
         throw error;
       }
     },
 
-    /** The level as it is there now, or null. */
+    /** The level as it is there now, or null. Throws when it can't be used. */
     find,
+
+    /** Whether it is there, also when it can't be used. */
+    has: async (id: string) => (await findAll(id)).length > 0,
+
+    /**
+     * What a new version of the level would take the place of, or null. One that is damaged says
+     * what is left of it. Throws when it can't be told what would be lost.
+     */
+    async findBefore(
+      id: string,
+    ): Promise<(Before & { folder: string; name: string | null }) | null> {
+      const [found] = await findAll(id);
+      if (!found) return null;
+      const { folder, name, level, problem } = found;
+      if (level) {
+        return { folder, name, hashes: level.hashes, composites: getComposites(level) };
+      }
+      if (problem !== 'damaged') getLevel(found);
+      const hashes = await readHashes(folder).catch(
+        cause => getLevel({ ...found, problem: 'locked', cause }).hashes,
+      );
+      return { folder, name, hashes, composites: null };
+    },
+
+    /** Whether the folder of a level that can't be used is the one of that id. */
+    isOf: ({ folder }: BrokenLevel, id: string) =>
+      (known.get(folder)?.mark ?? readMark(folder)) === getMark(id),
+
+    /** Whether a file that is on the list of a level is really there. */
+    hasFile: (folder: string, path: string) => fs.existFile(pathOf(folder, FILES_DIR, path)),
 
     async rename(id: string, name: string): Promise<MyLevel | null> {
       const level = await find(id);
@@ -338,17 +510,20 @@ export function createStore(fs: LibraryFs) {
       const next = pathOf(folder, `${NEW_PREFIX}${FILE_NAME}`);
       await fs.writeFile(next, content as Buffer);
       await fs.move(next, pathOf(folder, FILE_NAME));
-      return await readFolder(folder);
+      const renamed = await inspect(folder);
+      return renamed && getLevel(renamed);
     },
 
     /** Moves it to the trash of the system. */
     async remove(id: string): Promise<void> {
+      const [first, ...others] = await findAll(id);
       // An old version that is still there would take its place.
-      for (const folder of (await findFolders(id)).reverse()) {
-        await fs.trash(pathOf(folder));
-        known.delete(folder);
-      }
+      for (const { folder } of others) if (isOld(folder)) await trash(folder);
+      if (first) await trash(first.folder);
     },
+
+    /** The same for a folder whose level can't be used. */
+    removeFolder: trash,
 
     /** The level and the ones that came along, each after the ones it has copies of. */
     openLevels: ({ file, inner }: MyLevel): { main: Level; levels: Map<string, Level> } => {
@@ -357,16 +532,20 @@ export function createStore(fs: LibraryFs) {
       return { main, levels: new Map([...others, main].map(level => [level.id, level])) };
     },
 
-    async readFile({ folder, hashes }: MyLevel, path: string): Promise<Uint8Array | null> {
+    async readFile({ folder, name, hashes }: MyLevel, path: string): Promise<Uint8Array | null> {
       if (!hashes.has(path)) return null;
-      return await fs.readFile(pathOf(folder, FILES_DIR, path)).catch(error => {
-        throw new UnreadableError(folder, error);
+      const content = await readFile(pathOf(folder, FILES_DIR, path)).catch(cause => {
+        throw new BrokenLevelError(name, 'locked', { cause });
       });
+      if (content) return content;
+      throw new LevelFilesError(
+        `“${name}” in My levels has lost its ${nameOf(path)}. Save it again from a scene that has it`,
+      );
     },
 
     /** The picture of the level, or of one that came along with it. */
-    async readPicture({ folder, id }: MyLevel, of = id): Promise<Uint8Array | null> {
-      const names = of === id ? [] : [LEVELS_DIR, toSafeName(of)];
+    async readPicture(folder: string, inner?: string): Promise<Uint8Array | null> {
+      const names = inner === undefined ? [] : [LEVELS_DIR, toSafeName(inner)];
       const path = pathOf(folder, ...names, PICTURE_NAME);
       return (await fs.existFile(path)) ? await fs.readFile(path) : null;
     },

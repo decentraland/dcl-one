@@ -69,12 +69,14 @@ export function LevelPreview() {
     );
   }
   const failed = mine?.failed.find(({ id }) => getMyCard(id) === selected);
-  if (mine && failed) {
-    const { id, name, reason } = failed;
+  const broken = mine?.broken.find(({ key }) => getMyCard(key) === selected);
+  if (mine && (failed || broken)) {
+    const { name, reason } = (failed ?? broken)!;
+    const id = failed?.id ?? broken!.key;
     return (
       <Pane
         name={name}
-        facts="Custom item"
+        facts={failed ? 'Custom item' : 'My levels'}
         picture={
           <LevelPicture
             src={mine.pictures.get(id)}
@@ -85,7 +87,11 @@ export function LevelPreview() {
         <p className={styles.previewWarning}>{reason}</p>
         <div className={styles.previewActions}>
           <SmallButton onClick={() => void mine.retry(id)}>Try again</SmallButton>
-          <SmallButton onClick={() => void mine.hide(id)}>Hide</SmallButton>
+          {failed ? (
+            <SmallButton onClick={() => void mine.hide(id)}>Hide</SmallButton>
+          ) : (
+            <SmallButton onClick={() => mine.remove(id)}>Delete</SmallButton>
+          )}
         </div>
       </Pane>
     );

@@ -91,7 +91,7 @@ export function LevelsTab() {
   const term = search.trim().toLowerCase();
   const isMatch = ({ name }: { name: string }) => name.toLowerCase().includes(term);
   const visible = sorted.filter(isMatch);
-  const shared = mine ? [...mine.levels.values(), ...mine.failed] : [];
+  const shared = mine ? [...mine.levels.values(), ...mine.failed, ...mine.broken] : [];
   const hasMatch = visible.length > 0 || shared.some(isMatch);
   // The panel is low at first, and an empty section would leave no room for what there is.
   const hasOnlyShared = sorted.length === 0 && shared.length > 0;
@@ -109,9 +109,6 @@ export function LevelsTab() {
         ({ name }) =>
           `“${name}” has copies that would get too many parts at once. Update them one by one.`,
       ),
-    ...(mine?.problems.map(
-      ({ folder, message }) => `“${folder}” of My levels can’t be used: ${message}.`,
-    ) ?? []),
   ];
 
   const cards = (

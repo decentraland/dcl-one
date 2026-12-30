@@ -9,6 +9,7 @@ import styles from './Panel.module.css';
 
 const MENU_ID = 'my-level-menu';
 const FAILED_MENU_ID = 'failed-item-menu';
+const BROKEN_MENU_ID = 'broken-level-menu';
 
 const open = (menu: string) => (event: React.MouseEvent, id: string) => {
   event.preventDefault();
@@ -16,6 +17,7 @@ const open = (menu: string) => (event: React.MouseEvent, id: string) => {
 };
 export const openMyLevelMenu = open(MENU_ID);
 export const openFailedItemMenu = open(FAILED_MENU_ID);
+export const openBrokenLevelMenu = open(BROKEN_MENU_ID);
 
 type ItemProps = { props?: { id: string } };
 
@@ -27,6 +29,30 @@ export function MyLevelMenus() {
   const withId = (action: (id: string) => void) => (args: ItemProps) => {
     if (args.props) action(args.props.id);
   };
+  const deleteItem = (
+    <Item
+      itemID="delete"
+      onClick={withId(mine.remove)}
+    >
+      <GeneralDelete
+        size={16}
+        aria-hidden
+      />
+      Delete
+    </Item>
+  );
+  const retryItem = (
+    <Item
+      itemID="retry"
+      onClick={withId(id => void mine.retry(id))}
+    >
+      <GeneralReset
+        size={16}
+        aria-hidden
+      />
+      Try again
+    </Item>
+  );
   return (
     <>
       <ContextMenu id={MENU_ID}>
@@ -55,28 +81,10 @@ export function MyLevelMenus() {
           />
           Rename
         </Item>
-        <Item
-          itemID="delete"
-          onClick={withId(mine.remove)}
-        >
-          <GeneralDelete
-            size={16}
-            aria-hidden
-          />
-          Delete
-        </Item>
+        {deleteItem}
       </ContextMenu>
       <ContextMenu id={FAILED_MENU_ID}>
-        <Item
-          itemID="retry"
-          onClick={withId(id => void mine.retry(id))}
-        >
-          <GeneralReset
-            size={16}
-            aria-hidden
-          />
-          Try again
-        </Item>
+        {retryItem}
         <Item
           itemID="hide"
           onClick={withId(id => void mine.hide(id))}
@@ -87,6 +95,10 @@ export function MyLevelMenus() {
           />
           Hide
         </Item>
+      </ContextMenu>
+      <ContextMenu id={BROKEN_MENU_ID}>
+        {retryItem}
+        {deleteItem}
       </ContextMenu>
     </>
   );

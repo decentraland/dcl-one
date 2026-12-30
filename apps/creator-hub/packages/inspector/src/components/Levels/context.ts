@@ -76,9 +76,9 @@ export type MyLevelsPanel = MyLevelsState & {
   /** Asks, and gives the level of the scene the version from here. */
   get: (id: string) => void;
   rename: (id: string, name: string) => Promise<void>;
-  /** Asks first. */
+  /** Asks first. One that can't be used goes by its key, here and in `retry`. */
   remove: (id: string) => void;
-  /** Tries again to make a level of a custom item. */
+  /** Tries again to use a level, or to make one of a custom item. */
   retry: (id: string) => Promise<void>;
   /** Puts the card of such an item away. */
   hide: (id: string) => Promise<void>;

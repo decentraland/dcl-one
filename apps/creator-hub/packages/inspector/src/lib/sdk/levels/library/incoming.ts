@@ -25,6 +25,8 @@ export type Incoming = {
   /** What the copies inside `levels` were made from. */
   versions: Level[];
   move: ScriptMove;
+  /** What the levels name and didn't bring, as they are of use without it. */
+  missing: string[];
   /** The files that these levels need and that the scene doesn't have yet, by their path. */
   pickFiles(levels: Iterable<Level>): Map<string, Uint8Array>;
 };
@@ -36,6 +38,10 @@ export type Source = {
   hashes: ReadonlyMap<string, string>;
   readFile: ReadFile;
 };
+
+/** Whether the scene has it. The host refuses to look for one outside of its folder. */
+export const isInScene = async (fs: FileSystemInterface, path: string): Promise<boolean> =>
+  !path.startsWith('..') && (await fs.existFile(path));
 
 type Target = { path: string; isThere: boolean };
 
@@ -49,7 +55,7 @@ async function isFolder(fs: FileSystemInterface, path: string): Promise<boolean>
 export const createSceneReader =
   (fs: FileSystemInterface): ReadFile =>
   async path => {
-    if (path.startsWith('..') || !(await fs.existFile(path))) return null;
+    if (!(await isInScene(fs, path))) return null;
     try {
       return await fs.readFile(path);
     } catch (cause) {
@@ -214,6 +220,7 @@ export async function prepareIncoming(
   return {
     levels: versions.filter(({ id }) => isReplacing || !levels.has(id)),
     versions,
+    missing: [...found.missing.keys()],
     move: moveScripts(
       levels,
       isReplacing ? ids : new Set(),

@@ -1,6 +1,5 @@
 import type { Entity } from '@dcl/ecs';
 import { Tags as TagsEngine } from '@dcl/ecs';
-import type { AssetComposite } from '@dcl/asset-packs';
 import { ActionType, ComponentName } from '@dcl/asset-packs';
 
 import type { Storage } from '../../../logic/storage';
@@ -8,94 +7,26 @@ import { createInMemoryStorage } from '../../../logic/storage';
 import { connectCrdtToEngine } from '../../connect-stream';
 import { createCustomAsset } from '../../operations/create-custom-asset';
 import { ROOT } from '../../tree';
-import { addDoor, DOOR_FILES, listFiles, openScene } from './library.testing';
+import {
+  addDoor,
+  addItem,
+  AT,
+  compositeOf,
+  type createTabs,
+  DOOR_FILES,
+  LAMP,
+  LAMP_FILES,
+  listFiles,
+  lock,
+  nameFolder,
+  openMyLevels,
+  openScene,
+  PICTURE,
+  writeShared,
+} from './library.testing';
 import type { TestScene } from './library.testing';
 import type { MyLevels } from './my-levels';
-import { createMyLevels, LOST_REFERENCES_NOTE } from './my-levels';
-import { hasLibrary } from './store';
-
-const AT = { x: 1, y: 0, z: 1 };
-const PICTURE = new Uint8Array([1, 2]);
-
-/** What the levels that are open in tabs give: none of them is, unless a test says so. */
-function createTabs(scene: TestScene) {
-  const pictures = new Map<string, Uint8Array>();
-  const dirty = new Map<string, string>();
-  return {
-    pictures,
-    dirty,
-    getState: () => ({
-      tabs: [...dirty].map(([id, name]) => ({ id, name, isDirty: true, from: null })),
-      active: null,
-      pictures: new Map(),
-    }),
-    isDirty: async (id: string) => dirty.has(id),
-    replace: scene.session.replace,
-    setPicture: async (id: string, picture: Uint8Array) => void pictures.set(id, picture),
-  };
-}
-
-async function openMyLevels(scene: TestScene) {
-  if (!hasLibrary(scene.fs)) throw new Error('No library');
-  const tabs = createTabs(scene);
-  const mine = createMyLevels({
-    fs: scene.fs,
-    session: scene.session,
-    documents: tabs,
-    drawThumbnail: async () => PICTURE,
-  });
-  await mine.load();
-  return { mine, tabs };
-}
-
-type ItemOptions = { id?: string; name?: string; files?: Record<string, string> };
-
-const write = (shared: Storage, path: string, content: unknown) =>
-  shared.writeFile(
-    path,
-    Buffer.from(typeof content === 'string' ? content : JSON.stringify(content)),
-  );
-
-async function addItem(
-  shared: Storage,
-  folder: string,
-  composite: unknown,
-  { id = folder, name = folder, files = {} }: ItemOptions = {},
-) {
-  for (const [path, content] of Object.entries(files)) {
-    await write(shared, `custom/${folder}/${path}`, content);
-  }
-  await write(shared, `custom/${folder}/composite.json`, composite);
-  await write(shared, `custom/${folder}/thumbnail.png`, 'png');
-  await write(shared, `custom/${folder}/data.json`, { id, name, category: 'custom', tags: [] });
-}
-
-const compositeOf = (components: Record<string, Record<string, unknown>>): AssetComposite => ({
-  version: 1,
-  components: Object.entries(components).map(([name, data]) => ({
-    name,
-    data: Object.fromEntries(Object.entries(data).map(([entity, json]) => [entity, { json }])),
-  })),
-});
-
-/** Something else has the file open, as it happens on Windows. Returns what lets go of it. */
-function lock(
-  fs: TestScene['fs'],
-  method: 'readFile' | 'move',
-  isLocked: (path: string) => boolean,
-) {
-  const own = fs[method] as (...paths: string[]) => Promise<unknown>;
-  Object.assign(fs, {
-    [method]: async (...paths: string[]) => {
-      if (isLocked(paths.at(-1)!)) throw new Error('EBUSY');
-      return own(...paths);
-    },
-  });
-  return () => void Object.assign(fs, { [method]: own });
-}
-
-const LAMP = compositeOf({ 'core::GltfContainer': { 0: { src: '{assetPath}/lamp.glb' } } });
-const LAMP_FILES = { 'lamp.glb': 'lamp' };
+import { LOST_REFERENCES_NOTE } from './my-levels';
 
 describe('My levels', () => {
   let shared: Storage;
@@ -134,10 +65,9 @@ describe('My levels', () => {
       expect(mine.getState().pictures.has('lamp')).toBe(true);
       expect(await listFiles(shared)).toEqual([
         '~my-levels/converted.json',
-        '~my-levels/lamp/files.json',
-        '~my-levels/lamp/files/lamp.glb',
-        '~my-levels/lamp/level.json',
-        '~my-levels/lamp/picture.jpg',
+        ...['files.json', 'files/lamp.glb', 'level.json', 'picture.jpg'].map(
+          name => `~my-levels/${nameFolder('lamp', 'lamp')}/${name}`,
+        ),
       ]);
       expect(await listFiles(shared, 'custom')).toEqual(before);
     });
@@ -257,7 +187,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       await addItem(shared, 'lamp', LAMP);
       await mine.convertItems();
       expect(await mine.retry('lamp')).toBe(false);
-      await write(shared, 'custom/lamp/lamp.glb', 'lamp');
+      await writeShared(shared, 'custom/lamp/lamp.glb', 'lamp');
       expect(await mine.retry('lamp')).toBe(true);
       expect(mine.getState().failed).toEqual([]);
     });
@@ -404,7 +334,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
         await mine.convertItems();
         expect(getNames()).toEqual(['lamp']);
         expect(mine.getState().failed).toEqual([]);
-        await expect(mine.remove('lamp')).rejects.toThrow('EBUSY');
+        await expect(mine.remove('lamp')).rejects.toThrow('can’t be written. Try again');
         expect(getNames()).toEqual(['lamp']);
 
         unlock();
@@ -422,9 +352,10 @@ export class A { constructor(public src: string, public entity: Entity, public t
         const before = await scene.read('~my-levels/converted.json');
 
         const unlock = lock(scene.fs, 'readFile', isRecords);
-        await expect(openMyLevels(scene)).rejects.toThrow('EBUSY');
-        await expect(mine.convertItems()).rejects.toThrow('EBUSY');
-        await expect(mine.setSavesNewLevels(true)).rejects.toThrow('EBUSY');
+        const { mine: blind } = await openMyLevels(scene);
+        const message = 'What became of your custom items can’t be read. Try again';
+        await expect(blind.convertItems()).rejects.toThrow(message);
+        await expect(blind.setSavesNewLevels(true)).rejects.toThrow(message);
         unlock();
         expect(await scene.read('~my-levels/converted.json')).toBe(before);
         const { mine: later } = await openMyLevels(scene);
@@ -442,7 +373,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       const { mine: others } = await openMyLevels(other);
       await Promise.all([mine.convertItems(), others.convertItems()]);
       await mine.load();
-      expect(mine.getState()).toMatchObject({ problems: [], failed: [] });
+      expect(mine.getState()).toMatchObject({ broken: [], failed: [] });
       expect(mine.getState().levels.size).toBe(5);
       const files = await listFiles(shared);
       expect(files.filter(path => path.endsWith('/level.json'))).toHaveLength(5);
@@ -462,7 +393,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       };
       await mine.convertItems();
       expect(getReason('a')).toBe('It could not be read. Try again');
-      expect((await listFiles(shared)).filter(path => !path.includes('/b/'))).toEqual([
+      expect((await listFiles(shared)).filter(path => !path.includes('/b-'))).toEqual([
         '~my-levels/converted.json',
       ]);
       expect(getNames()).toEqual(['b']);
@@ -580,20 +511,6 @@ export class A { constructor(public src: string, public entity: Entity, public t
       });
     });
 
-    it('should not become two when the one from before can’t be read for a moment', async () => {
-      await mine.save(id);
-      const before = await listFiles(shared);
-      const unlock = lock(scene.fs, 'readFile', path => path === '~my-levels/red-door/level.json');
-      const message = '“red-door” of My levels can’t be read. Try again';
-      await expect(mine.save(id)).rejects.toThrow(message);
-      await expect(mine.rename(id, 'Blue Door')).rejects.toThrow(message);
-      await expect(mine.remove(id)).rejects.toThrow(message);
-      unlock();
-      expect(await listFiles(shared)).toEqual(before);
-      expect(await mine.save(id)).toMatchObject({ isUpdate: true });
-      expect(await listFiles(shared)).toEqual(before);
-    });
-
     it('should say nothing of custom items to who never had one', async () => {
       await mine.save(id);
       await mine.remove(id);
@@ -661,8 +578,9 @@ export class A { constructor(public src: string, public entity: Entity, public t
 
     it('should not come back when an old version was still there as it was deleted', async () => {
       await mine.save(id);
-      for (const path of await listFiles(shared, '~my-levels/red-door')) {
-        const old = path.replace('red-door', `~old-${Date.now()}-1`);
+      const folder = nameFolder('red-door', id);
+      for (const path of await listFiles(shared, `~my-levels/${folder}`)) {
+        const old = path.replace(folder, `~old-${Date.now()}-1-${folder}`);
         await shared.writeFile(old, await shared.readFile(path));
       }
       await mine.remove(id);

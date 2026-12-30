@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -57,6 +64,18 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       .catch(error => console.error('Failed to look for the undo of a level:', error));
   }, [dispatch]);
 
+  const warnOfMissing = useCallback(
+    (name: string, missing: readonly string[]) => {
+      if (!missing.length) return;
+      void pushNotification(
+        'warning',
+        `${name} came without files that My levels lacks`,
+        `It may not look right without ${missing.join(', ')}`,
+      );
+    },
+    [pushNotification],
+  );
+
   useEffect(() => {
     const dataLayer = getDataLayerInterface();
     if (!session || !documents || !dataLayer || !canOpenDocuments(dataLayer)) return;
@@ -70,27 +89,39 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
     };
   }, [session, documents]);
 
+  /** Whether the custom items still have to be looked at, as that failed. */
+  const areItemsLeft = useRef(false);
+
   // Not before the scene is there, which the creator is waiting for.
   useEffect(() => {
     if (!mine || !isLoaded) return;
+    areItemsLeft.current = false;
     const load = async () => {
       await mine.load();
       await mine.convertItems();
     };
     load().catch(error => {
+      areItemsLeft.current = true;
       console.error('Failed to load My levels:', error);
-      void pushNotification('error', 'My levels could not be loaded');
+      const description = error instanceof Error ? error.message : undefined;
+      void pushNotification('error', 'My levels could not all be loaded', description);
     });
   }, [mine, isLoaded, pushNotification]);
 
   // Another window can have changed them while this one was not looked at.
   useEffect(() => {
     if (!mine || !isShown || !isLoaded) return;
-    const reload = () =>
-      void mine.load().catch(error => console.error('Failed to read My levels again:', error));
-    reload();
-    window.addEventListener('focus', reload);
-    return () => window.removeEventListener('focus', reload);
+    const reload = async () => {
+      await mine.load();
+      if (!areItemsLeft.current) return;
+      await mine.convertItems();
+      areItemsLeft.current = false;
+    };
+    const tryReload = () =>
+      void reload().catch(error => console.error('Failed to read My levels again:', error));
+    tryReload();
+    window.addEventListener('focus', tryReload);
+    return () => window.removeEventListener('focus', tryReload);
   }, [mine, isShown, isLoaded]);
 
   useEffect(() => {
@@ -104,7 +135,11 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
   const panel = useMemo((): MyLevelsPanel | null => {
     if (!mine || !documents) return null;
     const getName = (id: string) => mine.getState().levels.get(id)?.name ?? '';
-    const isFailed = (id: string) => mine.getState().failed.some(item => item.id === id);
+    /** A card that can't be used: a level, or a custom item that is none yet. */
+    const findBad = (id: string) => {
+      const { failed, broken } = mine.getState();
+      return failed.find(item => item.id === id) ?? broken.find(({ key }) => key === id);
+    };
 
     const save = async (id: string) => {
       const { name, isUpdate, named, missing } = await mine.save(id);
@@ -134,9 +169,9 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       setIsShown,
       place: (id, position) =>
         run(async () => {
-          const failed = mine.getState().failed.find(item => item.id === id);
-          if (failed) {
-            void pushNotification('warning', `${failed.name} can’t be placed`, failed.reason);
+          const bad = findBad(id);
+          if (bad) {
+            void pushNotification('warning', `${bad.name} can’t be placed`, bad.reason);
             return;
           }
           if (!scene) return;
@@ -144,7 +179,8 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
             void pushNotification('info', `Go back to ${sceneName} to place it`);
             return;
           }
-          const { isNew, isOther } = await mine.place(id, await getPlacePosition(scene, position));
+          const at = await getPlacePosition(scene, position);
+          const { isNew, isOther, missing } = await mine.place(id, at);
           refreshUndo();
           if (isNew) {
             void pushNotification(
@@ -159,6 +195,7 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
               'It is different from the one in My levels',
             );
           }
+          warnOfMissing(getName(id), missing);
         }),
       save: id => run(() => save(id)),
       drop: id =>
@@ -176,13 +213,17 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       remove: id => setQuestion({ kind: 'delete', id }),
       retry: id =>
         run(async () => {
-          const isOne = await mine.retry(id);
-          if (isOne) {
+          const before = findBad(id);
+          const canUse = await mine.retry(id);
+          const bad = findBad(id);
+          if (bad) {
+            void pushNotification('warning', `${bad.name} still can’t be used`, bad.reason);
+          } else if (canUse && mine.getState().levels.has(id)) {
             setCard({ selected: getMyCard(id), fresh: getMyCard(id) });
             void pushNotification('success', `${getName(id)} is now in My levels`);
-          } else if (isFailed(id)) {
-            const { name, reason } = mine.getState().failed.find(item => item.id === id)!;
-            void pushNotification('warning', `${name} still can’t be used`, reason);
+          } else if (canUse && before) {
+            setCard({ selected: null });
+            void pushNotification('success', `${before.name} can be used again`);
           }
         }),
       hide: id =>
@@ -204,6 +245,7 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
     run,
     pushNotification,
     refreshUndo,
+    warnOfMissing,
   ]);
 
   const handleAnswer = useCallback(() => {
@@ -215,35 +257,36 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
         setCard({ selected: null });
         return mine.remove(id);
       }
-      await mine.get(id);
+      const missing = await mine.get(id);
       refreshUndo();
+      warnOfMissing(mine.getState().levels.get(id)?.name ?? '', missing);
       if (!scene) return;
       const copies = readOverview(scene.engine).copies.get(id) ?? [];
       documents?.showChanged(copies.map(({ top }) => top));
     });
-  }, [mine, question, scene, documents, setCard, run, refreshUndo]);
+  }, [mine, question, scene, documents, setCard, run, refreshUndo, warnOfMissing]);
 
   const asked = question && own.levels.get(question.id);
+  const toDelete =
+    question?.kind === 'delete' && (asked ?? own.broken.find(({ key }) => key === question.id));
   const dialog =
-    asked && mine ? (
-      question.kind === 'delete' ? (
-        <DeleteMyLevelModal
-          name={asked.name}
-          picture={own.pictures.get(asked.id)}
-          onDelete={handleAnswer}
-          onCancel={() => setQuestion(null)}
-        />
-      ) : (
-        <GetVersionModal
-          id={asked.id}
-          name={state.levels.get(asked.id)?.name ?? asked.name}
-          sceneName={sceneName}
-          picture={own.pictures.get(asked.id)}
-          others={mine.findChangedAlong(asked.id)}
-          onGet={handleAnswer}
-          onCancel={() => setQuestion(null)}
-        />
-      )
+    question && toDelete ? (
+      <DeleteMyLevelModal
+        name={toDelete.name}
+        picture={own.pictures.get(question.id)}
+        onDelete={handleAnswer}
+        onCancel={() => setQuestion(null)}
+      />
+    ) : asked && mine ? (
+      <GetVersionModal
+        id={asked.id}
+        name={state.levels.get(asked.id)?.name ?? asked.name}
+        sceneName={sceneName}
+        picture={own.pictures.get(asked.id)}
+        others={mine.findChangedAlong(asked.id)}
+        onGet={handleAnswer}
+        onCancel={() => setQuestion(null)}
+      />
     ) : null;
   return { panel, dialog };
 }

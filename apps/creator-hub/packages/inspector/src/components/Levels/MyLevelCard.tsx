@@ -5,7 +5,7 @@ import { CardShell } from './CardShell';
 import { getMyCard, useMyLevels } from './context';
 import { countOf } from './labels';
 import { LevelPicture } from './LevelPicture';
-import { openFailedItemMenu, openMyLevelMenu } from './MyLevelMenu';
+import { openBrokenLevelMenu, openFailedItemMenu, openMyLevelMenu } from './MyLevelMenu';
 
 import styles from './Panel.module.css';
 
@@ -41,10 +41,15 @@ export function MyLevelCard({ level }: { level: Level }) {
   );
 }
 
-/** A custom item that can't become a level. */
-export function FailedItemCard({ item }: { item: MyLevelsState['failed'][number] }) {
+type BadCardProps = {
+  id: string;
+  name: string;
+  reason: string;
+  onMenu: (event: React.MouseEvent, id: string) => void;
+};
+
+function BadCard({ id, name, reason, onMenu }: BadCardProps) {
   const mine = useMyLevels();
-  const { id, name, reason } = item;
   return (
     <CardShell
       card={getMyCard(id)}
@@ -61,7 +66,25 @@ export function FailedItemCard({ item }: { item: MyLevelsState['failed'][number]
           className={styles.picture}
         />
       }
-      onMenu={event => openFailedItemMenu(event, id)}
+      onMenu={event => onMenu(event, id)}
     />
   );
 }
+
+/** A custom item that can't become a level. */
+export const FailedItemCard = ({ item }: { item: MyLevelsState['failed'][number] }) => (
+  <BadCard
+    {...item}
+    onMenu={openFailedItemMenu}
+  />
+);
+
+/** A level whose folder can't be used. */
+export const BrokenLevelCard = ({ level }: { level: MyLevelsState['broken'][number] }) => (
+  <BadCard
+    id={level.key}
+    name={level.name}
+    reason={level.reason}
+    onMenu={openBrokenLevelMenu}
+  />
+);

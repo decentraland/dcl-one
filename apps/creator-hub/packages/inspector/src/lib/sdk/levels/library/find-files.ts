@@ -15,6 +15,14 @@ export type FoundFile = {
   needs: Set<string>;
 };
 
+/** Where a file is named. */
+export type Mention = {
+  /** The file that names it, or null for the level itself. */
+  by: string | null;
+  /** From where `by` is, or the path for the level itself. */
+  name: string;
+};
+
 export type FoundFiles = {
   /** By their path, in the order they were found. */
   files: Map<string, FoundFile>;
@@ -23,7 +31,7 @@ export type FoundFiles = {
   /** The packages that scripts import. */
   packages: Set<string>;
   /** What is named and isn't there, where the level is of use without it, such as a texture. */
-  missing: Set<string>;
+  missing: Map<string, Mention[]>;
   /** What the code of scripts names in a text. It is not one of `files` for that. */
   named: Set<string>;
 };
@@ -59,7 +67,7 @@ export async function findFiles(
     files: new Map(),
     paths: new Map(),
     packages: new Set(),
-    missing: new Set(),
+    missing: new Map(),
     named: new Set(),
   };
 
@@ -79,14 +87,18 @@ export async function findFiles(
     return true;
   };
 
+  const addMissing = (path: string, mention: Mention) =>
+    found.missing.set(path, [...(found.missing.get(path) ?? []), mention]);
+
   const addModelFiles = async (path: string, { content, needs }: FoundFile) => {
     const header = await readModelHeader(new Blob([new Uint8Array(content)]));
     if (!header) return;
     for (const uri of [...externalUris(header, 'buffers'), ...externalUris(header, 'images')]) {
       if (isAddress(uri)) continue;
-      const file = resolve(path, decode(uri));
+      const name = decode(uri);
+      const file = resolve(path, name);
       if (await add(file)) needs.add(file);
-      else found.missing.add(file);
+      else addMissing(file, { by: path, name });
     }
   };
 
@@ -121,7 +133,7 @@ export async function findFiles(
     for (const [, name] of text.matchAll(/"\{assetPath\}\/([^"\\]+)"/g)) {
       const file = resolve(path, name);
       if (await add(file)) needs.add(file);
-      else found.missing.add(file);
+      else addMissing(file, { by: path, name });
     }
   };
 
@@ -135,12 +147,13 @@ export async function findFiles(
     if (path === null) continue;
     if (await add(path)) found.paths.set(text, path);
     else if (kind === 'file') throw new LevelFilesError(`${path} is missing`);
-    else found.missing.add(path);
+    else addMissing(path, { by: null, name: path });
   }
   return found;
 }
 
-const resolve = (from: string, uri: string) =>
+/** The path of a file that `from` names. */
+export const resolve = (from: string, uri: string) =>
   normalizePath(`${from.slice(0, from.lastIndexOf('/') + 1)}${uri}`);
 
 function decode(uri: string): string {

@@ -2,7 +2,7 @@ import type { FileSystemInterface } from '../../../data-layer/types';
 import { hashBytes } from '../../../utils/hash';
 import { toFile } from '../level';
 import type { Levels } from '../sync';
-import { createSceneReader } from './incoming';
+import { createSceneReader, isInScene } from './incoming';
 import { gatherLevels, getFingerprint, packLevel } from './package';
 import type { MyLevel } from './store';
 
@@ -10,7 +10,7 @@ type Seen = {
   revisions: string;
   files: Map<string, { changedAt: number | undefined; hash: string }>;
   /** What it names and wasn't there. */
-  missing: ReadonlySet<string>;
+  missing: readonly string[];
   fingerprint: string;
 };
 
@@ -23,7 +23,7 @@ export function createComparer(fs: FileSystemInterface) {
   const readTime = async (path: string) => (await fs.stat(path).catch(() => null))?.changedAt;
 
   const isUnchanged = async ({ files, missing }: Seen) => {
-    for (const path of missing) if (await fs.existFile(path)) return false;
+    for (const path of missing) if (await isInScene(fs, path)) return false;
     for (const [path, file] of files) {
       const changedAt = await readTime(path);
       if (changedAt !== undefined && changedAt === file.changedAt) continue;
@@ -63,7 +63,7 @@ export function createComparer(fs: FileSystemInterface) {
       packed.map(level => ({ id: level.id, composite: toFile(level).composite })),
       hashes,
     );
-    seen.set(id, { revisions, files: contents, missing: found.missing, fingerprint });
+    seen.set(id, { revisions, files: contents, missing: [...found.missing.keys()], fingerprint });
     return fingerprint;
   };
 

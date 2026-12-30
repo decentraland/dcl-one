@@ -131,7 +131,7 @@ entity inside it, and an **override** is a value changed on one copy.
     My levels hold a version of any of them to take to other scenes. They are in the folder
     `My Levels` of the user data, which Creator Hub serves to the editor as `~my-levels`. Each has
     a folder with `level.json`, `picture.jpg`, `files.json` with the hash of each file, `files/`,
-    and `levels/<id>.json` for each level that it contains or loads. Paths in these files start
+    and `levels/<id>/level.json` for each level that it contains or loads. Paths in these files start
     with `{assetPath}/`. A folder is written under another name and moved to its place when it is
     whole, so another window or a crash never leaves half of one. A deleted one goes to the
     trash of the system.
@@ -140,7 +140,8 @@ entity inside it, and an **override** is a value changed on one copy.
     It isn't saved when one that a component names or a script imports is missing, or when a script
     imports a file by its path in the project, since it would break in the other scene. A missing
     file that a model names, such as a texture, or that an input or an action names, stops an update
-    when the version in My levels has it, so a better version is never lost. Without such a version
+    when the version in My levels has it for the same model, input or action, so a better version is
+    never lost. A path that leaves the project is a missing file too. Without such a version
     the level is saved, and the creator is told, also on the card until it is saved with the file.
     A file that is there and can't be read always stops it. Files that code only names in a text
     stay behind, and the creator is told. A level isn't placed in a scene that lacks an npm package
@@ -162,6 +163,22 @@ entity inside it, and an **override** is a value changed on one copy.
     from. `converted.json` in `My Levels` records what was done, with the folder of each item: a
     folder that was copied by hand has the id of the item too, and becomes a level of its own.
     When that file can't be read, nothing is converted or recorded.
+23. **What can't be read only holds up itself.** The name of a level's folder ends with a hash of
+    its id, so its level is known while nothing in it can be read, and no second copy is written.
+    Each level that can't be used has a card that says why, with Try again and Delete, and all
+    others work as before.
+
+    | What is wrong | Placing, renaming | Saving it from a scene | The way out |
+    | --- | --- | --- | --- |
+    | A `level.json` or `files.json` is there and can't be read | refused | refused | Try again, or delete it |
+    | A `level.json` is missing or damaged | refused | repairs it, unless a file would be lost | Save it, or delete it |
+    | A newer Creator Hub made it | refused | refused | Update Creator Hub, or delete it |
+    | `files.json` is missing or damaged | works: the list is made again from `files/` | works, and writes the list | none needed |
+    | `converted.json` can't be read | works | works | Only converting, and deleting a level that comes from an item, wait until it can |
+    | `converted.json` is missing or damaged | works | works | Items are looked at again. One that has a level isn't converted twice, but one whose level was deleted becomes a level again |
+
+    A folder that was renamed by hand has no hash, and is known by what was last read from it. If
+    that never worked, it has a card and holds up nothing.
 
 ### Alternatives
 
