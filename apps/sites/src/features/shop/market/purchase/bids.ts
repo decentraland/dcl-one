@@ -69,8 +69,9 @@ type BidApproval = {
  * Lets the marketplace take the MANA this bid needs, then runs `then`. On Polygon the approval covers the bidder's other
  * open bids too, and is exactly what `terms` showed: when the open bids, or whether an approval is needed, are no longer
  * as shown, it throws with nothing asked of the wallet (`offerAllowance.ts`), as it does while another bid on that
- * allowance is going out. Elsewhere it is this bid's MANA alone. `approved`: the bidder already authorized it in a step
- * of its own, so one that falls short now throws instead of asking again.
+ * allowance is going out. There an approval whose answer was lost throws `OutcomeUnknownError`. Elsewhere it is this bid's
+ * MANA alone. `approved`: the bidder already authorized it in a step of its own, so one that falls short now throws instead
+ * of asking again.
  */
 async function withApproval<T>(opts: BidApproval & { approved?: boolean }, then: () => Promise<T>): Promise<T> {
   const { chainId } = opts.target;
@@ -98,21 +99,23 @@ async function withApproval<T>(opts: BidApproval & { approved?: boolean }, then:
   if (!terms || amount === null || terms.chainId !== chainId || terms.spender !== spender) throw new OfferTermsChangedError();
   // Alone from the read of the open bids until `then` is done.
   return oneOfferAtATime(terms, async () => {
-    await ensureManaAllowance({
-      ...approval,
-      provider: approvingOnly(opts.provider, terms, amount, opts.paid),
-      paid: opts.paid,
-      owner: terms.account,
-      amount,
-      before: async () => {
-        if ((await readOpenOffers(terms, opts.wait?.readTimeoutMs)) !== terms.open) throw new OfferTermsChangedError();
-      },
-      onShort: () => {
-        // It covered them all when it was shown, so no approval was announced.
-        if (opts.approved || terms.allowance >= amount) throw new OfferTermsChangedError();
-        opts.onPhase?.("approving");
-      },
-    });
+    await guardStep(approvingOnly(opts.provider, terms, amount, opts.paid), (to) =>
+      ensureManaAllowance({
+        ...approval,
+        ...to,
+        paid: opts.paid,
+        owner: terms.account,
+        amount,
+        before: async () => {
+          if ((await readOpenOffers(terms, opts.wait?.readTimeoutMs)) !== terms.open) throw new OfferTermsChangedError();
+        },
+        onShort: () => {
+          // It covered them all when it was shown, so no approval was announced.
+          if (opts.approved || terms.allowance >= amount) throw new OfferTermsChangedError();
+          opts.onPhase?.("approving");
+        },
+      }),
+    );
     return then();
   });
 }

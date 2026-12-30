@@ -2342,6 +2342,22 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         m.untouched();
       });
 
+      it("says that an email account's authorization may still go through when the relay's answer was lost, and nothing of a wallet", async () => {
+        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
+        act(() => m.setHost({ walletKind: "managed" }));
+        const before = globalThis.fetch;
+        globalThis.fetch = (async (url: string, init?: RequestInit) => {
+          if (String(url).endsWith("/transactions")) throw new TypeError("Failed to fetch");
+          return before(url, init);
+        }) as typeof fetch;
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(await screen.findByText("We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.")).toBeInTheDocument();
+        expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet|Failed to fetch/i);
+        expect([m.wallet.signed.length, m.wallet.sent.length, m.posted.length]).toEqual([1, 0, 0]);
+      });
+
       it("says the approval stays when the offer after it is declined", async () => {
         vi.mocked(reportShopFailure).mockClear();
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
@@ -2447,6 +2463,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           const pays = await screen.findByTestId("shop-offer-pays");
           m.wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
           await payTheFee(pays);
+          expect(await screen.findByText(/^We couldn't confirm whether the transaction went through\./)).toBeInTheDocument();
           fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
           const warned = await screen.findByTestId("shop-offer-warned");
           expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again.");
@@ -2454,6 +2471,27 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
           expect(await screen.findByTestId("shop-offer-pays")).toHaveTextContent("you may pay the network fee twice.");
           expect([posts(), m.wallet.sent.length]).toEqual([2, 0]);
+        });
+
+        it("says that it may still go through when the relay's answer was lost, and asks again only at the same nonce, where one of the two can run", async () => {
+          const m = await start();
+          const before = globalThis.fetch;
+          let posts = 0;
+          globalThis.fetch = (async (url: string, init?: RequestInit) => {
+            if (!String(url).endsWith("/transactions")) return before(url, init);
+            posts++;
+            throw new TypeError("Failed to fetch");
+          }) as typeof fetch;
+          press("Authorize");
+          expect(await screen.findByText("We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.")).toBeInTheDocument();
+          expect(screen.queryByTestId("shop-offer-pays")).toBeNull();
+          expect([posts, m.wallet.signed.length]).toEqual([1, 1]);
+          globalThis.fetch = before;
+          press("Authorize");
+          expect(await screen.findByRole("button", { name: "Sign offer" })).toBeInTheDocument();
+          const nonces = m.wallet.signed.map((data) => (data as { message: { nonce: unknown } }).message.nonce);
+          expect(nonces[1]).toEqual(nonces[0]);
+          expect([m.wallet.signed.length, m.wallet.sent.length, m.posted.length]).toEqual([2, 0, 0]);
         });
 
         it("goes back to the form, with nothing sent, when the other open offers changed after it was turned down", async () => {
