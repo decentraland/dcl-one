@@ -645,6 +645,54 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     s.done().await;
 }
 
+#[tokio::test]
+async fn a_photo_its_owner_deleted_here_is_not_imported_again() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let source = source_database().await.unwrap();
+    let bucket = Bucket::default();
+    let bucket_url = serve_bucket(bucket.clone()).await;
+    let owner = s.owner(&random_address());
+    let [deleted, kept] = [Uuid::new_v4(), Uuid::new_v4()];
+    for (n, id) in [(1, deleted), (2, kept)] {
+        for (key, bytes) in [
+            (format!("{id}-shot.png"), png(40, 30, n)),
+            (format!("{id}-thumbnail-shot.png"), png(20, 15, n)),
+        ] {
+            bucket.objects.lock().unwrap().insert(key, bytes.to_vec());
+        }
+        source
+            .insert(
+                id,
+                &owner,
+                &format!("{OLD_API}/{id}-shot.png"),
+                &format!("{OLD_API}/{id}-thumbnail-shot.png"),
+                &document(&owner, &Uuid::new_v4().to_string()),
+                Some("2024-01-01 10:00:00"),
+                true,
+            )
+            .await;
+    }
+    let first = import(&source, &s, &bucket_url, false, false).await;
+    assert_eq!(first.imported, 2, "{first:#?}");
+    s.db()
+        .delete_image_owned(
+            &deleted.to_string(),
+            Some(&owner),
+            chrono::Utc::now().naive_utc(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let again = import(&source, &s, &bucket_url, false, false).await;
+    assert_eq!((again.imported, again.unchanged), (0, 1), "{again:#?}");
+    assert_eq!(skipped(&again), [(deleted, "deleted_here")]);
+    assert_eq!(row(s.db().pool(), deleted).await, None);
+    source.drop().await;
+}
+
 /// An imported image found stored is not unlinked before its row commits:
 /// the row's transaction waits while an unlink batch holds the exclusive
 /// store lock, then stores again what the batch removed.

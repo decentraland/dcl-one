@@ -109,6 +109,8 @@ pub enum SkipReason {
     ImageUndecodable,
     /// A photo uploaded here has this id; it is not the source's to change.
     LocalPhoto,
+    /// Its owner deleted this photo here after an earlier import.
+    DeletedHere,
     /// The local table refused the row (a `CHECK` named in the detail).
     Refused,
     /// The blob store refused a write.
@@ -129,6 +131,7 @@ impl SkipReason {
             Self::ThumbnailFetchFailed => "thumbnail_fetch_failed",
             Self::ImageUndecodable => "image_undecodable",
             Self::LocalPhoto => "local_photo",
+            Self::DeletedHere => "deleted_here",
             Self::Refused => "refused",
             Self::StoreFailed => "store_failed",
         }
@@ -313,6 +316,17 @@ async fn import_page(
     .into_iter()
     .map(|r| (r.id, r))
     .collect();
+    let deleted_here: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT image_id FROM camera_reel.withheld_blobs \
+         WHERE image_id = ANY($1) AND reason = $2",
+    )
+    .bind(&ids)
+    .bind(crate::db::WITHHELD_DELETED)
+    .fetch_all(target)
+    .await
+    .context("reading the page's photos deleted here")?
+    .into_iter()
+    .collect();
 
     let mut new_rows = Vec::new();
     for row in rows {
@@ -321,6 +335,11 @@ async fn import_page(
             continue;
         }
         match local.get(&row.id) {
+            None if deleted_here.contains(&row.id) => report.skip(Skip {
+                id: row.id,
+                reason: SkipReason::DeletedHere,
+                detail: None,
+            }),
             None => new_rows.push(row),
             Some(here) if !here.imported => report.skip(Skip {
                 id: row.id,

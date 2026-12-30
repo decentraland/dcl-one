@@ -10333,7 +10333,8 @@ most `--concurrency` (default 8) at once. The source has no index on that
 order, so each page sorts the table's matching rows; this is a cost on the old
 database during the copy window, unmeasured. Per page, one primary-key read
 of the local rows (`id = ANY`) decides what is new; a photo already here is
-not fetched again. Writes: per new photo, its blobs in the store, then one
+not fetched again, nor is one deleted here, which a read of `withheld_blobs`
+(`image_id = ANY`, no index, a small table) finds while its blobs are withheld. Writes: per new photo, its blobs in the store, then one
 transaction inserting the `images` row and its `camera_reel.imported_images`
 row; per changed imported photo, one `UPDATE` of `is_public` and `metadata`
 guarded by `review_status = 'ok'` and the provenance row. No
