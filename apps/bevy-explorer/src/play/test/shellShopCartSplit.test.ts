@@ -441,6 +441,28 @@ describe('a cart paid with Credits and MANA together', () => {
       expect(old.parts[0].state).toBe('authUnknown')
     })
 
+    it.each([
+      ['the sign-in changes', 'Your sign-in changed meanwhile. Open the item again to buy it.'],
+      ['its plan is closed elsewhere', "We couldn't start this purchase. Nothing was charged."]
+    ] as const)('ends with the reason when %s before Authorize MANA', async (what, message) => {
+      const w = world()
+      let login: StoredLogin = LOGIN
+      const p = page(w, { creditsCents: 150, login: () => login })
+      await p.open([BOTH_A, BOTH_B])
+      const method = await p.until('method')
+      const read = w.chain.allowances.get.bind(w.chain.allowances)
+      vi.spyOn(w.chain.allowances, 'get').mockImplementation((key) => {
+        if (what === 'the sign-in changes') login = { ...LOGIN, address: STORE, identity: { ...LOGIN.identity, authChain: [{ type: 'SIGNER', payload: STORE, signature: '' }] } }
+        else for (const plan of plansOf(w)) ledgerOf(w).savePlan({ ...plan, closed: { at: 1, reason: 'stopped' } })
+        return read(key)
+      })
+      method.handlers.onPay?.('split')
+      const { view } = await p.until('failed')
+      expect(view).toEqual({ step: 'failed', message, retry: false })
+      expect(w.relay.posts).toHaveLength(0)
+      expect(authorizations(w)).toHaveLength(0)
+    })
+
     it('reads the terms anew when the node refuses the split part after its approval went, and sends no sale', async () => {
       // No allowance yet for the gap: Authorize MANA goes first; then the node refuses the Credits part (402).
       const w = world({ authorize: (b) => (b.items[0]?.creditsCents != null ? { status: 402, body: { ok: false, error: 'insufficient', balanceCents: 0, requiredCents: 30 } } : undefined) })
