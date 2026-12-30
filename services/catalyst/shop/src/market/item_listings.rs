@@ -139,6 +139,7 @@ fn page_sql(
         &mut b,
         state,
         &item.filters(),
+        None,
         rate,
         FeedClock::of(state, now),
     );
@@ -279,22 +280,58 @@ pub(crate) async fn get_token_resale(
     )
     .map_err(|e| ApiError::from(e).into_response())?;
     let (mut read, rate) = read(&state, &item).await?;
+    let b = token_resale_query(&state, &item, token, rate, read.now);
+    let rows = fetch(&mut read.tx, b)
+        .await
+        .map_err(readers::index_api_error)?;
+    Ok(Json(rows.first().map(map_unified_listing)).into_response())
+}
+
+fn token_resale_query(
+    state: &SharedState,
+    item: &Item,
+    token: String,
+    rate: ManaUsdRate,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Builder {
     let mut b = Builder::new();
+    let id = b.bind_string(token);
     let trades = queries::item_resales(
         &mut b,
-        &state,
+        state,
         &item.filters(),
+        Some(&id),
         rate,
-        FeedClock::of(&state, read.now),
+        FeedClock::of(state, now),
     );
-    let id = b.bind_string(token);
     b.push(&format!(
         " SELECT t.*, CEIL(t.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits
           FROM ({trades}) t WHERE t.token_id = {id}
           ORDER BY t.usd_wei, t.trade_id LIMIT 1"
     ));
-    let rows = fetch(&mut read.tx, b)
+    b
+}
+
+/// The plan of a token's read on Polygon, with the work it did.
+#[cfg(test)]
+pub(crate) async fn explain_token_resale(
+    state: &SharedState,
+    contract: &str,
+    id: &str,
+    token: &str,
+) -> serde_json::Value {
+    let item = Item {
+        network: Network::Matic,
+        contract: contract.to_owned(),
+        id: id.to_owned(),
+    };
+    let Ok((mut read, rate)) = read(state, &item).await else {
+        panic!("the item's listings are not published")
+    };
+    let b = token_resale_query(state, &item, token.to_owned(), rate, read.now);
+    let sql = format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", b.sql);
+    sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql), b.args)
+        .fetch_one(&mut *read.tx)
         .await
-        .map_err(readers::index_api_error)?;
-    Ok(Json(rows.first().map(map_unified_listing)).into_response())
+        .unwrap()
 }

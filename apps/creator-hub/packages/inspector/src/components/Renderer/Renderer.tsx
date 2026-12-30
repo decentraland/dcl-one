@@ -44,6 +44,7 @@ import type { AssetNodeItem } from '../ProjectAssetExplorer/types';
 import type { TreeNode } from '../ProjectAssetExplorer/ProjectView';
 import { isAssetNode } from '../ProjectAssetExplorer/utils';
 import { Loading } from '../Loading';
+import { addAnimatorToPlaced } from '../EntityInspector/AnimatorInspector/utils';
 import { isModel } from '../EntityInspector/GltfInspector/utils';
 import {
   isQuickItemKind,
@@ -284,7 +285,7 @@ const Renderer: React.FC = () => {
   ) => {
     if (!sdk) return;
     const { operations } = sdk;
-    operations.addAsset(
+    const entity = operations.addAsset(
       ROOT,
       asset.asset.src,
       asset.name,
@@ -296,6 +297,7 @@ const Renderer: React.FC = () => {
       isCustom,
     );
     await operations.dispatch();
+    void addAnimatorToPlaced(sdk, entity);
     analytics.track(Event.ADD_ITEM, {
       itemId: asset.asset.id,
       itemName: asset.name,

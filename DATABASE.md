@@ -294,6 +294,7 @@ area's schema is an edge in `[edges]` like any other.
 | `presence.snapshots` | `presence.expire_visitors` takes the same totals lock and calls `explore.refresh_visits` for up to 100 due totals | each insert statement |
 | `presence.scene_visitor` | `presence.forget_visitors` calls `explore.refresh_visits`, taking the totals lock if a removed visit was still active | each delete statement, including snapshot cascades |
 | `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
+| `content.deployments` | `social.profile_deployed` | each inserted profile row ("Profile image jobs workload") |
 | `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
 | `shop.land_data` | `land_authz.lock_name_rank_writer`, `land_authz.order_long_names` | each statement |
@@ -493,7 +494,8 @@ a read. The `catalyst-jobs` crate is its only writer.
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
   from the block the range was read on top of, so a range read before a
   replay or a reorg rewound the cursor is refused with or without a second
-  process. LAND rejects a malformed or out-of-range `blockNumber` even on
+  process. The usage index also reads its last 128 blocks again; that commit
+  leaves the cursor alone and adds only logs that are missing. LAND rejects a malformed or out-of-range `blockNumber` even on
   discarded parcel documents. This is an RPC failure with backoff. Check
   the provider response against the reported prefix before retrying.
   A LAND fold takes
@@ -9525,6 +9527,25 @@ the schema migration transaction. The listing journal compares the item ID of
 each asset in the old and new detail rows. The contract-only backfill preserves
 pending journal work and leaves current projections available to readers.
 
+## Shop favorites lists workload
+
+`shop.picks` holds one row for each item a wallet put in a list. Every
+wallet's hearts are in the one default list, so that list holds most of the
+table. A heart is one insert or delete by primary key. The frequent read is a
+page of a wallet's own picks, newest first.
+
+The page (`shop/src/market/lists.rs`, `PICKS_BY_LIST_SQL`) reads the caller's
+picks of the list through `picks_list_id_idx` (`list_id`, `user_address`) and
+sorts them, as it counts them all anyway. It reads other wallets' picks,
+through the same index's `list_id`, only when a grant in `shop.list_acl`
+shares the list. With 94,063 picks of 3,000 wallets in one list, the page of a
+wallet with 55 picks reads 58 blocks, and 1,623, the whole table, with an
+index on the list and the time. The index is 0.9 MB there, and that one was
+3.7 MB. It keeps its name and is in `CONCURRENT_INDEXES`, so a migration
+builds it beside the writers and the build still running finds it. Run
+`catalyst schema migrate` explicitly: `schema status` compares an index by
+name and validity, so with nothing else pending it reports no work.
+
 ## Shop open-trades reads that name a contract or a creator
 
 Workload: the item page's listing read and the checkout's store-mint and
@@ -9831,6 +9852,32 @@ insertion and adds no database reads. Existing rows,
 the upstream mirror and the marketplace-server import keep their original
 expirations. A signature issued elsewhere remains visible under the usual
 read rules until it expires or is closed.
+
+## Replacing a signed listing or bid
+
+A rate-limited `POST /v1/trades` checks the same signer's asset on the
+same network, side and trade type under an advisory transaction lock.
+The lookup starts from `idx_trades_signer_created` and joins assets by
+`idx_trade_assets_trade`. It normally returns zero or one row. The insert
+retains a separate uniqueness check for a repeat of the same signature.
+
+When the index still counts a different signature as open, the writer
+rolls back before consulting the chain. Up to four open trades can be
+checked. A fifth result stops the attempt with 409. One chain ID check,
+one `cancelledSignatures` call per candidate and the locked recheck share
+two seconds. Each call uses the trade's own marketplace at `latest` so it
+can see a mined cancellation before the confirmation window closes.
+The key binds the signer to the signature hash on V2 or to a verified
+signing digest on V3. Unknown venues, missing proof and failed reads
+leave the conflict in place. Uses exhausted and signature index changes
+continue to rely on the trade event fold.
+
+A fresh READ COMMITTED transaction takes the same lock and checks again.
+Every remaining match must be one of the exact trades proved cancelled.
+The insert holds that lock until commit. This changes no index verdict.
+Order lists can include both trades until the cancellation is indexed.
+A reorganization that removes the cancellation can restore the old
+signature alongside the replacement.
 
 ## Trades mirror status counts
 
@@ -11921,7 +11968,7 @@ Invariants:
   `/v1/trades/{id}` returns it. A Credits authorization or price for a named
   trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
   left for the chain to check. `POST /v1/purchase-offers` refuses the same two
-  from the verdict it already reads.
+  from the verdict it already reads, and a trade outside its dates.
 
 ## Shop open-trade listing legs
 

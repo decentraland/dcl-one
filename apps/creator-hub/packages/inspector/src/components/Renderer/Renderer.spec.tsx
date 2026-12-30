@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   pushNotification: vi.fn(),
   placeLevel: vi.fn(),
   placeMyLevel: vi.fn(),
+  getEntityAnimations: vi.fn(async () => [] as { name: string }[]),
   operations: {
     addAsset: vi.fn(() => 512),
     setGround: vi.fn(),
@@ -34,12 +35,14 @@ vi.mock('../../hooks/sdk/useRenderer', () => ({ useRenderer: () => undefined }))
 vi.mock('../../hooks/sdk/useSdk', () => {
   const sdk = {
     engine: {},
+    components: { GltfContainer: { has: () => true }, Animator: { has: () => false } },
     enumEntity: {},
     operations: mocks.operations,
     renderer: {
       gizmos: { setEnabled: () => undefined },
       setGridVisible: () => undefined,
       getPointerWorldPoint: async () => ({ x: 8, y: 0, z: 8 }),
+      getEntityAnimations: mocks.getEntityAnimations,
     },
   };
   return { useSdk: () => sdk };
@@ -147,6 +150,15 @@ describe('Renderer item analytics', () => {
     expect(track.mock.calls).toEqual([
       [Event.ADD_ITEM, expect.objectContaining({ itemId: 'chair', itemPath: 'chair.glb' })],
     ]);
+  });
+
+  it('should place an item whose animations fail to load', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mocks.getEntityAnimations.mockRejectedValueOnce(new Error('no model'));
+    await dropCatalogItem(chair);
+
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(events()).toEqual([Event.ADD_ITEM]);
   });
 
   it('should report each placement of the same item', async () => {

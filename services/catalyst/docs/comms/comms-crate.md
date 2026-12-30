@@ -574,8 +574,9 @@ refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is fa
 
 The [realm provider](../../../../docs/adr/2026-12-23-realm-discovery.md)
 describes the serving deployment. Its `/main/about`, `/main` and `/about` handlers
-return the same document. Both `healthy` and `acceptingUsers` require content in
-the `Syncing` state and a healthy Comms probe when attached. A healthy document
+return the same document. Both `healthy` and `acceptingUsers` require a healthy Comms
+probe when attached, and content in the `Syncing` state or catching up over a stored
+sync frontier. A healthy document
 returns HTTP 200. An unhealthy one returns HTTP 503 with the diagnostic fields intact.
 The accepting-users switch on the root content document is independent of
 these provider checks.
