@@ -1,9 +1,10 @@
+import { showBackdrop } from '../../babylon/setup/editor-helpers';
 import { initRenderer } from '../../babylon/setup/init';
 import { SceneContext } from '../../babylon/decentraland/SceneContext';
 import { getHardcodedLoadableScene } from '../../sdk/test-local-scene';
 import type { AssetPack } from '../../logic/catalog';
 import type { InspectorPreferences } from '../../logic/preferences/types';
-import { connectReverseChannel } from '../reverse-channel';
+import { connectStagedReverseChannel } from '../reverse-channel';
 import { registerRenderer } from '../plugin';
 import { BabylonRenderer } from './BabylonRenderer';
 
@@ -53,14 +54,23 @@ export function registerBabylonRenderer(
       );
       sceneContext.rootNode.position.set(0, 0, 0);
       const adapter = new BabylonRenderer(sceneContext, babylon.editorCamera);
-      const disconnect = connectReverseChannel(sceneContext);
+      const reverseChannel = connectStagedReverseChannel(sceneContext);
+      let restoreHelpers: (() => void) | null = null;
+      adapter.showStage = stage => {
+        reverseChannel.showStage(stage);
+        sceneContext.showStage(stage?.root ?? null);
+        restoreHelpers?.();
+        restoreHelpers = stage?.backdrop
+          ? showBackdrop(sceneContext.scene, sceneContext.gizmos.getUtilityLayers(), stage.backdrop)
+          : null;
+      };
       const internals: BabylonInternals = { babylon, sceneContext };
       return {
         renderer: adapter,
         engine: sceneContext.engine,
         internals,
         dispose: () => {
-          disconnect();
+          reverseChannel.disconnect();
           adapter.dispose();
           // Tear down the Babylon engine/scene + its CRDT transport so the
           // WebGL context and observers don't leak on renderer teardown.

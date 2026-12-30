@@ -150,7 +150,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   // It starts in a moment: a later try may find it in effect.
   if (error instanceof OfferNotYetEffectiveError) return failed(uncheckedText(permissionGiven));
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Authorizing the Marketplace with no network fee isn't available right now.");
-  if (declined(error)) return failed("You cancelled the request in your wallet.");
+  if (declined(error)) return failed("The request was cancelled.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
   if (isTxReverted(error))
     return failed(
@@ -439,10 +439,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       : phase.sent
         ? `Waiting for ${network} to confirm…`
         : phase.step === "approve"
-          ? managed
+          ? byEmail
             ? "Letting the Marketplace move items of this collection…"
             : `Authorize it in your wallet, then wait for ${network} to confirm it.`
-          : managed
+          : byEmail
             ? "Accepting the offer…"
             : "Confirm the sale in your wallet…";
   // The step whose answer was lost was the relay's: no wallet's activity shows it.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, zeroAddress, type Hex, type TransactionReceipt } from "viem";
-import { issued, mintsIn, saleIn } from "./chain.mts";
+import { issued, mintsAfter, mintsIn, saleIn } from "./chain.mts";
 import { AMOY_MANA } from "./contracts.mts";
 
 const [A, B, FEES, COLLECTION, OTHER] = ["a", "b", "f", "c", "d"].map((c) => `0x${c.repeat(40)}` as Hex) as [Hex, Hex, Hex, Hex, Hex];
@@ -18,6 +18,16 @@ describe("mintsIn", () => {
     assert.deepEqual(mintsIn([receipt(nft(COLLECTION, zeroAddress, A, TOKEN), nft(COLLECTION, zeroAddress, A, 1n))], COLLECTION, A).map((t) => [t.itemId, t.tokenId]), [["2", String(TOKEN)], ["0", "1"]]));
   it("leaves out transfers, other buyers and other collections", () =>
     assert.deepEqual(mintsIn([receipt(nft(COLLECTION, B, A, 1n), nft(COLLECTION, zeroAddress, B, 2n), nft(OTHER, zeroAddress, A, 3n))], COLLECTION, A), []));
+});
+
+describe("mintsAfter", () => {
+  it("asks for what the buyer got of the collection past a block, and reads it as a receipt's", async () => {
+    let asked: object | undefined;
+    const getContractEvents = async (q: object) => ((asked = q), receipt(nft(COLLECTION, zeroAddress, A, TOKEN), nft(COLLECTION, B, A, 1n)).logs);
+    assert.deepEqual((await mintsAfter({ getContractEvents } as never, COLLECTION, A, 9n)).map((t) => [t.itemId, t.hash]), [["2", HASH]]);
+    const { address, args, fromBlock } = asked as { address: string; args: object; fromBlock: bigint };
+    assert.deepEqual([address, args, fromBlock], [COLLECTION, { from: zeroAddress, to: A }, 10n]);
+  });
 });
 
 describe("issued", () => {

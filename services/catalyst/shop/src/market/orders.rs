@@ -664,15 +664,23 @@ pub(super) async fn book_snapshot(
     })
 }
 
-/// Item activity consumes only the classic leg. Its unified trade leg is
-/// priced independently on this same publication.
+/// Item activity combines the two books on its priced catalogue snapshot.
 pub(super) async fn require_item_book(
     state: &MarketplaceState,
     conn: &mut PgConnection,
     network: Network,
     now: DateTime<Utc>,
-) -> Result<(), owned_items::ReadError> {
-    require_published_book(state, conn, nets_of(Some(network)), now, BookRoute::Orders).await
+) -> Result<(), Response> {
+    let nets = nets_of(Some(network));
+    super::nft_reads::set_read_timeout(conn)
+        .await
+        .map_err(read_error)?;
+    super::trades::ready_checked_for_networks_on(state, conn, nets, now)
+        .await
+        .map_err(|error| error.into_response(read_error))?;
+    require_published_book(state, conn, nets, now, BookRoute::Orders)
+        .await
+        .map_err(readers::index_source_error)
 }
 
 pub(super) fn item_book(

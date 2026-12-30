@@ -137,7 +137,7 @@ class HierarchyPageObject {
   // actually visible, then click it. Short per-attempt timeouts make a missed
   // attempt fall through to a retry quickly; Playwright's click auto-waits for
   // row stability, so the loop paces itself against the remount.
-  private async openContextMenuItem(entityId: number, itemId: string, action: string) {
+  async openContextMenuItem(entityId: number, itemId: string, action: string) {
     const rowSelector = this.getItemSelectorById(entityId);
     const itemSelector = `.contexify_item[itemid="${itemId}"]`;
 
@@ -268,8 +268,12 @@ class HierarchyPageObject {
   }
 
   async select(entityId: number) {
-    const item = await this.getItem(entityId, this.getItemSelectorById);
-    await item.click();
+    const row = await this.getItem(
+      entityId,
+      id => `${this.getItemSelectorById(id)} .selectable-area`,
+    );
+    // On its icon: the middle of a row can have a button.
+    await row.click({ position: { x: 8, y: 8 } });
   }
 
   async selectMultiple(entityIds: number[]) {

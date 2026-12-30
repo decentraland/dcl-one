@@ -2088,8 +2088,9 @@ async fn listing_gate(st: &MarketplaceState) -> (StatusCode, Option<String>, Str
 /// (`trades::ready`) answers the envelope naming the index and the networks
 /// behind, and the open-listing read drops a network's trades as soon as
 /// its cursor falls behind, in the same statement. The stored records of
-/// `/v1/trades`, which carry no status, are served on the mirror's pass
-/// alone, whatever the cursors say.
+/// `/v1/trades` and `/v1/trades/{id}` are served on the mirror's pass alone,
+/// whatever the cursors say: the list carries no status, and the one record
+/// says `unknown` while its network's verdicts are not published.
 #[tokio::test]
 async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_on_both_networks() {
     let Some(db) = ScratchDb::create().await else {
@@ -2147,6 +2148,15 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
         "no cursor, no listing"
     );
     records_served().await;
+    let status_of = |id: String| {
+        let app = app.clone();
+        async move {
+            let (code, body) = get_json(&app, &format!("/v1/trades/{id}")).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            body["data"]["status"].as_str().map(str::to_string)
+        }
+    };
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("unknown"));
 
     // Polygon current, Ethereum not: still refused, naming Ethereum.
     sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ('trade_events', 'matic', 0, 10, 10, 10, timezone('UTC', now()), true, 137)")
@@ -2161,6 +2171,7 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
         vec![id.clone()],
         "the read itself asks only the trade's network"
     );
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("open"));
 
     trade_events::tests::publish_cursors(&db.pool).await;
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK);
@@ -2192,6 +2203,19 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     .unwrap();
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK, "mid-pass");
     assert_eq!(listed_ids(&db.pool).await, vec![id.clone()], "mid-pass");
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("open"));
+    assert_eq!(status_of(sold.clone()).await.as_deref(), Some("sold"));
+    crate::test_db::trade_verdict(&db.pool, &id, "cancelled").await;
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("cancelled"));
+    // Open, but its cancellation would go unseen: no verdict settles it.
+    crate::test_db::open_trade_verdict(&db.pool, &id).await;
+    sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, digest_failed_at = timezone('UTC', now()) WHERE trade_id = $1::uuid")
+        .bind(&id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("unknown"));
+    crate::test_db::open_trade_verdict(&db.pool, &id).await;
 
     // The walker's clock a few minutes ahead of the reader's still counts;
     // past the skew allowance it does not.
@@ -2223,6 +2247,9 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     assert!(listed_ids(&db.pool).await.is_empty());
     assert_eq!(listing_gate(&st).await.0, StatusCode::SERVICE_UNAVAILABLE);
     records_served().await;
+    for trade in [id, sold] {
+        assert_eq!(status_of(trade).await.as_deref(), Some("unknown"));
+    }
     db.drop().await;
 }
 

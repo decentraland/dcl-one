@@ -9,7 +9,7 @@ import { moveToken } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { inbox, newNotice } from "./notifications.mts";
 import { AMOY, placeOf, type Place } from "./places.mts";
-import { aboutNow, checkSale, holdsOffer, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, shownAsOwner, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
+import { aboutNow, checkSale, hearsOfLand, holdsOffer, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, shownAsOwner, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
 import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenUrl, type Token } from "./shop.mts";
 import { seesApproval, seesOwner } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
@@ -28,6 +28,8 @@ async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string)
   if (!theirs) return own;
   await moveToken(c, other, theirs, x.address);
   await shownAsOwner(c, s, theirs, x);
+  // Or it would come during the use case, and pass for the notice of another transfer.
+  await hearsOfLand(c, s, x, theirs);
   s.note(`${x.name} had none, so ${other.name} gave it one`);
   return theirs;
 }
@@ -56,7 +58,7 @@ export const holds = (c: Context, x: Person, got: (t: Token) => void, of?: { con
 /** How a person puts a token up for sale and makes an offer on one: on the pages of an item's copy, unless it is something
  * else. `of`: its contract, where it isn't the run's collection. */
 export type Pages = { at: Place; of?: string; list(c: Context, x: Person, t: Token, price: string, s: StepTools): Promise<void>; offer(c: Context, x: Person, t: Token, price: string, s: StepTools): Promise<void> };
-const COPIES: Pages = {
+export const COPIES: Pages = {
   at: AMOY,
   async list(c, x, t, price, s) {
     await ownerAction(x.page, c.sites, t, "owner-resell", s);

@@ -55,6 +55,8 @@ const base = {
   contractAddress: COLLECTION,
   tokenId: null,
   manaWei: null,
+  isSmart: false,
+  emoteLoop: null,
 };
 
 /** A creator's USD-pegged listing of item 7 ($1.15 = 12 credits): eligible primary. */
@@ -259,6 +261,19 @@ export type CatalogAnswers = Partial<Record<string, unknown | ((url: URL) => unk
 /** The default answer per canonical path (without the /shop-api prefix). */
 export function defaultAnswers(): Record<string, (url: URL) => unknown> {
   return {
+    "/v3/catalog/item-listings": (url) => {
+      const row = RESALE_WEARABLE;
+      if (url.searchParams.get("itemId") !== ITEM_ID || url.searchParams.get("excludeTradeTokenId") === row.tokenId || url.searchParams.get("network") !== "MATIC") {
+        return { data: [], total: 0, singleCopy: null, soleSeller: null };
+      }
+      return {
+        data: [{ source: "trade", listingId: row.tradeId, tokenId: row.tokenId, issuedId: row.issuedId, seller: row.seller, manaWei: "1000000000000000000", expiresAt: null }],
+        total: 1,
+        singleCopy: true,
+        soleSeller: row.seller,
+      };
+    },
+    "/v3/catalog/token-resale": () => null,
     "/v3/catalog/unified": (url) => {
       const itemId = url.searchParams.get("itemId");
       const listingType = url.searchParams.get("listingType");

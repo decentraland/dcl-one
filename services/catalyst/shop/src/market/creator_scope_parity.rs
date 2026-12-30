@@ -78,7 +78,7 @@ async fn seed(pool: &PgPool) {
     }
     seed_ethereum_item(pool, THEIRS, "0").await;
     market_tests::item_listing(pool, "ETHEREUM", 1, THEIRS, "0", USD).await;
-    market_tests::backed_resale(pool, "ethereum", 1, THEIRS, "1").await;
+    market_tests::backed_ethereum_wearable(pool, THEIRS, "1", "0").await;
     for (contract, item) in [
         (SHARED, "0"),
         (SHARED, "1"),
@@ -147,7 +147,7 @@ async fn a_read_of_creators_reads_the_rows_of_every_open_trade() {
     // Trades written since the drain are read live beside the legs.
     market_tests::item_listing(&pool, "MATIC", 137, SHARED, "3", USD).await;
     market_tests::backed_resale(&pool, "matic", 137, MIXED_CASE, "1").await;
-    market_tests::backed_resale(&pool, "ethereum", 1, THEIRS, "2").await;
+    market_tests::backed_ethereum_wearable(&pool, THEIRS, "2", "0").await;
     let beside = compare_all(&pool, clock, &QUERIES).await;
     assert_eq!(
         total(&beside, &format!("shop | {}", QUERIES[0])),
