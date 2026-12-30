@@ -1,6 +1,6 @@
 // A purchase of signed listings reads, before each of its requests, whether they still stand (`signedSaleEnded`) and, for a
 // token somebody owns, whether its seller lets the marketplace take it (`readSellerPermission`). One that can't be sold
-// stops there: nothing more is asked of the buyer or sent.
+// stops there: nothing more is asked of the buyer or sent. One that Credits pay, in whole or in part, reads only the first.
 
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
@@ -26,8 +26,12 @@ const AFTER: Record<AlreadySent, string> = {
   cleared: "Your earlier MANA authorization was turned off, but ",
 };
 
-function said(stop: Stop, sent?: AlreadySent): string {
-  const why = `${WHY[stop]}, so nothing was bought.${stop === "unread" ? " Try again in a moment." : ""}`;
+/** Credits held for the purchase before it stopped: by a credit that was issued, or `maybe`, by a request whose answer was never read. */
+export type CreditsHeld = boolean | "maybe";
+const held = (credits: CreditsHeld): string => (credits === "maybe" ? " Any Credits it held come back on their own." : credits ? " The Credits it held come back on their own." : "");
+
+function said(stop: Stop, sent?: AlreadySent, creditsHeld: CreditsHeld = false): string {
+  const why = `${WHY[stop]}, so nothing was bought.${stop === "unread" ? " Try again in a moment." : ""}${held(creditsHeld)}`;
   return sent ? `${AFTER[sent]}${why}` : why[0]!.toUpperCase() + why.slice(1);
 }
 
@@ -37,8 +41,9 @@ export class SellerStoppedError extends Error {
   constructor(
     readonly stop: Stop,
     sent?: AlreadySent,
+    readonly creditsHeld?: CreditsHeld,
   ) {
-    super(said(stop, sent));
+    super(said(stop, sent, creditsHeld));
   }
 }
 
@@ -62,23 +67,46 @@ export function tokensOfCall(marketplace: string, data: Hex): ListedToken[] | nu
   }
 }
 
+type CheckContext = Pick<RailContext, "reader" | "wait" | "buyer">;
+
+/** Trades of one marketplace, as a call takes them, with the coupon of each if any. */
+const saleOf = (ctx: CheckContext, trades: readonly SignedTrade[], coupons: readonly ListingCoupon[]) => ({
+  marketplace: trades[0]!.contract,
+  trades: trades.map((trade) => getOnChainTrade(trade, ctx.buyer)),
+  coupons: coupons.map((coupon) => getOnChainCoupon(coupon)),
+});
+
+/** A check of a purchase's listings: throws `SellerStoppedError` once one ended. `creditsHeld`: whether a credit was issued for it. */
+export type ListingCheck = (sent?: AlreadySent, creditsHeld?: CreditsHeld) => Promise<void>;
+
+/**
+ * The check a purchase that Credits pay, in whole or in part, makes before its credit is issued and before each request
+ * after; undefined for one of no signed listing. A chain that doesn't answer stops nothing.
+ */
+export function listingCheck(ctx: CheckContext, chainId: ChainId, trades: readonly SignedTrade[], coupons: readonly ListingCoupon[] = []): ListingCheck | undefined {
+  if (trades.length === 0) return undefined;
+  let sale: ReturnType<typeof saleOf> | undefined;
+  return async (sent, creditsHeld) => {
+    // Prepared by the first check, as `sellerCheck` does.
+    sale ??= saleOf(ctx, trades, coupons);
+    if (await signedSaleEnded(chainId, sale, ctx.reader)) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld));
+  };
+}
+
 /**
  * The check a purchase of `trades`, with the coupon of each if any, makes before each of its requests; undefined for one of
- * no signed listing. An item not minted yet takes nothing from its seller, so it needs no permission. Trades of one
- * marketplace, as a call takes them. The error says it is the page's own, so no other way of sending is tried.
+ * no signed listing. An item not minted yet takes nothing from its seller, so it needs no permission. The error
+ * says it is the page's own, so no other way of sending is tried.
  */
 export function sellerCheck(
-  ctx: Pick<RailContext, "reader" | "wait" | "buyer">,
+  ctx: CheckContext,
   chainId: ChainId,
   trades: readonly SignedTrade[],
   coupons: readonly ListingCoupon[] = [],
 ): ((sent?: AlreadySent) => Promise<void>) | undefined {
   if (trades.length === 0) return undefined;
   // Prepared by the first check, whose caller ends the purchase on a listing that can't be read.
-  const prepare = () => ({
-    tokens: trades.flatMap((trade) => listedTokens(trade)),
-    sale: { marketplace: trades[0]!.contract, trades: trades.map((trade) => getOnChainTrade(trade, ctx.buyer)), coupons: coupons.map((coupon) => getOnChainCoupon(coupon)) },
-  });
+  const prepare = () => ({ tokens: trades.flatMap((trade) => listedTokens(trade)), sale: saleOf(ctx, trades, coupons) });
   let prepared: ReturnType<typeof prepare> | undefined;
   return async (sent) => {
     const { tokens, sale } = (prepared ??= prepare());
