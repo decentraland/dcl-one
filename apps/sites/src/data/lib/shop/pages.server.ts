@@ -12,6 +12,7 @@ import { memberName } from "@web-core/catalyst/memberProfiles";
 import { fetchCollection } from "@shop/discovery/api";
 import { fetchItemMeta, fetchPrimaryListingForItem, fetchTokenById, itemListingKey, type OwnedToken } from "@shop/detail/api";
 import { LAND_NETWORKS } from "@shop/land/contracts";
+import { isPolygon } from "@shop/model/chain";
 import { DEFAULT_LIST_ID } from "@shop/market/lib/favorites";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { routeSegment } from "@shop/discovery/lib/routes";
@@ -254,16 +255,22 @@ async function itemPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput[
     const answer = await settle(publicRead(itemCtx, JSON.stringify(key), read, SHOP_SSR_STALE_MS, missIsFinal));
     return answer.ok ? { ok: true as const, key, ...answer.value } : answer;
   };
-  const [listing, meta, collection, owned] = await Promise.all([
+  const readMeta = (id: string) => shared(["item-meta", contract, id], (signal) => fetchItemMeta(contract, id, { ...opts, signal }), false);
+  const [listing, metaById, collection, owned] = await Promise.all([
     // The creator's primary sale only: the page's first render reads it while the Marketplace (resales, for a web3
     // session with the rollout on) is still pending, so a resale is never server-rendered as the item's price.
     token ? Promise.resolve(null) : shared(itemListingKey(contract, itemId!, "primary"), (signal) => fetchPrimaryListingForItem(contract, itemId!, { ...opts, signal })),
-    itemId ? shared(["item-meta", contract, itemId], (signal) => fetchItemMeta(contract, itemId, { ...opts, signal }), false) : Promise.resolve(null),
+    itemId ? readMeta(itemId) : Promise.resolve(null),
     // Shared with the collection page under the same key, so with the same rule for a null.
     shared(["collection-meta", contract], (signal) => fetchCollection(contract, { ...opts, signal }), false),
     // The owner changes with every transfer: read for this document only.
     token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: deadline(request) })) : Promise.resolve(null),
   ]);
+
+  // Only a Polygon token's ID carries its item. An Ethereum token's row names it, so that one is read after the row.
+  const row = owned?.ok ? owned.value : null;
+  const namedItemId = row && !isPolygon(row.chainId) ? row.itemId : itemId;
+  const meta = namedItemId === itemId ? metaById : namedItemId ? await readMeta(namedItemId) : null;
 
   const queries: PrimedQuery[] = [];
   for (const read of [listing, meta, collection]) if (read?.ok) queries.push([read.key, read.value, read.at]);

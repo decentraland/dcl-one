@@ -145,6 +145,20 @@ describe("the item page's SSR data", () => {
     expect(data.queries.map(([key]) => key[0])).toContain("token");
     expect(data.seo).toMatchObject({ title: "Pirate Hat #5", image: "https://img.test/5.png", canonical: `https://sites.test/shop/token/${C}/5` });
   });
+
+  it("a token page on Ethereum describes the item its row names, never the one its ID would shift to", async () => {
+    const ethereumToken = (itemId: string | null) => ({ path: "/shop-api/v1/nfts", body: { data: [{ nft: { id: `${C}-1712`, contractAddress: C, tokenId: "1712", itemId, name: "Green Cap", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {} }, order: null }], total: 1 } });
+    const load = (itemId: string | null) => loadShopPage("tokenDetail", { request: request(`/shop/token/${C}/1712`), params: { contractAddress: C, tokenId: "1712" }, client: node([...ITEM_ROUTES, ethereumToken(itemId)]).client, now, env: {} });
+    const metaKeys = (page: Awaited<ReturnType<typeof load>>) => page.data.queries.filter(([key]) => key[0] === "item-meta").map(([key]) => key);
+
+    const named = await load("2");
+    expect(metaKeys(named)).toEqual([["item-meta", C, "2"]]);
+    expect(named.data.seo).toMatchObject({ title: "Green Cap", description: "A hat for pirates." });
+
+    const unnamed = await load(null);
+    expect(metaKeys(unnamed)).toEqual([]);
+    expect(unnamed.data.seo).toMatchObject({ title: "Green Cap", description: "Green Cap from Sea Things in the Decentraland Shop." });
+  });
 });
 
 describe("the page's flags, read by the server", () => {

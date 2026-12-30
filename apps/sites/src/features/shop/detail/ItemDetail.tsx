@@ -688,7 +688,8 @@ export default function ItemDetail() {
   const similarAllBase = rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : categoryHref(current);
   const similarAllTo = similarAllBase ? `${similarAllBase}${similarAllBase.includes("?") ? "&" : "?"}status=on_sale` : undefined;
 
-  const personalExclude = useMemo(() => (pageItemId ? [`${contractAddress}-${pageItemId}`] : undefined), [contractAddress, pageItemId]);
+  const excludedItemId = detailItemId ?? pageItemId;
+  const personalExclude = useMemo(() => (excludedItemId ? [`${contractAddress}-${excludedItemId}`] : undefined), [contractAddress, excludedItemId]);
   const cardInput = cartInputFor(current, "item_detail");
   const nextContract = cardInput?.asset.contract;
   const nextItemId = cardInput?.asset.token.kind === "item" ? cardInput.asset.token.itemId : null;
@@ -1515,7 +1516,7 @@ export default function ItemDetail() {
         />
       ) : null}
 
-      {!isLand ? <PhotoReel contractAddress={contractAddress} itemId={pageItemId} /> : null}
+      {!isLand ? <PhotoReel contractAddress={contractAddress} itemId={detailItemId} /> : null}
 
       {onEthereum.dialog}
       {takingRecord && routeTokenId ? (
