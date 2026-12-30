@@ -4,6 +4,7 @@
 // The seller pages' reads, as react-query hooks over the seller libraries. Builder reads are signed with
 // the session's own identity (the host's), never another account's.
 
+import type { StoreDown } from "@dcl/one-ui/apps/shop/store";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -60,7 +61,7 @@ const PUBLIC_CATALOGUE_TIMEOUT_MS = 6_000;
 const EMPTY_ROWS: SaleRow[] = [];
 
 /** A read that failed and has nothing to show, also while it is tried again: it goes back to loading then, and the page must not. */
-const down = (query: { data: unknown; errorUpdateCount: number }): boolean => query.data === undefined && query.errorUpdateCount > 0;
+export const down = (query: { data: unknown; errorUpdateCount: number }): boolean => query.data === undefined && query.errorUpdateCount > 0;
 
 /** The reads the seller's sales figures come from, by the first entry of their keys. */
 const SALES_READS = new Set<unknown>(["store-sales", "store-sales-page", "store-sales-compare", "store-summary", "store-summary-previous", "store-mints", "store-royalties"]);
@@ -109,11 +110,11 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
       const stop = () => deadline.abort();
       signal.addEventListener("abort", stop);
       try {
-        return await fetchPublicCatalogue(address!, shopClient(), deadline.signal);
+        return { items: await fetchPublicCatalogue(address!, shopClient(), deadline.signal), failed: false };
       } catch {
         // A failure anywhere cancels what is still in flight before the timer goes.
         deadline.abort();
-        return [] as PublishableItem[];
+        return { items: [] as PublishableItem[], failed: true };
       } finally {
         clearTimeout(timer);
         signal.removeEventListener("abort", stop);
@@ -122,7 +123,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
   });
   const catalogue = useMemo(() => {
     if (!builderCatalogue.data || publicCatalogue.isPending) return { data: undefined };
-    return { data: withMissingCollections(builderCatalogue.data, publicCatalogue.data ?? []) };
+    return { data: withMissingCollections(builderCatalogue.data, publicCatalogue.data?.items ?? []) };
   }, [builderCatalogue.data, publicCatalogue.isPending, publicCatalogue.data]);
   const addresses = useMemo(() => [...new Set((catalogue.data ?? []).map((item) => item.contractAddress))], [catalogue.data]);
   const saleState = useQuery({
@@ -171,6 +172,10 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     });
   }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, days, now]);
 
+  const statusUnread = !!saleState.data?.unreadable.size;
+  const collectionsUnread = !!publicCatalogue.data?.failed;
+  const salesDown: StoreDown | null = !down(sales) && !down(summary) ? null : statusUnread || collectionsUnread ? "store" : down(sales) && down(summary) ? "sales" : "some-sales";
+
   // Only the Builder's collections: one it did not return has none of the Builder state a discount needs.
   const saleable = useMemo(() => toSaleableCollections(builderCatalogue.data ?? [], saleState.data?.states), [builderCatalogue.data, saleState.data]);
 
@@ -206,10 +211,15 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     isLoading: builderCatalogue.isLoading || (!!builderCatalogue.data && publicCatalogue.isPending) || (sales.isLoading && !down(sales)) || (summary.isLoading && !down(summary)),
     // Only the catalogue's: without the sales the collections and items still make a page, which says what it lacks.
     error: builderCatalogue.error ?? null,
-    /** Which sales figures could not be read: all of them, or some. Null when none is missing. */
-    salesDown: down(sales) && down(summary) ? ("all" as const) : down(sales) || down(summary) ? ("some" as const) : null,
-    /** Reads the sales again, wherever this page shows them. */
-    refetchSales: () => void queryClient.refetchQueries({ type: "active", predicate: ({ queryKey }) => SALES_READS.has(queryKey[0]) && queryKey[1] === address }),
+    /** What could not be read when sales could not: only them, some of them, or the items' status or collections too. Null when no sales are missing. */
+    salesDown,
+    salesRetrying: sales.isFetching || summary.isFetching || (statusUnread && saleState.isFetching) || (collectionsUnread && publicCatalogue.isFetching),
+    /** Reads the sales again, wherever this page shows them, and what else of the Shop's could not be read with them. */
+    refetchSales: () => {
+      if (statusUnread) void saleState.refetch();
+      if (collectionsUnread) void publicCatalogue.refetch();
+      void queryClient.refetchQueries({ type: "active", predicate: ({ queryKey }) => SALES_READS.has(queryKey[0]) && queryKey[1] === address });
+    },
     refetch: () => {
       void builderCatalogue.refetch();
       void publicCatalogue.refetch();

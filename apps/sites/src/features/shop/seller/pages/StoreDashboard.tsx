@@ -469,7 +469,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
               <StoreSkeleton />
             ) : (
               <>
-                {live.salesDown ? <StoreSalesNotice some={live.salesDown === "some"} onRetry={live.refetchSales} /> : null}
+                {live.salesDown ? <StoreSalesNotice down={live.salesDown} retrying={live.salesRetrying} onRetry={live.refetchSales} /> : null}
                 {shows("overview") ? (
                   <>
                     <StoreTiles

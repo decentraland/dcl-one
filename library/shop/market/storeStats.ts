@@ -147,6 +147,12 @@ export function bucketSales(rows: SaleRow[], days: number, now: number): number[
   return buckets
 }
 
+/** Whether an item's sale status could not be read, so how many of them are listed is not known either. */
+export const listedUnread = (items: StoreItem[]): boolean => items.some(item => item.state === 'unknown')
+
+/** Whether the dollar figures could not be read: only the server's aggregate, which the royalties come with, has them. */
+export const usdUnread = (stats: StoreStats): boolean => stats.royalties == null
+
 /**
  * Everything the store dashboard shows, from one page of sales and the creator's own catalogue.
  *

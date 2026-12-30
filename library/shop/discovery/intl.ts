@@ -479,6 +479,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "myStore.salesLoading": "Loading sales…",
   "myStore.salesDown": "We can't show your sales right now. Your collections and items are up to date.",
   "myStore.salesDownSome": "We can't show some of your sales figures right now. Your collections and items are up to date.",
+  "myStore.storeDownSome": "We can't show all of your store right now.",
   "myStore.unavailable": "Not available right now",
   "myStore.salesError": "Sales could not be loaded right now.",
   "myStore.retry": "Try again",

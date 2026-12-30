@@ -20,7 +20,7 @@ import {
   rarityMedia
 } from '../../../../shop/discovery/lib/rarity'
 import { saleNetwork, weiOf } from '../../../../shop/market/sales'
-import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
+import { listedUnread, usdUnread, type StoreCollection, type StoreItem, type StoreStats } from '../../../../shop/market/storeStats'
 import { nextSort, sortRows, type ColumnSort, type SortDir } from '../../../../shop/market/tableSort'
 import type { StoreCurrency } from '../../../../shop/market/manaUsd'
 import { ShopCollectionMosaic } from '../ShopCollection'
@@ -264,9 +264,12 @@ function CollectionRow({
   onIssue,
   onList,
   writable,
+  earningsUnread,
   Link
 }: {
   collection: StoreCollection
+  /** The earnings can't be told in the page's currency. */
+  earningsUnread: boolean
   discount: StoreCollectionDiscount | null
   savesByKey: ReadonlyMap<string, number>
   open: boolean
@@ -279,7 +282,7 @@ function CollectionRow({
   Link: StoreLinkComponent
 }) {
   const panelId = `store-items-${collection.contractAddress}`
-  const listed = collection.listed + collection.classic
+  const listed = listedUnread(collection.items) ? null : collection.listed + collection.classic
   return (
     <>
       <div className={styles.collRow} data-testid="store-collection" data-exhausted={collection.exhausted || undefined}>
@@ -324,7 +327,7 @@ function CollectionRow({
           {collection.claimed.toLocaleString('en-US')}/{collection.runTotal.toLocaleString('en-US')}
         </span>
         <span className={styles.earned} data-testid="store-collection-earned">
-          <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
+          <StoreAmount wei={earningsUnread ? null : collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
         </span>
         <span className={styles.sparkCell}>
           {collection.trend ? <StoreSparkline series={collection.trend} /> : <StoreUnknown />}
@@ -346,7 +349,7 @@ function CollectionRow({
           <div className={styles.collStats} data-testid="store-collection-stats">
             <span>
               <b>
-                <StoreAmount wei={collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
+                <StoreAmount wei={earningsUnread ? null : collection.earningsWei} usd={collection.earningsUsd} network={saleNetwork(collection.network)} />
               </b>
               {t('myStore.collEarned')}
             </span>
@@ -359,7 +362,7 @@ function CollectionRow({
               {t('myStore.collItems', { count: collection.items.length })}
             </span>
             <span>
-              <b>{listed}</b>
+              <b>{listed ?? <StoreUnknown />}</b>
               {t('myStore.collListed')}
             </span>
           </div>
@@ -434,9 +437,11 @@ export function StoreCollectionsPanel({
   const [chosenColumn, setColumnSort] = useState<ColumnSort<CollectionColumn> | null>(null)
   // With no sales read, no order can go by them: the list goes by name until they are.
   const salesKnown = stats.sold != null
-  const bySales = (key: Sort | CollectionColumn) => key === 'sold' || key === 'earned' || key === 'earnings'
-  const sort = !salesKnown && bySales(chosenSort) ? 'name' : chosenSort
-  const columnSort = !salesKnown && chosenColumn && bySales(chosenColumn.key) ? null : chosenColumn
+  const earningsKnown = salesKnown && !(currency === 'usd' && usdUnread(stats))
+  const unsortable = (key: Sort | CollectionColumn) =>
+    key === 'sold' ? !salesKnown : (key === 'earned' || key === 'earnings') && !earningsKnown
+  const sort = unsortable(chosenSort) ? 'name' : chosenSort
+  const columnSort = chosenColumn && unsortable(chosenColumn.key) ? null : chosenColumn
   const [page, setPage] = useState(0)
   // A set, not one id: opening a second collection to compare it with the first should not close the first.
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
@@ -477,12 +482,8 @@ export function StoreCollectionsPanel({
               labelHidden
               variant="dark"
               options={[
-                ...(salesKnown
-                  ? [
-                      { value: 'sold' as const, label: t('myStore.sortSold') },
-                      { value: 'earned' as const, label: t('myStore.sortEarned') }
-                    ]
-                  : []),
+                ...(salesKnown ? [{ value: 'sold' as const, label: t('myStore.sortSold') }] : []),
+                ...(earningsKnown ? [{ value: 'earned' as const, label: t('myStore.sortEarned') }] : []),
                 ...(stats.collections.some(c => c.createdAt)
                   ? [{ value: 'newest' as const, label: t('myStore.sortNewest') }]
                   : []),
@@ -517,7 +518,7 @@ export function StoreCollectionsPanel({
             {columns.map((column, index) =>
               column ? (
                 <span key={column[0]}>
-                  {!salesKnown && bySales(column[0]) ? column[1] : <StoreSortHeader
+                  {unsortable(column[0]) ? column[1] : <StoreSortHeader
                     label={column[1]}
                     dir={columnSort?.key === column[0] ? columnSort.dir : undefined}
                     testId={`store-sort-collections-${column[0]}`}
@@ -539,6 +540,7 @@ export function StoreCollectionsPanel({
             <CollectionRow
               key={collection.contractAddress}
               collection={collection}
+              earningsUnread={!earningsKnown}
               discount={discountFor(collection)}
               savesByKey={savesByKey}
               open={open.has(collection.contractAddress)}

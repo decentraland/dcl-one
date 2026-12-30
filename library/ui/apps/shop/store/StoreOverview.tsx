@@ -11,7 +11,7 @@ import { usdOfSale, type RateBook, type StoreCurrency } from '../../../../shop/m
 import { saleNetwork, weiOf, type SaleRow } from '../../../../shop/market/sales'
 import { bestSellers, type Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
-import type { StoreCollection, StoreStats } from '../../../../shop/market/storeStats'
+import { listedUnread, usdUnread, type StoreCollection, type StoreStats } from '../../../../shop/market/storeStats'
 import { nextSort, sortRows, type ColumnSort, type SortDir } from '../../../../shop/market/tableSort'
 import {
   hasDelta,
@@ -60,7 +60,10 @@ export function StoreTiles({
   /** Offered when the discounts have their own tab to open. */
   onOpenDiscounts?: () => void
 }) {
+  const currency = useContext(StoreCurrencyContext)
   const items = stats.collections.reduce((n, c) => n + c.items.length, 0)
+  const unlisted = stats.collections.some(c => listedUnread(c.items))
+  const earned = currency === 'usd' && usdUnread(stats) ? null : stats.earningsWei
   return (
     <section className={styles.tiles} aria-label={t('myStore.summaryAria')}>
       <StoreTile
@@ -88,12 +91,12 @@ export function StoreTiles({
         testId="store-tile-earnings"
         value={
           <span data-testid="store-earnings" className={styles.money}>
-            <StoreAmount wei={stats.earningsWei} usd={stats.earningsUsd} />
-            {stats.earningsWei == null ? null : <EarningsUnit />}
+            <StoreAmount wei={earned} usd={stats.earningsUsd} />
+            {earned == null ? null : <EarningsUnit />}
           </span>
         }
         foot={
-          stats.earningsWei == null ? t('myStore.unavailable') : <>
+          earned == null ? t('myStore.unavailable') : <>
             <StoreDelta delta={earningsDelta} period={period} />
             {stats.partial ? (
               <>
@@ -111,11 +114,11 @@ export function StoreTiles({
         mark="🏷️"
         value={
           <>
-            {stats.listed + stats.classic}
+            {unlisted ? <StoreUnknown /> : stats.listed + stats.classic}
             <StoreTileUnit>{t('myStore.ofTotal', { n: items })}</StoreTileUnit>
           </>
         }
-        foot={items === 0 ? t('myStore.tileListedNone') : t('myStore.tileListedFoot', { count: stats.neverListed })}
+        foot={unlisted ? t('myStore.unavailable') : items === 0 ? t('myStore.tileListedNone') : t('myStore.tileListedFoot', { count: stats.neverListed })}
       />
       <StoreTile
         label={t('myStore.tileDiscounts')}
@@ -432,22 +435,24 @@ export function StoreRecentSales({
   )
 }
 
-/**
- * The one notice for sales that could not be read, over the figures they leave out. The rest of the store stays.
- * `some`: part of the figures are still told.
- */
-export function StoreSalesNotice({ some, onRetry }: { some: boolean; onRetry: () => void }) {
+/** What the store could not read: its sales, some of their figures, or its items' status or a collection as well. */
+export type StoreDown = 'sales' | 'some-sales' | 'store'
+
+const DOWN = { sales: 'myStore.salesDown', 'some-sales': 'myStore.salesDownSome', store: 'myStore.storeDownSome' } as const
+
+/** The one notice for sales that could not be read, over the figures they leave out. The rest of the store stays. */
+export function StoreSalesNotice({ down, retrying, onRetry }: { down: StoreDown; retrying: boolean; onRetry: () => void }) {
   return (
     <Alert
       tone="warning"
       data-testid="store-sales-down"
       actions={
-        <Button size="sm" variant="secondary" onClick={onRetry}>
+        <Button size="sm" variant="secondary" loading={retrying} onClick={onRetry}>
           {t('myStore.retry')}
         </Button>
       }
     >
-      {t(some ? 'myStore.salesDownSome' : 'myStore.salesDown')}
+      {t(DOWN[down])}
     </Alert>
   )
 }

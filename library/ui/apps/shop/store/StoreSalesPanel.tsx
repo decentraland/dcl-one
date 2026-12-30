@@ -290,7 +290,7 @@ export function StoreSalesPanel({
       </div>
 
       {read && partial ? <p className={styles.note}>{t('myStore.chart.partial')}</p> : null}
-      {unpriced > 0 && !fetching ? (
+      {read && unpriced > 0 && !fetching ? (
         <p className={styles.note}>{t('myStore.chart.unpriced', { count: unpriced })}</p>
       ) : null}
       {read && unit !== 'day' ? (

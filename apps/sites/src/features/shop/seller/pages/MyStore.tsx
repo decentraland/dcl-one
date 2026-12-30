@@ -22,12 +22,12 @@ import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
 import { PrimaryListModal } from "../components/PrimaryListModal";
-import { periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks";
+import { down, periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
 import type { PublishableItem } from "@shop/market/collections";
 import { fetchSalesPage, saleNetwork } from "@shop/market/sales";
-import type { StoreCollection, StoreItem, StoreStats } from "@shop/market/storeStats";
+import { listedUnread, type StoreCollection, type StoreItem, type StoreStats } from "@shop/market/storeStats";
 
 const PERIODS: { key: StorePeriod; label: string }[] = [
   { key: "7d", label: "7 days" },
@@ -43,6 +43,7 @@ function mana(wei: bigint, network: "ethereum" | "polygon" = "ethereum", tip?: b
 }
 
 export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"]; period: StorePeriod }) {
+  const unlisted = stats.collections.some((collection) => listedUnread(collection.items));
   return (
     <div className="mk-stats" aria-label="Store summary">
       <div className="mk-stat" data-testid="store-tile-sold">
@@ -61,9 +62,9 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
-        <span className="mk-stat__value">{stats.listed}</span>
+        <span className="mk-stat__value">{unlisted ? <StoreUnknown /> : stats.listed}</span>
         <span className="mk-stat__foot">
-          {stats.classic} in MANA only · {stats.neverListed} not listed · {stats.soldOut} sold out
+          {unlisted ? UNAVAILABLE : `${stats.classic} in MANA only · ${stats.neverListed} not listed · ${stats.soldOut} sold out`}
         </span>
       </div>
       <div className="mk-stat" data-testid="store-tile-collectors">
@@ -172,7 +173,7 @@ export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; cata
           ),
         },
         { id: "items", header: "Items", align: "end", cell: (c) => c.items.length },
-        { id: "listed", header: "Listed", align: "end", cell: (c) => c.listed },
+        { id: "listed", header: "Listed", align: "end", cell: (c) => (listedUnread(c.items) ? <StoreUnknown /> : c.listed) },
         { id: "sold", header: "Sold", align: "end", cell: (c) => (c.sold === null ? <StoreUnknown /> : c.sold) },
         { id: "earned", header: "Earned", align: "end", cell: (c) => (c.earningsWei === null ? <StoreUnknown /> : mana(c.earningsWei, saleNetwork(c.network))) },
         { id: "claimed", header: "Claimed", align: "end", cell: (c) => `${c.claimed.toLocaleString("en-US")} / ${c.runTotal.toLocaleString("en-US")}` },
@@ -194,7 +195,7 @@ export function SalesHistory({ address, told = false }: { address: string; told?
     <section className="mk-panel" aria-label="Recent sales">
       <h2 className="mk-panel__title">Recent sales</h2>
       <p className="mk-hint">The latest sales across your collections</p>
-      {told && !query.data ? (
+      {told && down(query) ? (
         <p className="mk-hint">{UNAVAILABLE}</p>
       ) : query.isPending ? (
         <Loading label="Loading sales…" />
@@ -277,7 +278,7 @@ export function MyStoreView({ address }: { address: string }) {
         <LoadFailure error={data.error} what="Your store" onRetry={data.refetch} />
       ) : data.stats ? (
         <>
-          {data.salesDown ? <StoreSalesNotice some={data.salesDown === "some"} onRetry={data.refetchSales} /> : null}
+          {data.salesDown ? <StoreSalesNotice down={data.salesDown} retrying={data.salesRetrying} onRetry={data.refetchSales} /> : null}
           <StoreTiles stats={data.stats} trend={data.trend} period={period} />
           {data.stats.unattributed > 0 ? <p className="mk-hint">{data.stats.unattributed} sales are in collections not listed below (resales of other creators' items, or unpublished collections).</p> : null}
           {/* The rows come from the merged catalogue; writes resolve against the Builder's items alone, on its chain. */}
