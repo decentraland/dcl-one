@@ -133,16 +133,17 @@ function Where() {
 
 /** `client`: the page's query cache, kept across dialogs; a new one by default. */
 function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, walletKind: "web3" | "managed" = "web3", client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), web3Usable = true) {
+  let kind = walletKind;
   const host = (signer: string): ShopWalletHost => ({
     identity: { signer, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
-    walletKind,
+    walletKind: kind,
     web3Usable,
     provider: () => wallet,
   });
-  const page = (signer: string) => (
+  const page = (signer: string, shown = dialog) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ShopWalletProvider host={host(signer)}>{dialog}</ShopWalletProvider>
+        <ShopWalletProvider host={host(signer)}>{shown}</ShopWalletProvider>
         <Where />
       </MemoryRouter>
     </QueryClientProvider>
@@ -150,10 +151,27 @@ function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, w
   const { rerender } = render(page(wallet.address));
   return {
     signInAs: (signer: string) => rerender(page(signer)),
+    /** An email account signs in, and its page draws `shown`. */
+    byEmail: (signer: string, shown?: React.ReactNode) => {
+      kind = "managed";
+      rerender(page(signer, shown));
+    },
+    /** The wallet of `signer` signs in again. */
+    byWallet: (signer: string) => {
+      kind = "web3";
+      rerender(page(signer));
+    },
     /** The same dialog, drawn again with other props, as its page does when it reads the offer again. */
     show: (next: React.ReactNode) => rerender(<QueryClientProvider client={client}><MemoryRouter><ShopWalletProvider host={host(wallet.address)}>{next}</ShopWalletProvider></MemoryRouter></QueryClientProvider>),
   };
 }
+/** `wallet` holds its answer to the send until `lose`, which loses it. */
+const losingLater = (wallet: ReturnType<typeof fakeWallet>) => {
+  const answer = wallet.request.bind(wallet);
+  let lost: ((e: Error) => void) | undefined;
+  wallet.request = (request) => (request.method === "eth_sendTransaction" ? new Promise((_, reject) => (lost = reject)) : answer(request));
+  return { asked: () => waitFor(() => expect(lost).toBeDefined()), lose: () => act(async () => lost!(new Error("The message port closed before a response was received."))) };
+};
 /** Once `moved` says so, the wallet answers as another account, though the page still shows the one signed in. */
 const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>, moved = () => true, accounts: string[] = [BOOK.reseller]) => {
   const answer = wallet.request.bind(wallet);
@@ -462,6 +480,25 @@ describe("AcceptOfferDialog", () => {
     expect(screen.getByTestId("shop-accept-unknown")).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
     // It may have gone out: the page offers no acceptance of this token again.
+    expect(locked()).toBe(true);
+  });
+
+  it("should tell an email account that signs in meanwhile nothing of a wallet, nor of how the other one's acceptance ended", async () => {
+    relay = tooBusy;
+    const { wallet, locked, byEmail, byWallet } = await review();
+    const send = losingLater(wallet);
+    await accept();
+    await pay();
+    await send.asked();
+    byEmail(BOOK.reseller);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Finishing the last request…");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet/i);
+    await send.lose();
+    await waitFor(() => expect(screen.getByRole("dialog")).not.toHaveTextContent("Finishing the last request…"));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet|couldn't tell/i);
+    // It is still there for the one that sent it, and no other is offered.
+    byWallet(wallet.address);
+    expect(screen.getByTestId("shop-accept-unknown")).toBeInTheDocument();
     expect(locked()).toBe(true);
   });
 
@@ -1603,10 +1640,11 @@ describe("CancelOfferDialog", () => {
   async function review({ over = {}, managed = false, walletKind = managed ? "managed" : "web3", web3Usable, row, wait = noWait, wallet = fakeWallet() }: { wallet?: ReturnType<typeof fakeWallet>; over?: Partial<Trade> | null; managed?: boolean; walletKind?: "web3" | "managed"; web3Usable?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
-    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, walletKind, undefined, web3Usable);
+    const page = mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, walletKind, undefined, web3Usable);
+    const byEmail = (signer: string) => page.byEmail(signer, <CancelOfferDialog bid={bid} asset={asset} managed onClose={onClose} wait={wait} />);
     // Whether the page holds this offer's Cancel back: a cancellation is on its way, or went out, or may have.
     const locked = () => isOfferCancelLocked(offerKey(bid));
-    return { wallet, onClose, locked, key: offerKey(bid) };
+    return { wallet, onClose, locked, key: offerKey(bid), byEmail, byWallet: page.byWallet };
   }
   const cancel = async () => fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
   // The whole alert: neither says that the offer wasn't cancelled, since an earlier cancellation may have closed it.
@@ -1644,6 +1682,77 @@ describe("CancelOfferDialog", () => {
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(locked()).toBe(true);
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("cancelSignature");
+  });
+
+  describe("when a try to cancel an older offer may still go through", () => {
+    const LAST = "We couldn't confirm your last try to cancel this offer. If the offer is still open, you can try again. If the last try also goes through, it could cancel a newer offer you made on this item too.";
+    const ANOTHER = "We couldn't confirm an earlier try to cancel another offer you made on this item. It may still go through and cancel this one too. If this offer is still open, you can try again.";
+    const lost = () => Promise.reject(new TypeError("Failed to fetch"));
+    /** The page loaded again, over `wallet`'s older offer held under `id`: the row's own id is the same for each. */
+    const older = async (wallet: ReturnType<typeof fakeWallet>, id = LEGACY_BID_ROW.blockchainId!) => {
+      cleanup();
+      resetCancelledOffersForTests();
+      const row = { ...LEGACY_BID_ROW, bidder: wallet.address, blockchainId: id };
+      setChain({}, legacyBidStub(row));
+      const page = await review({ row: () => row, wallet });
+      await cancel();
+      return page;
+    };
+    const again = async (text: string) => {
+      const warned = await screen.findByTestId("shop-cancel-offer-warned");
+      expect(within(warned).getByRole("alert").textContent).toBe(text);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+    };
+
+    it("should cancel it again after the wallet's answer was lost, and let its owner pay for it once more", async () => {
+      const wallet = fakeWallet();
+      relay = refused;
+      await older(wallet);
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-cancel-offer-pays"));
+      await screen.findByTestId("shop-cancel-offer-unknown");
+      await older(wallet);
+      expect(await screen.findByTestId("shop-cancel-offer-warned")).toBeInTheDocument();
+      expect([posts, wallet.sent.length]).toEqual([1, 0]);
+      await again(LAST);
+      await payTheFee(await screen.findByTestId("shop-cancel-offer-pays"));
+      expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+      expect([posts, wallet.sent.length]).toEqual([2, 1]);
+    });
+
+    it("should cancel the offer that took its place through the relay alone, at the nonce of the one it lost", async () => {
+      const wallet = fakeWallet();
+      relay = lost;
+      await older(wallet);
+      await screen.findByTestId("shop-cancel-offer-unknown");
+      relay = refused;
+      await older(wallet, `0x${"34".repeat(32)}`);
+      await again(ANOTHER);
+      await waitFor(() => expect(posts).toBe(2));
+      await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(/wasn't cancelled|couldn't tell|couldn't confirm/));
+      expect(screen.queryByRole("button", { name: /fee/ })).toBeNull();
+      expect(wallet.sent).toHaveLength(0);
+      const nonces = wallet.signed.map((data) => (data as { message: { nonce: unknown } }).message.nonce);
+      expect(nonces[1]).toEqual(nonces[0]);
+    });
+  });
+
+  it("should tell an email account that signs in meanwhile nothing of a wallet, nor of how the other one's cancellation ended", async () => {
+    relay = refused;
+    const { wallet, locked, byEmail, byWallet } = await review();
+    const send = losingLater(wallet);
+    await cancel();
+    await payTheFee(await screen.findByTestId("shop-cancel-offer-pays"));
+    await send.asked();
+    byEmail(BOOK.reseller);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Finishing the last request…");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet/i);
+    await send.lose();
+    await waitFor(() => expect(screen.getByRole("dialog")).not.toHaveTextContent("Finishing the last request…"));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet|couldn't tell/i);
+    byWallet(wallet.address);
+    expect(screen.getByTestId("shop-cancel-offer-unknown")).toBeInTheDocument();
+    expect(locked()).toBe(true);
   });
 
   it("should cancel it again over a try that may still go through only once its owner is warned", async () => {

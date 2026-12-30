@@ -42,7 +42,7 @@ import { USD_OFFER_TEXT, usdPrice } from "./AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp } from "./kit";
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { retryOf, TryAgainBody } from "./tryAgain";
-import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
+import { BlockedBody, DialogHint, FeeRow, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
@@ -165,6 +165,9 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   const named = <TokenNameText token={asset} />;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  const own = useOwnWrite();
+  const others = !own.mine && phase.kind !== "review" && phase.kind !== "pays" && phase.kind !== "warned";
+  if (others && !busy && !block) setPhase({ kind: "review" });
   if (typeof document === "undefined") return null;
 
   // Confirming it locks the offer in the offers store before anything is asked, even once this dialog closes: its rows stop
@@ -182,6 +185,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     // An email account cancels the trade it confirmed, and only once it is prepared, under the sign-in it was read with.
     const reviewed = prepared.kind === "ready" ? prepared : null;
     if (prepared.kind !== "off" && (!reviewed || !openedAs)) return;
+    own.press();
     setViaRelay(relayed && mode === "gasless-only");
     // Another cancellation of this offer is on its way from this page, or may have gone out: this one is never sent.
     const hold = reserveOfferCancel(offerKey(bid));
@@ -278,6 +282,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     </DialogCtas>
   );
 
+  if (others) return createPortal(<OthersWriteDialog title="Cancel offer" titled subject={tokenName(asset)} testId="shop-cancel-offer" busy={busy} asset={row} block={block} onClose={close} />, document.body);
   return createPortal(
     <DialogShell
       title={title[phase.kind]}
@@ -346,7 +351,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       ) : null}
 
       {phase.kind === "warned" && !block ? (
-        <TryAgainBody testId="shop-cancel-offer-warned" check="items" exit={phase.exit} chainId={bid.chainId as ChainId} onClose={close} onRetry={() => void cancel(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+        <TryAgainBody testId="shop-cancel-offer-warned" check={isBidTrade(bid) ? "items" : "offer"} exit={phase.exit} chainId={bid.chainId as ChainId} onClose={close} onRetry={() => void cancel(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
           {row}
           {inDollars}
         </TryAgainBody>

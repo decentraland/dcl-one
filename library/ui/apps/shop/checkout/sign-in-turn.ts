@@ -4,7 +4,7 @@ let turn = 0;
 const listeners = new Set<() => void>();
 
 /**
- * Which sign-in the page is on, by how many times its account, its kind or its wallet changed. One that goes and comes back
+ * Which sign-in the page is on, by how many times its account, its kind, its wallet or its key changed. One that goes and comes back
  * isn't the same: what was asked for before is over.
  */
 export const signInNow = (): number => turn;

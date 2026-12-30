@@ -8,7 +8,7 @@
 // accepts the signed trade, or executes the legacy on-chain order.
 
 import { encodeFunctionData } from "viem";
-import { assertFree } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { whileFree } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
@@ -166,6 +166,8 @@ export async function executeLegacyOrder(opts: {
   /** An Estate's registry fingerprint, read when the buyer reviewed it. */
   fingerprint?: `0x${string}`;
   onPhase?: (phase: OrderPhase) => void;
+  /** On Polygon, which of the two what fails from here on is of: said before anything holds the approval back. */
+  onStep?: (step: "approval" | "sale") => void;
   onSubmitted?: (hash: string) => void;
   /**
    * On Polygon, the step its buyer chose to send from the wallet and pay the fee for. Every other one goes through the relay,
@@ -194,6 +196,12 @@ export async function executeLegacyOrder(opts: {
   };
   const mayBuy = async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })]));
   const relays = isPolygon(chainId);
+  const assetId = BigInt(opts.order.tokenId);
+  const call = opts.fingerprint
+    ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [contractAddress, assetId, price, opts.fingerprint] }
+    : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [contractAddress, assetId, price] };
+  const data = encodeFunctionData(call as never);
+  const purchase = { chainId, from: buyer, to: venue, data };
   const allow = (to: { provider: Eip1193Provider; onPosted?: () => void }) =>
     ensureManaAllowance({
       ...to,
@@ -205,19 +213,18 @@ export async function executeLegacyOrder(opts: {
       owner: buyer,
       paid: opts.paid === "approval",
       beforeAsk: mayBuy,
+      // An earlier purchase that may still run would spend an approval given for this one, so none is asked for beside it.
+      ...(relays && {
+        during: <T,>(ask: () => Promise<T>) =>
+          whileFree(purchase, attemptReads(purchase), opts.review, () => {
+            opts.onStep?.("approval");
+            return ask();
+          }).catch(asEarlier),
+      }),
       onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
     });
-  const assetId = BigInt(opts.order.tokenId);
-  const call = opts.fingerprint
-    ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [contractAddress, assetId, price, opts.fingerprint] }
-    : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [contractAddress, assetId, price] };
-  const data = encodeFunctionData(call as never);
-  if (relays) {
-    // An earlier purchase that may still run would spend an approval given for this one, so none is asked for either.
-    const purchase = { chainId, from: buyer, to: venue, data };
-    await assertFree(purchase, attemptReads(purchase), opts.review).catch(asEarlier);
-  }
   const approval = await (relays ? guardStep(opts.provider, allow) : allow({ provider: opts.provider }));
+  if (relays) opts.onStep?.("sale");
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
   const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, check: refuseEnded, onAsk: () => opts.onPhase?.("confirming") };

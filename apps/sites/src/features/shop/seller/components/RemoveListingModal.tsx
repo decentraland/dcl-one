@@ -51,7 +51,7 @@ import { EnsureQueryClient, ManaAmount, manaNetworkOf, useRelaysOnly, useShopPro
 import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
-import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, DialogHint, OthersWriteDialog, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useOwnWrite, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
@@ -238,6 +238,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const network = chainLabel(token.chainId);
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  const own = useOwnWrite();
+  const others = !own.mine && (busy || progress.kind === "pending" || progress.kind === "unknown" || progress.kind === "error" || progress.kind === "done");
+  if (others && !busy && !block) setPhase({ kind: "review" });
 
   async function remove(mode: CancelMode, paying?: Eip1193Provider, exit?: Exit) {
     const wallet = paying ?? provider;
@@ -247,6 +250,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     const reviewed = managed && prepared.kind === "ready" ? prepared : null;
     if (managed && !reviewed) return;
     if (reviewed && !reviewed.signedIn()) return again();
+    own.press();
     setPhase({ kind: "working", answered: false });
     const pressedAs = reviewed && liveWhile(attempts.begin(exit), reviewed.signedIn);
     let review = pressedAs ?? attempts.begin(exit);
@@ -407,6 +411,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     ? { text: inProgress, closeLabel: "Close", action: viewTransaction }
     : phase.kind === "inactive" ? { text: inactiveListing } : phase.kind === "review" || phase.kind === "pays" || phase.kind === "warned" ? block : null;
 
+  if (others) return <OthersWriteDialog title="Remove listing" subject={name} testId="shop-remove" busy={busy} asset={<TokenAsset token={token} />} block={block} onClose={onClose} />;
   return (
     <DialogShell
       title={title[phase.kind]}

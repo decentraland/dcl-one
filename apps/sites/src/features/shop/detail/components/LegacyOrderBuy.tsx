@@ -247,10 +247,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         found,
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
         paid,
-        onPhase: (next) => {
-          step = next === "approving" ? "approval" : "sale";
-          setPhase((now) => movedTo(next, now));
-        },
+        onPhase: (next) => setPhase((now) => movedTo(next, now)),
+        onStep: (next) => void (step = next),
         onSubmitted: (h) => {
           sent = h;
           removeSentToken(cart, asked.buyer, { chainId, contractAddress, tokenId });

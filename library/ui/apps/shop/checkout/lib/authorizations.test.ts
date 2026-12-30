@@ -5,10 +5,10 @@
 import { subjectOf } from "@shop/checkout/chain/attempts";
 import { openAttempts } from "../chain/attempts";
 import { freshReview } from "../fresh-review";
-import { AttemptOpenError } from "@shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptOpenError, AttemptsUnreadableError } from "@shop/checkout/chain/attempts";
 import { resetAttemptsForTests } from "../chain/attempts";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ERC20_ABI } from "@shop/checkout/chain/abi";
 import { CHAIN } from "@shop/model/chain";
@@ -885,6 +885,48 @@ describe("an exact grant that may still land", () => {
       const { ctx, sent } = rail("refuse");
       expect(await grant(ctx, { relayOnly: false })).toBeNull();
       expect(sent()).toEqual([maxUint256]);
+    });
+
+    it("without it, one that another tab is making ends the press, though that tab is done before the wallet would be asked", async () => {
+      const { relay, wallet, ctx } = rail("ok");
+      const locks = createFakeLocks();
+      vi.stubGlobal("navigator", Object.defineProperty(Object.create(navigator), "locks", { value: locks }));
+      onTestFinished(() => void vi.unstubAllGlobals());
+      const name = `dcl-shop-attempt-lock:v1:${subjectOf({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true) })}`;
+      let done!: () => void;
+      const other = locks.request(name, () => new Promise<void>((resolve) => (done = resolve)));
+      // The other tab leaves right after this one found it busy: no request of its own, nor any trace of one.
+      const request = locks.request.bind(locks) as (...args: unknown[]) => Promise<unknown>;
+      let refused = 0;
+      locks.request = (async (...args: unknown[]) => {
+        const busy = args[0] === name && locks.held.has(name);
+        try {
+          return await request(...args);
+        } finally {
+          if (busy && ++refused) {
+            done();
+            await other;
+          }
+        }
+      }) as typeof locks.request;
+      expect(await grant(ctx, { relayOnly: false })).toBeInstanceOf(AttemptBusyError);
+      expect(refused).toBe(1);
+      expect([asked(wallet, "eth_signTypedData_v4"), relay.posts.length, asked(wallet, "eth_sendTransaction")]).toEqual([0, 0, 0]);
+    });
+
+    it("without it, a storage that fails once ends the press", async () => {
+      const { relay, wallet, ctx } = rail("ok");
+      const review = freshReview();
+      const write = Storage.prototype.setItem;
+      let failed = 0;
+      const once = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key.startsWith("dcl-shop-attempt-probe") && failed++ === 0) throw new DOMException("full", "QuotaExceededError");
+        write.call(this, key, value);
+      });
+      const e = await setAuthorization({ review, ...ctx, auth: allowance, active: true }).catch((e: unknown) => e);
+      once.mockRestore();
+      expect(e).toBeInstanceOf(AttemptsUnreadableError);
+      expect([failed, asked(wallet, "eth_signTypedData_v4"), relay.posts.length, asked(wallet, "eth_sendTransaction")]).toEqual([1, 0, 0, 0]);
     });
 
     it.each<[string, Error]>([

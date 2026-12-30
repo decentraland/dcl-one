@@ -178,7 +178,8 @@ export function ShopWalletProvider({
     () => (session.kind === "web3" ? (host.provider?.() ?? null) : null),
     [session.kind, host.provider],
   );
-  useSignInTurns(account, session.kind, provider);
+  // The delegated key tells one sign-in from the next of the same account, whose in-app signer is another one then.
+  useSignInTurns(account, session.kind, provider, host.identity?.ephemeral.address);
   const chain = useWalletChain(provider);
   const { account: walletAccount, read: walletRead } = useWalletAccountRead(provider);
 

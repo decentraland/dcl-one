@@ -12,9 +12,9 @@ import { accountLabel, accountName, shortAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
-import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSignerAway } from "../signerAway";
-import { useNoSigner, useShopProvider } from "./kit";
+import { LAST_REQUEST, useNoSigner, useRelaysOnly, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -268,6 +268,26 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
   const [openedAs] = useState(account);
   useLayoutEffect(() => keep(on ? { account: openedAs } : null), [keep, on, openedAs]);
   return account !== openedAs;
+}
+
+/**
+ * Whether what a dialog says of its last press is for whoever is signed in now. Another account reads none of it, nor does an
+ * email account what its own address pressed with a wallet (`OthersWriteDialog`), and it is still there for the one that pressed.
+ */
+export function useOwnWrite(): { mine: boolean; press: () => void } {
+  const { account } = useShopWallet();
+  const relaysOnly = useRelaysOnly();
+  const [by, setBy] = useState({ account, relaysOnly });
+  return { mine: by.account === account && (by.relaysOnly || !relaysOnly), press: () => setBy({ account, relaysOnly }) };
+}
+
+/** A dialog whose last press was another sign-in's: that it still goes on, and then why this one can't act here (`block`). */
+export function OthersWriteDialog({ title, titled, subject, testId, busy, asset, block, onClose }: { title: string; titled?: boolean; subject: string; testId: string; busy: boolean; asset: ReactNode; block: Block | null; onClose: () => void }) {
+  return (
+    <DialogShell title={title} titled={titled} subject={subject} testId={testId} busy={busy} onClose={onClose} tall={busy} phase={busy ? "working" : "review"} status={busy ? LAST_REQUEST : ""}>
+      {busy ? <ProcessingBody text={LAST_REQUEST} /> : block ? <BlockedBody asset={asset} block={block} onClose={onClose} testId={`${testId}-blocked`} /> : null}
+    </DialogShell>
+  );
 }
 
 /**

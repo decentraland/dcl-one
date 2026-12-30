@@ -16,12 +16,16 @@ import { NewTabLink } from "./tokenDialog";
 /** The one retry `error` lets an owner choose once warned; null when nothing may be sent for it. */
 export const retryOf = (error: unknown): Exit | null => (error instanceof EarlierMayRunError ? (error.exit ?? null) : null);
 
-/** What tells whether the earlier one went through. `items`: My items shows it. `wait`: nothing on the page does. `listing`: a removal, which My items shows. `order`: an older listing's, which names only the item. */
-type Checks = "items" | "wait" | "listing" | "order";
+/** What tells whether the earlier one went through. `items`: My items shows it. `wait`: nothing on the page does. `listing`: a removal, which My items shows. `order`: an older listing's, which names only the item. `offer`: an older offer's, taken down the same way. */
+type Checks = "items" | "wait" | "listing" | "order" | "offer";
 
 function warningText({ other }: Exit, byEmail: boolean, check: Checks): string {
   if (check === "items" || check === "wait")
     return `We couldn't confirm your last try. It may still go through, so ${check === "items" ? "check My items" : "wait a few minutes"} before you try again.${byEmail ? "" : " If it's pending in your wallet, cancel it there first."}`;
+  if (check === "offer")
+    return other
+      ? "We couldn't confirm an earlier try to cancel another offer you made on this item. It may still go through and cancel this one too. If this offer is still open, you can try again."
+      : "We couldn't confirm your last try to cancel this offer. If the offer is still open, you can try again. If the last try also goes through, it could cancel a newer offer you made on this item too.";
   if (other) return "We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again.";
   return `We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again.${check === "order" ? " If the last try also goes through, it could remove a newer listing of this item too." : ""}`;
 }

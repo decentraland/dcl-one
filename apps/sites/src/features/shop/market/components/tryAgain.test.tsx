@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,7 @@ import { retryOf, TryAgainBody } from "./tryAgain";
 const EXIT: Exit = { call: "0x1", open: ["1"], revision: "r" };
 
 describe("TryAgainBody", () => {
-  function show(exit: Exit = EXIT, { kind = "web3" as "web3" | "managed", check = "wait" as "items" | "wait" | "listing" | "order" } = {}) {
+  function show(exit: Exit = EXIT, { kind = "web3" as "web3" | "managed", check = "wait" as "items" | "wait" | "listing" | "order" | "offer" } = {}) {
     const [onRetry, onEnds, onClose] = [vi.fn(), vi.fn(), vi.fn()];
     const wallet = fakeWallet();
     const host = (signer: string): ShopWalletHost => ({
@@ -39,7 +39,7 @@ describe("TryAgainBody", () => {
 
   it("names no wallet to an email account, in any of its words", () => {
     for (const exit of [EXIT, { ...EXIT, other: true }])
-      for (const check of ["items", "wait", "listing", "order"] as const) {
+      for (const check of ["items", "wait", "listing", "order", "offer"] as const) {
         show(exit, { kind: "managed", check });
         expect(screen.getAllByTestId("warned").at(-1)).not.toHaveTextContent(/wallet/i);
       }
@@ -56,6 +56,14 @@ describe("TryAgainBody", () => {
   it("says which earlier removal may still run when it was another listing's", () => {
     show({ ...EXIT, other: true }, { check: "order" });
     expect(screen.getByRole("alert").textContent).toBe("We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again.");
+  });
+
+  it("says what trying to cancel an older offer again may do, and when the earlier try was for another one", () => {
+    show(EXIT, { check: "offer" });
+    expect(screen.getByRole("alert").textContent).toBe("We couldn't confirm your last try to cancel this offer. If the offer is still open, you can try again. If the last try also goes through, it could cancel a newer offer you made on this item too.");
+    cleanup();
+    show({ ...EXIT, other: true }, { check: "offer" });
+    expect(screen.getByRole("alert").textContent).toBe("We couldn't confirm an earlier try to cancel another offer you made on this item. It may still go through and cancel this one too. If this offer is still open, you can try again.");
   });
 
   it("links every earlier transaction it knows of", () => {

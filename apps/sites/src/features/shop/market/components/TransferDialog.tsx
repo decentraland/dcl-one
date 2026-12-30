@@ -53,7 +53,7 @@ import { useShopProvider, useSignsInApp } from "./kit";
 import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { retryOf, TryAgainBody } from "./tryAgain";
-import { AddressCard, AddressName, BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
+import { AddressCard, AddressName, BlockedBody, DialogHint, OthersWriteDialog, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useOwnWrite, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
 import styles from "./tokenDialog.module.css";
 
 const PROBLEM_TEXT: Record<TransferProblem | "decentralandContract", string> = {
@@ -195,6 +195,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   // one sent stays in its records, to come back to it.
   const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && phase.kind !== "ethereum" && !pays);
   const attempts = useReviewAttempts(moved);
+  const own = useOwnWrite();
   const block = useTransferBlock(token, relayed || afterSignIn, !relayed && !afterSignIn, byEmail);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -203,6 +204,8 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   const problem = !recipient ? null : (transferProblem(recipient, account) ?? (byEmail && isRefusedContract(recipient) ? "decentralandContract" : null));
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  const others = !own.mine && (busy || phase.kind === "pending" || phase.kind === "unknown" || phase.kind === "error" || phase.kind === "done");
+  if (others && !busy && !block) setPhase({ kind: "address" });
   // Read for the review, which waits for it: what it says has to be seen before confirming. Without an answer it goes on.
   const terms = { chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, from: account ?? "", to: recipient.toLowerCase() };
   const at = useQuery({ queryKey: ["transfer-recipient", terms], queryFn: () => readRecipient(terms), enabled: phase.kind === "review" && !!account && !problem, retry: false, staleTime: 0, refetchOnWindowFocus: false });
@@ -212,6 +215,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   async function send(paying?: Eip1193Provider, exit?: Exit) {
     const wallet = paying ?? provider;
     if (!wallet || block || problem || !recipient || busy) return;
+    own.press();
     setPhase({ kind: "working", sent: false });
     const review = attempts.begin(exit);
     let sent: string | null = null;
@@ -245,6 +249,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
     }
   }
 
+  if (others) return <OthersWriteDialog title={`Transfer ${tokenKind(token)}`} subject={name} testId="shop-transfer" busy={busy} asset={<TokenAsset token={token} />} block={block} onClose={onClose} />;
   if (phase.kind === "ethereum")
     return (
       <EthereumTransfer

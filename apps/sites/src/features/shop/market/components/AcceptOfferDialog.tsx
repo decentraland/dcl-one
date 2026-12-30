@@ -46,7 +46,7 @@ import { retryOf, TryAgainBody } from "./tryAgain";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { salePermission, StillMoves, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { BlockedBody, DialogHint, DialogLead, OthersWriteDialog, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useOwnWrite, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
 
 /** The two steps a wallet's owner sees when the marketplace's permission is missing, each with a press of its own. */
@@ -324,6 +324,9 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   /** The offer can't be accepted, or wasn't: every such screen says what stays authorized, unless another account signed in for it. */
   const halted = phase.kind === "review" || phase.kind === "steps" || phase.kind === "pays" || phase.kind === "warned" ? block !== null && !moved : phase.kind !== "working" && phase.kind !== "done";
   useLeaveHold(busy);
+  const own = useOwnWrite();
+  const others = !own.mine && (busy || phase.kind === "pending" || phase.kind === "unknown" || phase.kind === "error" || phase.kind === "gone" || phase.kind === "done");
+  if (others && !busy && !block) setPhase({ kind: "review" });
   // Read before the dialog may draw nothing, so that every render asks for it; nothing is read while it draws nothing.
   const shown = price !== null && typeof document !== "undefined";
   const collectionName = useCollectionName(shown ? bid.contractAddress : null);
@@ -344,6 +347,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     if (managed && !reviewed) return;
     if (reviewed && !reviewed.signedIn()) return again();
     setByEmail(relaysOnly);
+    own.press();
     // Another acceptance on this token is on its way from this page, or may have gone out: this one is never sent.
     const hold = reserveOfferAccept(tokenKey(token));
     if (!hold) {
@@ -507,6 +511,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     </DialogButton>
   );
 
+  if (others) return createPortal(<OthersWriteDialog title="Accept offer" titled subject={name} testId="shop-accept" busy={busy} asset={<TokenAsset token={token} />} block={block} onClose={onClose} />, document.body);
   return createPortal(
     <DialogShell
       title={title[phase.kind]}

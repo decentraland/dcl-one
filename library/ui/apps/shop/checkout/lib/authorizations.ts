@@ -1,7 +1,7 @@
 // from: shop@94584a5c:app/src/lib/authorizations.ts; marketplace@f3956826:webapp/src/components/SettingsPage/SettingsPage.tsx
 //       (the MANA/NFT approvals a buyer and seller hold). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 import { readerAttempts } from "@shop/checkout/chain/attempt-reads";
-import { AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
+import { AttemptEndedError, AttemptError, AttemptStaleError } from "@shop/checkout/chain/attempts";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { decodeFunctionResult, encodeFunctionData, maxUint256, type Hex } from "viem";
 
@@ -520,7 +520,8 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
       return;
     } catch (e) {
-      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
+      // A stop of the Shop's own, over an earlier request or one it can't read about, ends the press on every route.
+      if (e instanceof AttemptError || isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError || wasRefusedBeforeWallet(e)) throw e;
       // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
       if (opts.relayOnly || (e instanceof GaslessUnavailableError && e.refusal.error === "rate_limited")) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the

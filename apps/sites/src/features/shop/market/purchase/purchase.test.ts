@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { seenNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { inTurn, seenNow } from "@dcl/one-ui/apps/shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptStaleError } from "@shop/checkout/chain/attempts";
+import { attemptReads } from "../lib/attempts";
 import { EarlierMayRunError } from "../lib/tx";
 import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
@@ -2197,6 +2199,85 @@ describe("a MANA approval still confirming", () => {
       expect(error).toBeInstanceOf(EarlierMayRunError);
       expect(error).toMatchObject({ exit: undefined });
       expect([signed, wallet.signed.length, relayed.length, wallet.sent.length]).toEqual([1, 1, 1, 0]);
+    });
+
+    describe("with its approval missing, while another tab buys the same token", () => {
+      const purchase = (from: string) => ({ chainId: CHAIN.POLYGON, from, to: VENUE, data: encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [BOOK.collection as Hex, 42n, AMOUNT] }) });
+      /** `wallet`, with `then` run while this purchase is about to read what the marketplace may take. */
+      const during = (wallet: FakeWallet, then: () => Promise<void>): FakeWallet => {
+        let reads = 0;
+        return { ...wallet, request: async (args) => {
+          if (args.method === "eth_accounts" && ++reads === 2) await then();
+          return wallet.request(args);
+        } };
+      };
+      const asks = async (paid: "approval" | undefined, then: (from: string) => Promise<void>) => {
+        book(ONE, 0n);
+        const wallet = fakeWallet();
+        const steps: string[] = [];
+        const { error } = await buy(during(wallet, () => then(wallet.address)), { paid, onStep: (step) => steps.push(step) });
+        return { error, steps, went: [wallet.signed.length, relayed.length, wallet.sent.length] };
+      };
+      const other = (from: string, end: (record: { refused(): void }) => Promise<void> | void) =>
+        inTurn(purchase(from), "relay", { review: freshReview(), reads: attemptReads(purchase(from)) }, async (turn) => end(turn.open(0n)));
+
+      it.each([undefined, "approval"] as const)("asks for no approval once that one's answer was lost (paid: %s)", async (paid) => {
+        const { error, steps, went } = await asks(paid, (from) => other(from, () => {}));
+        // Its review didn't know of that one: it is read again before anything else.
+        expect(error).toBeInstanceOf(AttemptStaleError);
+        expect([steps, went]).toEqual([[], [0, 0, 0]]);
+      });
+
+      it.each([undefined, "approval"] as const)("asks for no approval once that one came and went (paid: %s)", async (paid) => {
+        const { error, went } = await asks(paid, (from) => other(from, (record) => record.refused()));
+        expect(error).toBeInstanceOf(AttemptStaleError);
+        expect(went).toEqual([0, 0, 0]);
+      });
+
+      it.each([undefined, "approval"] as const)("asks for no approval while that one is still being made (paid: %s)", async (paid) => {
+        let done!: () => void;
+        const { error, went } = await asks(paid, async (from) => {
+          let holds!: () => void;
+          const held = new Promise<void>((resolve) => (holds = resolve));
+          void inTurn(purchase(from), "relay", { review: freshReview(), reads: attemptReads(purchase(from)) }, () => {
+            holds();
+            return new Promise<void>((resolve) => (done = resolve));
+          });
+          await held;
+        });
+        done();
+        expect(error).toBeInstanceOf(AttemptBusyError);
+        expect(went).toEqual([0, 0, 0]);
+      });
+
+      it.each([undefined, "approval"] as const)("lets no other one begin while its approval is asked for (paid: %s)", async (paid) => {
+        book(ONE, 0n);
+        const wallet = fakeWallet();
+        const method = paid ? "eth_sendTransaction" : "eth_signTypedData_v4";
+        let tried: unknown;
+        const watched: FakeWallet = { ...wallet, request: async (args) => {
+          if (args.method === method && tried === undefined) tried = await other(wallet.address, () => {}).catch((e: unknown) => e);
+          return wallet.request(args);
+        } };
+        await buy(watched, { paid });
+        expect(tried).toBeInstanceOf(AttemptBusyError);
+      });
+    });
+
+    it("says that the approval is what may still run, and offers that one again, after a page loaded again", async () => {
+      book(ONE, 0n);
+      const wallet = fakeWallet();
+      wallet.failNext("eth_sendTransaction", Object.assign(new Error("Disconnected."), { code: 4900 }));
+      await buy(wallet, { paid: "approval" });
+      resetUnconfirmedApprovalsForTests();
+      const steps: string[] = [];
+      const first = await buy(wallet, { onStep: (step) => steps.push(step) });
+      expect(first.error).toBeInstanceOf(EarlierMayRunError);
+      expect((first.error as EarlierMayRunError).exit).toBeDefined();
+      expect([steps, wallet.signed.length, relayed.length]).toEqual([["approval"], 0, 0]);
+      const review = reviewAttempt(seenNow(), undefined, (first.error as EarlierMayRunError).exit);
+      await buy(wallet, { review, onStep: (step) => steps.push(step) });
+      expect(relayed[0]!.params[0].toLowerCase()).toBe(MANA_POLYGON.toLowerCase());
     });
 
     it.each([

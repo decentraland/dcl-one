@@ -442,7 +442,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
 
   it("pays for the authorization alone when that is what the relay refused", async () => {
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onPhase?.("approving");
+      opts.onStep?.("approval");
       throw refusal("high_congestion");
     });
     open();
@@ -455,7 +455,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
 
   it("says that the authorization can't be completed when it would fail, and offers no fee to pay", async () => {
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onPhase?.("approving");
+      opts.onStep?.("approval");
       throw refusal("invalid_transaction", 400);
     });
     open();
@@ -497,7 +497,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     ["the authorization, by the relay", "approving", true, "Authorization not confirmed", "We couldn't tell whether the authorization went out, so nothing was bought. Wait a few minutes before you try again."],
   ])("only closes when it can't tell how %s ended", async (_, phase, relayed, title, says) => {
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onPhase?.(phase);
+      opts.onStep?.(phase === "approving" ? "approval" : "sale");
       throw new OutcomeUnknownError(undefined, relayed);
     });
     open();
@@ -510,7 +510,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
   it("approves again over an approval that may still run only once the buyer is warned and chooses to", async () => {
     const exit = { call: "0x1", open: ["1"], revision: "r" };
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onPhase?.("approving");
+      opts.onStep?.("approval");
       throw new EarlierMayRunError(undefined, false, undefined, exit);
     });
     open();
@@ -524,7 +524,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
 
   it("never offers to buy again while an earlier purchase may still run", async () => {
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
-      opts.onPhase?.("confirming");
+      opts.onStep?.("sale");
       throw new EarlierMayRunError(undefined, false, async () => true, { call: "0x1", open: ["1"], revision: "r" });
     });
     open();

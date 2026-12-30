@@ -60,7 +60,7 @@ import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { salePermission, StillMoves, TokenMovedError } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, CancelRejectedText, DialogHint, OthersWriteDialog, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useOwnWrite, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
@@ -377,6 +377,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  const own = useOwnWrite();
+  const others = !own.mine && !editing && phase.kind !== "changed";
+  if (others && !busy && !block) setPhase({ kind: "form" });
 
   /**
    * `paying`: the wallet that sends the cancellation of the current listing, for its fee. `at`: the step it was pressed in, once the
@@ -405,6 +408,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       return resale ? forResale(confirmed, resale) : confirmed;
     };
     setByEmail(relaysOnly);
+    own.press();
     let step = "approve" as Step;
     let down = removed;
     /** The permission given in this dialog still stands, as far as this attempt read. */
@@ -686,6 +690,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   );
 
   const showOriginal = !multiple && ((held && block === held && !held.removed) || (unread && block === bookBlock));
+  if (others) return <OthersWriteDialog title={heading} subject={name} testId="shop-sell" busy={busy} asset={<TokenAsset token={token} />} block={block} onClose={onClose} />;
   if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell

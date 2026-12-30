@@ -281,6 +281,9 @@ export function useShopAccountKind(): ShopAccountKind {
   return showsWalletConfirmations(walletKind) ? "web3" : walletKind ? "web2" : "unknown";
 }
 
+/** What another sign-in reads while the one before it still waits for a write. */
+export const LAST_REQUEST = "Finishing the last request…";
+
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
  * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
@@ -311,7 +314,7 @@ export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: num
   };
   const setState = (state: WriteState) => setWritten({ state, signIn: signInNow() });
   // What it said was for the sign-in that began it: another one, which may have no wallet, only sees that it goes on.
-  const shown: WriteState = written.signIn === signIn ? written.state : written.state.kind === "working" ? { kind: "working", label: "Finishing the last request…" } : { kind: "idle" };
+  const shown: WriteState = written.signIn === signIn ? written.state : written.state.kind === "working" ? { kind: "working", label: LAST_REQUEST } : { kind: "idle" };
   return { state: shown, run, fail: (error: unknown) => setState({ kind: "failed", error }), reset: () => setState({ kind: "idle" }), busy: shown.kind === "working" };
 }
 

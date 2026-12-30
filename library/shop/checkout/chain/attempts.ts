@@ -68,6 +68,19 @@ export const isShared = (data: `0x${string}`): boolean => callSubject(data) !== 
 const buysOrder = (data: `0x${string}`): boolean => callSubject(data).startsWith("executeorder:");
 const takesOrderDown = (data: `0x${string}`): boolean => callSubject(data).startsWith("cancelorder:");
 
+const CANCEL_BID = parseAbi(["function cancelBid(address _tokenAddress, uint256 _tokenId)"]);
+
+/** Whether `call` takes an older offer down on Polygon. It names the token and not the offer: a newer one of the same bidder's goes too. */
+function takesBidDown({ chainId, to, data }: RefusedCall): boolean {
+  if (chainId !== CHAIN.POLYGON || to.toLowerCase() !== LEGACY_BID[CHAIN.POLYGON]?.address) return false;
+  try {
+    decodeFunctionData({ abi: CANCEL_BID, data });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const ERC721 = 3;
 
 type SignedTrade = { checks: { uses: bigint }; received: readonly { assetType: bigint | number }[] };
@@ -99,7 +112,7 @@ function takesOfferOnce({ chainId, to, data }: RefusedCall): boolean {
 export function mayRepeat(call: RefusedCall, reviewed?: string): boolean {
   const { data } = call;
   if (turnsOff(data) || buysOrder(data)) return false;
-  if (takesOrderDown(data)) return !!reviewed;
+  if (takesOrderDown(data) || takesBidDown(call)) return !!reviewed;
   if (/^(approve|setapprovalforall):/i.test(callSubject(data)) || callSubject(data) === "setMinters") return true;
   // With data, it hands the token over to an offer.
   if (callSubject(data).startsWith("transfer:")) return decodeFunctionData({ abi: SUBJECTS, data }).args.length === 3 || takesOfferOnce(call);
@@ -410,10 +423,29 @@ export function createAttempts(host: AttemptHost) {
   }
 
   /**
+   * The earlier requests for `subject` that may still run, read with its lock held. Throws when the form that asks is old
+   * (`AttemptStaleError`), and when one of them just turned out to be over (`AttemptEndedError`).
+   */
+  async function earlierOf(subject: string, reads: AttemptReads, seen: Seen | undefined, nonce: () => Promise<bigint | null>): Promise<Attempt[]> {
+    if (!seen || seen.of(subject) !== revisionOf(subject)) {
+      seen?.outdate(subject);
+      host.outdated?.();
+      throw new AttemptStaleError();
+    }
+    const earlier = openAttempts(subject);
+    const over = await Promise.all(earlier.map((attempt) => isOver(attempt, reads, nonce)));
+    if (!over.includes(true)) return earlier;
+    end(subject, earlier.filter((_, i) => over[i]).map(({ id }) => id));
+    seen.outdate(subject);
+    host.outdated?.();
+    throw new AttemptEndedError();
+  }
+
+  /**
    * Runs `send` as the only request for what `call` acts on, by `route`. Throws, with nothing sent, when that can't be told
    * (`AttemptsUnreadableError`), another one is being made (`AttemptBusyError`), an earlier one may still run
    * (`AttemptOpenError`) or just turned out to be over (`AttemptEndedError`), and when the form that confirmed it is old
-   * (`AttemptStaleError`) or doesn't say what it knew. `reviewed`: which order was confirmed, for taking one
+   * (`AttemptStaleError`) or doesn't say what it knew. `reviewed`: which order or offer was confirmed, for taking one
    * down, a call that names only its token: another one there isn't the same request, and one it doesn't name never goes again. `told`: the
    * permissions given earlier that its owner knows may still land after this takes it away; another one stops it
    * (`AttemptGrantOpenError`). The lock is held until `send` is done, so it ends once the relay or the wallet has answered.
@@ -422,22 +454,10 @@ export function createAttempts(host: AttemptHost) {
     const subject = subjectOf(call);
     const { seen } = review;
     return exclusive(subject, async () => {
-      if (!seen || seen.of(subject) !== revisionOf(subject)) {
-        seen?.outdate(subject);
-        host.outdated?.();
-        throw new AttemptStaleError();
-      }
-      const earlier = openAttempts(subject);
+      const current = once(reads.nonce);
+      const earlier = await earlierOf(subject, reads, seen, current);
       // Read before anything goes out, and never waited for.
       const began = once(async () => (reads.block ? reads.block() : null))();
-      const current = once(reads.nonce);
-      const over = await Promise.all(earlier.map((attempt) => isOver(attempt, reads, current)));
-      if (over.includes(true)) {
-        end(subject, earlier.filter((_, i) => over[i]).map(({ id }) => id));
-        seen.outdate(subject);
-        host.outdated?.();
-        throw new AttemptEndedError();
-      }
       const operation = operationOf(call.data, reviewed);
       const exact = keccak256(call.data);
       const nonces = new Set(earlier.flatMap(({ route: by, nonce }) => (by === "relay" ? [nonce!] : [])));
@@ -521,13 +541,18 @@ export function createAttempts(host: AttemptHost) {
       return false;
     });
 
-  /** Throws while an earlier request for what `call` acts on may still run, or once it just turned out to be over: asked before anything that only serves `call`. */
-  async function assertFree(call: RefusedCall, reads: AttemptReads, { seen }: ReviewToken): Promise<void> {
+  /**
+   * Runs `send`, a request that only serves `call`, while no other one for what `call` acts on may run or is being made: an
+   * earlier one would use what `send` gives. Throws as `inTurn` does, with nothing sent, and holds the same lock until `send`
+   * is done. `call` itself takes its own turn afterwards.
+   */
+  function whileFree<T>(call: RefusedCall, reads: AttemptReads, { seen }: ReviewToken, send: () => Promise<T>): Promise<T> {
     const subject = subjectOf(call);
-    const open = openAttempts(subject);
-    if (open.length === 0) return;
-    if (await stillOpen(subject, reads, seen)) throw new AttemptOpenError([...new Set(open.map(({ route }) => route))], () => stillOpen(subject, reads, seen));
-    throw new AttemptEndedError();
+    return exclusive(subject, async () => {
+      const earlier = await earlierOf(subject, reads, seen, once(reads.nonce));
+      if (earlier.length > 0) throw new AttemptOpenError([...new Set(earlier.map(({ route }) => route))], () => stillOpen(subject, reads, seen));
+      return send();
+    });
   }
 
   /** The permissions given for what `call` takes away that may still land, over or not by now. */
@@ -572,6 +597,6 @@ export function createAttempts(host: AttemptHost) {
     for (const key of [...keysOf(RECORD), ...keysOf(REVISION)]) stored((storage) => storage.removeItem(key));
   }
 
-  return { inTurn, assertFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
+  return { inTurn, whileFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionNow, revisionsNow, seenNow, resetForTests };
 }
 export type Attempts = ReturnType<typeof createAttempts>;

@@ -231,6 +231,44 @@ const signatures = (wallet: FakeWallet) => wallet.signed.map((data) => (data as 
 /** What is left of a sale that stopped after the account gave the permission. */
 const STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
 
+describe("when the address of a wallet signs in by email while its wallet pays", () => {
+  it.each([
+    ["authorizes a sale", "sell"],
+    ["takes a listing down", "remove"],
+  ])("should say nothing of a wallet, nor of how it ended, once the wallet that %s gives no answer", async (_what, action) => {
+    approved = false;
+    relayOk = false;
+    const { wallet, host } = emailAccount();
+    // Signed before the wallet's answers are held.
+    const listed = action === "remove" ? [await oldTrade(wallet)] : [];
+    let lose: ((e: Error) => void) | undefined;
+    const answer = wallet.request.bind(wallet);
+    const paying = { ...wallet, request: (args: Parameters<FakeWallet["request"]>[0]) => (args.method === "eth_sendTransaction" ? new Promise((_, reject) => (lose = reject)) : answer(args)) } as FakeWallet;
+    const row = jacket(wallet, action === "remove");
+    const { setHost } = mountShop({ path: `/shop/token/${BOOK.collection}/105312/${action === "sell" ? "sell" : "cancel"}`, who: "web3", wallet: paying, routes: [nfts(row), book(row), ...listed, publish()] });
+    const dialog = () => screen.getByTestId(`shop-${action}`);
+    if (action === "sell") {
+      fireEvent.change(await screen.findByRole("textbox", { name: "Price" }), { target: { value: "3" } });
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Continue" }));
+      fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
+      fireEvent.click(await within(dialog()).findByRole("button", { name: "Authorize" }));
+    } else {
+      const confirm = await screen.findByTestId("shop-remove-confirm");
+      fireEvent.click(within(confirm).getByRole("button", { name: "Remove listing" }));
+    }
+    await payTheFee();
+    await waitFor(() => expect(lose).toBeDefined());
+    act(() => setHost({ ...host, walletKind: "managed" }));
+    expect(dialog()).toHaveTextContent("Finishing the last request…");
+    expect(dialog()).not.toHaveTextContent(/wallet/i);
+    await act(async () => lose!(new Error("The message port closed before a response was received.")));
+    await waitFor(() => expect(dialog()).not.toHaveTextContent("Finishing the last request…"));
+    expect(dialog()).not.toHaveTextContent(/wallet/i);
+    // An earlier request that may still take the listing down stays said, as it is of any other of this address's.
+    expect(screen.queryByTestId(`shop-${action}-unknown`)).toBeNull();
+  });
+});
+
 describe("when an email account sells its wearable on the web Shop", () => {
   const page = `/shop/token/${BOOK.collection}/105312/sell`;
   const dialog = () => within(screen.getByTestId("shop-sell"));

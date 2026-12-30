@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { deployedOffChainMarketplaces, LEGACY_BID, MARKETPLACE_ABI } from "../../market/lib/contracts";
 import { reviewAttempt } from "../../model/review";
-import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, createAttempts, type Exit, mayRepeat, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
+import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, type AttemptReads, createAttempts, type Exit, mayRepeat, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
 
 const ABI = parseAbi([
   "function approve(address spender, uint256 amount)",
@@ -57,7 +57,7 @@ const locks = {
 };
 let browserLocks: { request: (...args: never[]) => Promise<never> } | typeof locks | null = locks;
 let ids = 0;
-const { inTurn, assertFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
+const { inTurn, whileFree, settleAttempt, openAttempts, openGrants, checkOpen, revisionsNow, seenNow, resetForTests } = createAttempts({
   storage: () => storage,
   locks: () => browserLocks as never,
   newId: () => String(++ids),
@@ -272,13 +272,88 @@ describe("an order bought by its token alone", () => {
     expect(open(buy)).toHaveLength(1);
   });
 
+  /** A request that only serves the purchase, such as its permission; resolves to how often it went out. */
+  const serve = async (reads: AttemptReads, review = form(), during: () => Promise<void> = async () => {}) => {
+    let sent = 0;
+    await whileFree(call(buy), reads, review, async () => {
+      sent++;
+      await during();
+    });
+    return sent;
+  };
+
   it("holds back what only serves it too, until that one is over", async () => {
     await press(buy);
     const review = form();
-    await expect(assertFree(call(buy), chain(4n), review)).rejects.toThrow(AttemptOpenError);
-    await expect(assertFree(call(buy), chain(5n), review)).rejects.toThrow(AttemptEndedError);
+    await expect(serve(chain(4n), review)).rejects.toThrow(AttemptOpenError);
+    await expect(serve(chain(5n), review)).rejects.toThrow(AttemptEndedError);
     await expect(press(buy, { review })).rejects.toThrow(AttemptStaleError);
-    await expect(assertFree(call(buy), chain(5n), form())).resolves.toBeUndefined();
+    expect(await serve(chain(5n), form())).toBe(1);
+  });
+
+  it("holds back what serves it for a form from before a purchase that is over by now, with none left", async () => {
+    const before = form();
+    await press(buy);
+    await expect(serve(chain(5n), form())).rejects.toThrow(AttemptEndedError);
+    expect(open(buy)).toHaveLength(0);
+    await expect(serve(chain(5n), before)).rejects.toThrow(AttemptStaleError);
+  });
+
+  it("lets no purchase begin while what serves another one is being asked for, nor the other way round", async () => {
+    expect(await serve(chain(4n), form(), () => expect(press(buy)).rejects.toThrow(AttemptBusyError))).toBe(1);
+    expect(open(buy)).toHaveLength(0);
+    // One is being made, with no record of it yet.
+    let asked: Promise<unknown> | undefined;
+    await inTurn(call(buy), "relay", { review: form(), reads: chain(4n) }, async () => {
+      asked = serve(chain(4n)).catch((e: unknown) => e);
+      await asked;
+    });
+    expect(await asked).toBeInstanceOf(AttemptBusyError);
+  });
+});
+
+describe("taking an older offer down", () => {
+  const BID = LEGACY_BID[137]!.address;
+  const data = encodeFunctionData({ abi: parseAbi(["function cancelBid(address,uint256)"]), functionName: "cancelBid", args: [NFT, 1n] });
+  const cancel = (route: Route, reviewed: string | undefined, { exit, lost = true, to = BID, chainId = 137 }: { exit?: Exit; lost?: boolean; to?: string; chainId?: number } = {}) =>
+    inTurn({ ...call(data), to, chainId }, route, { review: reviewAttempt(seenNow(), undefined, exit), reads: chain(4n), reviewed }, async (turn) => {
+      const record = turn.open(route === "relay" ? (turn.nonce ?? 4n) : undefined);
+      if (!lost) record.refused();
+      return { nonce: turn.nonce, exit: turn.exit?.() };
+    });
+  const stopped = (sent: Promise<unknown>) => sent.catch((e: unknown) => e) as Promise<AttemptOpenError>;
+
+  it("goes again for the same offer once warned, after a wallet's answer was lost", async () => {
+    await cancel("wallet", "one");
+    const { exit } = await stopped(cancel("relay", "one"));
+    expect(exit).toMatchObject({ other: false });
+    // The relay turned it down: it may be paid for too, once chosen.
+    const { exit: pays } = await cancel("relay", "one", { exit, lost: false });
+    expect(pays).toBeDefined();
+    await expect(cancel("wallet", "one", { exit: pays })).resolves.toBeDefined();
+  });
+
+  it("goes again for the offer that took its place only through the relay, at the nonce of the one that was lost", async () => {
+    await cancel("relay", "one");
+    const { exit } = await stopped(cancel("relay", "two"));
+    expect(exit).toMatchObject({ other: true });
+    await expect(cancel("wallet", "two", { exit })).rejects.toThrow(AttemptOpenError);
+    expect(await cancel("relay", "two", { exit, lost: false })).toEqual({ nonce: 4n, exit: undefined });
+    // Another offer than the one warned of takes a warning of its own.
+    await expect(cancel("relay", "three", { exit })).rejects.toThrow(AttemptOpenError);
+  });
+
+  it.each([
+    ["on another contract", { to: NFT }],
+    ["on another network", { chainId: 1 }],
+  ])("never goes again %s", async (_, where) => {
+    await cancel("wallet", "one", where);
+    expect((await stopped(cancel("relay", "one", where))).exit).toBeUndefined();
+  });
+
+  it("never goes again without saying which offer it is for", async () => {
+    await cancel("wallet", undefined);
+    expect((await stopped(cancel("relay", undefined))).exit).toBeUndefined();
   });
 });
 
