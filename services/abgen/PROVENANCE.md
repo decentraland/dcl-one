@@ -2,6 +2,26 @@
 
 [Converter sources](https://github.com/decentraland/abgen/tree/47b5b6d59da3068de5dc0a3c83533ffc159265ad) are licensed under [Apache 2.0](LICENSE).
 
+## DCL One modifications
+
+The source pin is commit `47b5b6d59da3068de5dc0a3c83533ffc159265ad`,
+two commits after the 0.29.1 release. The workspace version remains 0.29.1.
+The pinned [source tree](https://github.com/decentraland/abgen/tree/47b5b6d59da3068de5dc0a3c83533ffc159265ad)
+retains the original contributor credits and implementation notes, including
+the [geometry attribution](https://github.com/decentraland/abgen/blob/47b5b6d59da3068de5dc0a3c83533ffc159265ad/crate/src/lodgen/primitives.rs#L10-L20).
+
+DCL One packages the Rust converter, native host and Lambda handler. It
+omits separate client plugins, JavaScript and WebAssembly packages, release
+scripts and their workflows. The GLB under `crate/abgen-wasm/test/fixtures`
+is test data for the native build. The generator names in the handedness
+fixtures refer to the [pinned upstream scripts](https://github.com/decentraland/abgen/tree/47b5b6d59da3068de5dc0a3c83533ffc159265ad/scripts).
+
+Local changes include the explicit content host allowlist, the shared
+Worlds route used by scene lookup, satellite records and notifications,
+a smaller Lambda image, Nix checks, conversion and smoke tests, and
+monorepo build and documentation settings. The vendored decoder notices
+and licenses remain with their sources.
+
 ## Vendored shader bundles
 
 The two platform-global `DCL/Scene` shader bundles under `crate/shader/` are generated Decentraland

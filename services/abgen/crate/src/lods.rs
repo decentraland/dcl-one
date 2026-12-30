@@ -346,15 +346,17 @@ fn prepare_lod_source(client: &CatalystClient, locator: &str) -> Result<(String,
     Ok((sid, level, glb))
 }
 
-/// Whether `base_url` names a Worlds content server rather than a Genesis City catalyst:
-/// the host (case-insensitively) starts with `worlds-content-server`, whatever the scheme,
-/// port or path. The one classifier for every lane that treats worlds differently.
+/// Dedicated Worlds servers have a distinct hostname. DCL One hosts Worlds
+/// beside Genesis City on the same origin, at an exact content base path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn is_worlds_host(base_url: &str) -> bool {
-    let rest = base_url.split("://").nth(1).unwrap_or(base_url);
-    let host = rest.split(['/', ':']).next().unwrap_or("");
-    host.to_ascii_lowercase()
+    let base = base_url.split(['?', '#']).next().unwrap_or_default();
+    let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    authority
+        .to_ascii_lowercase()
         .starts_with("worlds-content-server")
+        || path.trim_end_matches('/') == "worlds-content-server"
 }
 
 #[cfg(not(target_arch = "wasm32"))]

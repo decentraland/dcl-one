@@ -8,8 +8,6 @@ exclude = [
     "crate/third_party/basisu",
     "crate/third_party/symphonia-codec-vorbis",
     "crate/kernel-ptx",
-    "crate/abgen-wasm",
-    "crate/abgen-node",
 ]
 
 [workspace.package]

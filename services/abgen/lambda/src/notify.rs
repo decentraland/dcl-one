@@ -84,7 +84,7 @@ pub fn finished_events(
     timestamp: u64,
     finished: &[Finished],
 ) -> Vec<serde_json::Value> {
-    let is_world = content_server.contains("worlds-content-server");
+    let is_world = abgen::lods::is_worlds_host(content_server);
     finished
         .iter()
         .map(|f| finished_event(entity_id, is_world, timestamp, f))

@@ -1,7 +1,8 @@
 # ABGen
 
 ABGen converts a published entity into asset bundles for Explorer. The Rust workspace
-is pinned to [ABGen 0.29.1 and its component licenses](PROVENANCE.md). It builds
+uses [ABGen commit `47b5b6d`](https://github.com/decentraland/abgen/tree/47b5b6d59da3068de5dc0a3c83533ffc159265ad)
+with [local changes and component licenses](PROVENANCE.md). It builds
 independently of Catalyst. See the [service decision](../../docs/adr/2026-12-29-abgen-lambda.md)
 and [direct invocation contract](../../docs/adr/2026-12-01-abgen-conversion-by-direct-invocation.md).
 
@@ -36,16 +37,19 @@ The conversion test processes a local GLB and checks the order of bundle and man
 writes. The smoke test uses a loopback object store, rejects an unlisted host and
 repeats direct events for both content paths. It requires no AWS credentials.
 
-On a Linux ARM64 builder with Docker, run
+On a Linux ARM64 builder with Docker, run these commands in Bash
 
 ```sh
 nix build .#checks.aarch64-linux.lambda-tests --no-link -L
+nix build --no-link -L .#checks.aarch64-linux.{nextest,clippy,fmt,no-node-spawn,native-sanity}
 nix build .#lambdaImage -L
 docker load -i result
 python3 smoke.py --image abgen-lambda:0.29.1
 ```
 
-The [workflow](../../.github/workflows/abgen.yml) checks the image on pull requests.
+The [workflow](../../.github/workflows/abgen.yml) checks the full workspace and
+native interface before building the image. A new push to a PR cancels its
+superseded build. Main builds run independently for each commit.
 Main builds retain `image.tar.gz` and `SHA256SUMS` as `abgen-lambda-<commit>` for 30 days.
 The infrastructure deployment command verifies the build and archive before publishing to a registry.
 
@@ -56,6 +60,14 @@ content base ending in `/content` or `/worlds-content-server`. Set
 `ALLOWED_CONTENT_SERVER_HOSTS` to the exact host names, comma-separated, for both modes.
 Set `CONTENT_SERVER_URL` for jobs without an explicit URL. The converter checks existing
 manifests before rebuilding. Acceptance by Lambda alone says nothing about publication.
+
+A direct event always has receive count 1. Leave `ABGEN_MAX_RECEIVE_COUNT`
+at 3 to return conversion errors to Lambda for asynchronous retry. No final
+failure manifest is written for those direct errors, so Catalyst can wait
+its full one-hour verification window before resending. Setting the count
+to 1 lets eligible failures publish a failure manifest on the first attempt.
+A successful failure publication completes the invocation and ends Lambda
+retries. This setting also affects SQS records.
 
 The deployment supplies `AB_VERSION`, `WEARABLE_AB_VERSION`, `PLATFORMS`,
 `ABGEN_S3_ENDPOINT`, `ABGEN_S3_REGION`, `ABGEN_S3_BUCKET` and the execution role.

@@ -146,7 +146,7 @@ bundle: stages <src.glb> as {entityIdLower}_{level}.glb and builds
   Scene base/parcels are resolved the way the upstream converter does, unless
   --base/--parcels override: POST /entities/active on catalyst-style hosts
   (a stale/redeployed entity id does NOT resolve), GET /contents/{id} when
-  the host is a worlds-content-server. An unresolvable entity is a warning,
+  the base names a Worlds host or /worlds-content-server. A missing entity is a warning,
   not an error: the bundle is built with zeroed plane/vertical clipping and
   a zero root position.
 placements: resolves the scene, then prints its GLB placement list as JSON.
@@ -166,8 +166,7 @@ placements: resolves the scene, then prints its GLB placement list as JSON.
   default resolves on peer.decentraland.org.
 parse-manifest: reads a <sceneId>-lod-manifest.json written by the npm
   scene-lod-entities-manifest-builder, resolves the scene for its file->hash
-  map, and prints the same pretty placement JSON as `placements` — the
-  bridge scripts/lod-parity-oracle.sh diffs against the embedded runtime.
+  map, and prints the same pretty placement JSON as `placements`.
   --diff-iss / --tol behave as for `placements`.
 assemble: resolves placements like `placements`, fetches every referenced GLB
   and generates the scene's SDK primitives (MeshRenderer box/sphere/plane/

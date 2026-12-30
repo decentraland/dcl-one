@@ -1,7 +1,6 @@
 //! Satellite map rebuild records: immutable JSON objects under [`PREFIX`] that name a scene
 //! whose captured image is now stale. The map capture machine lists the prefix, re-captures
-//! what each record names and deletes it (see the "Satellite rebuild records" section of
-//! `lambda/README.md`).
+//! what each record names and deletes it.
 //!
 //! Two kinds of deployment write one. A Genesis City scene writes one when the LOD lane's
 //! reuse index misses, which is when something the map shows changed (`lod::record_reuse_miss`).
@@ -13,9 +12,7 @@ use serde_json::{json, Value};
 /// Key prefix of the rebuild records.
 pub const PREFIX: &str = "SatelliteMaps/rebuild/";
 
-/// Whether `content_server` is a Worlds server rather than a Genesis City catalyst: the host
-/// decides (`abgen::lods::is_worlds_host`), not the whole URL, so an uppercase Worlds host is
-/// still a world and a catalyst URL carrying the words in its path is still a city.
+/// Use the same Worlds base as scene lookup and completion events.
 pub fn is_world(content_server: &str) -> bool {
     abgen::lods::is_worlds_host(content_server)
 }
@@ -244,7 +241,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_host_decides_what_is_a_world() {
+    fn dcl_one_worlds_use_the_world_record_and_event() {
+        let base = "https://node.example.org/worlds-content-server";
+        let doc = world("test.dcl.eth");
+        let finished = [crate::notify::Finished::already_converted("windows", "v49")];
+        for (url, expected) in [
+            (base, true),
+            ("https://node.example.org:8443/worlds-content-server/", true),
+            ("https://node.example.org/content", false),
+            (
+                "https://node.example.org/content?via=/worlds-content-server",
+                false,
+            ),
+            (
+                "https://node.example.org/nested/worlds-content-server",
+                false,
+            ),
+        ] {
+            let row = record(&doc, "entity", url, 1);
+            assert_eq!(
+                row.as_ref().and_then(|r| r.get("world")).is_some(),
+                expected,
+                "{url}"
+            );
+            let events = crate::notify::finished_events("entity", url, 1, &finished);
+            assert_eq!(events[0]["metadata"]["isWorld"], expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_dedicated_worlds_host_and_exact_route_are_recognized() {
         for url in [
             WORLDS,
             "https://worlds-content-server.decentraland.org",

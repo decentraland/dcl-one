@@ -1253,8 +1253,7 @@ mod tests {
     }
 }
 
-/// Production descriptors regenerated from their manifests
-/// (`scripts/lod-conformance-fixtures.py`).
+/// Production descriptors regenerated from their manifests.
 #[cfg(test)]
 mod conformance {
     use super::*;
