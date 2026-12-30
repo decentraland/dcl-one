@@ -15388,7 +15388,6 @@ async fn mirrored_land_and_estate_bids_use_the_land_owner_without_an_nft_publica
             },
         )
         .await;
-        seed_ethereum_copy(pool, contract, &token.to_string(), 0).await;
         // An itemId filter selects the mirror leg, whose LAND dependency
         // does not extend to the native book's sales and transfer logs.
         let url =
@@ -15397,6 +15396,14 @@ async fn mirrored_land_and_estate_bids_use_the_land_owner_without_an_nft_publica
             .execute(pool)
             .await
             .unwrap();
+        // LAND is of no item: an item's page neither lists the bid nor waits
+        // for the LAND index.
+        for app in &apps {
+            let (status, body) = get(app.clone(), &url).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["total"], 0, "{body}");
+        }
+        seed_ethereum_copy(pool, contract, &token.to_string(), 0).await;
         for app in &apps {
             let (status, body) = get(app.clone(), &url).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");

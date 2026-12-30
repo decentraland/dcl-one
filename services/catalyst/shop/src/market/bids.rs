@@ -367,15 +367,12 @@ pub(super) async fn trades_rows(
         }
         q
     };
-    // Check ownership source coverage before seller and pagination. An
-    // Ethereum copy without an item counts: its row may not be indexed yet.
-    let covers = item.as_ref().map_or(String::new(), |item| {
-        format!(" AND (b.item_id IS NULL OR {item})")
-    });
+    // Check ownership source coverage before seller and pagination.
     let affected = |ownership_filter: &str| {
-        let scope = trades_bids_scope(&format!("{extra}{covers} AND {ownership_filter}"));
+        let scope = trades_bids_scope(&format!("{extra} AND {ownership_filter}"));
         query(format!("SELECT EXISTS ({scope}) AS affected"), &binds)
     };
+    let asked = item.as_deref().unwrap_or("TRUE");
     let (ethereum, matic) = super::catalog::served_chains();
     if owned_items::walks_here(state) {
         for net in ChainNet::ALL {
@@ -392,8 +389,14 @@ pub(super) async fn trades_rows(
             if checked.is_some_and(|bounds| bounds.nft_rows_published) {
                 continue;
             }
+            // An Ethereum copy without a row has no item yet: it may be of the
+            // one asked. A Polygon token names its item.
+            let unknown = match net {
+                ChainNet::Ethereum => "b.item_id IS NULL AND b.seller = ''",
+                ChainNet::Matic => "FALSE",
+            };
             if !affected(&format!(
-                "lower(b.network) = '{}' AND b.uses_nft_owner",
+                "lower(b.network) = '{}' AND b.uses_nft_owner AND ({asked} OR ({unknown}))",
                 net.db_name()
             ))
             .fetch_one(&mut *conn)
@@ -427,7 +430,7 @@ pub(super) async fn trades_rows(
         && !books
             .iter()
             .any(|book| book.net == ChainNet::Ethereum && book.chain == ethereum)
-        && affected("b.uses_land_owner")
+        && affected(&format!("b.uses_land_owner AND {asked}"))
             .fetch_one(&mut *conn)
             .await
             .map_err(read_error)?
