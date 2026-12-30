@@ -12,7 +12,10 @@ use common::{
     rpc::RpcCallEvent,
     structs::{CurrentRealm, PreviewMode},
 };
-use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
+use comms::{
+    global_crdt::{SceneMissedGlobalUpdates, SceneRealms},
+    SceneRoomConnection, ServerSceneRooms,
+};
 use dcl_types::{
     interface::CrdtStore, SceneCensus, SceneElapsedTime, SceneId, SceneResponse, SceneWake,
 };
@@ -69,7 +72,8 @@ fn app() -> (App, Entity, Entity) {
         .init_resource::<ServerSceneRooms>()
         .insert_resource(FrameCount(FRAME))
         .add_event::<PrintConsoleLine>()
-        .add_event::<RpcCallEvent>();
+        .add_event::<RpcCallEvent>()
+        .add_event::<SceneMissedGlobalUpdates>();
     let world = app.world_mut();
     world
         .resource_mut::<Time>()
