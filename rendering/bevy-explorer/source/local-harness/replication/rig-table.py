@@ -6,7 +6,8 @@
 
   cargo test -p avatar --lib replication_sim -- --nocapture --test-threads=1 > after.txt
   uv run rig-table.py after.txt [--before before.txt]
-  uv run rig-table.py after.txt --edges [--cells jog_clean,turn_clean]
+  RIG_EDGES=shared cargo test -p avatar --lib replication_sim -- --nocapture --test-threads=1 > shared.txt
+  uv run rig-table.py after.txt --edges shared.txt [--cells jog_clean,turn_clean]
 
 Each `cell <name> | ...` line is one cell, the worst of its three runs (60, 30 and 144 fps). Over
 the cells both logs have (or every cell of one log), it prints:
@@ -20,18 +21,19 @@ Positions and jerks are taken at the cell's one best shift (`pos p95 at the late
 at the latency)`; a rig that prints no such field reports `pos p50/p95/max` and `jerks N` at that
 shift), so two receivers compare on the same measure.
 `peak` is what the rig prints: at its best shift before the rig measured peaks at the observer's
-playhead, at the playhead since. The `<name>_shared` cells are left out of this table.
+playhead, at the playhead since.
 
---edges sets the shipped edges beside the shared ones: each cell `<name>` against its twin
-`<name>_shared`, run through the receive path drawing its pairs with `/remote_playback edges
-shared`. It prints the perception measures (M1 to M13, replication_sim/perception.rs) with their
-bars: first over the cells (their median, a sum for counts, the largest for maxima, the least for
-minima; a bar that holds up to a network level, over the cells at that level or below) for each
-edges, then a table for each pair of cells. A value past its bar, at a network level the bar holds
-at, is marked ✗. M5 holds each column to its own edges' bars, as the rig does: the shipped edges'
-pairs not one cubic and their steps, the shared edges' pairs they clamp (they draw no step).
+--edges sets two runs of the rig side by side, each cell of the first against the same cell of the
+second: typically the shipped edges against a run with others (`RIG_EDGES=<name>`, any name
+`/remote_playback edges` takes). Each column is labelled with the edges its run printed, or with
+its file's name when both printed the same. It prints the perception measures (M1 to M13,
+replication_sim/perception.rs) with their bars: first over the cells both runs have (their median,
+a sum for counts, the largest for maxima, the least for minima; a bar that holds up to a network
+level, over the cells at that level or below), then a table for each cell. A value past its bar,
+at a network level the bar holds at, is marked ✗.
 """
 import argparse
+from pathlib import Path
 import re
 import statistics
 import sys
@@ -48,7 +50,6 @@ NET_LEVEL = re.compile(r"^N(?P<v>\d+)\b")
 # With --test-threads=1, libtest prints `test <name> ... ` and the test's first output on one line.
 LIBTEST = re.compile(r"^test \S+ \.\.\. (?=cell )")
 CELLS = ("glide_n2", "jog_n4")
-SHARED = "_shared"
 
 
 def number(m):
@@ -150,11 +151,11 @@ ROWS = (
     ("m4_rms", "M4 perceived Δv (τ 40 ms) RMS, m/s", 3, "med", "comparative", None, None),
     ("m4_max", "M4 perceived Δv (τ 40 ms) max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
     ("m5_smooth_pairs", "M5 pairs on smooth motion", 0, "sum", "", None, None),
-    ("m5_rejected_pct", "M5 pairs on smooth motion not one cubic, %", 1, "med", "< 5 (two-piece)", _le(5), None),
+    ("m5_rejected_pct", "M5 pairs on smooth motion not one cubic, %", 1, "med", "< 5", _le(5), None),
     ("m5_line_pct", "M5 pairs on smooth motion drawn straight, %", 1, "med", "", None, None),
-    ("m5_step_p95", "M5 step of stepped pairs on smooth motion P95, m/s", 2, "med", "≤ 0.13 (two-piece)", _le(0.13), None),
+    ("m5_step_p95", "M5 step of stepped pairs on smooth motion P95, m/s", 2, "med", "≤ 0.13", _le(0.13), None),
     ("m5_left_p95", "M5 |left|/Δs of stepped pairs P95, m/s", 2, "med", "", None, None),
-    ("m5_shared_break_pct", "M5 pairs on smooth motion the shared edges clamp, %", 1, "med", "< 5 (shared)", _le(5), None),
+    ("m5_shared_break_pct", "M5 pairs on smooth motion the shared edges clamp, %", 1, "med", "", None, None),
     ("m5_jitter_corr", "M5 correlation of not one cubic with |Δs − 100 ms|", 2, "med", "", None, None),
     ("m6_over_cm", "M6 stop overshoot max, cm", 1, "max", "≤ 5", _le(5), None),
     ("m6_return_cm", "M6 stop return max, cm", 1, "max", "≤ 5 (target 2)", _le(5), None),
@@ -184,11 +185,6 @@ ROWS = (
     ("m13_start_h_p95", "M13 E_play horizontal start P95, cm", 1, "med", "", None, None),
 )
 
-# The rows whose bar holds only for a column of these edges, as the rig's cells hold M5: the
-# shipped edges on the pairs not one cubic and their steps, the shared ones on the pairs they clamp.
-EDGES_BAR = {"m5_rejected_pct": "two-piece", "m5_step_p95": "two-piece", "m5_shared_break_pct": "shared"}
-
-
 def joined(cells, key, agg, scope=None):
     """The values of `key` of the cells at network level `scope` or below (every cell for None, and
     a cell of no level), joined as `agg` says; not a number when none has one."""
@@ -200,53 +196,59 @@ def joined(cells, key, agg, scope=None):
     return joins.get(agg, statistics.median)(xs)
 
 
-def edges_pairs(cells, only=None):
-    """(name, shipped, shared) for each cell with a `<name>_shared` twin, `only` those named."""
-    return [(name, cells[name], cells[name + SHARED]) for name in sorted(cells)
-            if name + SHARED in cells and (only is None or name in only)]
+def edges_pairs(first, second, only=None):
+    """(name, first's cell, second's) for each cell both runs have, `only` those named."""
+    return [(name, first[name], second[name]) for name in sorted(first)
+            if name in second and (only is None or name in only)]
 
 
 def perception_table(columns, level=None):
-    """A row a perception measure with its bar, a column a (label, values, edges) triple: `edges`
-    the edges its cells drew their pairs with (None: unknown, every bar holds). `level` is the
+    """A row a perception measure with its bar, a column a (label, values) pair. `level` is the
     network level of the cells (None: unknown, every bar holds)."""
     def fmt(v, d):
         return "-" if v != v else f"{v:.{d}f}"
-    out = ["| Metric | Bar | " + " | ".join(label for label, _, _ in columns) + " |",
+    out = ["| Metric | Bar | " + " | ".join(label for label, _ in columns) + " |",
            "|" + "---|" * (2 + len(columns))]
     for key, label, dec, _, bar, test, scope in ROWS:
         cells = []
-        for _, values, edges in columns:
+        for _, values in columns:
             v = values.get(key, float("nan"))
-            holds = (scope is None or level is None or level <= scope) and (
-                edges is None or EDGES_BAR.get(key, edges) == edges)
+            holds = scope is None or level is None or level <= scope
             past = test is not None and holds and v == v and not test(v)
             cells.append(fmt(v, dec) + (" ✗" if past else ""))
         out.append(f"| {label} | {bar} | " + " | ".join(cells) + " |")
     return "\n".join(out)
 
 
-def edges_report(cells, only=None):
-    """The --edges tables: the cells' joined values for each edges, then each pair of cells."""
-    pairs = edges_pairs(cells, only)
+def labels(first, second, names):
+    """Each run's column label: the edges its cells printed, else its file's name."""
+    def edges(cells):
+        found = {cells[n]["edges"] for n in cells} - {None}
+        return found.pop() if len(found) == 1 else None
+    a, b = edges(first), edges(second)
+    if a is None or b is None or a == b:
+        return names
+    return a, b
+
+
+def edges_report(first, second, names=("first", "second"), only=None):
+    """The --edges tables: the cells' joined values for each run, then each cell of both."""
+    pairs = edges_pairs(first, second, only)
     missing = sorted(set(only or ()) - {name for name, _, _ in pairs})
     if missing:
-        raise SystemExit(f"no cell with a `<name>_shared` twin is named {', '.join(missing)}")
+        raise SystemExit(f"not a cell of both runs: {', '.join(missing)}")
     if not pairs:
-        raise SystemExit("no cell has a `<name>_shared` twin")
-    shipped_edges, shared_edges = pairs[0][1]["edges"], pairs[0][2]["edges"]
-    shipped, shared = shipped_edges or "shipped", shared_edges or "shared"
-    joined_side = {
-        label: {key: joined([p[side] for p in pairs], key, agg, scope) for key, _, _, agg, _, _, scope in ROWS}
-        for side, label in ((2, shared), (1, shipped))}
+        raise SystemExit("the two runs have no cell in common")
+    left, right = labels(first, second, names)
+    joined_side = [
+        {key: joined([p[side] for p in pairs], key, agg, scope) for key, _, _, agg, _, _, scope in ROWS}
+        for side in (1, 2)]
     lines = [f"{len(pairs)} cells ({', '.join(p[0] for p in pairs)}), each the worst of its 3 runs; "
              "over the cells: median, sum for counts, the largest for maxima", "",
-             perception_table([(shared, joined_side[shared], shared_edges),
-                               (shipped, joined_side[shipped], shipped_edges)])]
-    for name, mine, twin in pairs:
+             perception_table([(left, joined_side[0]), (right, joined_side[1])])]
+    for name, mine, theirs in pairs:
         lines += ["", f"{name}", "",
-                  perception_table([(shared, twin["perception"], twin["edges"]),
-                                    (shipped, mine["perception"], mine["edges"])],
+                  perception_table([(left, mine["perception"]), (right, theirs["perception"])],
                                    mine["level"])]
     return "\n".join(lines)
 
@@ -256,23 +258,24 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("after", help="the cargo test output of the build measured")
     ap.add_argument("--before", help="the cargo test output to compare with")
-    ap.add_argument("--edges", action="store_true",
-                    help="the perception measures, each cell against its `<name>_shared` twin")
+    ap.add_argument("--edges", metavar="OTHER",
+                    help="the perception measures of each cell beside the same cell of OTHER, "
+                         "a run with other edges (RIG_EDGES)")
     ap.add_argument("--cells", help="with --edges, only these cells, comma-separated")
     a = ap.parse_args()
     if a.edges and a.before:
-        ap.error("--edges compares the edges of one log: leave out --before")
+        ap.error("--edges sets two runs side by side: leave out --before")
     if a.cells and not a.edges:
         ap.error("--cells chooses the cells of --edges: give --edges too")
     after = parse(a.after)
     if a.edges:
-        print(edges_report(after, set(a.cells.split(",")) if a.cells else None))
+        names = (Path(a.after).stem, Path(a.edges).stem)
+        print(edges_report(after, parse(a.edges), names, set(a.cells.split(",")) if a.cells else None))
         return
     before = parse(a.before) if a.before else None
     names = sorted(set(after) & set(before)) if before else sorted(after)
-    names = [n for n in names if not n.endswith(SHARED)]
     if not names:
-        raise SystemExit("no cell to summarise: the `<name>_shared` twins are left out of the summary")
+        raise SystemExit("no cell to summarise: the two runs have no cell in common")
     fmt = lambda v: "-" if v != v else f"{v:.1f}".removesuffix(".0")
     moving = sum(1 for n in names if after[n]["past"] == after[n]["past"])
     print(f"| {len(names)} cells ({moving} with movement), worst of 3 runs | " + ("Before | After |" if before else "Value |"))
