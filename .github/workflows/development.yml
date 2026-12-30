@@ -344,6 +344,11 @@ jobs:
           # then holds what that entry does not, the workspace crates, the separate rusty_enet
           # workspace (about 40 results) and usually only the few changed dependencies.
           USE_COMPILER_CACHE: ${{ steps.deps-restored.outputs.restored == 'true' && steps.compiler-cache.outcome == 'success' }}
+          # The current plan splits Shop between shards 2 and 3.
+          SHOP_STATE: >-
+            ${{ matrix.shard != 1 && steps.test-key.outputs.key != '' && steps.test-cache.outcome == 'success' &&
+            ((github.event_name == 'push' && steps.test-cache.outputs.cache-hit != 'true' && 'publish') ||
+            (github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true' && 'restore')) || 'off' }}
         run: |
           # The wrapper is set here, not in the job environment, so the dependency cache key stays
           # unchanged, and only after the server starts against the GitHub cache.
@@ -352,9 +357,16 @@ jobs:
           else
             echo "Compiler cache off: the tests compile without it."
           fi
+          compiler_cache="${RUSTC_WRAPPER:-}"
+          # Keep incremental files only for Shop's test binary, in the same main snapshot.
+          state="$PWD/services/catalyst/target/debug/shop-test-incremental"
+          if [ "$SHOP_STATE" = publish ] || { [ "$SHOP_STATE" = restore ] && [ -d "$state" ]; }; then
+            export SHOP_TEST_STATE="$state" SHOP_DEFAULT_WRAPPER="$compiler_cache"
+            export RUSTC_WRAPPER="$PWD/tooling/catalyst-test-shop-rustc.sh"
+          fi
           status=0
           nix develop .#ci --command bash tooling/dev-test.sh rust || status=$?
-          [ -z "${RUSTC_WRAPPER:-}" ] || sccache --show-stats || true
+          [ "$compiler_cache" != sccache ] || sccache --show-stats || true
           exit "$status"
       - name: Run provisioned auth stress
         if: matrix.shard == 2

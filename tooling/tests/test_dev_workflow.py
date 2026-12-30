@@ -329,6 +329,47 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertEqual(source.stat().st_mtime, 30)
             self.assertEqual(stable.stat().st_mtime, 10)
 
+    def test_shop_compiler_state_is_opt_in_and_keeps_the_existing_wrapper(self):
+        step = jobs()['rust'].split('      - name: Run backend tests with PostgreSQL and isolated NATS', 1)[1].split('      - name:', 1)[0]
+        script = textwrap.dedent(step.split('        run: |', 1)[1])
+        self.assertIn("matrix.shard != 1 && steps.test-key.outputs.key != '' && steps.test-cache.outcome == 'success'", step)
+        self.assertIn("github.event_name == 'push' && steps.test-cache.outputs.cache-hit != 'true' && 'publish'", step)
+        self.assertIn("github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true' && 'restore'", step)
+        wrapper = WORKFLOW.parents[2] / 'tooling/catalyst-test-shop-rustc.sh'
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            (repo / 'tooling').mkdir()
+            (repo / 'tooling' / wrapper.name).symlink_to(wrapper)
+            cache = repo / 'sccache'
+            cache.write_text('#!/bin/bash\ncase "$1" in --*) exit 0;; esac\necho cache\nexec "$@"\n')
+            cache.chmod(0o755)
+            compiler = repo / 'rustc'
+            compiler.write_text('#!/bin/bash\nprintf "%s\\n" "$*"\n')
+            compiler.chmod(0o755)
+            probe = """
+            nix() {
+              export CARGO_PKG_NAME=catalyst-shop CARGO_CRATE_NAME=catalyst_shop
+              ${RUSTC_WRAPPER:+"$RUSTC_WRAPPER"} rustc --test
+              ${RUSTC_WRAPPER:+"$RUSTC_WRAPPER"} rustc --crate-type lib
+              CARGO_CRATE_NAME=other ${RUSTC_WRAPPER:+"$RUSTC_WRAPPER"} rustc --test
+              CARGO_PKG_NAME=another ${RUSTC_WRAPPER:+"$RUSTC_WRAPPER"} rustc --test
+            }
+            """
+            state = repo / 'services/catalyst/target/debug/shop-test-incremental'
+            for mode, restored in [('off', False), ('restore', False), ('publish', False), ('restore', True), ('off', True)]:
+                if restored:
+                    state.mkdir(parents=True, exist_ok=True)
+                for cached in [False, True]:
+                    with self.subTest(mode=mode, restored=restored, cached=cached):
+                        env = dict(SHOP_STATE=mode, PATH=f'{repo}:/usr/bin:/bin', USE_COMPILER_CACHE=str(cached).lower())
+                        result = subprocess.run(['bash', '-e', '-c', probe + script], cwd=repo, env=env,
+                                                capture_output=True, text=True, check=True)
+                        enabled = mode == 'publish' or mode == 'restore' and restored
+                        first = f'--test -C incremental={state}' if enabled else '--test'
+                        lines = result.stdout.splitlines()
+                        self.assertEqual([line for line in lines if line.startswith('--')], [first, '--crate-type lib', '--test', '--test'])
+                        self.assertEqual(lines.count('cache'), (3 if enabled else 4) if cached else 0)
+
     def test_rust_test_snapshot_is_scoped_to_main_and_installed_before_cargo(self):
         rust = jobs()['rust']
 
