@@ -197,6 +197,8 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   // Held while a purchase's dialog is open (SaleRentBox).
   const [held, setHeld] = useState(false);
   useReadAgain(account ?? null, [nftRead, listingRead], held, useRedraw());
+  // Whether it has no sale is known only once the listings have answered too.
+  const unlisted = !!listingRead.key && !!listing.data && !listing.isFetching && !listing.error;
   const result = useMemo(() => withOpenOrder(nft.data ?? null, listing.data ?? null), [nft.data, listing.data]);
   const tiles = useShopQuery(["atlas-tiles"], (signal) => fetchTiles({ signal }), { staleMs: 5 * 60_000 });
   const category = landCategoryOf(contractAddress)?.category ?? "parcel";
@@ -228,6 +230,7 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   return (
     <LandTokenView
       result={result}
+      unlisted={unlisted}
       tiles={tiles.data?.tiles ?? null}
       account={account ?? null}
       backTo={backTo}
@@ -258,9 +261,9 @@ export function BackLink({ to }: { to: string }) {
   );
 }
 
-type ViewProps = { result: NftResult; tiles: Tiles | null; account: string | null; backTo: string; onSignIn?: () => void; onBuying(open: boolean): void; onChanged(): void };
+type ViewProps = { result: NftResult; /** The server says it has no sale. */ unlisted: boolean; tiles: Tiles | null; account: string | null; backTo: string; onSignIn?: () => void; onBuying(open: boolean): void; onChanged(): void };
 
-function LandTokenView({ result, tiles, account, backTo, onSignIn, onBuying, onChanged }: ViewProps) {
+function LandTokenView({ result, unlisted, tiles, account, backTo, onSignIn, onBuying, onChanged }: ViewProps) {
   const land = landData(result);
   const { nft } = result;
   const parcels = useMemo(() => landParcels(result), [result]);
@@ -326,7 +329,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onBuying, onC
               {REPORTED_LINE}
             </Alert>
           ) : null}
-          <SaleRentBox result={result} land={land} reported={reported} account={account} onSignIn={onSignIn} onBuying={onBuying} onChanged={onChanged} />
+          <SaleRentBox result={result} unlisted={unlisted} land={land} reported={reported} account={account} onSignIn={onSignIn} onBuying={onBuying} onChanged={onChanged} />
         </div>
       </div>
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
@@ -711,9 +714,9 @@ function FiatPriceRead({ wei }: { wei: string }) {
   );
 }
 
-type SaleRentBoxProps = { result: NftResult; land: LandNftData; reported: boolean; account: string | null; onSignIn?: () => void; onBuying(open: boolean): void; onChanged(): void };
+type SaleRentBoxProps = { result: NftResult; unlisted: boolean; land: LandNftData; reported: boolean; account: string | null; onSignIn?: () => void; onBuying(open: boolean): void; onChanged(): void };
 
-function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onChanged }: SaleRentBoxProps) {
+function SaleRentBox({ result, unlisted, land, reported, account, onSignIn, onBuying, onChanged }: SaleRentBoxProps) {
   const web3 = useLandActions();
   // An email account gives its LAND from its own address (TransferDialog), with no Manage page to reach it from.
   const byEmail = useEthereumByEmail();
@@ -786,7 +789,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onCh
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
   const buyChanged = buying && buyingFor.key !== orderReviewKey;
   // The dialog outlives its order: one the page no longer has is said there, and not by the dialog going away.
-  const gone = buying && !order;
+  const gone = buying && !order && unlisted;
   const buyingOrder = buying ? (order ?? buyingFor.order) : null;
   const buyingPrice = buyingOrder ? parseManaWei(buyingOrder.price) : null;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.

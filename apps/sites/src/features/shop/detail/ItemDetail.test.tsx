@@ -1608,8 +1608,10 @@ describe("the token route (one existing copy)", () => {
     it("should offer to try again for one made a while ago that nobody can say is still theirs", async () => {
       const me = fixtureHost("web3").identity!.signer;
       let owner: string | null = null;
+      let calls = 0;
       onTestFinished(
         setRpcTransport(async (_chain, method) => {
+          calls++;
           if (method === "eth_call" && owner) return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
           throw new Error("down");
         }),
@@ -1622,8 +1624,13 @@ describe("the token route (one existing copy)", () => {
       tokenPage({ session: "web3", overrides: { "/v1/nfts": { data: [], total: 0 } } });
       const failed = await screen.findByTestId("item-error");
       expect(screen.queryByTestId("item-not-found")).toBeNull();
-      owner = me;
+      // Still nobody to say it: the page goes on saying so, with its way to ask again.
+      const asked = calls;
       fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(calls).toBeGreaterThan(asked));
+      expect(screen.getByTestId("item-error")).toHaveTextContent("Couldn't load this item");
+      owner = me;
+      fireEvent.click(within(screen.getByTestId("item-error")).getByRole("button", { name: "Try again" }));
       expect(await screen.findByRole("heading", { name: /Fresh Hat/ })).toBeInTheDocument();
     });
 

@@ -899,12 +899,16 @@ export default function ItemDetail() {
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   // With no row of its own, a token may still be named by its resale, which is read once the Marketplace's access is known.
   const stillResolving = (isTokenRoute ? identityReading || minted?.standing === "unchecked" || (tokenSettledEmpty && marketplaceAccess === "pending") : listingQ.isLoading || metaQ.isLoading) && !current.name;
-  // Bought here a while ago, and nobody could say whether it is still theirs.
-  const unread = !!identityError || (minted?.standing === "unchecked" && minted.late && !identityReading);
+  // Bought here a while ago, and nobody could say whether it is still theirs. Asked again, it is said until somebody can.
+  const [askedAgain, setAskedAgain] = useState<string | null>(null);
+  const unsaid = minted?.standing === "unchecked" && (minted.late || askedAgain === minted.id) ? minted : null;
+  const unread = !!identityError || (!!unsaid && !identityReading);
   const retryIdentity = () => {
     if (!isTokenRoute) return void (listingQ.refetch(), metaQ.refetch());
     identityReads.filter((q) => q.error).forEach((q) => q.refetch());
-    if (minted?.late) lookAgain();
+    if (!unsaid) return;
+    setAskedAgain(unsaid.id);
+    lookAgain();
   };
   const notFound = !validContract || (!current.name && !stillResolving && !unread);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });

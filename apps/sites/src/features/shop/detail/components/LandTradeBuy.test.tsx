@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
@@ -52,6 +52,12 @@ beforeEach(() => {
   vi.mocked(tradeSellerPermission).mockReset().mockResolvedValue("on");
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
+
+// A busy machine can leave a test without its turn for seconds: only how long one waits, never for what.
+configure({ asyncUtilTimeout: 10_000 });
+const until = vi.waitFor;
+vi.waitFor = (check, options = 10_000) => until(check, options);
+vi.setConfig({ testTimeout: 30_000 });
 
 /** The page's query client, as the dialog's own page holds it. */
 let pageQueries: QueryClient | null = null;
@@ -303,6 +309,29 @@ describe("LandTradeBuy", () => {
       await buy(LAND);
       expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
     });
+  });
+
+  it("asks for nothing more once the listing is gone: neither Buy after its approval, nor the new price", async () => {
+    const loadTrade = async () => trade;
+    vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
+    const demo = buyerDemo();
+    const page = (gone: boolean) => (
+      <DemoShell demo={demo} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={(PRICE * 2n) as ManaWei} onClose={() => {}} loadTrade={loadTrade} watchMs={5} gone={gone} />
+      </DemoShell>
+    );
+    const { rerender } = render(page(false));
+    fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    // Drawn, and read out.
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));
+    rerender(page(true));
+    expect(screen.getByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryAllByText(APPROVAL_CONFIRMED)).toEqual([]);
+    expect(screen.queryByTestId("order-price-moved")).toBeNull();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
   });
 
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {

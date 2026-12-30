@@ -290,6 +290,28 @@ describe("LegacyOrderBuy", () => {
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });
 
+  it("asks for nothing more once the listing is gone: neither Buy after its approval, nor the new price", async () => {
+    vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));
+    const demo = buyerDemo();
+    const page = (gone: boolean) => (
+      <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+        <LegacyOrderBuy name="Vintage Jacket" contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={(BigInt(ORDER.price) * 2n) as ManaWei} onClose={() => {}} watchMs={5} gone={gone} />
+      </DemoShell>
+    );
+    const { rerender } = render(page(false));
+    fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    // Drawn, and read out.
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));
+    rerender(page(true));
+    expect(screen.getByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryAllByText(APPROVAL_CONFIRMED)).toEqual([]);
+    expect(screen.queryByTestId("order-price-moved")).toBeNull();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+  });
+
   it("an approval still confirming sent no sale: it says so, offers no second Buy and reads nothing again", async () => {
     // The MANA approval's wait ran out: the sale was never sent, so onSubmitted never ran.
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval"));

@@ -85,6 +85,8 @@ let replaced = false;
 let ended = false;
 /** What a read of a LAND waits for. */
 let reading: Promise<void> | null = null;
+/** What the read of its listings answers, once its own read has none. */
+let listings: () => Promise<object[]> = async () => [];
 /** Holds the node's answer that the parcel was reported as stolen; null when nothing was reported. */
 let report: Promise<void> | null = null;
 
@@ -108,6 +110,7 @@ beforeEach(() => {
   replaced = false;
   ended = false;
   reading = null;
+  listings = async () => [];
   report = null;
   SOLD.contract = null;
   // The buyer's wallet holds enough MANA for the price, on Ethereum.
@@ -148,7 +151,7 @@ async function openBuy(opts: { press?: boolean; /** Only the pages, with nothing
     return { data: [parcel(tokenId)], total: 1 };
   };
   const reported = async () => (await report, { ok: true, data: { reported: report !== null } });
-  const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
+  const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/orders": async () => ({ data: await listings(), total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
   const host = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
   const queries = new QueryClient();
   const Page = () => {
@@ -551,6 +554,26 @@ describe("a LAND's page its person comes back to", () => {
     close();
     await waitFor(() => expect(screen.queryByTestId("seller-permission")).toBeNull());
     expect(within(screen.getByTestId("bought")).queryByTestId("land-buy")).toBeNull();
+  });
+
+  it.each([
+    ["are still being read", () => new Promise<object[]>(() => {})],
+    ["couldn't be read", () => Promise.reject(new Error("down"))],
+  ])("doesn't say it is gone while its listings %s, and sells nothing", async (_what, answers) => {
+    await openBuy({ visit: true });
+    const buy = await within(screen.getByTestId("bought")).findByTestId("land-buy");
+    await wait();
+    let answer!: () => void;
+    reading = new Promise((resolve) => (answer = resolve));
+    await back();
+    fireEvent.click(buy);
+    await buyReady(await screen.findByTestId("order-buy"));
+    ended = true;
+    listings = vi.fn(answers);
+    await act(async () => answer());
+    await waitFor(() => expect(listings).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeDisabled());
+    expect(screen.queryByTestId("seller-permission")).toBeNull();
   });
 
   it("waits while a purchase is open on it", async () => {
