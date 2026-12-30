@@ -1057,21 +1057,19 @@ impl MarketplaceState {
         self.rpc_url_for(net, net.chain_id())
     }
 
-    /// The endpoint the settlement venues of `chain_id` (1, 137, or the
-    /// testnet book's 80002) are read over. Their addresses are mainnet's, so
-    /// off mainnet `ETH_RPC_URL`, which serves `ETH_NETWORK`, does not stand
-    /// in for chain 1. Amoy reads only its own `TRADE_RPC_URLS` entry: no
-    /// other chain's endpoint stands in for it.
+    /// Each testnet venue needs its own explicit `TRADE_RPC_URLS` entry.
+    /// Off mainnet, `ETH_RPC_URL` serves another network and cannot stand
+    /// in for chain 1.
     pub fn venue_rpc_url(&self, chain_id: u64) -> Option<String> {
         let net = match chain_id {
             1 => chain_walk::ChainNet::Ethereum,
             137 => chain_walk::ChainNet::Matic,
-            80002 => {
+            80002 | 11_155_111 => {
                 return self
                     .settings
                     .market
                     .trade_rpc_urls
-                    .for_chain(80002)
+                    .for_chain(i64::try_from(chain_id).ok()?)
                     .map(str::to_string);
             }
             _ => return None,

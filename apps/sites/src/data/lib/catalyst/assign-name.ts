@@ -23,6 +23,8 @@ export type AssignNameResult =
 const SESSION_MARGIN_MS = 60_000;
 /** The content server reads ownership a little behind the chain, and takes one profile per account every 3 seconds. */
 const RETRY = { everyMs: 6_000, forMs: 60_000 };
+/** How far ahead of its own clock the content server takes a profile. */
+const AHEAD_MS = 15 * 60_000;
 const READ_BACK = { times: 3, everyMs: 1_500 };
 
 type Deps = { wait?(ms: number): Promise<void>; now?(): number };
@@ -50,6 +52,8 @@ function withName(row: Profile, name: string) {
   // Pictures of the avatar under its old name: the server draws its own.
   if (old.avatar && typeof old.avatar === "object") {
     const { snapshots: _, ...avatar } = old.avatar as Record<string, unknown>;
+    // One saved before emotes has no list, and the server takes no profile without it.
+    avatar.emotes ??= [];
     player.avatar = avatar;
   }
   return { ...row.metadata, avatars: [player] };
@@ -84,10 +88,11 @@ export async function assignName(identity: AuthIdentity, account: string, name: 
     if (!current) return "failed";
     if (claimedName(current) === name) return "assigned";
     if (current.id !== shownId) return "changed";
-    // Each try is newer than the one before, so an earlier one that lands late is refused.
-    const timestamp = (stamped = Math.max(clock, stamped + 1_000));
-    if (current.timestamp !== undefined && current.timestamp >= timestamp) {
-      // Saved by a device whose clock runs ahead: once more, and no further.
+    // Each try is newer than the one before, so an earlier one that lands late is refused, and than the active profile, which a
+    // device whose clock runs ahead may have saved.
+    const timestamp = (stamped = Math.max(clock, stamped + 1_000, (current.timestamp ?? 0) + 1));
+    if (timestamp > clock + AHEAD_MS) {
+      // Too far ahead for the server to take: once more, and no further.
       if (outrun) return "failed";
       outrun = true;
       await wait(RETRY.everyMs);
@@ -96,15 +101,20 @@ export async function assignName(identity: AuthIdentity, account: string, name: 
     const metadata = withName(current, name);
     const signed = await signProfile(identity, metadata, timestamp);
 
-    /** What the profile says now that this one was sent; null while it is still the one from before. */
-    const readBack = async (): Promise<AssignNameResult | null> => {
+    /** What the profile says now that this one was sent: `before` while it is still the one from before, `unread` when no read answers. */
+    const readBack = async (before: AssignNameResult, unread = before): Promise<AssignNameResult> => {
+      let end = unread;
       for (let i = 0; i < READ_BACK.times; i++) {
         if (i) await wait(READ_BACK.everyMs);
         const row = await readProfile(pointer).catch(() => undefined);
-        if (row === undefined || row?.id === shownId) continue;
+        if (row === undefined) continue;
+        if (row?.id === shownId) {
+          end = before;
+          continue;
+        }
         return row && (row.id === signed.built.entityId || sameJson(row.metadata, metadata)) ? "assigned" : "unconfirmed";
       }
-      return null;
+      return end;
     };
 
     try {
@@ -119,7 +129,9 @@ export async function assignName(identity: AuthIdentity, account: string, name: 
     } catch (error) {
       const refused = error instanceof DeploymentRefused ? error : null;
       // No answer, or a gateway's: it may have been stored.
-      if (!refused || (refused.status >= 500 && refused.status !== 503)) return (await readBack()) ?? "unconfirmed";
+      if (!refused || (refused.status >= 500 && refused.status !== 503)) return readBack("unconfirmed");
+      // Mostly a refusal, but a write that ran out of time answers it too, stored or not.
+      if (refused.status === 503) return readBack("failed", "unconfirmed");
       if (/following names .*not owned/is.test(refused.detail)) {
         if (now() - started + RETRY.everyMs > RETRY.forMs) return "not-ready";
         await wait(RETRY.everyMs);
@@ -133,9 +145,9 @@ export async function assignName(identity: AuthIdentity, account: string, name: 
         continue;
       }
       // An earlier try's, or another page's, may be what fills the limit.
-      if (refused.status === 429 || /rate limited/i.test(refused.detail)) return (await readBack()) ?? "failed";
+      if (refused.status === 429 || /rate limited/i.test(refused.detail)) return readBack("failed");
       return "failed";
     }
-    return (await readBack()) ?? "unconfirmed";
+    return readBack("unconfirmed");
   }
 }

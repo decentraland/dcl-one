@@ -1192,7 +1192,14 @@ describe("an email account's Ethereum purchase", () => {
       records.write(signer.address, [other()]);
       await s.confirm();
       expect(chain.sent).toHaveLength(0);
-      expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, busy: false, mustStayOpen: false });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, sentHere: false, busy: false, mustStayOpen: false });
+    });
+
+    it("should tell its own step on its way from the other tab's", async () => {
+      const s = store(NAME, () => new Promise(() => {}));
+      await s.refresh();
+      void s.confirm();
+      await vi.waitFor(() => expect(s.snapshot()).toMatchObject({ send: { kind: "sending" }, sentHere: true }));
     });
 
     it("should let the dialog close when that step reads as unconfirmed", async () => {

@@ -16,6 +16,7 @@ import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache
 import { APPROVAL_STILL_PENDING, TxPendingError } from "../../market/lib/tx";
 import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { dismissRecords, pageRecords } from "../../market/ethereum/records";
 import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -46,8 +47,8 @@ vi.mock("@/features/shop/market/ethereum/purchase", async (original) => ({ ...(a
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
-  default: ({ open, subject, item, listing, kept }: { open: boolean; subject: string; item: { kind: string }; listing: { tokenId: string; price: bigint; orderId: string | null; parcels?: object[] } | null; kept: { key: string } | null }) =>
-    !open ? null : !listing ? <div data-testid="ethereum-pay">kept {kept?.key}</div> : <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div>,
+  default: ({ open, subject, item, listing, kept, onClose }: { open: boolean; subject: string; item: { kind: string }; listing: { tokenId: string; price: bigint; orderId: string | null; parcels?: object[] } | null; kept: { key: string } | null; onClose(): void }) =>
+    !open ? null : !listing ? <div data-testid="ethereum-pay">kept {kept?.key} <button onClick={onClose}>Dismiss</button></div> : <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div>,
 }));
 
 /** `SOLD.contract`: the registry of the token the listing gives, when it isn't the LAND registry. */
@@ -479,10 +480,10 @@ describe("an email account on a LAND for sale", () => {
     capability.on = sends;
     const { nft } = parcel(BOUGHT);
     page({ nft: { ...nft, activeOrderId: null }, order: null, rental: rentalOf(BOUGHT) });
-    expect(await screen.findByText("/day")).toBeInTheDocument();
+    expect(await screen.findByTestId("land-rent-price")).toBeInTheDocument();
     await act(async () => {});
-    // Its period is chosen first, as for a web3 account (LandBranch.view.test.tsx).
-    if (sends) expect(screen.getByTestId("land-rent")).toHaveAttribute("aria-disabled", "true");
+    // Its period is chosen on the rent page, as for a web3 account (LandBranch.view.test.tsx).
+    if (sends) expect(screen.getByTestId("land-rent")).toHaveAttribute("href", expect.stringMatching(/\/rent$/));
     else expect(screen.queryByTestId("land-rent")).toBeNull();
   });
 
@@ -558,6 +559,57 @@ describe("an email account on a LAND for sale", () => {
     else expect(screen.queryByTestId("land-manage")).toBeNull();
     // What sells it is there.
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+  });
+
+  it.each([
+    ["to put it up for sale or for rent", false, true, true],
+    ["to claim it back", true, false, true],
+    ["not with the email trading switch off and nothing rented", false, false, false],
+  ])("sends an owner whose signer isn't here to its manage page %s", async (_, lent, trading, shown) => {
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { land, rentals } = landNetwork(1);
+    const rental = lent ? rentalListing({ status: "executed", tenant: RESELLER, startedAt: Date.UTC(2026, 0, 1), rentedDays: 7, tokenId: BOUGHT, contractAddress: land, lessor: BOOK.buyer } as never) : null;
+    const host = fixtureHost("web2", BOOK.buyer, { provider: null, signerAway: () => "managed" });
+    page({ ...own, order: null, rental, nft: { ...own.nft, contractAddress: land, owner: lent ? rentals : BOOK.buyer } }, land, [], { "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": trading }, host);
+    await screen.findByTestId("land-sale-box");
+    if (shown) expect(await screen.findByTestId("land-manage")).toHaveAttribute("href", `/shop/token/${land}/${BOUGHT}/manage`);
+    else expect(screen.queryByTestId("land-manage")).toBeNull();
+  });
+
+  it("whose signer isn't here isn't asked to sign in for an Estate with no parcels, which nobody can rent", async () => {
+    capability.on = false;
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { estate } = landNetwork(1);
+    const host = fixtureHost("web2", BOOK.buyer, { provider: null, signerAway: () => "managed", onSignIn: vi.fn() });
+    const nft = { ...own.nft, category: "estate", contractAddress: estate, owner: RESELLER, data: { estate: { size: 0, parcels: [], description: null } } };
+    page({ order: null, rental: rentalListing({ status: "open", tokenId: BOUGHT, contractAddress: estate }), nft }, estate, [], { "dapps-shop-ethereum-by-email": true }, host);
+    expect(await screen.findByTestId("land-rent-price")).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.queryByTestId("land-rent-sign-in")).toBeNull();
+    expect(screen.queryByTestId("land-rent-sign-in-again")).toBeNull();
+  });
+
+  it.each([
+    ["asks to sign in again in the place of Rent while email accounts rent on Ethereum", true],
+    ["shows the rent price alone while they don't", false],
+  ])("whose signer isn't here, on a LAND for rent: %s", async (_, on) => {
+    capability.on = false;
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { land } = landNetwork(1);
+    const signIn = vi.fn();
+    const host = fixtureHost("web2", BOOK.buyer, { provider: null, signerAway: () => "managed", onSignIn: signIn });
+    page({ ...own, order: null, rental: rentalListing({ status: "open", tokenId: BOUGHT, contractAddress: land }), nft: { ...own.nft, contractAddress: land, owner: RESELLER } }, land, [], { "dapps-shop-ethereum-by-email": on }, host);
+    expect(await screen.findByTestId("land-rent-price")).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.queryByTestId("land-rent")).toBeNull();
+    expect(screen.queryByText(/wallet/i)).toBeNull();
+    if (!on) return expect(screen.queryByTestId("land-rent-sign-in")).toBeNull();
+    expect(screen.getByTestId("land-rent-sign-in-again")).toHaveTextContent(/^Sign in again to continue\.$/);
+    fireEvent.click(screen.getByTestId("land-rent-sign-in"));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -665,5 +717,21 @@ describe("an email account on a LAND for sale", () => {
     page({ nft: { ...nft, activeOrderId: null }, order: null, rental: forRent && rentalOf(BOUGHT) });
     fireEvent.click(await screen.findByRole("button", { name: "View purchase" }));
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`kept ${purchase}`);
+  });
+
+  it("shows the rent once the purchase that put Sale beside it is dismissed, though Sale was picked", async () => {
+    capability.on = true;
+    const purchase = purchaseKey({ kind: "legacy", order: { contractAddress: BOOK.land, tokenId: BOUGHT, price: "1", chainId: 1 }, item: { name: "", kind: "" } }, 1);
+    localStorage.setItem(`dcl:shop:eth-sends:v1:${BOOK.buyer.toLowerCase()}`, JSON.stringify([{ purchase, step: "buy", attempt: "a", hash: `0x${"1".repeat(64)}`, nonce: 1, maxFee: "1", sentAt: vi.getRealSystemTime() }]));
+    onTestFinished(() => localStorage.clear());
+    const { nft } = parcel(BOUGHT);
+    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: rentalOf(BOUGHT) });
+    fireEvent.click(await screen.findByRole("tab", { name: "Sale" }));
+    fireEvent.click(screen.getByRole("button", { name: "View purchase" }));
+    await screen.findByTestId("ethereum-pay");
+    dismissRecords(pageRecords, BOOK.buyer, purchase);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(await screen.findByTestId("land-rent-price")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Sale" })).toBeNull();
   });
 });

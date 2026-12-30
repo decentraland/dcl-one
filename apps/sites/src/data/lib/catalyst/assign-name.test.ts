@@ -44,7 +44,7 @@ beforeEach(async () => {
       timestamp: SERVER_NOW - 86_400_000,
       metadata: {
         extra: "kept",
-        avatars: [{ name: "Ada#1234", hasClaimedName: false, version: 7, description: "keep me", links: [{ title: "a", url: "b" }], avatar: { bodyShape: "male", wearables: ["hat"], snapshots: { body: "old" } } }],
+        avatars: [{ name: "Ada#1234", hasClaimedName: false, version: 7, description: "keep me", links: [{ title: "a", url: "b" }], avatar: { bodyShape: "male", wearables: ["hat"], emotes: [{ slot: 0, urn: "wave" }], snapshots: { body: "old" } } }],
       },
     },
     answers: [],
@@ -73,7 +73,20 @@ describe("assigning a NAME to the avatar", () => {
     expect(server.sent).toHaveLength(1);
     const [old] = before.metadata.avatars;
     expect(server.sent[0]).toMatchObject({ type: "profile", pointers: before.pointers, timestamp: SERVER_NOW });
-    expect(server.sent[0]!.metadata).toEqual({ extra: "kept", avatars: [{ ...old, name: "Nacho", hasClaimedName: true, version: 8, avatar: { bodyShape: "male", wearables: ["hat"] } }] });
+    expect(server.sent[0]!.metadata).toEqual({ extra: "kept", avatars: [{ ...old, name: "Nacho", hasClaimedName: true, version: 8, avatar: { bodyShape: "male", wearables: ["hat"], emotes: [{ slot: 0, urn: "wave" }] } }] });
+  });
+
+  it("gives an avatar saved without emotes the empty list the server asks for", async () => {
+    server.active!.metadata.avatars[0]!.avatar = { bodyShape: "male", wearables: ["hat"] };
+    expect(await assign()).toBe("assigned");
+    expect(server.sent[0]!.metadata.avatars[0]!.avatar).toEqual({ bodyShape: "male", wearables: ["hat"], emotes: [] });
+  });
+
+  it("goes right after a profile saved by a device a few minutes ahead, at once", async () => {
+    server.active!.timestamp = SERVER_NOW + 300_000;
+    expect(await assign()).toBe("assigned");
+    expect(server.sent.map((e) => e.timestamp)).toEqual([SERVER_NOW + 300_001]);
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it("goes by the server's clock when this device's runs ahead, and by the device's when the server's can't be read", async () => {
@@ -166,6 +179,17 @@ describe("assigning a NAME to the avatar", () => {
     expect(server.sent).toHaveLength(2);
   });
 
+  it("reads the profile after a 503: stored, not stored, or not known", async () => {
+    server.answers = [() => (store(), refuse("{}", 503)())];
+    expect(await assign()).toBe("assigned");
+    server.active = { ...server.active!, id: "before", timestamp: 1, metadata: { avatars: [{ name: "Ada" }] } };
+    server.answers = [refuse("{}", 503)];
+    expect(await assign()).toBe("failed");
+    server.answers = [() => ((server.onRead = () => { throw new Error("offline"); }), refuse("{}", 503)())];
+    expect(await assign()).toBe("unconfirmed");
+    expect(server.sent).toHaveLength(3);
+  });
+
   it("reads the profile after an answer that was lost, and sends nothing more", async () => {
     server.answers = [() => (store(), Promise.reject(new Error("timeout")))];
     expect(await assign()).toBe("assigned");
@@ -188,7 +212,7 @@ describe("assigning a NAME to the avatar", () => {
   });
 
   it.each([
-    ["the active profile is ahead of the clock", () => void (server.active!.timestamp = SERVER_NOW + 3_600_000), 0],
+    ["the active profile is further ahead of the clock than the server takes", () => void (server.active!.timestamp = SERVER_NOW + 3_600_000), 0],
     ["the server keeps answering that there is a newer one", () => void (server.answers = [refuse(NEWER), refuse(NEWER), refuse(NEWER)]), 2],
   ])("stops after one more round when %s", async (_, arrange, sends) => {
     arrange();
