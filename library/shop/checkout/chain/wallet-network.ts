@@ -106,6 +106,23 @@ export async function requestChainSwitch(provider: WalletRequests, chainId: numb
 }
 
 /**
+ * `requestChainSwitch`, with how it ended by the network the wallet is on afterwards, whatever it answered: `refused` when its
+ * user declined, `unavailable` when it can't switch or didn't. Call ONLY from the buyer's click.
+ */
+export async function switchChain(provider: WalletRequests, chainId: number): Promise<"done" | "refused" | "unavailable"> {
+  let thrown: unknown;
+  try {
+    if ((await readChainId(provider)) === chainId) return "done";
+    await requestChainSwitch(provider, chainId);
+  } catch (e) {
+    thrown = e;
+  }
+  const now = await readChainId(provider).catch(() => null);
+  if (now === chainId) return "done";
+  return isUserRejection(thrown) ? "refused" : "unavailable";
+}
+
+/**
  * Did the WALLET refuse the request as unauthorized (-32006 / 4100, or an HTTP 401 inside a provider
  * error)? Never a contract problem, though providers dress it up as a revert. Matched on codes only,
  * walking the nested errors wallets stack up; a message match would also catch our own API's 401s.

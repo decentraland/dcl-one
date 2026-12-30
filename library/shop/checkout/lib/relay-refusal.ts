@@ -1,0 +1,26 @@
+// Whether a wallet may pay for a call itself once the relay turned it down, and what the buyer reads of why.
+
+export type RelayTurnedDown = {
+  /** The relay's word that it sent nothing. Any other answer, or none, may have sent the call. */
+  notSent: boolean;
+  /** The relay's code of the refusal, and its detail. */
+  code?: string;
+  reason?: string;
+};
+
+/** Why the relay didn't take a call that the wallet may send instead. */
+export type PayInstead = "high-fees" | "too-low" | "unavailable";
+
+/**
+ * Null when paying for it is never offered: the relay may have sent it, it only asked to wait, or it says the call itself
+ * would fail, which would lose the fee.
+ */
+export function payInstead({ notSent, code, reason }: RelayTurnedDown): PayInstead | null {
+  if (!notSent || code === "rate_limited") return null;
+  if (code === "invalid_transaction" && reason !== "stale_meta_transaction_nonce") return null;
+  if (code === "high_congestion") return "high-fees";
+  return code === "sale_price_too_low" ? "too-low" : "unavailable";
+}
+
+export const HIGH_FEES_TEXT = "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.";
+export const TOO_LOW_TEXT = "This is priced too low for us to cover the network fee.";
