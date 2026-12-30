@@ -4943,6 +4943,10 @@
         {
           "name": "jumpToFriend.ts",
           "kind": "regular"
+        },
+        {
+          "name": "useFriendIdentity.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -14291,7 +14295,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/friends.ts",
-      "sha256": "425a9ef60ede37d1738caea6bff8f2cd6713724ae4d20fb102ac78f41f6874f1"
+      "sha256": "b7edfdfe0fb46ec60a9f8910617cb0baf2d0be46a2cb6468d06e6a0456159532"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/gallery.ts",
@@ -14635,7 +14639,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeFriends.test.ts",
-      "sha256": "3493e62c587353b286d0efe5ab35b481ef62e829fca2953cdf8240e5e187c070"
+      "sha256": "f598301095556488728c055eb4b783a5a7c6690408a4b43f72d7f8df9df1b5fd"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeGallery.test.ts",
@@ -15618,7 +15622,7 @@
     },
     {
       "path": "library/explorer-core/lib/identity.ts",
-      "sha256": "17c499ae3a951a7e1e09f7dfd3f05d7b94b9056357635556123c9ef23ca50f5a"
+      "sha256": "4bb39ee4aca2877652fb1208b3af7dcf0081968c056d545654aab23b4ec1b7ea"
     },
     {
       "path": "library/explorer-core/lib/inputLock.ts",
@@ -18298,7 +18302,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendOnlineToasts.tsx",
-      "sha256": "ed132df8e944fe663b1ca44a56c16e80c705c34dd3969c3fadfc6e6f62d9d6a1"
+      "sha256": "d943a3d7e075fde388cf1bd9d3ae01bbc4fbc6df7c1d62443fda869e0d00ae69"
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendRequestPopup.module.css",
@@ -18318,7 +18322,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "ea8f3799664b430bcd42eb2b7a2cf829e84bb857ed0d33ea62977fc8794cdcfe"
+      "sha256": "d7a0319ebc66066dc7b0323856aaecfbcf7b32b2f8407082e7127690edc9c975"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -18334,11 +18338,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/friendToasts.tsx",
-      "sha256": "99d7189afcff20f217c8331f7b35d30b07a563f01dfe8185bfee8ef96f0eb8f7"
+      "sha256": "d33c661541b00bd4f4632ff7d67bc3bca8e8dd6bec9ec903633ad0ab72c88cd0"
     },
     {
       "path": "library/ui/apps/hud/features/friends/jumpToFriend.ts",
       "sha256": "26330662a4755dd77461721f7a987e90c2452c88d9828e6c83f8f38afd1571f7"
+    },
+    {
+      "path": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "sha256": "73cd06a8b4829fe07bd3852cf1658cdaf405b8904efa80a9e8963404af6c76d2"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/DownloadedToast.module.css",
@@ -18578,7 +18586,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
-      "sha256": "5ac304a7befdf48aacade2ababbc1375418c331dac4b3f967b930a245307f218"
+      "sha256": "295a52006de80d580c890cc8bcf237bb5719b1e2a4a513e6ce6188b544d271d8"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/grid.ts",
@@ -19026,7 +19034,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/profileStore.ts",
-      "sha256": "f135bc6c01d3418165840e98b1aab4033c38d0f08a48a94162d1b5f22eb2e7ae"
+      "sha256": "c21425eb7e419b147ddd3520330bf7f51775876782fba0e004bec68cfd2c461a"
     },
     {
       "path": "library/ui/apps/hud/features/session/useConnectivity.ts",
@@ -19910,7 +19918,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "af71346afa5c86552e312eba6bde64f7d735a20b091d3dad7ec0936345dc906b"
+      "sha256": "1c69e44c3a02f9200b25e451bf5f216add5df8c5d14cb3d2d0962a4250629619"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -39076,6 +39084,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
       "to": "library/ui/apps/hud/features/profile/Passport.tsx",
       "kind": "native:runtime"
     },
@@ -39102,21 +39125,6 @@
     {
       "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
       "to": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "to": "library/ui/apps/hud/features/session/profileStore.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "to": "library/ui/apps/hud/features/session/profileStore.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "to": "library/ui/apps/hud/features/session/profileStore.ts",
       "kind": "test:runtime"
     },
     {
@@ -39327,6 +39335,21 @@
     {
       "from": "library/ui/apps/hud/features/friends/jumpToFriend.ts",
       "to": "library/explorer-core/features/friends/friendLocation.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
       "kind": "test:runtime"
     },
     {
@@ -43617,6 +43640,21 @@
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
       "to": "library/ui/apps/hud/assets/map/panel/warning.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
       "kind": "test:runtime"
     },
     {
@@ -101532,6 +101570,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/friends/jumpToFriend.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
       "kind": "type"
     },
     {
