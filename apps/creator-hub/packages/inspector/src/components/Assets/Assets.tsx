@@ -50,7 +50,7 @@ import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
 import ImportAsset from '../ImportAsset';
-import { BlueprintPreview, BlueprintsTab, useBlueprints } from '../Blueprints';
+import { LevelPreview, LevelsTab, useLevels } from '../Levels';
 import { CustomAssets } from '../CustomAssets';
 import { RenameAsset } from '../RenameAsset';
 import { CreateCustomAsset } from '../CreateCustomAsset';
@@ -84,7 +84,7 @@ type Props = {
 
 function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
   const dispatch = useAppDispatch();
-  const blueprints = useBlueprints();
+  const levels = useLevels();
   const { select, selection } = useAssetSelection();
   const selectionHasPreview = !(selection?.source === 'local' && selection.previewless);
   const [tileSize, setTileSize] = useState(DEFAULT_TILE_SIZE);
@@ -299,7 +299,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
 
   const isBrowsing =
     tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets || tab === AssetsTab.AssetsPack;
-  const hasPreviewPane = isBrowsing || tab === AssetsTab.Blueprints;
+  const hasPreviewPane = isBrowsing || tab === AssetsTab.Levels;
 
   return (
     <div className="Assets">
@@ -423,19 +423,19 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               <span>ASSET PACKS</span>
             </div>
           </div>
-          {blueprints && (
+          {levels && (
             <div
               className="tab"
-              onClick={handleTabSelect(AssetsTab.Blueprints)}
-              data-test-id={AssetsTab.Blueprints}
+              onClick={handleTabSelect(AssetsTab.Levels)}
+              data-test-id={AssetsTab.Levels}
             >
-              <div className={cx({ underlined: tab === AssetsTab.Blueprints })}>
+              <div className={cx({ underlined: tab === AssetsTab.Levels })}>
                 <EditorNodeTypePrefab
-                  className="blueprints-icon"
+                  className="levels-icon"
                   size={24}
                   aria-hidden
                 />
-                <span>BLUEPRINTS</span>
+                <span>LEVELS</span>
               </div>
             </div>
           )}
@@ -569,7 +569,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 {tab === AssetsTab.CustomAssets && (
                   <CustomAssets onAddToFilesystem={importCustomAssetToFilesystem} />
                 )}
-                {tab === AssetsTab.Blueprints && <BlueprintsTab />}
+                {tab === AssetsTab.Levels && <LevelsTab />}
                 {tab === AssetsTab.RenameAsset && assetToRename && (
                   <RenameAsset
                     assetId={assetToRename.id}
@@ -584,9 +584,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             {isBrowsing && showPreview && selectionHasPreview && !isAssetsPanelCollapsed && (
               <PreviewPane />
             )}
-            {tab === AssetsTab.Blueprints && showPreview && !isAssetsPanelCollapsed && (
-              <BlueprintPreview />
-            )}
+            {tab === AssetsTab.Levels && showPreview && !isAssetsPanelCollapsed && <LevelPreview />}
           </div>
         </ImportAsset>
       )}

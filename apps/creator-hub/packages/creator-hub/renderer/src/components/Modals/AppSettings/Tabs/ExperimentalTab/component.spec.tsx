@@ -129,7 +129,7 @@ describe('ExperimentalTab dcl.dev/play setting', () => {
 
 describe.each([
   { tool: 'terrain tool', key: 'experimental_terrain', setting: 'experimentalTerrain' },
-  { tool: 'blueprints', key: 'experimental_blueprints', setting: 'experimentalBlueprints' },
+  { tool: 'levels', key: 'experimental_levels', setting: 'experimentalLevels' },
   { tool: 'Blocks tool', key: 'experimental_blocks', setting: 'experimentalBlocks' },
 ])('ExperimentalTab $tool setting', ({ key, setting }) => {
   afterEach(() => {

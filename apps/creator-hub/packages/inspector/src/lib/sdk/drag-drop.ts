@@ -11,15 +11,15 @@ interface Drop<T, K = object> {
 export type LocalAssetDrop = Drop<string, { tree: Map<string, TreeNode> }>;
 export type CatalogAssetDrop = Drop<Asset>;
 export type CustomAssetDrop = Drop<CustomAsset>;
-/** The id of a blueprint. */
-export type BlueprintDrop = Drop<string>;
-export type IDrop = LocalAssetDrop | CatalogAssetDrop | CustomAssetDrop | BlueprintDrop;
+/** The id of a level. */
+export type LevelDrop = Drop<string>;
+export type IDrop = LocalAssetDrop | CatalogAssetDrop | CustomAssetDrop | LevelDrop;
 
 export enum DropTypesEnum {
   LocalAsset = 'local-asset',
   CatalogAsset = 'catalog-asset',
   CustomAsset = 'custom-asset',
-  Blueprint = 'blueprint',
+  Level = 'level',
 }
 
 export type DropTypes = `${DropTypesEnum}`;

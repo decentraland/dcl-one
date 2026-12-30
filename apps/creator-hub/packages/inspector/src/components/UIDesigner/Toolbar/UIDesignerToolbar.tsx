@@ -23,7 +23,7 @@ import {
   UNDO_ALT,
   useHotkey,
 } from '../../../hooks/useHotkey';
-import { useBlueprintTabs } from '../../Blueprints';
+import { useLevelTabs } from '../../Levels';
 import { redoCode, undoCode, useCodeState } from '../code/store';
 import { ToolbarButton } from '../../Toolbar/ToolbarButton';
 import { Tools } from './Tools';
@@ -50,7 +50,7 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
   useHotkey([UNDO, UNDO_ALT], handleUndo);
   useHotkey([REDO, REDO_2, REDO_ALT, REDO_ALT_2], handleRedo);
 
-  const blueprintTabs = useBlueprintTabs();
+  const levelTabs = useLevelTabs();
   const handlePlay = useCallback(() => {
     const play = () => {
       dispatch(setSceneRunIntent({ running: true }));
@@ -58,9 +58,9 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
       void getSceneClient()?.setUiDesignerMode(false).catch(console.error);
       sceneRun?.setRunning(true);
     };
-    if (blueprintTabs) blueprintTabs.leaveToPlay(play);
+    if (levelTabs) levelTabs.leaveToPlay(play);
     else play();
-  }, [dispatch, sceneRun, blueprintTabs]);
+  }, [dispatch, sceneRun, levelTabs]);
   const handlePause = useCallback(() => {
     dispatch(setSceneRunIntent({ running: false }));
     sceneRun?.setRunning(false);

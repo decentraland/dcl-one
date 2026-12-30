@@ -9,7 +9,7 @@ import type {
   CatalogAssetDrop,
   IDrop,
   LocalAssetDrop,
-  BlueprintDrop,
+  LevelDrop,
   CustomAssetDrop,
 } from '../../lib/sdk/drag-drop';
 import { getNode, DROP_TYPES, isDropType, DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -88,7 +88,7 @@ import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
 import { SdkScope } from '../SdkProvider';
-import { DocumentBar, SelectionBar, ViewportFrame, useBlueprints } from '../Blueprints';
+import { DocumentBar, SelectionBar, ViewportFrame, useLevels } from '../Levels';
 import type { Copied } from './entity-shortcuts';
 import {
   copySelectedEntities,
@@ -123,7 +123,7 @@ const Renderer: React.FC = () => {
   }, []);
   const sdk = useSdk();
   const scene = useSceneSdk();
-  const blueprints = useBlueprints();
+  const levels = useLevels();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
@@ -182,13 +182,13 @@ const Renderer: React.FC = () => {
     if (!sdk || isUIDesignerOpen || !copied?.entities.length) return;
     const { engine, entities, clip } = copied;
     if (engine === sdk.engine) return pasteBeside(sdk, entities);
-    if (clip) return void blueprints?.run(async () => blueprints.session?.paste(clip));
+    if (clip) return void levels?.run(async () => levels.session?.paste(clip));
     void pushNotification(
       'info',
-      'A part of a blueprint can’t be pasted in another tab',
-      'Place the whole blueprint from its card instead',
+      'A part of a level can’t be pasted in another tab',
+      'Place the whole level from its card instead',
     );
-  }, [sdk, blueprints, copied, isUIDesignerOpen, pushNotification]);
+  }, [sdk, levels, copied, isUIDesignerOpen, pushNotification]);
 
   const zoomIn = useCallback(() => {
     if (!sdk) return;
@@ -400,9 +400,9 @@ const Renderer: React.FC = () => {
     }
   };
 
-  const placeBlueprint = async (id: string) => {
+  const placeLevel = async (id: string) => {
     const position = await getDropPosition();
-    await blueprints?.actions.place(id, position);
+    await levels?.actions.place(id, position);
     canvasRef.current?.focus();
   };
 
@@ -499,8 +499,8 @@ const Renderer: React.FC = () => {
           return;
         }
 
-        if (isDropType<BlueprintDrop>(item, itemType, DropTypesEnum.Blueprint)) {
-          void placeBlueprint(item.value);
+        if (isDropType<LevelDrop>(item, itemType, DropTypesEnum.Level)) {
+          void placeLevel(item.value);
           return;
         }
       },
@@ -517,7 +517,7 @@ const Renderer: React.FC = () => {
         }
       },
     }),
-    [addAsset, placeBlueprint, showSingleTileHint, setShowSingleTileHint],
+    [addAsset, placeLevel, showSingleTileHint, setShowSingleTileHint],
   );
 
   // Out-of-process renderers (Bevy) run the viewport in an iframe on top of the
@@ -571,7 +571,7 @@ const Renderer: React.FC = () => {
       <ViewportFrame />
       <Warnings />
       <CameraSpeed />
-      <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
+      <TransformInput key={levels?.tabs?.active ?? 'scene'} />
       <SelectionBar />
       <SdkScope sdk={scene}>
         {!hiddenPanels[PanelName.METRICS] && <Metrics />}

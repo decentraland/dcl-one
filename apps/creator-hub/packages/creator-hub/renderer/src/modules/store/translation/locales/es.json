@@ -756,9 +756,9 @@
           "toggle": "Herramienta de terreno",
           "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
         },
-        "experimental_blueprints": {
-          "toggle": "Blueprints",
-          "help": "Agrega blueprints al editor de escenas: agrupa un nivel, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el blueprint, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
+        "experimental_levels": {
+          "toggle": "Niveles",
+          "help": "Agrega niveles al editor de escenas: agrupa una sala, un enemigo o una puerta una vez y colócalo muchas veces. Cuando cambias el nivel, todas las copias lo siguen. Las copias se guardan como entidades comunes, así que se ven en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
         },
         "experimental_blocks": {
           "toggle": "Herramienta de bloques",

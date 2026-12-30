@@ -6,7 +6,7 @@ import type { SdkContextValue } from '../../lib/sdk/context';
  * This is used internally to make the SDK context available easily on the useSdk hook
  */
 export const SdkContext = React.createContext<{
-  /** What the panels edit: the scene, or the blueprint that is open. */
+  /** What the panels edit: the scene, or the level that is open. */
   sdk: SdkContextValue | null;
   scene: SdkContextValue | null;
   renderer: (ref: React.RefObject<HTMLCanvasElement>) => React.RefObject<HTMLCanvasElement>;

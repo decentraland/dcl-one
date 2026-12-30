@@ -44,7 +44,7 @@ const IGNORED_COMPONENTS: ReadonlySet<string> = new Set([
   EditorComponentNames.Tile,
   EditorComponentNames.CustomAsset,
   EditorComponentNames.SmartItem,
-  EditorComponentNames.BlueprintInstance,
+  EditorComponentNames.LevelInstance,
   EditorComponentNames.InspectorUIState,
   ComponentName.ACTION_TYPES,
   ComponentName.COUNTER,

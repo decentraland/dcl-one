@@ -35,7 +35,7 @@ const excludeComponents: string[] = [
   EditorComponentNames.Tile,
   EditorComponentNames.CustomAsset,
   EditorComponentNames.SmartItem,
-  EditorComponentNames.BlueprintInstance,
+  EditorComponentNames.LevelInstance,
   // Core components that must be excluded from the asset
   CoreComponents.NETWORK_ENTITY,
 ];

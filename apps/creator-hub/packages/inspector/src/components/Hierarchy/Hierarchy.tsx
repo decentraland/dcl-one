@@ -12,10 +12,10 @@ import { withSdk } from '../../hoc/withSdk';
 import './Hierarchy.css';
 import { useAppSelector } from '../../redux/hooks';
 import { selectCustomAssets } from '../../redux/app';
-import { findCopy } from '../../lib/sdk/blueprints';
+import { findCopy } from '../../lib/sdk/levels';
 import { getTop } from '../../lib/sdk/stage';
 import { cx } from '../../lib/utils/cx';
-import { CopyRowTools, useBlueprintTabs, useCopyRow, useIsBlueprint } from '../Blueprints';
+import { CopyRowTools, useCopyRow, useIsLevel, useLevelTabs } from '../Levels';
 import ActionArea from '../Tree/ActionArea/ActionArea';
 import { TextField } from '../ui';
 import { ContextMenu } from './ContextMenu';
@@ -55,9 +55,9 @@ const HierarchyIcon = withSdk<{ value: Entity }>(({ sdk, value }) => {
   }, [value]);
 
   const row = useCopyRow(value);
-  const isBlueprint = useIsBlueprint(value);
+  const isLevel = useIsLevel(value);
   const isPart = !!row && !row.isCopy;
-  const isInnerCopy = isPart && sdk.components.BlueprintInstance.has(value);
+  const isInnerCopy = isPart && sdk.components.LevelInstance.has(value);
 
   if (value === ROOT) {
     return <span style={{ marginRight: '4px' }}></span>;
@@ -65,10 +65,10 @@ const HierarchyIcon = withSdk<{ value: Entity }>(({ sdk, value }) => {
     return <span className="tree-icon player-icon"></span>;
   } else if (value === CAMERA) {
     return <span className="tree-icon camera-icon"></span>;
-  } else if (isBlueprint || isInnerCopy) {
+  } else if (isLevel || isInnerCopy) {
     return (
       <EditorNodeTypePrefab
-        className={cx('tree-icon', isBlueprint ? 'copy-icon' : 'part-icon')}
+        className={cx('tree-icon', isLevel ? 'copy-icon' : 'part-icon')}
         size={16}
         aria-hidden
       />
@@ -114,8 +114,8 @@ const Hierarchy = withSdk(({ sdk }) => {
     centerViewOnEntity,
     isRoot,
   } = useTree();
-  const blueprintTabs = useBlueprintTabs();
-  // An open blueprint has one top, and no player or camera.
+  const levelTabs = useLevelTabs();
+  // An open level has one top, and no player or camera.
   const top = getTop(sdk.engine);
   const rootEntity = top ?? ROOT;
   const selectedEntities = useEntitiesWith(components => components.Selection);
@@ -323,12 +323,12 @@ const Hierarchy = withSdk(({ sdk }) => {
 
   const openCopy = useCallback(
     (entity: Entity): boolean => {
-      const copy = blueprintTabs ? findCopy(sdk.engine, entity) : null;
+      const copy = levelTabs ? findCopy(sdk.engine, entity) : null;
       if (copy?.top !== entity) return false;
-      blueprintTabs?.open(copy.link.blueprint, entity);
+      levelTabs?.open(copy.link.level, entity);
       return true;
     },
-    [sdk, blueprintTabs],
+    [sdk, levelTabs],
   );
   const handleDoubleSelect = useCallback(
     (entity: Entity) => {

@@ -8,7 +8,7 @@ import type { Asset, AssetPack } from '../../logic/catalog';
 import { COMPOSITE_PATH, getAssetFolderName, getVersionedCompositePath } from '../../logic/catalog';
 import type { EditorComponents, SdkComponents } from '../components';
 import { CoreComponents, EditorComponentNames } from '../components';
-import { findCopy } from '../blueprints/copies';
+import { findCopy } from '../levels/copies';
 import { cleanComposite, matchEntities, readEntities, similarity } from './composite';
 
 /** The version of an item placed before items recorded theirs. */
@@ -142,7 +142,7 @@ function walkScene(engine: IEngine): Entity[] {
   const walked = new Set<Entity>();
   const queue = [...(children.get(engine.RootEntity) ?? [])];
   for (let entity = queue.shift(); entity !== undefined; entity = queue.shift()) {
-    // The items of a blueprint are the blueprint's, whatever copy they are in.
+    // The items of a level are the level's, whatever copy they are in.
     if (walked.has(entity) || CustomAsset.has(entity) || findCopy(engine, entity)) continue;
     walked.add(entity);
     queue.push(...(children.get(entity) ?? []));

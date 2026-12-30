@@ -124,7 +124,7 @@ describe('BevySceneContext', () => {
   });
 
   describe('isInView', () => {
-    it('should be the scene, or the blueprint that is shown in place of it', () => {
+    it('should be the scene, or the level that is shown in place of it', () => {
       const { generateEntity } = createStageContainer(() => {});
       const [gate, door, tower] = [generateEntity(), generateEntity(), generateEntity()];
       const house = 600 as Entity;

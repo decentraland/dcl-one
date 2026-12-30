@@ -138,7 +138,7 @@ export class BevySceneContext {
   // Engine-bound operations + editor components, so the reverse-channel handler
   // can apply picks/edits against this renderer's engine just like Babylon and
   // Three do — the shared handler needs this exact surface.
-  /** The open blueprint that is shown in place of the scene. */
+  /** The open level that is shown in place of the scene. */
   get stage(): Stage | null {
     return this.#stage;
   }
@@ -155,7 +155,7 @@ export class BevySceneContext {
     return () => this.#stageHandlers.delete(handler);
   }
 
-  /** Whether it belongs to what is shown: the scene or, while one is, the open blueprint. */
+  /** Whether it belongs to what is shown: the scene or, while one is, the open level. */
   isInView(entity: Entity): boolean {
     if (!isStaged(entity)) return !this.#stage;
     const seen = new Set<Entity>();

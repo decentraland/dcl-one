@@ -39,9 +39,9 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     [settings, updateSettings],
   );
 
-  const handleBlueprintsChange = useCallback(
+  const handleLevelsChange = useCallback(
     (checked: boolean) => {
-      updateSettings({ ...settings, experimentalBlueprints: checked });
+      updateSettings({ ...settings, experimentalLevels: checked });
     },
     [settings, updateSettings],
   );
@@ -130,15 +130,15 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
       </div>
       <div className="SettingsToggleField">
         <ToggleRow
-          checked={!!settings.experimentalBlueprints}
-          label={t('modal.app_settings.fields.experimental_blueprints.toggle')}
-          onChange={handleBlueprintsChange}
+          checked={!!settings.experimentalLevels}
+          label={t('modal.app_settings.fields.experimental_levels.toggle')}
+          onChange={handleLevelsChange}
         />
         <Text
           variant="body2"
           className="SettingsHint"
         >
-          {t('modal.app_settings.fields.experimental_blueprints.help')}
+          {t('modal.app_settings.fields.experimental_levels.help')}
         </Text>
       </div>
       <div className="SettingsToggleField">

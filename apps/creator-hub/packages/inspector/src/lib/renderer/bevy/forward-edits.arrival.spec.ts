@@ -281,11 +281,11 @@ describe('a model whose file is written while another waits for the list of file
   });
 });
 
-describe('opening a blueprint with models', () => {
+describe('opening a level with models', () => {
   const FILES = JSON.stringify(['a.glb', 'other.glb', 'bar 2 3m.glb']);
 
-  /** An editor with a blueprint of `count` models, and what `/editor_isolate` answers. */
-  function openBlueprint(count: number, isolate: Reply, src = 'a.glb') {
+  /** An editor with a level of `count` models, and what `/editor_isolate` answers. */
+  function openLevel(count: number, isolate: Reply, src = 'a.glb') {
     let silent: string | undefined;
     const editor = openEditor((cmd, args) => {
       if (cmd === silent) return new Promise(() => {});
@@ -326,7 +326,7 @@ describe('opening a blueprint with models', () => {
   }
 
   it('should have the place out of view before any part, however many there are', async () => {
-    const { parts, sent, show } = openBlueprint(600, () => '');
+    const { parts, sent, show } = openLevel(600, () => '');
     void show();
     await vi.waitFor(() =>
       expect(sent.filter(({ cmd }) => cmd === 'new_entity')).toHaveLength(parts.length + 2),
@@ -358,7 +358,7 @@ describe('opening a blueprint with models', () => {
 
   it('should have told the engine of every model before it asks for the view', async () => {
     let answer = () => {};
-    const { parts, sent, isShown, show, getAsked } = openBlueprint(
+    const { parts, sent, isShown, show, getAsked } = openLevel(
       40,
       () => new Promise(resolve => (answer = () => resolve('{}'))),
     );
@@ -378,7 +378,7 @@ describe('opening a blueprint with models', () => {
   it.each(['editor_isolate', 'set_component'])(
     'should give up after its limit when the engine never answers %s',
     async silent => {
-      const { bridge, top, isShown, update, silence } = openBlueprint(1, () => '');
+      const { bridge, top, isShown, update, silence } = openLevel(1, () => '');
       silence(silent);
       vi.useFakeTimers();
       try {
