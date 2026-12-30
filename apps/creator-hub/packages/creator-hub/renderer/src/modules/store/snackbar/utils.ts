@@ -7,6 +7,9 @@ import type {
   Opts,
 } from './types';
 
+/** How long a success notice stays: long enough to read, short enough not to take the corner. */
+export const SUCCESS_DURATION_IN_MS = 15_000;
+
 let incrementalId = 0;
 
 function getId(type: string): NotificationId {
@@ -46,9 +49,9 @@ export function sanitizePreviewError(raw: string | undefined): string {
 export function createGenericNotification(
   severity: Severity,
   message: string,
-  opts?: Opts & { description?: string },
+  opts?: Opts & { description?: string; note?: string; scene?: string },
 ): GenericNotification {
-  const { description, ...rest } = opts || {};
+  const { description, note, scene, ...rest } = opts || {};
   return {
     ...rest,
     id: rest?.requestId || getId('generic'),
@@ -56,5 +59,7 @@ export function createGenericNotification(
     severity,
     message,
     description,
+    ...(note && { note }),
+    ...(scene !== undefined && { scene }),
   };
 }

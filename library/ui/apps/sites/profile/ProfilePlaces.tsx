@@ -1,25 +1,23 @@
 import { useId, type ReactNode } from 'react'
-import {
-  Button,
-  EmptyState,
-  PlaceCard,
-  Spinner,
-  Tabs,
-  TabsBar,
-  type PlaceCardProps
-} from '../../../index'
+import { Button, EmptyState, PlaceCard, Tabs, TabsBar, type PlaceCardProps } from '../../../index'
 import {
   GeneralFavorites,
   GeneralMapPin,
+  GeneralSecondaryBarMyPlaces,
   GeneralPublic,
   GeneralVerifiedOutline
 } from '../../../foundations/icons'
 
 import styles from './ProfilePlaces.module.css'
+import { profileCopy, useProfileCopy } from './profile-copy'
 
 type PlacesView = 'places' | 'favorites'
 
-export const OWNER_EMPTY_TITLE = "Nothing here yet, but that's easy to change"
+/** One desktop row of the five-column grid, as Figma's loading Places draws it. */
+const LOADING_PLACES = 5
+
+/** The English title; a localized page reads `placesEmptyTitle` from the profile copy. */
+export const OWNER_EMPTY_TITLE = profileCopy.en.placesEmptyTitle
 
 export type PlacesPanelState =
   | { kind: 'loading' }
@@ -40,17 +38,18 @@ export function PlacesOwnerEmpty({
   manageWorldHref: string
   getNameHref: string
 }) {
+  const copy = useProfileCopy()
   return hasClaimedName ? (
     <EmptyState
       size="lg"
       iconWash
-      icon={<GeneralMapPin size={48} />}
-      title={OWNER_EMPTY_TITLE}
+      icon={<GeneralSecondaryBarMyPlaces size={48} />}
+      title={copy.placesEmptyTitle}
       titleAnnouncedSeparately
-      subtitle="My Places shows the spaces you own or manage in Decentraland. You already have a NAME: publish a World on it and it will appear here."
+      subtitle={copy.placesEmptyWithName}
       actions={
         <Button href={manageWorldHref} size="lg" leadingIcon={<GeneralPublic size={20} />}>
-          Manage World
+          {copy.manageWorld}
         </Button>
       }
     />
@@ -58,13 +57,13 @@ export function PlacesOwnerEmpty({
     <EmptyState
       size="lg"
       iconWash
-      icon={<GeneralMapPin size={48} />}
-      title={OWNER_EMPTY_TITLE}
+      icon={<GeneralSecondaryBarMyPlaces size={48} />}
+      title={copy.placesEmptyTitle}
       titleAnnouncedSeparately
-      subtitle="My Places shows the spaces you own or manage in Decentraland. The easiest way to start is with a NAME, which unlocks your own World."
+      subtitle={copy.placesEmptyWithoutName}
       actions={
         <Button href={getNameHref} size="lg" leadingIcon={<GeneralVerifiedOutline size={20} />}>
-          Get a name
+          {copy.getName}
         </Button>
       }
     />
@@ -73,12 +72,17 @@ export function PlacesOwnerEmpty({
 
 /** One live region, always mounted, so a screen reader hears how loading ended. */
 function StatusLine({ state }: { state: PlacesPanelState }) {
+  const copy = useProfileCopy()
   return (
-    <p className={state.kind === 'list' ? styles.count : styles.status} role="status">
+    <p
+      className={state.kind === 'list' || state.kind === 'loading' ? styles.count : styles.status}
+      role="status"
+    >
       {state.kind === 'loading' ? (
         <>
-          <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
-          <span className={styles.visuallyHidden}>Loading places</span>
+          {/* The line the count takes once loaded, so the grid does not move when it arrives. */}
+          <span aria-hidden="true">{'\u00a0'}</span>
+          <span className={styles.visuallyHidden}>{copy.loadingPlaces}</span>
         </>
       ) : state.kind === 'error' ? (
         state.message
@@ -105,11 +109,12 @@ export function ProfilePlaces({
   onView: (view: PlacesView) => void
   state: PlacesPanelState
 }) {
+  const copy = useProfileCopy()
   const ids = useId()
   const tabId = (id: PlacesView) => `${ids}-${id}`
   const panelId = `${ids}-panel`
   const filters = own ? (
-    <TabsBar label="Places shown" variant="pill" className={styles.filters}>
+    <TabsBar label={copy.placesShown} variant="pill" className={styles.filters}>
       <Tabs
         id={tabId('places')}
         variant="pill"
@@ -119,7 +124,7 @@ export function ProfilePlaces({
         label={
           <span className={styles.tabLabel}>
             <GeneralMapPin size={20} aria-hidden="true" />
-            My Places
+            {copy.tabs.myPlaces}
           </span>
         }
       />
@@ -132,7 +137,7 @@ export function ProfilePlaces({
         label={
           <span className={styles.tabLabel}>
             <GeneralFavorites size={20} aria-hidden="true" />
-            Favourites
+            {copy.favourites}
           </span>
         }
       />
@@ -148,11 +153,20 @@ export function ProfilePlaces({
         <StatusLine state={state} />
         {state.kind === 'error' ? <div className={styles.errorAction}>{state.action}</div> : null}
         {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
+        {state.kind === 'loading' ? (
+          <ul className={styles.grid} aria-hidden="true">
+            {Array.from({ length: LOADING_PLACES }, (_, index) => (
+              <li key={index} className={styles.item}>
+                <PlaceCard loading loadingLabel={copy.loadingPlaces} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {state.kind === 'list' ? (
           <ul className={styles.grid}>
             {state.cards.map(({ id, ...card }) => (
               <li key={id} className={styles.item}>
-                <PlaceCard {...card} />
+                <PlaceCard byLabel={copy.placeBy} jumpLabel={copy.placeJump} {...card} />
               </li>
             ))}
           </ul>

@@ -1,6 +1,6 @@
 import type { Entity } from '@dcl/ecs';
 
-import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
+import { EDITOR_BUS_CHANNEL, FIRST_SCENE_ENTITY } from '@dcl/inspector-bevy-protocol';
 import type {
   AgentToPage,
   AvatarHitbox,
@@ -20,8 +20,6 @@ import type { BevySceneContext } from './BevySceneContext';
  */
 
 const AVATAR_SHAPE = 'core::AvatarShape';
-// Below this are reserved entities: an AvatarShape on the Player changes the player's own avatar.
-const FIRST_SCENE_ENTITY = 512;
 
 interface Channel {
   postMessage(msg: unknown): void;
@@ -32,7 +30,13 @@ interface Channel {
 export interface AvatarHitboxesBridgeOptions {
   context: Pick<
     BevySceneContext,
-    'onChange' | 'editorComponents' | 'engine' | 'getForwardableComponent' | 'Transform'
+    | 'onChange'
+    | 'onStageChange'
+    | 'isInView'
+    | 'editorComponents'
+    | 'engine'
+    | 'getForwardableComponent'
+    | 'Transform'
   >;
   isRunning(): boolean;
   /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
@@ -59,7 +63,9 @@ export function createAvatarHitboxesBridge(
     if (!avatarShape || isRunning()) return [];
     const npcs: Entity[] = [];
     for (const [entity] of context.engine.getEntitiesWith(avatarShape)) {
+      // An AvatarShape on the Player changes the player's own avatar.
       if (entity < FIRST_SCENE_ENTITY || Hide.getOrNull(entity)?.value) continue;
+      if (!context.isInView(entity)) continue;
       npcs.push(entity);
     }
     const hitboxes: AvatarHitbox[] = [];
@@ -99,6 +105,8 @@ export function createAvatarHitboxesBridge(
     if (!component || watched.has(component.componentId)) post();
   });
 
+  const offStage = context.onStageChange(() => post());
+
   channel.onmessage = ({ data }: { data: unknown }) => {
     if (!data || typeof data !== 'object') return;
     const env = data as Partial<BusEnvelope>;
@@ -113,6 +121,7 @@ export function createAvatarHitboxesBridge(
     disconnect: () => {
       channel.onmessage = null;
       off();
+      offStage();
       channel.close();
     },
   };

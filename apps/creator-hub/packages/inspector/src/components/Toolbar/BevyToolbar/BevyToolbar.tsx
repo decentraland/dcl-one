@@ -26,6 +26,9 @@ import {
   useHotkey,
 } from '../../../hooks/useHotkey';
 import type { EditorCameraMode } from '../../../lib/renderer/types';
+import { deactivateTool } from '../../../lib/tools/active';
+import { useBlueprintTabs } from '../../Blueprints/context';
+import { EditorToolButtons } from '../../EditorTools';
 import { BevyGizmos } from '../BevyGizmos';
 import { PreviewControls } from '../PreviewControls';
 import { ToolButton, ToolFrame, ToolGroup } from '../ToolButton';
@@ -44,6 +47,9 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const sceneInfoContent = useAppSelector(selectSceneInfo).content;
   const dispatch = useAppDispatch();
   const [uiState, updateUIState] = useInspectorUIState();
+  const blueprintTabs = useBlueprintTabs();
+  // An open blueprint has nothing of the scene's.
+  const isDocument = !!blueprintTabs?.document;
 
   const showSceneInfoButton = !!sceneInfoContent;
   const isSceneInfoPanelOpen = !!uiState?.sceneInfoPanelVisible;
@@ -65,7 +71,8 @@ const BevyToolbar = withSdk(({ sdk }) => {
     if (!editorCamera) return;
     editorCamera.setMode(editorCamera.getMode() === 'free' ? 'avatar' : 'free');
   }, [editorCamera]);
-  useHotkey([TOGGLE_FREE_CAMERA], handleToggleFreeCamera);
+  // The player is in the scene, not in an open blueprint.
+  useHotkey([TOGGLE_FREE_CAMERA], handleToggleFreeCamera, undefined, { enabled: !isDocument });
   const handleSetCameraMode = useCallback(
     (mode: EditorCameraMode) => {
       if (!editorCamera || editorCamera.getMode() === mode) return;
@@ -82,9 +89,13 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const previewState = useScenePreview();
   const handleRunScene = useCallback(() => {
     if (!sceneRun) return;
-    dispatch(setSceneRunIntent({ running: true }));
-    sceneRun.setRunning(true);
-  }, [dispatch, sceneRun]);
+    const play = () => {
+      dispatch(setSceneRunIntent({ running: true }));
+      sceneRun.setRunning(true);
+    };
+    if (blueprintTabs) blueprintTabs.leaveToPlay(play);
+    else play();
+  }, [dispatch, sceneRun, blueprintTabs]);
   const handlePauseScene = useCallback(() => {
     if (!sceneRun) return;
     dispatch(setSceneRunIntent({ running: false }));
@@ -136,7 +147,9 @@ const BevyToolbar = withSdk(({ sdk }) => {
   useHotkey([UNDO, UNDO_ALT], handleUndoShortcut);
   useHotkey([REDO, REDO_2, REDO_ALT, REDO_ALT_2], handleRedoShortcut);
 
+  // Like picking Scene in the tree: an open editor tool, which hides the right panel, closes.
   const handleEditScene = useCallback(async () => {
+    deactivateTool();
     sdk.operations.updateSelectedEntity(sdk.engine.RootEntity, false);
     await sdk.operations.dispatch();
   }, [sdk]);
@@ -175,6 +188,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
           </ToolButton>
         </ToolGroup>
         <BevyGizmos />
+        <EditorToolButtons variant="bevy" />
         {audio && (
           <ToolFrame>
             <ToolButton
@@ -196,23 +210,29 @@ const BevyToolbar = withSdk(({ sdk }) => {
         />
       )}
       <div className={styles.right}>
-        <ToolGroup>
-          <ToolButton
-            label="Edit scene settings"
-            onClick={handleEditScene}
-          >
-            <EditorEdit size={24} />
-          </ToolButton>
-        </ToolGroup>
-        <div
-          className={styles.divider}
-          role="separator"
-          aria-orientation="vertical"
-        />
-        <ViewportMenu
-          camera={editorCamera ? { mode: cameraMode, onSelect: handleSetCameraMode } : undefined}
-          options={menuOptions}
-        />
+        {!isDocument && (
+          <>
+            <ToolGroup>
+              <ToolButton
+                label="Edit scene settings"
+                onClick={handleEditScene}
+              >
+                <EditorEdit size={24} />
+              </ToolButton>
+            </ToolGroup>
+            <div
+              className={styles.divider}
+              role="separator"
+              aria-orientation="vertical"
+            />
+          </>
+        )}
+        {!isDocument && (
+          <ViewportMenu
+            camera={editorCamera ? { mode: cameraMode, onSelect: handleSetCameraMode } : undefined}
+            options={menuOptions}
+          />
+        )}
       </div>
     </div>
   );

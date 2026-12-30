@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { VscChevronDown as DownArrowIcon } from 'react-icons/vsc';
 import { cx } from '../../../lib/utils/cx';
 import { isMixedValue } from '../utils';
 import { usePopoverPosition } from '../usePopoverPosition';
 import { useContainerSize } from '../../../hooks/useContainerSize';
 import { Label } from '../Label';
 import { Message, MessageType } from '../Message';
+import { ArrowDownIcon } from '../../Icons/Design';
 import { Option } from './Option';
 import { OptionList } from './OptionList';
 import { SelectedOption } from './SelectedOption';
@@ -19,8 +19,8 @@ import {
   isMultipleOptionSelected,
   isNavigable,
   isOptionSelected,
-  matchesSearch,
   MIXED_VALUE_LABEL,
+  navigableMatches,
   optionId,
 } from './utils';
 import type { ActiveSource, SearchInputProps } from './OptionList/types';
@@ -105,10 +105,16 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     setActiveSource('pointer');
   }, []);
 
-  const handleSearchChange = useCallback((nextSearch: string) => {
-    setSearch(nextSearch);
-    setActiveIndex(-1);
-  }, []);
+  // Typing makes the first match active, so Enter picks it without an ArrowDown first.
+  const handleSearchChange = useCallback(
+    (nextSearch: string) => {
+      setSearch(nextSearch);
+      setActiveIndex(nextSearch ? (navigableMatches(options, nextSearch)[0] ?? -1) : -1);
+      scrollToActive.current = true;
+      setActiveSource('keyboard');
+    },
+    [options],
+  );
 
   const containerSize = useContainerSize(containerRef);
   const menuPosition = usePopoverPosition({
@@ -152,13 +158,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     }
   }, [options, value, multiple, isMixed]);
 
-  const navigableIndexes = useMemo(
-    () =>
-      options.flatMap((option, idx) =>
-        isNavigable(option) && matchesSearch(option, search) ? [idx] : [],
-      ),
-    [options, search],
-  );
+  const navigableIndexes = useMemo(() => navigableMatches(options, search), [options, search]);
 
   const moveActive = useCallback(
     (step: 1 | -1) => {
@@ -176,6 +176,8 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (disabled) return;
+      // An Enter, arrow or Escape that an input method is using to compose text is not for the list.
+      if (e.nativeEvent.isComposing) return;
       const fromList = !!optionListRef.current?.contains(e.target as Node);
       if (e.target !== e.currentTarget && !fromList) return;
 
@@ -186,9 +188,11 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
         );
         openList(selectedIndex >= 0 ? selectedIndex : options.findIndex(isNavigable));
       } else if (e.key === 'Tab') {
+        // From the search field, focus goes back to the trigger first, so the browser's own Tab
+        // (never cancelled) moves on from the trigger and not from the portalled list.
         handleCloseDropdown();
-        if (!fromList) return;
-        containerRef.current?.focus();
+        if (fromList) containerRef.current?.focus();
+        return;
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         moveActive(e.key === 'ArrowDown' ? 1 : -1);
       } else if (e.key === 'Enter' || (e.key === ' ' && !fromList)) {
@@ -225,6 +229,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     document.getElementById(optionId(listId, activeIndex))?.scrollIntoView({ block: 'nearest' });
   }, [showOptions, activeIndex, listId]);
 
+  const ariaLabel = props['aria-label'] ?? (typeof label === 'string' ? label : undefined);
   const activeId = showOptions && activeIndex >= 0 ? optionId(listId, activeIndex) : undefined;
 
   const searchInputProps = useMemo<SearchInputProps>(
@@ -299,7 +304,9 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
         />
       );
     }
-    return selectedValue ? (
+    // An empty multiple selection shows the placeholder, as an empty single one does.
+    const isEmptySelection = Array.isArray(selectedValue) && selectedValue.length === 0;
+    return selectedValue && !isEmptySelection ? (
       <SelectedOption
         selectedValue={selectedValue}
         minWidth={minWidth}
@@ -335,7 +342,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
         aria-haspopup="listbox"
         aria-controls={showOptions && !searchFocused ? listId : undefined}
         aria-activedescendant={searchFocused ? undefined : activeId}
-        aria-label={props['aria-label'] ?? (typeof label === 'string' ? label : undefined)}
+        aria-label={ariaLabel}
       >
         {isField ? renderPlaceholder() : trigger}
         {showOptions
@@ -343,6 +350,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
               <OptionList
                 ref={optionListRef}
                 id={listId}
+                aria-label={ariaLabel}
                 activeIndex={activeIndex}
                 activeSource={activeSource}
                 search={search}
@@ -371,7 +379,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
           : null}
         {isField && (
           <div className="DropIcon">
-            <DownArrowIcon size={ICON_SIZE} />
+            <ArrowDownIcon />
           </div>
         )}
       </div>

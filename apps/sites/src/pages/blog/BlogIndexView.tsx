@@ -16,10 +16,10 @@ import { blogListPageView } from "./page-view";
 
 import { useBlogSearchSuggestions } from "@/features/blog/useBlogSearchSuggestions";
 
-function DesktopBlogSearch({ query }: { query: string }) {
+function BlogSearch({ query, variant }: { query: string; variant: "bar" | "outline" }) {
   const [input, setInput] = useState("");
   const preview = useBlogSearchSuggestions(input);
-  return <BlogSearchForm variant="bar" query={query} preview={{ ...preview, onQueryChange: setInput }} />;
+  return <BlogSearchForm variant={variant} query={query} preview={{ ...preview, onQueryChange: setInput }} />;
 }
 
 const STORY: StoryId = "misc/blog";
@@ -58,7 +58,8 @@ export function BlogIndexView(data: BlogIndexData) {
               title={data.title}
               subtitle={data.subtitle}
               query={data.query}
-              desktopSearch={<DesktopBlogSearch key={location.pathname} query={data.query} />}
+              desktopSearch={<BlogSearch key={location.pathname} variant="bar" query={data.query} />}
+              mobileSearch={<BlogSearch key={location.pathname} variant="outline" query={data.query} />}
               searched={data.kind === "search"}
               posts={data.posts}
               total={data.total}

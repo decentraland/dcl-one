@@ -97,6 +97,22 @@ export type CustomAssetComponent = {
   assetId: string;
 };
 
+export type SmartItemComponent = {
+  assetId: string;
+  version: number;
+};
+
+export type BlueprintOverride = { part: number; component: string; path: string[] };
+
+export type BlueprintInstanceComponent = {
+  /** The id of the blueprint. */
+  blueprint: string;
+  /** What the blueprint's contents were when this copy was last brought up to date. */
+  revision: string;
+  parts: { part: number; entity: Entity }[];
+  overrides: BlueprintOverride[];
+};
+
 export type EditorComponentsTypes = {
   Selection: { gizmo: GizmoType };
   Scene: SceneComponent;
@@ -114,6 +130,8 @@ export type EditorComponentsTypes = {
   Ground: GroundComponent;
   Tile: TileComponent;
   CustomAsset: CustomAssetComponent;
+  SmartItem: SmartItemComponent;
+  BlueprintInstance: BlueprintInstanceComponent;
   AdminTools: AdminTools;
   VideoScreen: VideoScreen;
   Rewards: Rewards;
@@ -141,6 +159,10 @@ export type EditorComponents = {
   Ground: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Ground']>;
   Tile: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Tile']>;
   CustomAsset: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['CustomAsset']>;
+  SmartItem: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['SmartItem']>;
+  BlueprintInstance: LastWriteWinElementSetComponentDefinition<
+    EditorComponentsTypes['BlueprintInstance']
+  >;
   AdminTools: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['AdminTools']>;
   VideoScreen: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['VideoScreen']>;
   Rewards: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Rewards']>;
@@ -299,6 +321,8 @@ export function createEditorComponents(engine: IEngine): EditorComponents {
     Ground: inspectorComponents['inspector::Ground'],
     Tile: inspectorComponents['inspector::Tile'],
     CustomAsset: inspectorComponents['inspector::CustomAsset'],
+    SmartItem: inspectorComponents['inspector::SmartItem'],
+    BlueprintInstance: inspectorComponents['inspector::BlueprintInstance'],
     ActionTypes: ActionTypes as unknown as LastWriteWinElementSetComponentDefinition<
       EditorComponentsTypes['ActionTypes']
     >,

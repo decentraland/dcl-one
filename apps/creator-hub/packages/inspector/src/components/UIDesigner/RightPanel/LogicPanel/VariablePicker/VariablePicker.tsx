@@ -38,7 +38,7 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
 }) => {
   const { bindingSurface } = useCodeState();
   const popoverRef = useRef<HTMLDivElement>(null);
-  const pos = usePopoverPosition({ anchorRef, popoverRef, open: true, onDismiss, width: 200 });
+  const pos = usePopoverPosition({ anchorRef, popoverRef, open: true, onDismiss, width: 240 });
 
   const suggested = field.path.replace(/[^A-Za-z0-9_$]/g, '_') || 'variable';
   const [adding, setAdding] = useState(false);
@@ -63,9 +63,10 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
       return;
     }
     const type = (KIND_TO_CODE_TYPES[field.kind] ?? ['string'])[0];
-    await addBindVariable(trimmed, type);
-    onPick(`state.${trimmed}`);
-  }, [bindingSurface, field, name, onPick]);
+    // Refused: the reason shows above the GUIs list, and there is nothing to bind.
+    if ((await addBindVariable(trimmed, type)) === false) onDismiss();
+    else onPick(`state.${trimmed}`);
+  }, [bindingSurface, field, name, onDismiss, onPick]);
 
   return createPortal(
     <div

@@ -41,7 +41,9 @@ const CLAIMED_ROLE_WHEN_OMITTED: &str = "none";
 /// Whether the role the platform service **claimed** is one this handler
 /// grants publish rights and the persisted moderator flag for. Exactly
 /// `owner | moderator` (lowercased): not `mod`, not `admin`.
-pub(super) fn claimed_role_grants_speaker_rights(claimed_role_lowercased: &str) -> bool {
+pub(in crate::gatekeeper) fn claimed_role_grants_speaker_rights(
+    claimed_role_lowercased: &str,
+) -> bool {
     matches!(claimed_role_lowercased, "owner" | "moderator")
 }
 
@@ -121,7 +123,17 @@ pub async fn community_voice_credentials_for(
         .into_result()?;
     let speaker_rights = claimed_role_grants_speaker_rights(&claimed_role);
     let is_speaker = is_create && speaker_rights;
-    let room_name = crate::rooms::community_voice_chat_room_name(&community_id);
+    let (tx, room_name) = match state
+        .voice_db
+        .prepare_community_join(community_id, &claimed_wallet, speaker_rights)
+        .await
+    {
+        Ok(admission) => admission,
+        Err(CommunityJoinError::CommunityNotFound) => {
+            return Err(ApiError::not_found("Community not found"));
+        }
+        Err(CommunityJoinError::Db(e)) => return Err(e.into()),
+    };
     let metadata = community_join_metadata(&claimed_role, is_speaker, body.profile_data.as_ref());
     let mut grants = join_grants(&room_name);
     grants.can_publish = is_speaker;
@@ -132,17 +144,7 @@ pub async fn community_voice_credentials_for(
         grants,
         Some(Value::Object(metadata).to_string()),
     )?;
-    match state
-        .voice_db
-        .join_user_to_community_room(community_id, &claimed_wallet, speaker_rights)
-        .await
-    {
-        Ok(()) => {}
-        Err(CommunityJoinError::CommunityNotFound) => {
-            return Err(ApiError::not_found("Community not found"));
-        }
-        Err(CommunityJoinError::Db(e)) => return Err(e.into()),
-    }
+    tx.commit().await?;
     Ok(connection_url)
 }
 
@@ -362,7 +364,7 @@ pub async fn community_request_to_speak(
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     merge_metadata(
         &state,
-        &crate::rooms::community_voice_chat_room_name(&community_id),
+        &state.voice_db.community_room(community_id).await?,
         &target,
         patch(&[("isRequestingToSpeak", serde_json::json!(true))]),
     )
@@ -380,7 +382,7 @@ pub async fn community_reject_speak_request(
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     merge_metadata(
         &state,
-        &crate::rooms::community_voice_chat_room_name(&community_id),
+        &state.voice_db.community_room(community_id).await?,
         &target,
         patch(&[("isRequestingToSpeak", serde_json::json!(false))]),
     )
@@ -392,20 +394,30 @@ pub async fn community_reject_speak_request(
 
 pub(in crate::gatekeeper) async fn set_speaker(
     state: &CommsState,
-    community_id: CommunityId,
+    room: &str,
     target: &str,
     speaker: bool,
 ) -> Result<(), ApiError> {
-    let room = crate::rooms::community_voice_chat_room_name(&community_id);
+    let speaking = [
+        ("isRequestingToSpeak", serde_json::json!(false)),
+        ("isSpeaker", serde_json::json!(speaker)),
+    ];
+    set_speaker_with(state, room, target, speaker, patch(&speaking)).await
+}
+
+async fn set_speaker_with(
+    state: &CommsState,
+    room: &str,
+    target: &str,
+    speaker: bool,
+    metadata: serde_json::Map<String, Value>,
+) -> Result<(), ApiError> {
     let service = state.room_service();
     let result = service
         .merge_participant_metadata_with_permission(
-            &room,
+            room,
             target,
-            patch(&[
-                ("isRequestingToSpeak", serde_json::json!(false)),
-                ("isSpeaker", serde_json::json!(speaker)),
-            ]),
+            metadata,
             serde_json::json!({ "canPublish": speaker, "canSubscribe": true, "canPublishData": true }),
         )
         .await;
@@ -417,7 +429,7 @@ pub(in crate::gatekeeper) async fn set_speaker(
             // demotion may fall back; a failed promotion never grants publishing.
             service
                 .update_participant(
-                    &room,
+                    room,
                     target,
                     None,
                     Some(serde_json::json!({
@@ -441,13 +453,89 @@ pub(in crate::gatekeeper) async fn set_speaker(
     Ok(())
 }
 
+/// What a role change found in the call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RoleChange {
+    NoSeat,
+    Shown,
+    /// The seat has the role, but LiveKit did not confirm that the participant shows it.
+    Unconfirmed(String),
+}
+
+/// The seat and the participant of `target` follow its community role. The participant's metadata
+/// shows who moderates, and who stops moderating speaks no longer. With `restate` that holds even
+/// when the seat did not moderate, since the participant may still show it.
+pub async fn set_community_role(
+    state: &CommsState,
+    community_id: CommunityId,
+    target: &str,
+    role: &str,
+    restate: bool,
+) -> Result<RoleChange, ApiError> {
+    let moderates = claimed_role_grants_speaker_rights(role);
+    let Some((room, moderated)) = state
+        .voice_db
+        .set_community_moderator(community_id, target, moderates)
+        .await?
+    else {
+        return Ok(RoleChange::NoSeat);
+    };
+    let role = ("role", serde_json::json!(role));
+    let shown = if !state.livekit.configured {
+        Ok(())
+    } else if moderates {
+        merge_metadata(state, &room, target, patch(&[role])).await
+    } else if moderated || restate {
+        let listener = [
+            role,
+            ("isRequestingToSpeak", serde_json::json!(false)),
+            ("isSpeaker", serde_json::json!(false)),
+        ];
+        set_speaker_with(state, &room, target, false, patch(&listener)).await
+    } else {
+        Ok(())
+    };
+    Ok(match shown {
+        Ok(()) => RoleChange::Shown,
+        Err(error) => RoleChange::Unconfirmed(error.to_string()),
+    })
+}
+
+/// The role changed after the participant's token was issued: the seat and what the participant
+/// shows follow the stored role, and a change in between is followed too.
+pub(in crate::gatekeeper) async fn follow_stored_role(
+    state: &CommsState,
+    community_id: CommunityId,
+    wallet: &Address,
+) -> Result<(), ApiError> {
+    let mut role = state.social.community_role(community_id, wallet).await?;
+    for _ in 0..3 {
+        let change = set_community_role(state, community_id, wallet.as_str(), &role, true).await?;
+        if let RoleChange::Unconfirmed(error) = change {
+            return Err(ApiError::internal(error));
+        }
+        let stored = state.social.community_role(community_id, wallet).await?;
+        if stored == role {
+            return Ok(());
+        }
+        role = stored;
+    }
+    Err(ApiError::internal("the community role keeps changing"))
+}
+
 pub async fn community_promote_speaker(
     State(state): State<SharedState>,
     Path((community_id, user_address)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     require_livekit(&state)?;
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
-    set_speaker(&state, community_id, &target, true).await?;
+    set_speaker(
+        &state,
+        &state.voice_db.community_room(community_id).await?,
+        &target,
+        true,
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "message": "User promoted to speaker successfully" }),
     ))
@@ -459,7 +547,13 @@ pub async fn community_demote_speaker(
 ) -> Result<Json<Value>, ApiError> {
     require_livekit(&state)?;
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
-    set_speaker(&state, community_id, &target, false).await?;
+    set_speaker(
+        &state,
+        &state.voice_db.community_room(community_id).await?,
+        &target,
+        false,
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "message": "User demoted to listener successfully" }),
     ))
@@ -485,23 +579,39 @@ pub async fn kick_from_community_room(
     community_id: CommunityId,
     target: &str,
 ) -> Result<(), ApiError> {
-    let room_name = crate::rooms::community_voice_chat_room_name(&community_id);
-    let room_service = state.room_service();
-    let (removed, deleted) = tokio::join!(
-        room_service.remove_participant(&room_name, target),
-        state.voice_db.remove_community_user(community_id, target)
-    );
-    if let Err(e) = removed {
-        tracing::warn!(error = %e, room = %room_name, addr = %target, "failed to remove community voice participant");
-        if let Err(db) = deleted {
-            tracing::warn!(error = %db, room = %room_name, addr = %target, "failed to delete community voice presence row");
-        }
-        return Err(ApiError::internal(format!(
-            "livekit remove participant: {e}"
-        )));
+    let room = state
+        .voice_db
+        .remove_community_user(community_id, target)
+        .await?;
+    kick_room(state, &room, target).await
+}
+
+/// Repeats a removal of [`kick_from_community_room`] that LiveKit did not confirm; a participant or
+/// a room that is gone counts as removed. False, and nothing done, while the wallet has a seat.
+pub async fn repeat_community_kick(
+    state: &CommsState,
+    community_id: CommunityId,
+    target: &str,
+) -> Result<bool, ApiError> {
+    match state
+        .voice_db
+        .community_room_without(community_id, target)
+        .await?
+    {
+        Some(room) => kick_room(state, &room, target).await.map(|()| true),
+        None => Ok(false),
     }
-    deleted?;
-    Ok(())
+}
+
+pub(super) async fn kick_room(
+    state: &CommsState,
+    room: &str,
+    target: &str,
+) -> Result<(), ApiError> {
+    state.room_service().remove_participant(room,target).await.map_err(|e|{
+        tracing::warn!(error = %e, room, addr = %target, "failed to remove community voice participant");
+        ApiError::internal(format!("livekit remove participant: {e}"))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -518,7 +628,7 @@ pub async fn community_mute_speaker(
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     merge_metadata(
         &state,
-        &crate::rooms::community_voice_chat_room_name(&community_id),
+        &state.voice_db.community_room(community_id).await?,
         &target,
         patch(&[("muted", serde_json::json!(body.muted))]),
     )

@@ -241,7 +241,7 @@ fn answer(
             available_amount: amount,
             expires_at: i64::try_from(credit.expires_at)
                 .map_err(|_| ApiError::Internal("credit expiry is past i64".into()))?,
-            signature,
+            signature: Some(signature),
             contract: format!("{:#x}", credit.manager),
         },
         external_call_signature,
@@ -308,7 +308,9 @@ pub async fn authorize(
         ApiError::Internal("CREDITS_MANAGER_CONTRACT is not an address".to_string())
     })?;
 
-    if let Some(why) = super::settlement::shared_manager(manager.address()) {
+    if let Some(why) =
+        super::settlement::shared_manager(manager.address(), settings.usage.handover_block)
+    {
         return Err(AuthorizeError::Unavailable {
             source: super::settlement::GATE_SOURCE,
             configure: super::settlement::GATE_CONFIGURE,
@@ -452,6 +454,11 @@ pub async fn authorize(
         .cap_for_need(settles)
         .ok_or_else(fee_out_of_range)?
         .min(reference);
+    // What the publication pulls is its purchase, however far above the
+    // buffered quote the rarities contract's price put it.
+    let purchase: ManaWei = sizing
+        .purchase_share(value, Some(settles))
+        .ok_or_else(fee_out_of_range)?;
     let recorded_rate = sizing.recorded_rate();
 
     let collection = quote.contract.to_string();
@@ -493,6 +500,7 @@ pub async fn authorize(
     }];
     let rate_text = recorded_rate.rate().to_string();
     let settles_text = settles.get().to_string();
+    let purchase_text = purchase.get().to_string();
     let group = NewGroup {
         id: &salt_hex,
         address: signer.as_str(),
@@ -503,11 +511,13 @@ pub async fn authorize(
         quoted_cents: quoted.get(),
         charged_cents: charged.get(),
         amount_wei: &value.get().to_string(),
+        purchase_wei: Some(&purchase_text),
         oracle_rate: &rate_text,
         oracle_decimals: recorded_rate.decimals() as i16,
         source: Some("builder"),
         expires_at,
         lines: &lines,
+        assets: &[],
     };
     let reserved = match state
         .credits
@@ -519,6 +529,7 @@ pub async fn authorize(
                 sale_kind: SALE_KIND,
                 asset_contract: &collection,
                 settles_wei: &settles_text,
+                purchase_wei: &purchase_text,
                 live_until: call_expiry,
                 request_digest: &call_hash,
             }),

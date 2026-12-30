@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { OverlayLayer, useOverlayLayer, type OverlayLayerValue } from '@dcl/one-ui'
+import { OverlayLayer, useMobileDialogMotion, useOverlayLayer, type OverlayLayerValue } from '@dcl/one-ui'
 import { portalRoot } from '../../../portalRoot'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoOutlinedIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
@@ -138,6 +138,7 @@ export function CreatorSaleModal({
   const [stripEdges, setStripEdges] = useState({ start: true, end: true })
   const whenPicker = useRef<RangePickerHandle>(null)
   const card = useRef<HTMLDivElement>(null)
+  const leave = useMobileDialogMotion(card)
   // The tips inside draw into the scrim, above the page; Escape closes an open one before the dialog.
   const [scrim, setScrim] = useState<HTMLDivElement | null>(null)
   const { layer, dismissTop } = useOverlayLayer(scrim)
@@ -327,6 +328,10 @@ export function CreatorSaleModal({
 
   /** Every way out goes through here: leaving without a discount is the funnel's drop-off, and from which step. */
   function onClose() {
+    leave(finishClose)
+  }
+
+  function finishClose() {
     // With a wallet prompt still open the discount may yet be created: that is not a drop-off.
     if (!created && !unsettled.current) {
       track(DISCOUNT_ABANDONED_EVENT, {
@@ -610,22 +615,22 @@ export function CreatorSaleModal({
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
                           <CurrencyIcon currency="mana" size={14} />
-                          {formatMana(i.manaWei)}
+                          {formatMana(i.manaWei, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
                           <CurrencyIcon currency="mana" size={16} />
-                          {formatMana(discountedManaWei(i.manaWei, pct))}
+                          {formatMana(discountedManaWei(i.manaWei, pct), intl.locale)}
                         </span>
                       </span>
                     ) : (
                       <span className={styles.reviewPrices}>
                         <span className={styles.reviewWas} data-testid="review-was">
                           <CurrencyIcon size={14} />
-                          {formatCredits(i.priceCredits as number)}
+                          {formatCredits(i.priceCredits as number, intl.locale)}
                         </span>
                         <span className={styles.reviewNow} data-testid="review-now">
                           <CurrencyIcon size={16} />
-                          {formatCredits(discountedPriceCredits(i, pct, current.manaRate) as number)}
+                          {formatCredits(discountedPriceCredits(i, pct, current.manaRate) as number, intl.locale)}
                         </span>
                       </span>
                     )}
@@ -1024,11 +1029,11 @@ export function CreatorSaleModal({
                       <span className={styles.previewPrices}>
                         <span className={styles.previewNow} data-testid="creator-sale-preview-now">
                           <CurrencyIcon size={14} inline />
-                          {formatCredits(sale)}
+                          {formatCredits(sale, intl.locale)}
                         </span>
                         {sale < price ? (
                           <span className={styles.previewWas} data-testid="creator-sale-preview-was">
-                            {formatCredits(price)}
+                            {formatCredits(price, intl.locale)}
                           </span>
                         ) : null}
                       </span>

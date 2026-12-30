@@ -15,9 +15,9 @@ import {
   type WearableWithBlobs
 } from '@dcl/schemas'
 import type { AvatarAttributes } from './avatar'
-import { getContentsStorageUrl, storageNeedsSigning } from './builder'
+import { getContentsStorageUrl } from './builder'
 import { isImageFile, isModelFile } from './itemFiles'
-import { ItemType, type Item } from './items'
+import { isPrivateDraft, ItemType, type Item } from './items'
 
 function findMainFile(contents: Record<string, Blob>): string {
   const model = Object.keys(contents).find(isModelFile)
@@ -29,7 +29,13 @@ function findMainFile(contents: Record<string, Blob>): string {
 
 // WearablePreview diffs its options with deep-equal, which sees every Blob as equal to any other, so a
 // reused iframe only notices a new model when the wrapper carries a distinct `id`.
-export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): WearableWithBlobs {
+export function toWearableWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { useVertexColor = false }: { useVertexColor?: boolean } = {}
+): WearableWithBlobs {
+  // Spread in below: this @dcl/schemas type has no `useVertexColor`.
+  const flags = { blockVrmExport: false, outlineCompatible: true, useVertexColor }
   return {
     id,
     name: '',
@@ -52,13 +58,17 @@ export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'previe
           overrideReplaces: []
         }
       ],
-      blockVrmExport: false,
-      outlineCompatible: true
+      ...flags
     }
   }
 }
 
-export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): EmoteWithBlobs {
+/** `loop`: the preview plays the emote over and over (the thumbnail editor), else once. */
+export function toEmoteWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { loop = false }: { loop?: boolean } = {}
+): EmoteWithBlobs {
   return {
     id,
     name: '',
@@ -76,7 +86,7 @@ export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-i
           contents: Object.entries(contents).map(([key, blob]) => ({ key, blob }))
         }
       ],
-      loop: false
+      loop
     }
   }
 }
@@ -242,14 +252,9 @@ export function getPreviewZoom(emote: PreviewEmote | undefined): number {
 }
 
 /**
- * Whether the preview iframe can't load an item's files from their storage URLs: it reads them unsigned, and the
- * node keeps a draft's files private until it is published. A Decentraland host's builder-server serves them all.
+ * The preview's options plus `blobs`, several items as files, which the Bevy preview and a recent wearable-preview
+ * read.
  */
-export function isPrivateDraft(item: Pick<Item, 'isPublished'>): boolean {
-  return !item.isPublished && storageNeedsSigning()
-}
-
-/** The preview's options plus `blobs`, several items as files, which only a recent wearable-preview reads. */
 export type PreviewUpdateOptions = PreviewOptions & { blobs?: (WearableWithBlobs | EmoteWithBlobs)[] }
 
 /**
@@ -314,6 +319,24 @@ export function isPreviewReloading(error: unknown): boolean {
 /** Unity's answer to a metrics read against its boot scene, where Babylon reports all zeros. */
 export function isPreviewEmpty(error: unknown): boolean {
   return error instanceof Error && error.message === PREVIEW_EMPTY_REASON
+}
+
+// The Bevy preview's error for an item whose own model failed to load, naming the item's urn; a draft sent as a
+// definition gets `preview-<its id>` as its urn's last part.
+const MODEL_FAILED = /^the requested (?:item|emote)'s model could not be loaded: (\S+)$/
+
+const failedModelUrn = (error: unknown) => (error instanceof Error ? MODEL_FAILED.exec(error.message)?.[1] : undefined)
+
+/** Whether a Bevy preview error says that an item's model, any item's, cannot be loaded. */
+export function isModelFailure(error: unknown): boolean {
+  return !!failedModelUrn(error)
+}
+
+/** Whether a Bevy preview error says that the draft with this id has a model that cannot be loaded. */
+export function isDraftModelFailure(error: unknown, draftId: string): boolean {
+  const urn = failedModelUrn(error)
+  const last = `:preview-${draftId.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  return !!urn && urn.toLowerCase().endsWith(last.toLowerCase())
 }
 
 /** Runs a preview query, asking again while the renderer is still reloading, up to `maxWaitMs`. */

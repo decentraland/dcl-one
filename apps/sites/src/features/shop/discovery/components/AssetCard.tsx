@@ -5,7 +5,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { CardLink, DetailItem } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
@@ -22,6 +22,7 @@ import { cardPrice, type CardPrice } from "@shop/discovery/cardPrice";
 import { useAfterHydration, useCreatorProfile, useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { useEthereumResalePrice } from "../lib/ethereumResales";
 import { categoryIcon, genderIcon } from "../lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
@@ -48,9 +49,15 @@ export type AssetCardProps = {
   creatorName?: string | null;
   /** Why the card is shown (a suggestion's reason): the card's note, under the creator. */
   note?: ReactNode;
+  /** Reading the grid again failed: what the item's row says its owners resell it for isn't shown as today's. */
+  outdated?: boolean;
 };
 
-export function assetOf(item: CatalogItem): AssetId | null {
+/** What the cart reads of an item: its asset, its listing and how the cart shows it. */
+export type CartSource = Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "name" | "thumbnail" | "category" | "rarity" | "creator" | "priceCredits"> &
+  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available">>;
+
+export function assetOf(item: Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "tokenId">): AssetId | null {
   const contract = parseEvmAddress(item.contractAddress);
   if (!contract) return null;
   try {
@@ -62,7 +69,7 @@ export function assetOf(item: CatalogItem): AssetId | null {
   return null;
 }
 
-export function cartInputFor(item: CatalogItem, source?: string) {
+export function cartInputFor(item: CartSource, source?: string) {
   const asset = assetOf(item);
   if (!asset) return null;
   const listing = { ...(item.tradeId ? { tradeId: item.tradeId } : {}), ...(item.acquisition ? { acquisition: item.acquisition } : {}) };
@@ -148,7 +155,7 @@ export function CardCreator({
   return <ShopCreatorBadge size="card" name={shown} picture={face} fallback={{initial: avatarInitial(name || own, address), color: addressAvatarColor(address)}} accessibleLabel={t("search.byCreator", {name: shown})}/>;
 }
 
-export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note }: AssetCardProps) {
+export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note, outdated }: AssetCardProps) {
   const thumbnailBase = useThumbnailPublicBase();
   const { session } = useShopWallet();
   const lines = useCart((s) => s.lines);
@@ -159,7 +166,10 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // NOT FOR SALE for a mint with no copies left, as upstream's AssetCard: to a buyer the two mean the same.
   // The outfit pages, which read cardPrice directly, keep upstream's SOLD OUT.
   const fromFeed = cardPrice(item, session);
-  const price: CardPrice = fromFeed.kind === "soldOut" ? { kind: "notForSale" } : fromFeed;
+  // An item on Ethereum is only sold by its owners, one copy each: its card says what the cheapest costs.
+  const unpriced = fromFeed.kind === "soldOut" || fromFeed.kind === "notForSale";
+  const resold = useEthereumResalePrice(item, unpriced, outdated);
+  const price: CardPrice = resold.wei ? { kind: "mana", mana: resold.wei, reasons: ["secondarySale"] } : unpriced ? { kind: "notForSale" } : fromFeed;
   const onSale = useSaleActive({ priceCredits: item.priceCredits, compareAtCredits: item.compareAtCredits, saleEndsAt: item.saleEndsAt });
   const resale = !!item.tokenId || item.listingType === "secondary";
   // A flash sale is a native listing's (upstream applies it to fixed-price listings only). Resales are priced
@@ -172,7 +182,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const line = lineId ? lines.find((l) => l.id === lineId) : undefined;
   const stockCap = item.tokenId ? 1 : typeof item.available === "number" ? item.available : Infinity;
   const cartFull = !!line && line.quantity >= stockCap;
-  const buyable = mode === "shop" && !!input && isListingForSale(item) && price.kind !== "notForSale";
+  // A resale is bought on its own page: it is paid in MANA, and the cart doesn't take it.
+  const buyable = mode === "shop" && !!input && !resale && isListingForSale(item) && price.kind !== "notForSale";
   // Nothing to buy, a view card included: as upstream's, VIEW stands where Add to cart would (revealed the same
   // way, with Add to cart's hover) and the compact card shows a dark round arrow for the + button. As upstream's
   // ViewCtaLink and ViewRoundLink, both are links to the detail page above the card's overlay link, hidden from
@@ -193,7 +204,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     else shopCartDrawer.open();
   };
 
-  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout.
+  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout. The one exception is an
+  // item on Ethereum, which only its owners sell: it shows what its cheapest copy costs, in MANA.
   const priceNode =
     price.kind === "credits" ? (
       showSale && price.compareAt ? (
@@ -215,6 +227,9 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
         </span>
       )
+    ) : resold.unknown ? (
+      // Not said to be out of sale until the read of its copies answers, nor when it fails.
+      <span className={styles.price}>&nbsp;</span>
     ) : (
       <PriceTag price={price} network={network} />
     );
@@ -297,7 +312,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
                 <Icon name={genderIco} />
               </span>
             ) : null}
-            {item.emoteLoop !== undefined ? (
+            {item.emoteLoop != null ? (
               <span
                 className={styles.chip}
                 data-variant="icon"
@@ -310,23 +325,25 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           </>
         }
         price={priceNode}
+        // An amount of MANA may run too long for the tags' row: the cards beside it then keep theirs on the same line.
+        priceAlign={resold.wei ? "bottom" : undefined}
         compactAction={
           buyable ? (
-            <button
-              type="button"
+            <Button
               className={styles.addround}
+              variant="translucent"
+              iconOnly
+              square="sm"
               data-testid="card-add-round"
-              data-in={cartFull || undefined}
               onClick={add}
               disabled={cartFull}
               aria-label={cartFull ? `${t("itemDetail.inCart")}: ${item.name}` : `${t("itemDetail.addToCart")}: ${item.name}`}
             >
               <Icon name="plus" size={18} />
-            </button>
+            </Button>
           ) : viewPath ? (
             <Link
-              className={styles.addround}
-              data-variant="view"
+              className={styles.viewround}
               data-testid="card-view-round"
               to={viewPath}
               state={{ item }}
@@ -340,18 +357,19 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         }
         actions={
           buyable ? (
-            <button
-              type="button"
-              className={styles.cart}
+            <Button
+              className={styles.add}
+              variant="secondaryLight"
+              size="md"
+              contentLayout="center"
+              startIcon={<ShopCart size={20} />}
               data-testid="card-cart"
-              data-in={cartFull || undefined}
               onClick={add}
               disabled={cartFull}
               aria-label={cartFull ? `${t("itemDetail.inCart")}: ${item.name}` : `${t("itemDetail.addToCart")}: ${item.name}`}
             >
-              <ShopCart size={20} aria-hidden="true" />
-              <span>{cartFull ? t("itemDetail.inCart") : t("itemDetail.addToCart")}</span>
-            </button>
+              {cartFull ? t("itemDetail.inCart") : t("itemDetail.addToCart")}
+            </Button>
           ) : viewPath ? (
             <CardViewLink to={viewPath} state={{ item }} />
           ) : null

@@ -1,29 +1,26 @@
 /* The recorder's controls inside the chat composer: the Record button beside Send, and the bar
    that takes the text field's place while a recording runs and while it is transcribed. */
 
-/* Same box as the composer's text field, so the composer keeps its height when they swap. */
+/* Same box as the composer's text field, so the composer keeps its height when they swap; it is
+   in use, so it has the field's focused outline. */
 .bar {
   display: flex;
   align-items: center;
   gap: 6px;
   box-sizing: border-box;
-  min-height: 43px;
-  padding: 8.5px 6px 8.5px 8px;
+  min-height: 34px;
+  padding: 6px 8px 6px 10px;
   border-radius: 10px;
   background-color: var(--ai-input-bg);
   box-shadow: inset 0 0 0 1px var(--palette-neutral-softWhite);
 }
 
-.bar[data-state="transcribing"] {
-  padding-left: 14px;
-}
-
-/* A 26px round icon button on a light veil: Record, Discard, Stop and the transcribing spinner. */
+/* A 22px round icon button on a light veil: Record, Discard, Stop and the transcribing spinner. */
 .round.round {
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border-radius: 50%;
   background-color: var(--palette-whiteTransparent-subtle);
@@ -47,8 +44,8 @@
 .send.send {
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border-radius: 50%;
   background-color: var(--brand);
@@ -68,8 +65,8 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background-color: var(--palette-whiteTransparent-subtle);
   color: var(--palette-neutral-softWhite);
@@ -77,8 +74,15 @@
 
 .icon {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+}
+
+/* Figma "chat/microphone-on", 14px in Snow. */
+.micIcon {
+  display: block;
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
 }
 
 /* One 2px bar per microphone level (about every 100 ms), newest on the right; the oldest are

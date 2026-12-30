@@ -26,7 +26,8 @@
 //! `/v1/trades-mirror`. Rows carry `mirrored_from` and are inserted with
 //! `ON CONFLICT DO NOTHING`, so a trade signed into this node under the same
 //! signature is never overwritten. `mv_trades` (status, owner checks) needs
-//! the squid and is not copied: `GET /v1/trades/{id}` carries no `status`.
+//! the squid and is not copied: `GET /v1/trades/{id}` adds the `status` this
+//! node's own index gives (`trade_events::status_of`).
 //!
 //! Readiness ([`require_ready`]): a route that reads `shop.trades`
 //! (`/v1/trades`, `/v1/trades/{id}`, the v3 legs of `/v1/orders` and
@@ -37,9 +38,10 @@
 //! A route that lists, prices or reports the status of trades then answers
 //! the `trade-events-index` envelope until that index is current on every
 //! network (`trade_events::require_current`): without its verdicts a sold or
-//! cancelled trade cannot be told from an open one. `/v1/trades` and
-//! `/v1/trades/{id}` serve the stored records, which carry no status and
-//! read no verdict, so they wait for the mirror's pass only
+//! cancelled trade cannot be told from an open one. `/v1/trades` serves the
+//! stored records, which carry no status and read no verdict, and
+//! `/v1/trades/{id}` says `unknown` for a trade no published verdict
+//! settles, so they wait for the mirror's pass only
 //! ([`require_mirror_ready`]).
 //! Trades are money data, so a pass also has a freshness budget
 //! ([`max_age`]): past it (a dead or failing mirror) the same routes answer
@@ -60,7 +62,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use futures::StreamExt;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::Row;
@@ -71,6 +73,7 @@ use crate::http::{
 };
 use crate::jobs::JobContext;
 
+use super::moderation::Asset;
 use super::{MarketplaceState, Settings, SharedState, Source, lambdas_error, unavailable};
 
 pub const DEFAULT_TRADES_SYNC_INTERVAL_SECS: u64 = 900;
@@ -142,6 +145,10 @@ fn ts_field(v: &Value, key: &str) -> Result<DateTime<Utc>, String> {
 }
 
 pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
+    parse_head(v, v.get("checks").cloned())
+}
+
+fn parse_head(v: &Value, checks: Option<Value>) -> Result<UpstreamTradeHead, String> {
     let trade_type = str_field(v, "type")?;
     match trade_type.as_str() {
         "bid" | "public_nft_order" | "public_item_order" => {}
@@ -158,7 +165,7 @@ pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
         .map_err(|_| "chain_id out of range")?,
         signature: str_field(v, "signature")?.to_lowercase(),
         hashed_signature: str_field(v, "hashed_signature")?.to_lowercase(),
-        checks: v.get("checks").cloned().ok_or("missing checks")?,
+        checks: checks.ok_or("missing checks")?,
         signer: str_field(v, "signer")?.to_lowercase(),
         trade_type,
         expires_at: ts_field(v, "expires_at")?,
@@ -204,10 +211,11 @@ fn parse_asset(v: &Value, direction: &'static str) -> Result<UpstreamTradeAsset,
         },
         other => return Err(format!("unsupported assetType {other}")),
     };
+    // Only what the signer receives has one, as in `listings::insert_trade`.
     let beneficiary = v
         .get("beneficiary")
         .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| direction == "received" && !s.is_empty())
         .map(|s| s.to_lowercase());
     Ok(UpstreamTradeAsset {
         direction,
@@ -235,6 +243,33 @@ pub fn parse_detail_assets(detail: &Value) -> Result<Vec<UpstreamTradeAsset>, St
         return Err("trade detail carries no assets".into());
     }
     Ok(out)
+}
+
+/// Whether the mirror stores a trade of this type and chain with these
+/// assets: the price side is one asset in MANA (`listings::is_mana_price`),
+/// what a bid sends and an order receives, and a bid asks for one asset. An
+/// order may send several (a bundle).
+fn storable(head: &UpstreamTradeHead, assets: &[UpstreamTradeAsset]) -> Result<(), String> {
+    let side = |direction: &'static str| assets.iter().filter(move |a| a.direction == direction);
+    let is_bid = head.trade_type == "bid";
+    let mut price = side(if is_bid { "sent" } else { "received" });
+    let (Some(price), None) = (price.next(), price.next()) else {
+        return Err("the price is not one asset".into());
+    };
+    if !super::listings::is_mana_price(
+        price.asset_type.into(),
+        &price.contract_address,
+        head.chain_id.into(),
+    ) {
+        return Err(format!(
+            "the price asset {} is not the chain's MANA",
+            price.contract_address
+        ));
+    }
+    if is_bid && side("received").count() != 1 {
+        return Err("a bid receives exactly one asset".into());
+    }
+    Ok(())
 }
 
 pub async fn known_signatures_among(
@@ -292,11 +327,12 @@ pub async fn insert_trade(
         return Ok(false);
     };
 
-    for asset in assets {
+    for (position, asset) in (0_i32..).zip(assets) {
         let (asset_id,): (String,) = sqlx::query_as(
             "INSERT INTO shop.trade_assets \
-                 (trade_id, direction, asset_type, contract_address, beneficiary, extra) \
-             VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, $5, $6) \
+                 (trade_id, direction, asset_type, contract_address, beneficiary, extra, created_at) \
+             VALUES ($1::uuid, $2::shop.asset_direction_type, $3, $4, $5, $6, \
+                     timezone('UTC', now()) + $7 * interval '1 millisecond') \
              RETURNING id::text",
         )
         .bind(&trade_id)
@@ -305,6 +341,7 @@ pub async fn insert_trade(
         .bind(&asset.contract_address)
         .bind(asset.beneficiary.as_deref())
         .bind(&asset.extra)
+        .bind(position)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -330,6 +367,11 @@ pub async fn insert_trade(
     }
 
     tx.commit().await?;
+    super::land_listing::hint_map_trade(
+        pool,
+        i64::from(head.chain_id),
+        assets.iter().map(|a| a.contract_address.as_str()),
+    );
     Ok(true)
 }
 
@@ -625,9 +667,9 @@ pub async fn require_ready(state: &MarketplaceState) -> Result<(), Response> {
     ready(state).await.map(|_| ())
 }
 
-/// The gate of the routes that serve the stored trade records, which carry
-/// no status (`/v1/trades`, `/v1/trades/{id}`): the mirror's pass only. The
-/// trade-events verdicts do not change what they answer.
+/// The gate of the routes that serve the stored trade records (`/v1/trades`,
+/// `/v1/trades/{id}`): the mirror's pass only. No trade-events verdict holds
+/// one back; the one record of `/v1/trades/{id}` says what they make of it.
 pub async fn require_mirror_ready(state: &MarketplaceState) -> Result<(), Response> {
     readiness(state)
         .await
@@ -760,6 +802,17 @@ pub(crate) async fn fetch_json(
     cap: usize,
     timeout: Duration,
 ) -> Result<(Value, usize), String> {
+    let bytes = fetch_bytes(state, url, cap, timeout).await?;
+    let body = serde_json::from_slice(&bytes).map_err(|e| format!("parse failed: {e}"))?;
+    Ok((body, bytes.len()))
+}
+
+async fn fetch_bytes(
+    state: &MarketplaceState,
+    url: &str,
+    cap: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     if !state.upstream_allowed(url) {
         return Err("upstream URL is not a publicly routable http(s) endpoint".to_string());
     }
@@ -803,9 +856,7 @@ pub(crate) async fn fetch_json(
             .map(|v| v.trim().to_ascii_lowercase());
         let bytes = read_body_capped(resp, cap).await?;
         let bytes = inflate_if_gzip(encoding.as_deref(), bytes, cap)?;
-        let body: Value =
-            serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("parse failed: {e}"))?;
-        Ok(RetryDecision::Done((body, bytes.len())))
+        Ok(RetryDecision::Done(bytes))
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -851,8 +902,62 @@ fn page_of<T: Clone>(all: &[T], skip: i64) -> Vec<T> {
 /// failed row by the page that reaches it).
 pub type ListRow = Result<UpstreamTradeHead, String>;
 
-fn parse_rows(rows: Vec<Value>) -> Vec<ListRow> {
-    rows.iter().map(parse_list_row).collect()
+// Decode one row at a time. Holding every JSON object alongside the parsed
+// heads doubles up on the most expensive part of a whole-list response.
+struct ParsedRow(ListRow);
+
+impl<'de> Deserialize<'de> for ParsedRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut row = Value::deserialize(d)?;
+        let checks = row.get_mut("checks").map(Value::take);
+        Ok(Self(parse_head(&row, checks)))
+    }
+}
+
+// Both layers of data must be objects. A derived struct would also accept
+// positional arrays, which could turn a malformed response into an empty pass.
+struct Data<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Data<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+            type Value = Data<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with a data field")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut data = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "data" {
+                        data = Some(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                data.map(Data)
+                    .ok_or_else(|| serde::de::Error::missing_field("data"))
+            }
+        }
+        d.deserialize_map(Object(std::marker::PhantomData))
+    }
+}
+
+fn decode_list(bytes: &[u8]) -> Result<Vec<ListRow>, String> {
+    let Data(Data(rows)) = serde_json::from_slice::<Data<Data<Vec<ParsedRow>>>>(bytes)
+        .map_err(|e| format!("parse failed: {e}"))?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+async fn fetch_list(state: &MarketplaceState, url: &str) -> Result<(Vec<ListRow>, usize), String> {
+    let bytes = fetch_bytes(state, url, LIST_BODY_CAP, LIST_TIMEOUT).await?;
+    Ok((decode_list(&bytes)?, bytes.len()))
 }
 
 /// The whole-list answer of an upstream that ignores paging, parsed once
@@ -863,7 +968,7 @@ fn parse_rows(rows: Vec<Value>) -> Vec<ListRow> {
 pub struct PassList {
     pass: i64,
     upstream: String,
-    rows: Vec<ListRow>,
+    rows: Box<[ListRow]>,
 }
 
 impl PassList {
@@ -914,7 +1019,8 @@ pub struct PageStats {
 }
 
 /// One upstream page: parse, drop the signatures we hold, fetch each new
-/// trade's assets (at most `budget`, `None` unbounded) and insert.
+/// trade's assets (at most `budget`, `None` unbounded) and insert those the
+/// node can serve ([`storable`]); the rest count as failed.
 async fn mirror_page(
     state: &MarketplaceState,
     upstream: &str,
@@ -976,6 +1082,11 @@ async fn mirror_page(
                 continue;
             }
         };
+        if let Err(e) = storable(&head, &assets) {
+            stats.failed += 1;
+            tracing::warn!(trade_id = %head.id, error = %e, "trades mirror: trade not stored");
+            continue;
+        }
         match insert_trade(pool, &head, &assets, mirrored_from).await {
             Ok(true) => stats.new += 1,
             Ok(false) => stats.skipped += 1,
@@ -1063,13 +1174,7 @@ pub async fn run_pass(
         let rows: Vec<ListRow> = match &whole {
             Some(all) => page_of(&all.rows, s.next_skip),
             None => {
-                let (mut body, bytes) = match fetch_json(
-                    state,
-                    &list_url(upstream, s.next_skip),
-                    LIST_BODY_CAP,
-                    LIST_TIMEOUT,
-                )
-                .await
+                let (rows, bytes) = match fetch_list(state, &list_url(upstream, s.next_skip)).await
                 {
                     Ok(b) => b,
                     Err(e) => {
@@ -1081,14 +1186,6 @@ pub async fn run_pass(
                 s.bytes_downloaded += crate::market::casts::len_i64(bytes);
                 s.list_downloads += 1;
                 page_requests += 1;
-                // Moved out, not cloned: the whole-list answer is 74,531 rows.
-                let rows = body
-                    .get_mut("data")
-                    .and_then(|d| d.get_mut("data"))
-                    .and_then(|d| d.as_array_mut())
-                    .map(std::mem::take)
-                    .ok_or_else(|| anyhow::anyhow!("upstream list missing data.data array"))?;
-                drop(body);
                 if crate::market::casts::len_i64(rows.len()) > PAGE_SIZE {
                     // The steady state against production: marketplace-server's
                     // getTradesHandler has no paging, so first/skip are sent for a
@@ -1102,14 +1199,14 @@ pub async fn run_pass(
                     let list = Arc::new(PassList {
                         pass: s.pass,
                         upstream: upstream.to_string(),
-                        rows: parse_rows(rows),
+                        rows: rows.into_boxed_slice(),
                     });
                     let page = page_of(&list.rows, s.next_skip);
                     hold_list(state, Some(list.clone()));
                     whole = Some(list);
                     page
                 } else {
-                    parse_rows(rows)
+                    rows
                 }
             }
         };
@@ -1263,6 +1360,15 @@ pub struct Trade {
     pub mirrored_from: Option<String>,
 }
 
+/// A stored trade as `GET /v1/trades/{id}` answers it: the signed record, and
+/// what the chain made of it since.
+#[derive(Debug, Serialize)]
+struct TradeWithStatus {
+    #[serde(flatten)]
+    trade: Trade,
+    status: super::trade_events::TradeStatus,
+}
+
 fn utc(r: &sqlx::postgres::PgRow, col: &str) -> DateTime<Utc> {
     r.try_get::<NaiveDateTime, _>(col)
         .map(|n| n.and_utc())
@@ -1289,6 +1395,33 @@ fn row_to_list_row(r: &sqlx::postgres::PgRow) -> DbTradeListRow {
 const TRADE_COLUMNS: &str = "id::text AS id, chain_id::int4 AS chain_id, checks, created_at, \
        effective_since, expires_at, network, signature, signer, type::text AS type, contract, mirrored_from";
 
+/// The open trades that name a flagged asset (`moderation`), from the assets
+/// of the flagged contracts. No flag asks nothing.
+async fn hidden_trades(conn: &mut sqlx::PgConnection) -> sqlx::Result<Vec<uuid::Uuid>> {
+    const NOW: &str = "timezone('UTC', statement_timestamp())";
+    let network = "lower(f.network)";
+    let token = super::catalog::uint_or_null("e.token_id");
+    let item = super::catalog::uint_or_null("i.item_id");
+    let asset = Asset::token_or_item(network, "a.contract_address", &token, &item);
+    let Some(hidden) = asset.hidden_sql() else {
+        return Ok(Vec::new());
+    };
+    // The named trades first: the chain state is then asked for only those.
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH named AS MATERIALIZED ( \
+           SELECT f.id FROM shop.trade_assets a JOIN shop.trades f ON f.id = a.trade_id \
+           LEFT JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id \
+           LEFT JOIN shop.trade_assets_item i ON i.asset_id = a.id \
+           WHERE {hidden} AND f.expires_at > {NOW}) \
+         SELECT f.id FROM shop.trades f \
+         WHERE f.id IN (SELECT id FROM named) AND {status} IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = f.hashed_signature)",
+        status = super::trade_events::chain_status_sql("f", NOW)
+    )))
+    .fetch_all(conn)
+    .await
+}
+
 /// The `/v1/trades` page over the trades that count ([`counted_sql`]).
 pub async fn list_trades(
     pool: &PgPool,
@@ -1300,31 +1433,42 @@ pub async fn list_trades(
     let offset = skip.unwrap_or(0).max(0);
     let counted = counted_sql("t.", "$1");
     let served = super::catalog::served_trade_sql("t");
-    let predicate = format!("{counted} AND {served}");
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {TRADE_COLUMNS} FROM shop.trades t WHERE {predicate} \
-         ORDER BY t.created_at DESC, t.id DESC LIMIT $2 OFFSET $3"
+    // Read once for the page and its count; both leave it out when empty.
+    let hidden = hidden_trades(&mut tx).await?;
+    let predicate = |ids: &str| match hidden.is_empty() {
+        true => format!("{counted} AND {served}"),
+        false => format!("{counted} AND {served} AND t.id <> ALL({ids}::uuid[])"),
+    };
+    let mut page = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {TRADE_COLUMNS} FROM shop.trades t WHERE {} \
+         ORDER BY t.created_at DESC, t.id DESC LIMIT $2 OFFSET $3",
+        predicate("$4")
     )))
     .bind(since)
     .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut *tx)
-    .await?;
+    .bind(offset);
+    if !hidden.is_empty() {
+        page = page.bind(&hidden);
+    }
+    let rows = page.fetch_all(&mut *tx).await?;
     let returned = super::casts::len_i64(rows.len());
     // A nonempty short page ends at the exact total. An empty page beyond
     // the first still needs the count, as does a zero-sized page.
     let total = if returned < limit && (returned > 0 || offset == 0) {
         offset + returned
     } else {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM shop.trades t WHERE {predicate}"
+        let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM shop.trades t WHERE {}",
+            predicate("$2")
         )))
-        .bind(since)
-        .fetch_one(&mut *tx)
-        .await?
+        .bind(since);
+        if !hidden.is_empty() {
+            count = count.bind(&hidden);
+        }
+        count.fetch_one(&mut *tx).await?
     };
     tx.commit().await?;
     Ok((rows.iter().map(row_to_list_row).collect(), total))
@@ -1380,7 +1524,7 @@ pub async fn trades_of_address(
             (SELECT s.id FROM shop.trades s WHERE s.signer = $1 AND {signer_counted} AND {signer_served} ORDER BY s.created_at DESC LIMIT $2) \
             UNION \
             (SELECT ta.trade_id FROM shop.trade_assets ta JOIN shop.trades t ON t.id = ta.trade_id \
-             WHERE ta.beneficiary = $1 AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
+             WHERE ta.beneficiary = $1 AND ta.direction = 'received' AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
          ORDER BY created_at DESC LIMIT $2",
         signer_counted = counted_sql("s.", "$3"),
         beneficiary_counted = counted_sql("t.", "$3"),
@@ -1582,7 +1726,13 @@ pub async fn get_trade(State(state): State<SharedState>, Path(id): Path<String>)
     }
     let since = mirrored_since(&state.settings, Utc::now().naive_utc());
     match get_trade_by_id(&state.pool, &id, since, TradeScope::Served).await {
-        Ok(Some(trade)) => Json(json!({ "ok": true, "data": trade })).into_response(),
+        Ok(Some(trade)) => match super::trade_events::status_of(&state.pool, &id).await {
+            Ok(status) => {
+                Json(json!({ "ok": true, "data": TradeWithStatus { trade, status } }))
+                    .into_response()
+            }
+            Err(e) => market_error(e),
+        },
         Ok(None) => (
             axum::http::StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": format!("Trade with id {id} not found"), "message": format!("Trade with id {id} not found") })),
@@ -1957,6 +2107,27 @@ mod tests {
     }
 
     #[test]
+    fn list_decoding_keeps_row_errors_in_order_and_rejects_malformed_pages() {
+        let row = fixture_list_row();
+        let body = json!({"ok": true, "data": {"count": 3, "data": [row, null, row]}});
+        let rows = decode_list(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].as_ref().unwrap().id, row["id"]);
+        assert!(rows[1].is_err());
+        assert_eq!(rows[2].as_ref().unwrap().checks, row["checks"]);
+        assert!(decode_list(br#"{"data":{"data":[]}}"#).unwrap().is_empty());
+        for bad in [
+            r#"{"data":{}}"#,
+            r#"{"data":{"data":null}}"#,
+            "[[[]]]",
+            r#"{"data":[[]]}"#,
+            r#"{"data":{"data":[]}}!"#,
+        ] {
+            assert!(decode_list(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn list_row_maps_to_trades_columns() {
         let head = parse_list_row(&fixture_list_row()).unwrap();
         assert_eq!(head.id, "6aa4130b-42b1-4ee5-84c1-6bac9e6b63f5");
@@ -2005,6 +2176,9 @@ mod tests {
             "received beneficiary is stored lowercase"
         );
         assert_eq!(received.extra, "", "a bare '0x' extra normalizes to ''");
+        let mut both = fixture_detail();
+        both["sent"][0]["beneficiary"] = both["received"][0]["beneficiary"].clone();
+        assert_eq!(parse_detail_assets(&both).unwrap(), assets);
         assert_eq!(
             received.value,
             AssetValue::Erc20 {
@@ -2032,6 +2206,13 @@ mod tests {
             }
         );
         assert_eq!(assets[0].asset_type, 4);
+        let mut padded = detail;
+        padded["sent"][0]["itemId"] = json!("007");
+        assert!(
+            parse_detail_assets(&padded)
+                .unwrap_err()
+                .contains("canonical decimal uint256")
+        );
     }
 
     #[test]
@@ -2042,6 +2223,62 @@ mod tests {
         assert!(parse_detail_assets(&detail).is_err());
         let detail = json!({ "sent": [], "received": [{"contractAddress": "0xaaa", "assetType": 1, "extra": ""}] });
         assert!(parse_detail_assets(&detail).is_err());
+    }
+
+    #[test]
+    fn mirror_drops_a_trade_priced_in_another_erc20() {
+        let head = parse_list_row(&fixture_list_row()).unwrap();
+        let assets = parse_detail_assets(&fixture_detail()).unwrap();
+        assert_eq!(storable(&head, &assets), Ok(()));
+        let mut foreign = assets.clone();
+        foreign[1].contract_address = super::super::listings::test_support::NOT_MANA.into();
+        assert!(storable(&head, &foreign).is_err());
+        let mut pegged = foreign.clone();
+        pegged[1].asset_type = 2;
+        assert_eq!(storable(&head, &pegged), Ok(()), "USD-pegged MANA");
+        let mut elsewhere = head.clone();
+        elsewhere.chain_id = 1;
+        assert!(
+            storable(&elsewhere, &assets).is_err(),
+            "another chain's MANA"
+        );
+        let mut twice = assets.clone();
+        twice.push(assets[1].clone());
+        assert!(storable(&head, &twice).is_err(), "two price assets");
+        assert!(storable(&head, &assets[..1]).is_err(), "no price asset");
+        let mut bundle = assets.clone();
+        let mut second = assets[0].clone();
+        second.value = AssetValue::Erc721 {
+            token_id: "451".into(),
+        };
+        bundle.insert(1, second);
+        assert_eq!(
+            storable(&head, &bundle),
+            Ok(()),
+            "an order that sends several assets"
+        );
+    }
+
+    #[test]
+    fn mirror_drops_multi_asset_bid() {
+        let mut head = parse_list_row(&fixture_list_row()).unwrap();
+        head.trade_type = "bid".into();
+        let order = parse_detail_assets(&fixture_detail()).unwrap();
+        let (mut price, mut token) = (order[1].clone(), order[0].clone());
+        price.direction = "sent";
+        token.direction = "received";
+        let bid = vec![price.clone(), token.clone()];
+        assert_eq!(storable(&head, &bid), Ok(()));
+        let mut second = token.clone();
+        second.value = AssetValue::Erc721 {
+            token_id: "451".into(),
+        };
+        assert!(storable(&head, &[price.clone(), token.clone(), second]).is_err());
+        assert!(storable(&head, &[price.clone(), price.clone(), token.clone()]).is_err());
+        assert!(storable(&head, std::slice::from_ref(&price)).is_err());
+        let mut foreign = price;
+        foreign.contract_address = super::super::listings::test_support::NOT_MANA.into();
+        assert!(storable(&head, &[foreign, token]).is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # ADR: The wearable validator pulls its reviews from the builder
 
-- Status: Accepted
+- Status: Accepted; amended by [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 - Date: 2026-11-21
 
 ## Context
@@ -57,8 +57,9 @@ to their channel.
   Nothing is read from the database before the signature verifies.
 - **Files are already public.** The validator reads item files from the
   builder's unsigned storage route. A request is made only for a published
-  standard collection, whose files the builder's file rule makes public, and
-  a claim names only the hashes its items name when claimed. The validator
+  standard collection when its files are sent to review, which makes them
+  public, and a claim names only the hashes its items name when claimed, leaving out an
+  item changed since and not sent. A request left with none is superseded. The validator
   gets no reader of private files.
 - **The verdict is advisory unless the review flow is on.** It settles its
   request and is logged; it writes no curation, event or model text. With

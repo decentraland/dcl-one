@@ -1,17 +1,11 @@
-// from: marketplace@3bf3662f:webapp/src/components/AssetAction (AssetAction.css), ManaField, ConfirmInputValueModal,
-//       Wallet (the signed-out redirect of ProtectedRoute), lib/date (formatDistanceToNow);
-//       decentraland-ui Field / Button (dark theme)
-// Copyright 2020 Metaverse Holdings Ltd. (marketplace, decentraland-ui), Apache-2.0.
+// from: marketplace@3bf3662f:webapp/src/components/AssetAction (AssetAction.css),
+//       lib/date (formatDistanceToNow)
+// Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, Modal, ShopManaMark } from "@dcl/one-ui";
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
-import { useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import type { CSSProperties, ReactNode } from "react";
 
 import { rarityMedia } from "@shop/discovery/lib/rarity";
-import { isPolygon } from "@shop/model/chain";
-import SignInGate from "../../land/SignInGate";
-import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { formatDate } from "../components/kit";
 import "./tokenactions.css";
 
 export function TokenActionRoot({ children, rarity }: { children: ReactNode; rarity?: string | null }) {
@@ -20,115 +14,6 @@ export function TokenActionRoot({ children, rarity }: { children: ReactNode; rar
     <div className="shop-ta" style={media !== "none" ? ({ "--ta-media": `${media}, #242129` } as CSSProperties) : undefined}>
       {children}
     </div>
-  );
-}
-
-export function RequireSignIn({ children }: { children: ReactNode }) {
-  const { account, host } = useShopWallet();
-  if (!account)
-    return (
-      <div className="shop-ta-signin">
-        <SignInGate onSignIn={host?.onSignIn} />
-      </div>
-    );
-  return <>{children}</>;
-}
-
-export function manaNetwork(chainId: number): "polygon" | "ethereum" {
-  return isPolygon(chainId) ? "polygon" : "ethereum";
-}
-
-export function TaField({
-  label,
-  htmlFor,
-  invalid,
-  message,
-  mana,
-  children,
-}: {
-  label: ReactNode;
-  htmlFor?: string;
-  invalid?: boolean;
-  message?: ReactNode;
-  mana?: "polygon" | "ethereum";
-  children: ReactNode;
-}) {
-  return (
-    <div className="shop-ta-field">
-      <label className="shop-ta-field__label" htmlFor={htmlFor}>
-        {label}
-      </label>
-      <span className="shop-ta-field__control" data-invalid={invalid ? "" : undefined}>
-        {mana ? <ShopManaMark size={16} network={mana} /> : null}
-        {children}
-      </span>
-      {message ? <p className={invalid ? "shop-ta-field__error" : "shop-ta-field__help"}>{message}</p> : null}
-    </div>
-  );
-}
-
-export function TaButton({ primary, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
-  return <button type="button" className={"shop-ta-btn" + (primary ? " shop-ta-btn--primary" : "") + (className ? " " + className : "")} {...rest} />;
-}
-
-export function ConfirmValueModal({
-  title = "Please confirm",
-  content,
-  value,
-  label = "Price",
-  mana,
-  busy,
-  footer,
-  onConfirm,
-  onCancel,
-  testId,
-}: {
-  title?: string;
-  content: ReactNode;
-  value: string | null;
-  label?: string;
-  mana?: "polygon" | "ethereum";
-  busy?: boolean;
-  footer?: ReactNode;
-  onConfirm: () => void;
-  onCancel: () => void;
-  testId?: string;
-}) {
-  const [typed, setTyped] = useState("");
-  const priceInputRef = useRef<HTMLInputElement>(null);
-  const expected = value === null ? null : String(parseFloat(value));
-  const matches = expected === null || (typed.trim() !== "" && String(parseFloat(typed)) === expected);
-  if (typeof document === "undefined") return null;
-  // Keep the price input outside the bid form so Enter cannot submit that form again.
-  return createPortal(
-    <Modal
-      title={title}
-      className="shop-ta-confirm"
-      data-testid={testId}
-      description={content}
-      dismissible={!busy}
-      closeButton={!busy}
-      onClose={onCancel}
-      initialFocusRef={priceInputRef}
-      actions={
-        <>
-          <Button variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
-          <Button disabled={busy || !matches} onClick={onConfirm}>Proceed</Button>
-        </>
-      }
-    >
-      {expected !== null ? (
-        <label className="shop-ta-confirm__field">
-          <span className="shop-ta-confirm__label">{label}</span>
-          <span className="shop-ta-confirm__control">
-            {mana ? <ShopManaMark size={16} network={mana} /> : null}
-            <input ref={priceInputRef} inputMode="decimal" value={typed} placeholder={expected} aria-label={`Confirm the ${label.toLowerCase()}`} disabled={busy} onChange={(e) => setTyped(e.target.value.replace(/[^\d.]/g, ""))} />
-          </span>
-        </label>
-      ) : null}
-      {footer}
-    </Modal>,
-    document.body,
   );
 }
 
@@ -145,7 +30,8 @@ export function distanceToNow(ms: number, { addSuffix = false, now = Date.now() 
   const abs = Math.abs(diff);
   let text = "less than a minute";
   for (const [size, unit] of UNITS) {
-    if (abs >= size) {
+    // In months until it is two years: a year and a half would round to one or to two.
+    if (abs >= (unit === "year" ? 2 * size : size)) {
       const n = Math.round(abs / size);
       text = `${unit === "hour" || unit === "month" || unit === "year" ? "about " : ""}${n} ${unit}${n === 1 ? "" : "s"}`;
       break;
@@ -155,29 +41,54 @@ export function distanceToNow(ms: number, { addSuffix = false, now = Date.now() 
   return diff < 0 ? `${text} ago` : `in ${text}`;
 }
 
-export function categoryLabel(category: string): string {
-  switch (category) {
-    case "wearable":
-      return "Wearable";
-    case "emote":
-      return "Emote";
-    case "ens":
-      return "Name";
-    case "parcel":
-      return "Parcel";
-    case "estate":
-      return "Estate";
-    default:
-      return "Item";
-  }
-}
-
 export function dateInputValue(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** The last second of the day a date input names, where the user is: what they sign stays open through that whole day. */
 export function dateInputMs(value: string): number {
   const [y, m, d] = value.split("-").map(Number);
-  return new Date(y!, (m ?? 1) - 1, d ?? 1).getTime();
+  return new Date(y!, (m ?? 1) - 1, (d ?? 1) + 1).getTime() - 1000;
+}
+
+/** Whether the day a date input names comes after today, where the user is: the first one a form takes. */
+export function dateAfterToday(value: string, now: number): boolean {
+  return value > dateInputValue(now);
+}
+
+const HOUR_MS = 3_600_000;
+/** How long after it is sent the node lets an offer or a listing end. */
+const MAX_DAYS = 730;
+
+/**
+ * The last day a form takes for an offer or a listing, where the user is. The node takes one that ends up to 730 days after
+ * it is sent, so this day ends more than an hour before that: usually 729 days ahead. `days`: another limit a node has.
+ */
+export function lastDateInput(now: number, days = MAX_DAYS): string {
+  const limit = new Date(now + days * 24 * HOUR_MS - HOUR_MS);
+  return dateInputValue(new Date(limit.getFullYear(), limit.getMonth(), limit.getDate() - 1).getTime());
+}
+
+const tooFar = (last: string) => `Choose a date up to ${formatDate(dateInputMs(last))}.`;
+
+/**
+ * What the date field says, for the node's own refusal of a date it takes no trade for, by the limit it names; null for any
+ * other error. The form already holds a date to `MAX_DAYS` by this device's clock: one refused at that limit all the same
+ * means that this clock runs ahead, so no day worked out from it is named.
+ */
+export function dateRefused(error: unknown, now = Date.now()): string | null {
+  const days = /^the trade must expire within (\d{1,5}) days$/.exec((error as Error | null)?.message ?? "")?.[1];
+  if (!days) return null;
+  return Number(days) < MAX_DAYS ? tooFar(lastDateInput(now, Number(days))) : "That date is too far ahead. Choose an earlier one, or check the date and time on this device.";
+}
+
+/** Why an offer or a listing can't end on the day a date input names, as its field says it; undefined when it can. */
+export function dateProblem(value: string, now: number): string | undefined {
+  if (value === "") return "Choose an expiration date.";
+  // First, and by its time: a year of more than four digits doesn't sort as text.
+  // One past the last day a date can hold has no time at all.
+  const last = lastDateInput(now);
+  if (!(dateInputMs(value) <= dateInputMs(last))) return tooFar(last);
+  return dateAfterToday(value, now) ? undefined : "Choose a date after today.";
 }

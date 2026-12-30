@@ -1,0 +1,121 @@
+{
+  "about": "Preview grant tokens built from fixed test keys (ADR 2026-12-08-builder-preview-read-grants). A client builds each token from its inputs byte for byte; `now` is the node's clock in Unix seconds when the token is read. The keys are test keys that hold nothing.",
+  "invalid": [
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "compact-lowercase",
+      "issued": 1800000000,
+      "name": "expired-at-issued-plus-ttl",
+      "now": 1800000600,
+      "refusal": "expired",
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "token": "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+      "ttl": 600
+    },
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "compact-lowercase",
+      "issued": 1800000000,
+      "name": "issued-more-than-60s-ahead",
+      "now": 1799999939,
+      "refusal": "invalid",
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "token": "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+      "ttl": 600
+    },
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "full",
+      "issued": 1800000000,
+      "loginPayload": "Decentraland Login\r\nEphemeral address: 0x1563915e194d8cfba1943570603f7606a3115508\r\nExpiration: 2027-02-14T08:00:00.000Z",
+      "name": "full-with-crlf-lines",
+      "now": 1800000060,
+      "refusal": "invalid",
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "token": "AgBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yrKMoDYl6o4xBVfRC5v5RAigzikKrn2bbSGLKK7NqGWQlws_yejZmhtd1yMbOnQGRAM1SiMtO0IFVIysg2eZtI2G99odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcAHdEZWNlbnRyYWxhbmQgTG9naW4NCkVwaGVtZXJhbCBhZGRyZXNzOiAweDE1NjM5MTVlMTk0ZDhjZmJhMTk0MzU3MDYwM2Y3NjA2YTMxMTU1MDgNCkV4cGlyYXRpb246IDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+      "ttl": 600
+    },
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "full",
+      "issued": 1800000000,
+      "loginPayload": "Decentraland Login\nEphemeral address: 0x1563915e194d8cfba1943570603f7606a3115508\nExpiration: 2027-02-14T08:00:00.000Z\nNote: extra",
+      "name": "full-with-a-fourth-line",
+      "now": 1800000060,
+      "refusal": "invalid",
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "token": "AgBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yq-ka6u9Ki5TZY22zFMJNESsKC5XjJGbmv37sNaMhd7u1DXJB8VdRKAvTo3GQzcAqRmkie72D3wx6u54vU_yq9-HN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcAIFEZWNlbnRyYWxhbmQgTG9naW4KRXBoZW1lcmFsIGFkZHJlc3M6IDB4MTU2MzkxNWUxOTRkOGNmYmExOTQzNTcwNjAzZjc2MDZhMzExNTUwOApFeHBpcmF0aW9uOiAyMDI3LTAyLTE0VDA4OjAwOjAwLjAwMFoKTm90ZTogZXh0cmE",
+      "ttl": 600
+    },
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "full",
+      "issued": 1800000000,
+      "kind": 3,
+      "loginPayload": "Decentraland Login\nEphemeral address: 0x1563915e194d8cfba1943570603f7606a3115508\nExpiration: 2027-02-14T08:00:00.000Z",
+      "name": "reserved-contract-wallet-kind-3",
+      "now": 1800000060,
+      "refusal": "invalid",
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "token": "AwBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcdURlY2VudHJhbGFuZCBMb2dpbgpFcGhlbWVyYWwgYWRkcmVzczogMHgxNTYzOTE1ZTE5NGQ4Y2ZiYTE5NDM1NzA2MDNmNzYwNmEzMTE1NTA4CkV4cGlyYXRpb246IDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+      "ttl": 600
+    }
+  ],
+  "valid": [
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "compact-lowercase",
+      "grantMessage": "Decentraland Builder Preview Grant v1\nCollection: 5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b\nIssued: 1800000000\nExpires: 1800000600",
+      "issued": 1800000000,
+      "loginPayload": "Decentraland Login\nEphemeral address: 0x1563915e194d8cfba1943570603f7606a3115508\nExpiration: 2027-02-14T08:00:00.000Z",
+      "name": "compact-lowercase",
+      "now": 1800000060,
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "signer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "token": "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+      "ttl": 600
+    },
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "compact-checksummed",
+      "grantMessage": "Decentraland Builder Preview Grant v1\nCollection: 5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b\nIssued: 1800000000\nExpires: 1800000600",
+      "issued": 1800000000,
+      "loginPayload": "Decentraland Login\nEphemeral address: 0x1563915e194D8CfBA1943570603F7606A3115508\nExpiration: 2027-02-14T08:00:00.000Z",
+      "name": "compact-checksummed",
+      "now": 1800000060,
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "signer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "token": "AQFbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_ypYr9MY6O9QkYK3FSPmHkGvayqqR3mtcSFRm2waYEOrbgO2NEB8GndfCYXGO5R2ERlJBqEcSHSoz_y4myQ3JJRKG99odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
+      "ttl": 600
+    },
+    {
+      "collection": "5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b",
+      "ephemeralKey": "0x2222222222222222222222222222222222222222222222222222222222222222",
+      "expiration": "2027-02-14T08:00:00.000Z",
+      "form": "full",
+      "grantMessage": "Decentraland Builder Preview Grant v1\nCollection: 5b7e3c1a-9f42-4d8e-b6a1-0c2d3e4f5a6b\nIssued: 1800000000\nExpires: 1800000600",
+      "issued": 1800000000,
+      "loginPayload": "Decentraland Login\nEphemeral address: 0x1563915e194d8cfba1943570603f7606a3115508\nExpiration: 2027-02-14T08:00:00.000Z",
+      "name": "full",
+      "now": 1800000060,
+      "rootKey": "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "signer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "token": "AgBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcAHVEZWNlbnRyYWxhbmQgTG9naW4KRXBoZW1lcmFsIGFkZHJlc3M6IDB4MTU2MzkxNWUxOTRkOGNmYmExOTQzNTcwNjAzZjc2MDZhMzExNTUwOApFeHBpcmF0aW9uOiAyMDI3LTAyLTE0VDA4OjAwOjAwLjAwMFo",
+      "ttl": 600
+    }
+  ]
+}

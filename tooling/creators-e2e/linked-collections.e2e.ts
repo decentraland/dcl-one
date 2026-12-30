@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { LINKED_CONTRACT, THIRD_PARTY_ID, linkedCollection, linkedItem, thirdParty } from './fixtures'
+import { LINKED_CONTRACT, THIRD_PARTY_ID, collection, linkedCollection, linkedItem, thirdParty } from './fixtures'
 import { launchApp, type App } from './helpers/app'
 import { byTestId, check, clickTestId, waitForEnabled, waitForTestId } from './helpers/dom'
+import { TEST_ADDRESS } from './helpers/session'
 
 let app: App | undefined
 afterEach(async () => {
@@ -67,5 +68,57 @@ describe('linked collections', () => {
     expect(app.builder.slots[THIRD_PARTY_ID]).toBe(8)
     expect(app.writes).toContain(`POST /builder-api/v1/collections/${draft.id}/tos`)
     await app.waitForEvent('bd_linked_items_published', { collection_id: draft.id, items: 2 })
+  })
+
+  it('says linked collections are unavailable only under the Linked filter', async () => {
+    app = await launchApp({
+      path: '/collections',
+      builder: { collections: [collection({ name: 'Summer Drop' }), linkedCollection()], isRegistryDown: true }
+    })
+    const { page } = app
+    const chips = () => page.$$eval(`${byTestId('status-filters')} button`, els => els.map(el => el.textContent?.trim()))
+    await waitForTestId(page, 'collections-grid')
+    expect(await chips()).toEqual(['All', 'Draft (1)', 'Published (0)', 'Linked'])
+    expect(await page.$(byTestId('linked-collections-unavailable'))).toBeNull()
+
+    await clickTestId(page, 'status-filter-linked')
+    await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('linked-collections-empty'))).toBeNull()
+    expect(await chips()).toEqual(['All', 'Draft (1)', 'Published (0)', 'Linked'])
+  })
+
+  it('never tells a creator whose only collections are linked that there are none', async () => {
+    app = await launchApp({
+      path: '/collections',
+      builder: { collections: [linkedCollection({ managers: [TEST_ADDRESS] })], isRegistryDown: true }
+    })
+    const { page } = app
+    await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('collections-empty'))).toBeNull()
+  })
+
+  it('never answers a search with no results while it leaves linked collections out', async () => {
+    app = await launchApp({
+      path: '/collections?q=Robots',
+      builder: {
+        collections: [collection({ name: 'Summer Drop' }), linkedCollection({ managers: [TEST_ADDRESS] })],
+        isRegistryDown: true
+      }
+    })
+    const { page } = app
+    await waitForTestId(page, 'linked-collections-unavailable')
+    expect(await page.$(byTestId('collections-no-results'))).toBeNull()
+  })
+
+  it('lists linked collections as soon as the registry is back, whatever the counts still say', async () => {
+    const builder = { collections: [linkedCollection({ managers: [TEST_ADDRESS] })], isRegistryDown: true }
+    app = await launchApp({ path: '/collections?status=linked', builder })
+    const { page } = app
+    await waitForTestId(page, 'linked-collections-unavailable')
+
+    builder.isRegistryDown = false
+    await clickTestId(page, 'status-filter-all')
+    await waitForTestId(page, 'collections-grid')
+    expect(await page.$(byTestId('collections-empty'))).toBeNull()
   })
 })

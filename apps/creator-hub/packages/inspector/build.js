@@ -43,12 +43,18 @@ async function main() {
     bundle: true,
     platform: 'browser',
     outfile: 'public/bundle.js',
+    assetNames: 'editor-tools/[name]-[hash]',
     alias: SHARED_ALIAS,
+    // @gltf-transform/core's NodeIO imports these lazily; the editor uses WebIO only.
+    external: ['node:fs', 'node:path'],
     plugins: [oneUiFoundationsPlugin],
     sourcemap: 'linked',
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
+      // The editor tools' pictures (terrain presets, textures): files beside the bundle,
+      // fetched when shown, instead of ~800 KB of base64 in it.
+      '.jpg': 'file',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',
@@ -69,7 +75,42 @@ async function main() {
     define: { ...getEnvVars(), INSPECTOR_DEV_PARSER: JSON.stringify(!PRODUCTION) },
   });
 
+  // The terrain tool's worker (`lib/tools/terrain/worker.ts`), served beside the bundle.
+  const terrainWorker = await esbuild.context({
+    entryPoints: ['src/lib/tools/terrain/worker.ts'],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    outfile: 'public/terrain-worker.js',
+    assetNames: 'editor-tools/[name]-[hash]',
+    alias: SHARED_ALIAS,
+    sourcemap: 'linked',
+    minify: PRODUCTION,
+    loader: { '.png': 'dataurl', '.jpg': 'file' },
+    define: getEnvVars(),
+  });
+
+  // The Blocks tool's cut-outs (`lib/tools/blocks/combine-worker.ts`): their WebAssembly library
+  // loads with this worker, the first time a creator combines two blocks.
+  const blocksWorker = await esbuild.context({
+    entryPoints: ['src/lib/tools/blocks/combine-worker.ts'],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    outfile: 'public/blocks-worker.js',
+    assetNames: 'editor-tools/[name]-[hash]',
+    // manifold-3d imports this under Node only, and finds its .wasm by the URL the worker gives.
+    external: ['node:module'],
+    logOverride: { 'empty-import-meta': 'silent' },
+    sourcemap: 'linked',
+    minify: PRODUCTION,
+    loader: { '.wasm': 'file' },
+    define: getEnvVars(),
+  });
+
   if (WATCH_MODE) {
+    await terrainWorker.watch();
+    await blocksWorker.watch();
     await context.watch();
     // esbuild serves the bundle + public/ on an internal port, fronted by the
     // isolation proxy below (esbuild's serve() can't set response headers).
@@ -82,8 +123,8 @@ async function main() {
     console.log(`> Serving on http://localhost:${publicPort}`);
   } else {
     console.time('> Building browser bundle');
-    await context.rebuild();
-    await context.dispose();
+    await Promise.all([context.rebuild(), terrainWorker.rebuild(), blocksWorker.rebuild()]);
+    await Promise.all([context.dispose(), terrainWorker.dispose(), blocksWorker.dispose()]);
     console.timeEnd('> Building browser bundle');
   }
 

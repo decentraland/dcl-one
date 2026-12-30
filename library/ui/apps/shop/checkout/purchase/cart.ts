@@ -22,15 +22,13 @@ import { fetchStoreMintState, isTradeNotFound, resolveLiveTrade } from "@shop/ch
 import { couponTermsMatch, listingManaPrice, listingPriceMatches, RATE_DISCOUNT, storePriceMatches, type ListingPrice } from "@shop/checkout/lib/settlement-terms";
 import { getCouponManagerForTrade, getMarketplaceForTrade } from "../lib/marketplace";
 import { isOwnTrade } from "@shop/checkout/lib/ownership";
+import { tradeEnded } from "@shop/checkout/lib/trade";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./encoding";
 import type { PurchaseTarget } from "./mana";
 import { shopClient } from "@shop-host";
 import { chainContracts } from "../chain/contracts";
 
 const PPM = 1_000_000;
-
-/** sessionStorage flag: a top-up was started to finish this cart; the cart page resumes the review on return. */
-export { RESUME_CART_KEY } from "@shop/checkout/persistenceKeys";
 
 // ---- availability (cart-availability.ts) ----
 
@@ -41,9 +39,9 @@ export function isLineBuyable(status: CartLineAvailability | undefined): boolean
   return status === undefined || status === "available";
 }
 
-/** A line's live trade: no trade is sold out (a mint) or unavailable (a token); expired or $0 is unavailable. */
+/** A line's live trade: none, or one that ended, is sold out (a mint) or unavailable (a token); expired or $0 is unavailable. */
 export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartLine, "listing">>, trade: SignedTrade | null, now: number = Date.now()): CartLineAvailability {
-  if (!trade) return line.asset.token.kind === "token" ? "unavailable" : "sold-out";
+  if (!trade || tradeEnded(trade)) return line.asset.token.kind === "token" ? "unavailable" : "sold-out";
   // Another listing than the line's (one found after its own was gone) is not what the buyer reviewed: the line's is gone.
   if (line.listing?.tradeId && trade.id !== line.listing.tradeId) return "unavailable";
   // A trade that sells another asset (the other network's item at a shared address among them) isn't this line's; a bundle
@@ -55,8 +53,7 @@ export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartL
     const ms = expiration > 1e12 ? expiration : expiration * 1000;
     if (ms <= now) return "unavailable";
   }
-  const price = trade.received?.[0];
-  const amount = price?.amount ?? price?.value;
+  const amount = listingPriceOf(trade)?.amount;
   const positive = (() => {
     try {
       return !!amount && BigInt(amount) > 0n;
@@ -226,11 +223,20 @@ function sameCoupon(coupon: ListingCoupon, priced: PurchaseOffer["coupon"]): boo
   return !!priced && coupon.id === priced.id && couponTermsMatch({ couponAddress: coupon.couponAddress, discountPpm: Number(coupon.discount) }, priced);
 }
 
-/** A trade's price as the settlement terms read it: what it receives first. */
+/**
+ * A trade's price as the settlement terms read it: the one thing it receives, in the MANA of its network or in USD paid
+ * in that MANA. None for a trade that receives anything else, or more: the marketplace takes every leg the trade names,
+ * and the buyer reviewed one price.
+ */
 function listingPriceOf(trade: SignedTrade): ListingPrice | undefined {
-  const price = trade.received[0];
-  const amount = price?.amount ?? price?.value;
-  return price && amount ? { assetType: Number(price.assetType), amount: String(amount) } : undefined;
+  const [price, ...more] = trade.received ?? [];
+  if (!price || more.length > 0) return undefined;
+  const assetType = Number(price.assetType);
+  if (assetType !== ASSET_TYPE.ERC20 && assetType !== ASSET_TYPE.USD_PEGGED_MANA) return undefined;
+  const mana = chainContracts(trade.chainId)?.mana.address;
+  if (!mana || price.contractAddress?.toLowerCase() !== mana.toLowerCase()) return undefined;
+  const amount = price.amount ?? price.value;
+  return amount ? { assetType, amount: String(amount) } : undefined;
 }
 
 /**
@@ -287,7 +293,8 @@ export async function resolveLine(
   }
 
   const trade = await resolvers.trade(line);
-  if (!trade) return { status: "gone", lineId: line.id };
+  // Taken down or sold, it is as gone as one the node no longer has: nothing is asked of the buyer for it.
+  if (!trade || tradeEnded(trade)) return { status: "gone", lineId: line.id };
   // Only the listing the buyer reviewed settles. One found in its place (its trade gone) is another listing at terms of its
   // own, which no quote or confirmation of the buyer's covers: it is stale, never bought, until it is quoted and confirmed.
   if (line.listing.tradeId && trade.id !== line.listing.tradeId) return { status: "stale", lineId: line.id, detail: "listing replaced" };

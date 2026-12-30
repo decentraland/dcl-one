@@ -42,8 +42,9 @@
 //!    reward day, whoever held it then; holding none is `REQUIREMENT_NOT_MET`),
 //!    the program's ceiling and the
 //!    studio's balance (`BUDGET_EXHAUSTED`), the program's day cap and the
-//!    player's caps, and finally the private multi-accounting flag
-//!    (`RECIPIENT_NOT_ELIGIBLE`) immediately before the payment writes.
+//!    player's caps, and finally the private multi-accounting flag and the
+//!    operator's block on the wallet's Credits (`RECIPIENT_NOT_ELIGIBLE`)
+//!    immediately before the payment writes.
 //!
 //! Evidence the node cannot gather or that is incomplete (an index not
 //! current, a lookup that failed) is `UNAVAILABLE`: it neither proves a
@@ -1535,15 +1536,9 @@ impl Credits {
         }
 
         // Keep private account restrictions behind every public eligibility,
-        // budget and cap check so an unpaid request cannot probe the flag.
-        let flagged: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM credits.wallet_flags WHERE address = $1)",
-        )
-        .bind(&ask.recipient)
-        .fetch_one(&mut *tx)
-        .await?;
-        if flagged {
-            return Err(ineligible(ask, "wallet_flag"));
+        // budget and cap check so an unpaid request cannot probe them.
+        if Credits::claim_blocked_on(&mut *tx, &ask.recipient).await? {
+            return Err(ineligible(ask, "wallet_restricted"));
         }
 
         let credits = (amount / USD_CENTS_PER_CREDIT).to_string();
@@ -1633,6 +1628,7 @@ impl Credits {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(Paid {
             replayed: false,
             receipt_id: ledger_id.to_string(),

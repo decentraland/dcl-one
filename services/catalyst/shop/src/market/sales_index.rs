@@ -50,6 +50,8 @@ pub const KIND_BID_CANCELLED: &str = "bid_cancelled";
 
 /// The CollectionStore on Polygon: an Issue it called is a primary sale.
 pub const STORE_MATIC: &str = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
+/// The CollectionStore on Amoy.
+pub const STORE_AMOY: &str = "0xe36abc9ec616c83caaa386541380829106149d68";
 /// ERC721BidV2 on Polygon and the block the pinned subgraph starts it from.
 pub const BID_V2_MATIC: &str = "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1";
 pub const BID_V2_MATIC_START_BLOCK: u64 = 22_514_900;
@@ -86,7 +88,7 @@ pub const AMOY: SalesIndex = SalesIndex {
     chain: 80_002,
     check_catalogue: false,
     polygon: Some(CollectionVenues {
-        store: "0xe36abc9ec616c83caaa386541380829106149d68",
+        store: STORE_AMOY,
         market_v2: "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0",
     }),
     bid: "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d",
@@ -577,6 +579,10 @@ pub async fn fold_in(
 /// and the bid contract's three events from its deployment.
 #[async_trait::async_trait]
 impl ChainIndex for SalesIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         INDEXER_SALES
     }
@@ -816,6 +822,9 @@ pub async fn check_venues(
                 "sales index: royaltiesCutPerMillion() is unreadable"
             ),
         }
+        if check.live.is_some() {
+            crate::chain_index::runtime::admission::completed("venue check");
+        }
         out.push(check);
     }
     Ok(out)
@@ -912,16 +921,8 @@ pub(crate) mod tests {
         block: u64,
         index: u64,
     ) -> RpcLog {
-        RpcLog {
-            address: address.to_string(),
-            topics,
-            data: format!("0x{}", hex::encode(data)),
-            block_number: format!("0x{block:x}"),
-            log_index: format!("0x{index:x}"),
-            block_timestamp: Some(format!("0x{:x}", 1_600_000_000 + block)),
-            block_hash: None,
-            transaction_hash: Some(format!("0x{:064x}", block * 100 + index)),
-        }
+        // Use the same clock as the fake chain's block headers.
+        crate::market::index_tests::log_at(address, topics, data, block, index)
     }
 
     pub(crate) fn issue_log(

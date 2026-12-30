@@ -5,14 +5,13 @@
 // LocationFilter}/*.tsx, webapp/src/modules/ui/browse (the LAND section), webapp/src/components/AssetList/
 // AssetList.tsx (infinite scroll)
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
-import { Button, EmptyState, GeneralGrid, GeneralMapPin, GeneralSearch, SearchBar, ShopCardSkeleton, ShopFilterBar, ShopLandFilters } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, EmptyState, GeneralGrid, GeneralMapPin, GeneralSearch, SearchBar, SegmentedSwitchIcon, ShopCardSkeleton, ShopFilterBar, ShopLandFilters } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
-import { reasonText } from "@shop/payment/copy";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   fetchLandNfts,
@@ -27,7 +26,6 @@ import {
   type NftResult,
   type LandFilters,
 } from "@shop/land/api";
-import { landChainId } from "@/data/lib/shop/land-chain";
 import LandCard from "./LandCard";
 import { LAND_CHIP_RESET, landChips } from "./landChips";
 import { daysByPeriod, PERIOD_LABEL, PERIOD_OPTIONS } from "@shop/land/rentalTerms";
@@ -47,31 +45,6 @@ export type LandsPageProps = {
   client?: ShopClient;
   loadTiles?: (signal: AbortSignal) => Promise<TilesResult>;
 };
-
-export function LandWalletNotice() {
-  const { session, host } = useShopWallet();
-  if (session.kind === "web3") return null;
-  const chainId = landChainId();
-  return (
-    <div className="shop-land-note shop-land-note--warn shop-lb-note" role="note">
-      <p>
-        {reasonText("landOrRental")} Buying or renting LAND needs a web3 wallet holding MANA on {chainLabel(chainId)}, and some{" "}
-        {gasTokenSymbol(chainId)} there to pay the network fee.
-      </p>
-      {session.kind === "signedOut" ? (
-        host?.onSignIn ? (
-          <Button size="sm" onClick={() => host.onSignIn?.()}>
-            Sign in with a wallet
-          </Button>
-        ) : null
-      ) : host?.onConnectWallet ? (
-        <Button size="sm" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
-        </Button>
-      ) : null}
-    </div>
-  );
-}
 
 const landsListingKey = (listKey: string) => ["land-nfts", listKey] as const;
 
@@ -95,16 +68,33 @@ export function landsSearch(f: LandFilters): URLSearchParams {
   return q;
 }
 
+const VIEWS = [
+  { value: "grid", label: "Grid", icon: <GeneralGrid /> },
+  { value: "map", label: "Map", icon: <GeneralMapPin /> },
+] as const;
+
 /** Figma `segmented-switch-icon` (map view): the grid and the map, the shown one on a white pill. */
-function ViewToggle({ isMap, onChange }: { isMap: boolean; onChange(isMap: boolean): void }) {
+function ViewToggle({ isMap, onChange, toggled }: { isMap: boolean; onChange(isMap: boolean): void; toggled: RefObject<boolean> }) {
+  const root = useRef<HTMLDivElement>(null);
+  // Each view draws its own switch, so using one takes it away with the focus on it: the other view's switch takes the
+  // focus then, once, and only if nothing else has it.
+  useLayoutEffect(() => {
+    const asked = toggled.current;
+    toggled.current = false;
+    if (asked && document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }, [toggled]);
   return (
-    <div className="shop-lb-toggle" role="group" aria-label="View">
-      <button type="button" aria-label="Grid" title="Grid" aria-pressed={!isMap} onClick={() => onChange(false)}>
-        <GeneralGrid size={20} aria-hidden="true" />
-      </button>
-      <button type="button" aria-label="Map" title="Map" aria-pressed={isMap} onClick={() => onChange(true)}>
-        <GeneralMapPin size={20} aria-hidden="true" />
-      </button>
+    <div ref={root} className="shop-lb-view">
+      <SegmentedSwitchIcon
+        aria-label="View"
+        size="md"
+        options={VIEWS}
+        value={isMap ? "map" : "grid"}
+        onChange={(view) => {
+          toggled.current = true;
+          onChange(view === "map");
+        }}
+      />
     </div>
   );
 }
@@ -116,19 +106,6 @@ const RENTAL_PERIODS = PERIOD_OPTIONS.map((p) => ({ days: daysByPeriod[p], label
 
 function landsListingFilters(f: LandFilters, owner: string | null, page = 1): LandFilters {
   return { ...f, owner, page, minEstateSize: f.minEstateSize || (f.category === "parcel" ? "" : "1") };
-}
-
-function useWide(query = "(min-width: 901px)"): boolean {
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const m = window.matchMedia(query);
-    const on = () => setWide(m.matches);
-    on();
-    m.addEventListener?.("change", on);
-    return () => m.removeEventListener?.("change", on);
-  }, [query]);
-  return wide;
 }
 
 function Sentinel({ onVisible, active }: { onVisible(): void; active: boolean }) {
@@ -156,7 +133,6 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   const showOwned = !!account && (isMap ? params.get("owned") !== "false" : params.get("owned") === "true");
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const wide = useWide();
 
   useEffect(() => {
     setSearchDraft(filters.search);
@@ -208,6 +184,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
     setParams(q, { replace });
   };
 
+  const viewToggled = useRef(false);
   const setView = (map: boolean) => {
     if (map === isMap) return;
     const q = new URLSearchParams();
@@ -236,7 +213,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   };
 
   const tiles = useResource<TilesResult>(isMap ? (signal) => (loadTiles ? loadTiles(signal) : fetchTiles({ signal })) : null, [isMap]);
-  const owned = useResource(account && isMap ? (signal) => fetchOwnedLand(account, { client: client ?? shopClient(), signal }) : null, [account, client, isMap]);
+  const owned = useResource(account && isMap ? (signal) => fetchOwnedLand(account, { client: client ?? shopClient(), signal, sleep: defaultSleep }) : null, [account, client, isMap]);
   const listKey = landsListKey(filters, showOwned ? account : null);
   const listing = useResource(
     !isMap ? (signal) => fetchLandNfts(landsListingFilters(filters, showOwned ? account : null), { client: client ?? shopClient(), signal }) : null,
@@ -302,17 +279,24 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
         <h1 className="shop-lb__sr">LAND</h1>
         <LandManaModal />
         <LandManaNotice className="shop-lb-mananote" />
-        <section className="shop-lb-map" aria-label="LAND map">
+        <section className={`shop-lb-map${tiles.status === "error" ? " shop-lb-map--failed" : ""}`} aria-label="LAND map">
           {tiles.status === "error" ? (
-            <div className="shop-land-note shop-land-note--error" role="alert">
-              <p>{tiles.error instanceof MapNotReadyError ? tiles.error.message : "The LAND map could not be loaded."}</p>
-              <Button size="sm" variant="secondary" onClick={tiles.reload}>
-                Try again
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setView(false)}>
-                Show the list instead
-              </Button>
-            </div>
+            <Alert
+              tone={tiles.error instanceof MapNotReadyError ? "warning" : "error"}
+              role="alert"
+              actions={
+                <>
+                  <Button size="sm" variant="secondary" onClick={tiles.reload}>
+                    Try again
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setView(false)}>
+                    Show the list instead
+                  </Button>
+                </>
+              }
+            >
+              {tiles.error instanceof MapNotReadyError ? tiles.error.message : "The LAND map could not be loaded."}
+            </Alert>
           ) : (
             <LandMap
               className="shop-lb-map__atlas"
@@ -328,19 +312,11 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
           )}
           <div className="shop-lb-maptop">
             <div className="shop-lb-maptop__filters">
-              <label className="shop-lb-square">
-                <input type="checkbox" checked={mapSale} onChange={(e) => setMapLayer("onlyOnSale", e.target.checked)} /> Available to buy
-              </label>
-              <label className="shop-lb-square">
-                <input type="checkbox" checked={mapRent} onChange={(e) => setMapLayer("onlyOnRent", e.target.checked)} /> Available to rent
-              </label>
-              {account ? (
-                <label className="shop-lb-square">
-                  <input type="checkbox" checked={showOwned} onChange={(e) => setMapLayer("owned", e.target.checked)} /> Owned by me
-                </label>
-              ) : null}
+              <CheckboxLabel label="Available to buy" checked={mapSale} onCheckedChange={(on) => setMapLayer("onlyOnSale", on)} />
+              <CheckboxLabel label="Available to rent" checked={mapRent} onCheckedChange={(on) => setMapLayer("onlyOnRent", on)} />
+              {account ? <CheckboxLabel label="Owned by me" checked={showOwned} onCheckedChange={(on) => setMapLayer("owned", on)} /> : null}
             </div>
-            <ViewToggle isMap onChange={setView} />
+            <ViewToggle isMap onChange={setView} toggled={viewToggled} />
             {/* On phones this bar spans the map's top edge over its status corner: the age shows here instead, while the map does. */}
             {tiles.status === "error" ? null : (
               <div className="shop-lb-maptop__age">
@@ -354,7 +330,6 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </p>
           ) : null}
         </section>
-        <LandWalletNotice />
       </div>
     );
   }
@@ -367,12 +342,11 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
         <div className={`shop-lb__sidebar${filtersOpen ? " is-open" : ""}`}>
           <div className="shop-lb__sheethead">
             <span>Filters</span>
-            <button type="button" onClick={() => setFiltersOpen(false)}>
+            <Button size="sm" onClick={() => setFiltersOpen(false)}>
               Done
-            </button>
+            </Button>
           </div>
           <ShopLandFilters filters={filters} onChange={(patch, how) => update(patch, {}, how)} rentalPeriods={RENTAL_PERIODS} />
-          {wide ? <LandWalletNotice /> : null}
         </div>
         <section className="shop-lb__main" aria-label="LAND results" aria-busy={listing.status === "loading"}>
           <LandManaNotice className="shop-lb-mananote" />
@@ -409,11 +383,10 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
                     leading={<GeneralSearch size={20} />}
                   />
                 </form>
-                <ViewToggle isMap={false} onChange={setView} />
+                <ViewToggle isMap={false} onChange={setView} toggled={viewToggled} />
               </div>
             }
           />
-          {wide ? null : <LandWalletNotice />}
           {listing.status === "loading" && !listing.data ? (
             <ul className="shop-lb-grid" aria-hidden="true">
               {Array.from({ length: 12 }, (_, i) => (
@@ -423,19 +396,13 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               ))}
             </ul>
           ) : outage ? (
-            <div className="shop-land-note shop-land-note--warn" role="status">
-              <p>LAND listings cannot be shown right now: {outage.message} This is a delay in our index, not an empty market.</p>
-              <Button size="sm" variant="secondary" onClick={listing.reload}>
-                Try again
-              </Button>
-            </div>
+            <Alert tone="warning" actions={<Button size="sm" variant="secondary" onClick={listing.reload}>Try again</Button>}>
+              LAND listings cannot be shown right now. This is a delay in our index, not an empty market.
+            </Alert>
           ) : listing.status === "error" ? (
-            <div className="shop-land-note shop-land-note--error" role="alert">
-              <p>The LAND listings could not be loaded.</p>
-              <Button size="sm" variant="secondary" onClick={listing.reload}>
-                Try again
-              </Button>
-            </div>
+            <Alert tone="error" actions={<Button size="sm" variant="secondary" onClick={listing.reload}>Try again</Button>}>
+              The LAND listings could not be loaded.
+            </Alert>
           ) : listing.data && listing.data.results.length === 0 ? (
             <EmptyState
               appearance="shop"
@@ -462,12 +429,9 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               </ul>
               {hasMore ? <Sentinel active={!moreNow.loading} onVisible={loadMore} /> : null}
               {moreNow.failed ? (
-                <div className="shop-land-note shop-land-note--error shop-lb-more" role="alert">
-                  <p>More LAND could not be loaded.</p>
-                  <Button size="sm" variant="secondary" onClick={() => setMore({ ...moreNow, failed: false })}>
-                    Try again
-                  </Button>
-                </div>
+                <Alert tone="error" className="shop-lb-more" actions={<Button size="sm" variant="secondary" onClick={() => setMore({ ...moreNow, failed: false })}>Try again</Button>}>
+                  More LAND could not be loaded.
+                </Alert>
               ) : null}
             </>
           ) : null}

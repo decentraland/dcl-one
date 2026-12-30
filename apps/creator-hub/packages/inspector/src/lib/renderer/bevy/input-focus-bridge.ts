@@ -21,6 +21,11 @@
  * Modelled on bevy-editor's `embed.ts` forwardEngineKeys (same engine + iframe
  * setup).
  */
+import { usedByTool } from '../tool-keys';
+
+const copies = new WeakSet<Event>();
+/** Whether a host key event is this bridge's copy of one the engine window had. */
+export const isEngineKeyCopy = (event: Event) => copies.has(event);
 
 // BARE (unmodified) keys the inspector treats as editor shortcuts. Deliberately
 // excludes every fly-camera movement key — w/a/s/d/space — so those stay
@@ -99,6 +104,10 @@ export interface InputFocusBridgeOptions {
    * Injected rather than imported so the bridge stays a pure function of its
    * options. Defaults to never-armed. */
   isTransformInputArmed?: () => boolean;
+  /** True while Enter opens what is selected. Defaults to never. */
+  isEnterShortcut?: () => boolean;
+  /** Called when the viewport is double-clicked. */
+  onDoubleClick?: () => void;
 }
 
 /**
@@ -112,7 +121,9 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
   const isTransformInputArmed = options.isTransformInputArmed ?? (() => false);
 
   const onKey = (e: KeyboardEvent) => {
-    if (!isForwardedKey(e, isTransformInputArmed)) return;
+    if (usedByTool(e)) return;
+    const isEnter = e.key === 'Enter' && options.isEnterShortcut?.();
+    if (!isEnter && !isForwardedKey(e, isTransformInputArmed)) return;
     const isModifierCombo = e.metaKey || e.ctrlKey;
     // In Interact mode (editing off), a BARE editor-shortcut key (F, Delete…)
     // must reach only the running scene, not fire the editor action — don't forward
@@ -138,34 +149,41 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
     //    dispatch on `document` alone would miss the body-bound ones.
     const doc = hostWindow.document;
     const target = (doc && (doc.body ?? doc)) ?? hostWindow;
-    target.dispatchEvent(
-      new KeyboardEvent(e.type, {
-        key: e.key,
-        code: e.code,
-        keyCode: e.keyCode,
-        which: e.which,
-        shiftKey: e.shiftKey,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
-        altKey: e.altKey,
-        bubbles: true,
-        cancelable: true,
-      } as KeyboardEventInit),
-    );
+    const copy = new KeyboardEvent(e.type, {
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode,
+      which: e.which,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      bubbles: true,
+      cancelable: true,
+    } as KeyboardEventInit);
+    copies.add(copy);
+    target.dispatchEvent(copy);
   };
 
-  // Returning to the viewport resumes movement without a deliberate focus click.
-  const onPointerDown = () => iframe?.focus();
+  // Returning to the viewport resumes movement without a deliberate focus click. An engine
+  // that already has the focus keeps it: focusing the iframe again can blur the engine in the
+  // middle of the press, which ends a held button (see tool-surface-bridge.ts).
+  const onPointerDown = () => {
+    if (!engineWindow.document?.hasFocus()) iframe?.focus();
+  };
+  const onDoubleClick = () => options.onDoubleClick?.();
 
   for (const type of ['keydown', 'keyup'] as const) {
     engineWindow.addEventListener(type, onKey as EventListener, { capture: true });
   }
   engineWindow.addEventListener('pointerdown', onPointerDown, { capture: true });
+  engineWindow.addEventListener('dblclick', onDoubleClick, { capture: true });
 
   return () => {
     for (const type of ['keydown', 'keyup'] as const) {
       engineWindow.removeEventListener(type, onKey as EventListener, { capture: true } as never);
     }
     engineWindow.removeEventListener('pointerdown', onPointerDown, { capture: true } as never);
+    engineWindow.removeEventListener('dblclick', onDoubleClick, { capture: true } as never);
   };
 }

@@ -142,6 +142,23 @@ impl Drop for Observation {
     }
 }
 
+/// Give a known request counter a zero baseline before the first error reaches a scrape.
+pub fn initialize_request_counter(
+    component: &'static str,
+    route: &str,
+    method: &Method,
+    status: axum::http::StatusCode,
+) {
+    REQUESTS
+        .handle_owned([
+            component.into(),
+            route.to_owned().into(),
+            self::method(method).into(),
+            status.as_str().to_owned().into(),
+        ])
+        .increment(0);
+}
+
 /// Install once on the assembled host. Dropping the service future records cancellation.
 pub fn instrument(router: Router, default_component: &'static str) -> Router {
     router.layer(from_fn(move |mut req: Request, next: Next| async move {

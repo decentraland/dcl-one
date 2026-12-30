@@ -35,6 +35,27 @@ describe("router", () => {
     all("node", ["/credits", "/credits/balance", "/worlds/a.dcl.eth/comms", "/cast/watcher-token", "/rpc", "/social-rpc"]);
   });
 
+  it("routes the profile's friends reads with or without pagination to the node", () => {
+    all("node", ["/v2/friends", "/v2/friends?limit=1&offset=0"]);
+  });
+
+  it("routes mutual friends reads for a single address to the node", () => {
+    const path = "/v2/users/0x1234567890123456789012345678901234567890/mutual-friends";
+    all("node", [path, `${path}?limit=10&offset=20`]);
+  });
+
+  it("keeps other v2 paths outside the friends proxy", () => {
+    all("site", [
+      "/v2/friendship-requests",
+      "/v2/friends/list",
+      "/v2/users//mutual-friends",
+      "/v2/users/a/b/mutual-friends",
+      "/v2/users/a?next=/mutual-friends",
+      "/v2/users/a/mutual-friends-extra",
+      "/v2/users/a/profile",
+    ]);
+  });
+
   it("keeps the Cast stream and watch pages on the site", () => {
     all("site", ["/cast/s/abc", "/cast/w/abc"]);
   });

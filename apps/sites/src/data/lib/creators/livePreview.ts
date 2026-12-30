@@ -144,6 +144,9 @@ export type DefinitionOverrides = {
   loop?: boolean
 }
 
+/** What a new wearable gets; spread in because this @dcl/schemas type has no such key. */
+const NEW_WEARABLE_FLAGS = { useVertexColor: true }
+
 /**
  * A minimal definition-with-blobs the preview renders straight from the GLB. Every push and a loop
  * toggle change the id: the iframe deep-equals successive updates (two Blobs compare equal) and the
@@ -195,7 +198,8 @@ export function buildDefinition(
       replaces: [],
       removesDefaultHiding,
       tags: [],
-      representations: [{ bodyShapes, mainFile: MODEL_KEY, contents, overrideHides: hides, overrideReplaces: [] }]
+      representations: [{ bodyShapes, mainFile: MODEL_KEY, contents, overrideHides: hides, overrideReplaces: [] }],
+      ...NEW_WEARABLE_FLAGS
     }
   }
 }

@@ -1268,6 +1268,282 @@ describe('when the Events cards page opens on a touch screen', () => {
     await session.send('Emulation.clearDeviceMetricsOverride')
   })
 
+  it.each(['Today', 'Tomorrow'])(
+    'honours native taps and swipes on %s at 390px',
+    async (day) => {
+      const errors = session.runtimeErrors.length
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await session.navigate(server.resolvedUrls!.local[0]!)
+      await session.send('Page.bringToFront')
+      const date = () =>
+        evaluate<string>(`document.querySelector('[data-calendar] nav li span')?.textContent`)
+      const settled = () =>
+        expect
+          .poll(() => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`), {
+            timeout: 3000
+          })
+          .toBe(0)
+      const arrow = (side: string) =>
+        evaluate(`document.querySelector('[data-calendar] nav button:${side}-child').click()`)
+      await expect.poll(date).toBe('Today')
+      await evaluate('document.fonts.ready')
+      if (day === 'Tomorrow') {
+        await arrow('last')
+        await expect.poll(date).toBe(day)
+        await settled()
+      }
+      // Keep each pointer's trace until the end. A late native click belongs to the
+      // original gesture even when the next one targets the same control.
+      await evaluate(`(() => {
+        const calendar = document.querySelector('[data-calendar]')
+        calendar.scrollIntoView({ block: 'start' })
+        window.gestures = []
+        for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click']) {
+          document.addEventListener(type, event => {
+            if (!event.isTrusted) return
+            if (type === 'pointerdown') {
+              const active = gestures.at(-1)
+              active.id = event.pointerId
+              active.hit = Boolean(event.target.closest(active.selector))
+            }
+            const gesture = gestures.find(g => g.id === event.pointerId)
+            if (!gesture) return
+            const target = event.target.closest('button,a') || event.target
+            const name = target.getAttribute('aria-label') || target.getAttribute('href') || target.tagName
+            if (type !== 'pointermove') gesture.events.push([type, Math.round(performance.now()), name])
+            if (type === 'click') gesture.sent++
+          }, true)
+        }
+        calendar.addEventListener('click', event => {
+          if (!event.isTrusted) return
+          if (event.target.closest('a')) event.preventDefault()
+          const gesture = gestures.find(g => g.id === event.pointerId)
+          if (gesture && event.target.closest(gesture.selector)) gesture.acted++
+        })
+      })()`)
+      const results = []
+      const next = day === 'Today' ? 'Tomorrow' : 'Friday'
+      const reminder = 'article button[aria-label^="Remind me:"]'
+      for (const target of ['article a', 'nav button:last-child', reminder]) {
+        const distances = target === reminder ? [50, 90] : [6, 12, 30, 50, 90]
+        for (const distance of distances) {
+          for (const dx of [-distance, distance]) {
+            const index: number = results.length
+            const point = await evaluate<{ x: number; y: number }>(`(() => {
+              const selector = '[data-calendar] ${target}'
+              const rect = document.querySelector(selector).getBoundingClientRect()
+              gestures.push({ selector, events: [], sent: 0, acted: 0 })
+              return {
+                x: rect.x + rect.width / 2 - visualViewport.offsetLeft,
+                y: rect.y + rect.height / 2 - visualViewport.offsetTop
+              }
+            })()`)
+            await session.send('Input.dispatchTouchEvent', {
+              type: 'touchStart',
+              touchPoints: [point]
+            })
+            // A single-move drag makes Chromium on Linux drop the next tap even on plain HTML.
+            const steps = distance >= 30 ? 6 : 1
+            const start = performance.now()
+            for (let step = 1; step <= steps; step++) {
+              const remaining = start + (100 * (step - 1)) / steps - performance.now()
+              if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
+              await session.send('Input.dispatchTouchEvent', {
+                type: 'touchMove',
+                touchPoints: [{ ...point, x: point.x + (dx * step) / steps }]
+              })
+            }
+            await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            // Wait for the actual click on taps. Leave a quiet interval for a drag.
+            const sent = await evaluate<number>(`(async () => {
+              const deadline = performance.now() + ${distance === 6 ? 1500 : 500}
+              const gesture = gestures[${index}]
+              while (performance.now() < deadline && !gesture.sent)
+                await new Promise(resolve => setTimeout(resolve, 20))
+              return gesture.sent
+            })()`)
+            await settled()
+            const current = await date()
+            results.push({ target, dx, sent, current })
+            if (current !== day) {
+              await arrow(current === next ? 'first' : 'last')
+              await expect.poll(date).toBe(day)
+              await settled()
+            }
+          }
+        }
+      }
+      const traces =
+        await evaluate<
+          { id: number; hit: boolean; sent: number; acted: number; events: unknown[] }[]
+        >('gestures')
+      expect(traces).toHaveLength(results.length)
+      for (const [i, result] of results.entries()) {
+        const { target, dx, sent, current } = result
+        const trace = traces[i]!
+        const opposite = i % 2 === 0 ? i + 1 : i - 1
+        const label = `${day} ${target} ${dx} sent by deadline: ${sent}, trace: ${JSON.stringify(trace)}`
+        expect(trace.hit, label).toBe(true)
+        expect(trace.sent, label).toBe(sent)
+        expect(trace.acted, label).toBe(sent)
+        expect(sent, label).toBe(results[opposite]!.sent)
+        if (Math.abs(dx) >= 50) {
+          expect(sent, label).toBe(0)
+          expect(current, label).toBe(dx < 0 ? next : 'Today')
+        } else {
+          expect([0, 1], label).toContain(sent)
+          if (Math.abs(dx) === 6) expect(sent, label).toBe(1)
+          if (Math.abs(dx) === 30) expect(sent, label).toBe(0)
+          expect(current, label).toBe(target.startsWith('nav') && sent === 1 ? next : day)
+        }
+      }
+      expect(session.runtimeErrors.slice(errors)).toEqual([])
+    },
+    60000
+  )
+
+  it('tracks touch, settles and scrolls between days on a 390px phone', async () => {
+    const errors = session.runtimeErrors.length
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await session.navigate(server.resolvedUrls!.local[0]!)
+    await session.send('Page.bringToFront')
+    const date = () =>
+      evaluate(`document.querySelector('[data-calendar] nav li span')?.textContent`)
+    await expect.poll(date).toBe('Today')
+    await evaluate(`document.fonts.ready`)
+    const list = '[data-calendar] ul[aria-label="Events for Today"]'
+    await evaluate(`document.querySelector('${list}').scrollIntoView({block:'start'})`)
+    // Keep the first and last card's keyboard outline outside the vertical bounds.
+    expect(
+      await evaluate(
+        `getComputedStyle(document.querySelector('${list}').parentElement.parentElement.parentElement).overflow`
+      )
+    ).toBe('clip visible')
+    const position = async () => (await rect(list)).x
+    const origin = await position()
+    const drag = async (dx: number, dy = 0) => {
+      for (let i = 0; i <= 6; i++) {
+        await session.send('Input.dispatchTouchEvent', {
+          type: i ? 'touchMove' : 'touchStart',
+          touchPoints: [{ x: 200 + (dx * i) / 6, y: 250 + (dy * i) / 6 }]
+        })
+      }
+    }
+    const release = () =>
+      session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    const action = () =>
+      evaluate(
+        `getComputedStyle(document.querySelector('[data-calendar] nav').parentElement).touchAction`
+      )
+    expect(await action()).toBe('pan-y pinch-zoom')
+    await drag(-130, 10)
+    await expect.poll(position).toBeCloseTo(origin - 130, 0)
+    const next = '[data-calendar] ul[aria-label="Events for Tomorrow"]'
+    expect((await rect(next)).x).toBeCloseTo(origin - 130 + 360, 0)
+    await release()
+    await expect.poll(date).toBe('Tomorrow')
+    const middle = await evaluate<number>(`(() => {
+      const incoming = document.querySelector('${next}')
+      const animation = incoming.closest('[data-swipe]').getAnimations({subtree:true}).find(a => a.effect.getTiming().duration === 400)
+      animation.pause()
+      animation.currentTime = 200
+      const x = incoming.getBoundingClientRect().x
+      animation.play()
+      return x
+    })()`)
+    // CSS ease is 80.24% through the remaining travel at half time.
+    expect(middle).toBeCloseTo(origin + (360 - 130) * (1 - 0.8024), 0)
+    const settled = () => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`)
+    await expect.poll(settled).toBe(0)
+    expect((await rect(next)).x).toBeCloseTo(origin, 0)
+    // A second gesture interrupts the first slide. Friday has no cards.
+    await drag(130)
+    await release()
+    await expect.poll(date).toBe('Today')
+    await drag(-120)
+    await release()
+    await expect.poll(date).toBe('Tomorrow')
+    await drag(-120)
+    await release()
+    await expect.poll(date).toBe('Friday')
+    await expect.poll(settled).toBe(0)
+    expect(await evaluate(`document.querySelector('[data-calendar] p').textContent`)).toBe(
+      'No events this day.'
+    )
+    const previous = () => evaluate(`document.querySelector('[data-calendar] nav button').click()`)
+    await previous()
+    await expect.poll(date).toBe('Tomorrow')
+    expect(await settled()).toBe(1)
+    await expect.poll(settled).toBe(0)
+    await previous()
+    await expect.poll(date).toBe('Today')
+    await expect.poll(settled).toBe(0)
+    await evaluate(`document.querySelector('${list}').scrollIntoView({block:'start'})`)
+    await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.8 })
+    try {
+      await expect.poll(action).toBe('auto')
+      await drag(-120)
+      await release()
+      await expect.poll(() => evaluate('visualViewport.offsetLeft')).toBeGreaterThan(0)
+      expect(await date()).toBe('Today')
+    } finally {
+      await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+    }
+    await expect.poll(action).toBe('pan-y pinch-zoom')
+    const start = await evaluate<number>('scrollY')
+    await drag(15, -140)
+    await release()
+    await expect.poll(() => evaluate('scrollY')).toBeGreaterThan(start + 30)
+    expect(await date()).toBe('Today')
+    expect(session.runtimeErrors.slice(errors)).toEqual([])
+  })
+
+  it.each([360, 390, 1024])(
+    'keeps the decorative icon out of the visible live actions at %ipx',
+    async (width) => {
+      const errorStart = session.runtimeErrors.length
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+      await session.navigate(server.resolvedUrls!.local[0]!)
+      await session.send('Page.bringToFront')
+      await expect
+        .poll(() => evaluate(`document.querySelectorAll('[data-live-fallback] article').length`))
+        .toBe(1)
+      for (const selector of [LIVE_NOW_CARD, '[data-live-fallback] article']) {
+        const card = await evaluate<{ hidden: string; painted: boolean; share: number }>(`(() => {
+          const root = document.querySelector(${JSON.stringify(selector)})
+          const decor = root.querySelector('[class*="decor"]')
+          return {
+            hidden: decor.getAttribute('aria-hidden'),
+            painted: decor.checkVisibility({ opacityProperty: true }),
+            share: root.querySelector('button[aria-label*="Share"]').getBoundingClientRect().width
+          }
+        })()`)
+        expect(card.share).toBeGreaterThan(0)
+        expect(card.hidden).toBe('true')
+        expect(card.painted).toBe(false)
+      }
+      expect(session.runtimeErrors.slice(errorStart)).toEqual([])
+    }
+  )
+
   it.each([360, 390])(
     'should open both compact covers by touch and keep card actions separate at %ipx',
     async (width) => {

@@ -19,7 +19,13 @@ const ICON_SIZE = 18;
 const isMac = /Mac|iPhone|iPod|iPad/.test(navigator.userAgent);
 const prefixKey = isMac ? '⌘' : 'ctrl';
 
-const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomOut }) => {
+const Shortcuts: React.FC<Props> = ({
+  viewport,
+  areaSelect,
+  onResetCamera,
+  onZoomIn,
+  onZoomOut,
+}) => {
   const [showShortcuts, setShowShortcuts] = React.useState(false);
   // Measure the viewport container, never the shared canvas: Bevy hides that canvas
   // (display:none) while its iframe renders, so observing it reports height 0 and the
@@ -44,28 +50,49 @@ const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomO
   return (
     <div className="Shortcuts">
       <div className="Buttons">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={onResetCamera}
-        >
-          <ResetCameraIcon size={ICON_SIZE} />
-        </Button>
+        <InfoTooltip
+          text="Reset Camera"
+          trigger={
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-label="Reset Camera"
+              onClick={onResetCamera}
+            >
+              <ResetCameraIcon size={ICON_SIZE} />
+            </Button>
+          }
+          position="top center"
+        />
         <div className="ZoomButtons">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onZoomIn}
-          >
-            <ZoomInIcon size={ICON_SIZE} />
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onZoomOut}
-          >
-            <ZoomOutIcon size={ICON_SIZE} />
-          </Button>
+          <InfoTooltip
+            text="Zoom In"
+            trigger={
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-label="Zoom In"
+                onClick={onZoomIn}
+              >
+                <ZoomInIcon size={ICON_SIZE} />
+              </Button>
+            }
+            position="top center"
+          />
+          <InfoTooltip
+            text="Zoom Out"
+            trigger={
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-label="Zoom Out"
+                onClick={onZoomOut}
+              >
+                <ZoomOutIcon size={ICON_SIZE} />
+              </Button>
+            }
+            position="top center"
+          />
         </div>
         <InfoTooltip
           text="View Shortcuts"
@@ -73,6 +100,7 @@ const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomO
             <Button
               variant="secondary"
               size="sm"
+              aria-label="View Shortcuts"
               className={cx({ Active: showShortcuts })}
               onClick={handleToggleShortcutsOverlay}
             >
@@ -123,6 +151,28 @@ const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomO
                 Hold<span className="Key">{prefixKey}</span>and click
               </div>
             </div>
+            {areaSelect && (
+              <>
+                <div className="Item">
+                  <div className="Title">Select an Area</div>
+                  <div className="Description">
+                    <span className="Key">Click & Drag</span>
+                  </div>
+                </div>
+                <div className="Item">
+                  <div className="Title">Add an Area</div>
+                  <div className="Description">
+                    Hold<span className="Key">shift</span>and drag
+                  </div>
+                </div>
+                <div className="Item">
+                  <div className="Title">Deselect an Area</div>
+                  <div className="Description">
+                    Hold<span className="Key">{prefixKey}</span>and drag
+                  </div>
+                </div>
+              </>
+            )}
             <div className="Item">
               <div className="Title">Save</div>
               <div className="Description">

@@ -1,5 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { GeneralCloseThick } from '@dcl/one-ui';
 import type { Entity } from '@dcl/ecs';
 
 import { isValidIdentifier } from '../../../../../lib/sdk/operations/validators';
@@ -8,8 +9,7 @@ import { DiamondPlus } from '../../DiamondPlus';
 import { usePopoverPosition } from '../../../../ui/usePopoverPosition';
 import type { FieldConfig } from '../field-configs';
 import { isActionNameTaken } from '../../../code/bindings';
-import { addBindAction, bindAttribute, unbindAttribute, useCodeState } from '../../../code/store';
-import { TrashIcon } from '../../../icons';
+import { addBindAction, bindEvent, unbindAttribute, useCodeState } from '../../../code/store';
 
 import './CallbackField.css';
 
@@ -42,7 +42,7 @@ export const CallbackField: React.FC<CallbackFieldProps> = ({ field, entity, bou
   const pick = useCallback(
     (name: string | null) => {
       if (name === null) void unbindAttribute(id, field.path);
-      else void bindAttribute(id, field.path, thunkExprFor(field, name));
+      else void bindEvent(id, field.path, thunkExprFor(field, name));
       setOpen(false);
     },
     [id, field],
@@ -71,12 +71,12 @@ export const CallbackField: React.FC<CallbackFieldProps> = ({ field, entity, bou
         {bound ? (
           <button
             type="button"
-            className="ui-designer-callback-clear ui-designer-icon-btn ui-designer-compact"
+            className="ui-designer-callback-clear"
             aria-label={`Clear ${label}`}
             title={`Clear ${label}`}
             onClick={() => void unbindAttribute(id, field.path)}
           >
-            <TrashIcon />
+            <GeneralCloseThick aria-hidden="true" />
           </button>
         ) : null}
       </div>
@@ -101,7 +101,7 @@ interface CallbackMenuProps {
   onDismiss: () => void;
 }
 
-const MENU_WIDTH = 200;
+const MENU_WIDTH = 240;
 
 const CallbackMenu: React.FC<CallbackMenuProps> = ({
   field,
@@ -134,9 +134,10 @@ const CallbackMenu: React.FC<CallbackMenuProps> = ({
       setError('Name already in use');
       return;
     }
-    await addBindAction(trimmed);
-    onPick(trimmed);
-  }, [bindingSurface, name, onPick]);
+    // Refused: the reason shows above the GUIs list, and there is nothing to bind.
+    if ((await addBindAction(trimmed)) === false) onDismiss();
+    else onPick(trimmed);
+  }, [bindingSurface, name, onDismiss, onPick]);
 
   const option = (key: string, text: string, selected: boolean, onClick: () => void) => (
     <button

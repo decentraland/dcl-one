@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { placesKeys } from "@/data/lib/catalyst/places/discover";
+import { LIVE_FEED_LIMIT, placesKeys } from "@/data/lib/catalyst/places/discover";
 import { fetchDestinations, type DestinationPage, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
 import { pageSid } from "@/core/lib/telemetry/session";
 import { usePrivateQueryLifecycle } from "@/features/components/chrome/usePrivateQueryLifecycle";
@@ -45,7 +45,7 @@ type Feeds = { browse?: Destination[] | Error; live?: Destination[] | Promise<De
 
 function serve(feeds: Feeds) {
   vi.mocked(fetchDestinations).mockImplementation(async (params: DestinationParams = {}) => {
-    const pick = params.only_favorites || params.owner ? feeds.member : params.limit === 40 ? feeds.live : feeds.browse;
+    const pick = params.only_favorites || params.owner ? feeds.member : params.limit === LIVE_FEED_LIMIT ? feeds.live : feeds.browse;
     if (pick instanceof Error) throw pick;
     const data = await (pick ?? []);
     return { data, total: feeds.total ?? data.length, received: data.length, copy: null };
@@ -465,12 +465,16 @@ describe("Places page", () => {
     let resolveLive: (rows: Destination[]) => void;
     let rejectLive: (reason: Error) => void;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       serve({ live: new Promise<Destination[]>((resolve, reject) => {
         resolveLive = resolve;
         rejectLive = reject;
       }) });
       renderPage();
+      // The skeleton can render before the Live Now request starts awaiting the deferred response.
+      await waitFor(() => {
+        expect(fetchDestinations).toHaveBeenCalledWith(expect.objectContaining({ limit: LIVE_FEED_LIMIT }), expect.anything());
+      });
     });
 
     it("replaces the four noninteractive skeletons with the matching live cards", async () => {
@@ -1045,6 +1049,20 @@ describe("Places page", () => {
         });
       });
 
+      describe("and reading an empty section again fails", () => {
+        beforeEach(async () => {
+          serve({ member: [] });
+          ({ client } = renderPage("/places?tab=favourites"));
+          await screen.findByText("You haven't favourited any places yet.");
+          serve({ member: new Error("503") });
+          await act(() => client.invalidateQueries({ queryKey: ["private", MEMBER, "places"] }));
+        });
+
+        it("should say it may be out of date", async () => {
+          expect(await screen.findByText("Couldn't refresh this list")).toBeTruthy();
+        });
+      });
+
       describe("and a favourite with people in it is opened on desktop", () => {
         beforeEach(async () => {
           serve({ member: [destination({ title: "Busy favourite", user_count: 7 })] });
@@ -1061,12 +1079,128 @@ describe("Places page", () => {
         });
       });
 
+      describe.each([
+        ["favourites", { only_favorites: true }],
+        ["my", { owner: MEMBER }],
+      ])("and the %s section holds more places than one read brings", (tab, asks) => {
+        const place = (n: number) => destination({ id: `place-${n}`, title: `Place ${n}` });
+        const offsets = () => vi.mocked(fetchDestinations).mock.calls.flatMap(([params]) => (params?.only_favorites || params?.owner ? [params.offset ?? 0] : []));
+        const more = () => screen.queryByRole("button", { name: "Load more places" });
+        let next: Destination[];
+        let failing: boolean;
+        let down: boolean;
+
+        beforeEach(async () => {
+          next = [place(100), place(102)];
+          failing = false;
+          vi.mocked(fetchDestinations).mockImplementation(async (params: DestinationParams = {}) => {
+            if (!params.only_favorites && !params.owner) return { data: [], total: 0, received: 0, copy: null };
+            if (params.offset === 100 && failing) throw new Error("503");
+            // A full first page, of which the page could read two rows.
+            return params.offset === 100 ? { data: next, total: 103, received: 3, copy: null } : { data: [place(0), place(99)], total: 103, received: 100, copy: null };
+          });
+          ({ user, client } = renderPage(`/places?tab=${tab}`));
+          await screen.findByRole("link", { name: "Place 0" });
+        });
+
+        it("should read on with Load more, asking for the member's list from where the first page ended", async () => {
+          fireEvent.click(more()!);
+          await screen.findByRole("link", { name: "Place 102" });
+          expect(fetchDestinations).toHaveBeenLastCalledWith(expect.objectContaining({ ...asks, limit: 100, offset: 100 }), expect.objectContaining({ identity: auth.current.identity }));
+          expect(offsets()).toEqual([0, 100]);
+          expect(more()).toBeNull();
+        });
+
+        it("should show a place that moved onto the next page once", async () => {
+          next = [place(99), place(102)];
+          fireEvent.click(more()!);
+          await screen.findByRole("link", { name: "Place 102" });
+          expect(screen.getAllByRole("link", { name: "Place 99" })).toHaveLength(1);
+        });
+
+        it("should keep the places read when the next page fails, and try that page again", async () => {
+          failing = true;
+          fireEvent.click(more()!);
+          const alert = await screen.findByText(LOAD_ERROR);
+          expect(alert).toBeTruthy();
+          expect(screen.getByRole("link", { name: "Place 99" })).toBeTruthy();
+          failing = false;
+          fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+          await screen.findByRole("link", { name: "Place 102" });
+          expect(offsets()).toEqual([0, 100, 100]);
+        });
+
+        describe("and reading them again fails", () => {
+          const notice = () => screen.queryByText("Couldn't refresh this list");
+          let read: DestinationParams[];
+
+          beforeEach(async () => {
+            const answer = vi.mocked(fetchDestinations).getMockImplementation()!;
+            read = [];
+            down = true;
+            vi.mocked(fetchDestinations).mockImplementation(async (params = {}, options) => {
+              if (down) throw new Error("503");
+              if (params.only_favorites || params.owner) read.push(params);
+              return answer(params, options);
+            });
+            await act(() => client.invalidateQueries({ queryKey: ["private", MEMBER, "places"] }));
+            await waitFor(() => expect(notice()).toBeTruthy());
+          });
+
+          it("should keep the places read, with a way to try again instead of the next page", () => {
+            expect(screen.getByRole("link", { name: "Place 0" })).toBeTruthy();
+            expect(within(screen.getByText("Couldn't refresh this list").closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "Retry" })).toBeTruthy();
+            expect(more()).toBeNull();
+          });
+
+          it("should offer the next page after a retry that works", async () => {
+            down = false;
+            fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]!);
+            await waitFor(() => expect(notice()).toBeNull());
+            fireEvent.click(more()!);
+            await screen.findByRole("link", { name: "Place 102" });
+            expect(read.map(({ offset }) => offset)).toEqual([0, 100]);
+          });
+
+          it("should also try again from the end of the list", async () => {
+            down = false;
+            fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[1]!);
+            await waitFor(() => expect(more()).toBeTruthy());
+            expect(notice()).toBeNull();
+          });
+
+          it("should still wait for a refresh after a like changes a card", async () => {
+            vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: true });
+            vi.mocked(savePlaceLike).mockResolvedValue(undefined as never);
+            vi.mocked(loadPlaceRating).mockResolvedValue(0.42);
+            fireEvent.pointerEnter(screen.getByRole("link", { name: "Place 0" }));
+            await waitFor(() => expect(screen.getByLabelText("Like Place 0").getAttribute("aria-pressed")).toBe("false"));
+            fireEvent.click(screen.getByLabelText("Like Place 0"));
+            await waitFor(() => expect(screen.getByText("42%")).toBeTruthy());
+            expect(notice()).toBeTruthy();
+            expect(more()).toBeNull();
+          });
+        });
+
+        it("should update the approval of a place on a later page after a like", async () => {
+          vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: true });
+          vi.mocked(savePlaceLike).mockResolvedValue(undefined as never);
+          vi.mocked(loadPlaceRating).mockResolvedValue(0.42);
+          fireEvent.click(more()!);
+          const link = await screen.findByRole("link", { name: "Place 102" });
+          fireEvent.pointerEnter(link);
+          await waitFor(() => expect(screen.getByLabelText("Like Place 102").getAttribute("aria-pressed")).toBe("false"));
+          fireEvent.click(screen.getByLabelText("Like Place 102"));
+          await waitFor(() => expect(screen.getByText("42%")).toBeTruthy());
+        });
+      });
+
       describe("and the account switches and then signs out", () => {
         beforeEach(async () => {
           serve({ member: [destination({ title: "Old account scene" })] });
           ({ user, client } = renderPage("/places?tab=favourites"));
           await screen.findByRole("link", { name: "Old account scene" });
-          client.setQueryData(["private", MEMBER, "places", "mine"], { data: [destination({ title: "Private mine" })] });
+          client.setQueryData(["private", MEMBER, "places", "mine"], { pages: [{ data: [destination({ title: "Private mine" })], total: 1, copy: null }], pageParams: [0] });
           auth.current = { isConnected: true, identity: { signer: "0x00000000000000000000000000000000000000dd" } };
           serve({ member: [destination({ title: "New account scene" })] });
         });
@@ -1171,13 +1305,25 @@ describe("Places page", () => {
         ).toMatch(/^\/play/);
       });
 
+      it("should send a signed-out visitor to sign-in before rating or saving", async () => {
+        for (const action of ["Like", "Dislike", "Favorite"]) await user.click(within(dialog).getByRole("button", { name: action }));
+        expect(openSignIn).toHaveBeenCalledTimes(3);
+      });
+
       it("should show the description", () => {
         expect(within(dialog).getByText("Come by")).toBeTruthy();
       });
 
-      it("should open the shared scene dialog and close on Escape, returning focus to the card", () => {
+      it("should let the phone back label dismiss the dialog and restore focus to the card", async () => {
+        const back = within(dialog).getByRole("button", { name: "Back to Places" });
+        await user.click(within(back).getByText("Back to Places"));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(link);
+      });
+
+      it("should open the shared place dialog and close on Escape, returning focus to the card", () => {
         expect(dialog.tagName).toBe("DIALOG");
-        expect(dialog.getAttribute("data-layout")).toBe("scene");
+        expect(dialog.getAttribute("data-layout")).toBe("detail");
         // The native dialog keeps focus inside in a browser; jsdom does not move it, so Escape goes to the dialog.
         fireEvent.keyDown(dialog, { key: "Escape" });
         expect(screen.queryByRole("dialog")).toBeNull();
@@ -1197,10 +1343,12 @@ describe("Places page", () => {
       });
 
       it("should stay silent when the clipboard refuses and confirm once it accepts", async () => {
-        await user.click(screen.getByRole("button", { name: "Copy link" }));
+        await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Share Quiet" }));
+        await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
         await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
         expect(screen.queryByText("Copied!")).toBeNull();
-        await user.click(screen.getByRole("button", { name: "Copy link" }));
+        await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Share Quiet" }));
+        await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
         expect(await screen.findByText("Copied!")).toBeTruthy();
         expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/places/plaza`);
       });

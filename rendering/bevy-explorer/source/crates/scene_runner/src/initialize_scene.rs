@@ -21,8 +21,8 @@ use common::{
     structs::{
         server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
         IVec2Arg, NearbyVoiceDisabled, PlayerParcelChanged, PreviewMode, PrimaryCamera,
-        ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, StartupScenes,
-        WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
+        ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, ServerConfiguration,
+        StartupScenes, WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
     },
     terrain::{Occupancy, TerrainChange, TerrainTargets, BORDER_PADDING},
     util::{TaskExt, TryPushChildrenEx},
@@ -67,6 +67,9 @@ use dcl_deno_ipc::spawn_scene;
 #[cfg(target_arch = "wasm32")]
 use dcl_wasm::spawn_scene;
 
+/// What a scene is called that has no title.
+pub(crate) const UNTITLED: &str = "???";
+
 #[derive(Default)]
 pub struct CrdtLoader;
 
@@ -100,6 +103,7 @@ impl Plugin for SceneLifecyclePlugin {
         app.init_resource::<CurrentSceneLoading>();
         app.init_resource::<LiveScenes>();
         app.init_resource::<RequiredScenes>();
+        app.init_resource::<SceneLoadRetry>();
         app.init_resource::<ScenePointers>();
         app.init_resource::<SceneList>();
         app.init_resource::<PortableScenes>();
@@ -122,7 +126,7 @@ impl Plugin for SceneLifecyclePlugin {
         app.add_event::<PlayerParcelChanged>();
         app.add_systems(PostUpdate, player_parcel_report());
 
-        app.add_systems(PostUpdate, realm_lifecycle_systems().in_set(RealmLifecycle));
+        app.add_systems(PostUpdate, realm_lifecycle_systems());
     }
 }
 
@@ -136,14 +140,15 @@ fn player_parcel_report() -> ScheduleConfigs<ScheduleSystem> {
 }
 
 /// The realm lifecycle, in the order the plugin runs it.
-fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
+pub(crate) fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
     (
         process_realm_change,
         load_active_entities.run_if(not(resource_exists::<WorldHold>)),
         process_scene_lifecycle,
     )
         .chain()
-        .into_configs()
+        .in_set(RealmLifecycle)
+        .before(bevy::transform::TransformSystem::TransformPropagate)
 }
 
 #[derive(Component, Debug)]
@@ -165,6 +170,76 @@ pub enum SceneLoading {
 
 #[derive(Component)]
 pub struct SceneEntityDefinitionHandle(pub Handle<EntityDefinition>);
+
+/// On a scene whose load failed (`SceneLoading::Failed`) because its entity definition, main.crdt
+/// or main js could not be downloaded for a reason that may pass (`ipfs::may_pass_on_retry`: a
+/// connection error, a timeout or stall, a status that is not a definitive client error). The
+/// lifecycle loads such a scene again while it is still required (`process_scene_lifecycle`),
+/// unless [`SceneLoadRetry`] turns that off. Every other failure is final while the scene stays
+/// in range: a definitive status for its content, a file that does not parse, a scene that
+/// started and then broke.
+#[derive(Component)]
+pub struct SceneLoadMayPass;
+
+/// On a scene the lifecycle spawned in place of a failed one ([`SceneLoadMayPass`]), with how
+/// many attempts failed in a row before it. The failed entity hands the count over as this one
+/// spawns, so the count lives and ends with the scene's entities: a scene spawned for any other
+/// reason (coming into range, `/reload`) starts from none. A scene loading again does not hold
+/// back the other scenes as the player's own scene or a startup scene does on its first load. Its
+/// load time counts from its own spawn, and a failure is not reported again (`load_timing`).
+#[derive(Component)]
+pub struct SceneLoadRetried(pub(crate) u32);
+
+/// When a scene whose load may pass is loaded again, in app time. Only the lifecycle inserts it,
+/// on a failed scene it will load again.
+#[derive(Component)]
+pub struct SceneLoadRetryAt(pub(crate) Duration);
+
+/// Whether the lifecycle loads a scene again after a failure that may pass. It does by default.
+#[derive(Resource)]
+pub struct SceneLoadRetry {
+    enabled: bool,
+}
+
+impl Default for SceneLoadRetry {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl SceneLoadRetry {
+    /// For an app where another owner recovers the scenes that fail to load (the orchestrated
+    /// headless server removes and re-adds them): the lifecycle never loads one again.
+    pub fn off() -> Self {
+        Self { enabled: false }
+    }
+
+    /// Whether the lifecycle loads a scene entity in the state `loading`, whose failure may pass
+    /// ([`SceneLoadMayPass`]) or not, again: once its wait is over, while the scene is required.
+    /// The one rule the lifecycle, the settling waits, the debug panel and the portables list
+    /// read.
+    pub fn loads_again(&self, loading: Option<&SceneLoading>, may_pass: bool) -> bool {
+        self.enabled && may_pass && matches!(loading, Some(SceneLoading::Failed))
+    }
+}
+
+/// Marks `scene`, whose load failed with `error`, as one to load again if the failure may pass.
+fn mark_may_pass(commands: &mut Commands, scene: Entity, error: &bevy::asset::AssetLoadError) {
+    if ipfs::may_pass_on_retry(error) {
+        commands.entity(scene).try_insert(SceneLoadMayPass);
+    }
+}
+
+/// The wait before a scene whose load failed `failures` times in a row in a way that may pass is
+/// loaded again: the downloader's own window first (a sooner request reads the failure it
+/// remembers, `ipfs::DOWNLOAD_RETRY_AFTER`), then twice as long each time, at most the longest
+/// wait a server may ask for (`platform::http::MAX_RETRY_AFTER`).
+pub(crate) fn scene_load_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    ipfs::DOWNLOAD_RETRY_AFTER
+        .saturating_mul(1 << doublings)
+        .min(::platform::http::MAX_RETRY_AFTER)
+}
 
 /// The portion of an immutable deployment still active in a pinned parcel snapshot.
 #[derive(Component)]
@@ -261,8 +336,9 @@ pub(crate) fn load_scene_json(
 
         match ipfas.load_state(h_scene.0.id()) {
             bevy::asset::LoadState::Loaded => (),
-            bevy::asset::LoadState::Failed(_) => {
+            bevy::asset::LoadState::Failed(error) => {
                 fail("Scene entity could not be loaded");
+                mark_may_pass(&mut commands, entity, &error);
                 continue;
             }
             _ => continue,
@@ -338,8 +414,9 @@ pub(crate) fn load_scene_javascript(
         if let Some(ref h_crdt) = crdt {
             match ipfas.load_state(h_crdt) {
                 bevy::asset::LoadState::Loaded => (),
-                bevy::asset::LoadState::Failed(_) => {
-                    fail("scene.json could not be loaded");
+                bevy::asset::LoadState::Failed(error) => {
+                    fail("main.crdt could not be loaded");
+                    mark_may_pass(&mut commands, root, &error);
                     continue;
                 }
                 _ => continue,
@@ -456,7 +533,7 @@ pub(crate) fn load_scene_javascript(
         let title = meta
             .display
             .and_then(|display| display.title)
-            .unwrap_or("???".to_owned());
+            .unwrap_or(UNTITLED.to_owned());
 
         let storage_root = storage_root(portable, || {
             let about_url = ipfas.ipfs().about_url().unwrap_or_default();
@@ -656,7 +733,7 @@ pub(crate) fn load_scene_javascript(
 /// over, so its limit grows with each connected region's parcel count; every other realm (a
 /// World, a preview, an editor) gives its scenes one fixed height limit.
 fn scene_bound_regions(parcels: &HashSet<IVec2>, realm: &CurrentRealm) -> Vec<BoundRegion> {
-    let city = !realm.config.lists_scenes() && !realm.is_local();
+    let city = realm.is_city();
     scene_regions(parcels.iter().copied())
         .into_iter()
         .map(|region| {
@@ -753,8 +830,9 @@ pub(crate) fn initialize_scene(
 
         match asset_server.load_state(initial_data.js.id()) {
             bevy::asset::LoadState::Loaded => (),
-            bevy::asset::LoadState::Failed(_) => {
+            bevy::asset::LoadState::Failed(error) => {
                 fail("main js could not be loaded");
+                mark_may_pass(&mut commands, root, &error);
                 continue;
             }
             _ => continue,
@@ -1048,6 +1126,10 @@ pub struct ScenePointers {
     bake_clip: Option<(IVec2, IVec2)>,
     crcs: Vec<Vec<Option<u32>>>,
     terrain: TerrainTargets,
+    // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
+    // definition it is read from is dropped when the scene unloads. None until then, and again
+    // from the next realm's terrain reset.
+    landscape: Option<bool>,
     // The realm's scenes are all placed (a World's listed scenes, or its content server
     // listing every active scene), so a parcel none of them covers is empty rather than unknown;
     // there is no pointer request to answer for it.
@@ -1068,6 +1150,7 @@ impl Default for ScenePointers {
             bake_clip: None,
             crcs: Default::default(),
             terrain: Default::default(),
+            landscape: None,
             all_scenes_known: false,
             bases: Default::default(),
             generation: 0,
@@ -1181,24 +1264,93 @@ impl ScenePointers {
     /// Start terrain afresh for a new realm. Worlds get Unity's extra border padding.
     pub fn reset_terrain(&mut self, world: bool) {
         self.terrain.reset(world);
+        self.landscape = None;
     }
 
     pub fn terrain(&self) -> &TerrainTargets {
         &self.terrain
     }
 
-    /// Inclusive parcel bounds of the coast. A World's terrain bounds are known up front from its
-    /// scenes; a city only resolves pointers around the player, so use its map bounds with the
-    /// terrain padding instead (Genesis is occupied out to its map edges, so this matches
-    /// unity-explorer's manifest bounds).
-    pub fn coast_bounds(&self) -> Option<(IVec2, IVec2)> {
+    /// Whether the realm has a landscape, once [`Self::set_landscape`] has kept it.
+    pub fn landscape(&self) -> Option<bool> {
+        self.landscape
+    }
+
+    pub fn set_landscape(&mut self, enabled: bool) {
+        self.landscape = Some(enabled);
+    }
+
+    /// Whether the realm has a landscape: a realm of one scene has none when that scene sets
+    /// `landscapeTerrain: false`. The realm's scenes are the ones its `about` lists and the ones
+    /// on the parcels it lists. None until those parcels have resolved and that scene's
+    /// definition has loaded.
+    pub fn find_landscape(
+        &self,
+        realm: &CurrentRealm,
+        definitions: &Assets<EntityDefinition>,
+    ) -> Option<bool> {
+        let mut scenes = HashSet::new();
+        for urn in realm.config.scenes_urn.iter().flatten() {
+            let Some(hash) = IpfsPath::new_from_urn::<EntityDefinition>(&urn.replace('?', "?=&"))
+                .ok()
+                .and_then(|path| path.context_free_hash().ok().flatten())
+            else {
+                return Some(true);
+            };
+            scenes.insert(hash);
+        }
+        for parcel in realm.config.local_parcels() {
+            if let PointerResult::Exists { hash, .. } = self.get(parcel)? {
+                scenes.insert(hash.clone());
+            }
+        }
+        let mut scenes = scenes.into_iter();
+        let (Some(hash), None) = (scenes.next(), scenes.next()) else {
+            return Some(true);
+        };
+        let (_, definition) = definitions
+            .iter()
+            .find(|(_, definition)| definition.id == hash)?;
+        Some(
+            definition
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("landscapeTerrain"))
+                .and_then(|value| value.as_bool())
+                != Some(false),
+        )
+    }
+
+    /// Inclusive parcel bounds of the terrain, the one rule both the coast and the teleport check
+    /// read. A World's are known up front from its scenes; a city only resolves pointers around
+    /// the player, so its are `city_parcels` with the terrain padding (Genesis is occupied out to
+    /// its map edges, so this matches unity-explorer's manifest bounds). None for a city whose
+    /// `city_parcels` are empty.
+    fn terrain_bounds(&self, city_parcels: (IVec2, IVec2)) -> Option<(IVec2, IVec2)> {
         if self.terrain.is_world() {
             return self.terrain.bounds();
         }
-        let (min, max) = self.realm_bounds;
+        let (min, max) = city_parcels;
         min.cmple(max)
             .all()
             .then(|| (min - BORDER_PADDING, max + BORDER_PADDING))
+    }
+
+    /// Inclusive parcel bounds a teleport inside the realm lands within: its terrain
+    /// ([`Self::terrain_bounds`]), a city's from the parcels its `about` names (its map, a
+    /// project's parcels), not the scenes resolved so far. None, so any parcel, while the realm
+    /// has no landscape or it is not known yet, and in a city whose `about` names no parcels.
+    pub fn teleport_bounds(&self, config: &ServerConfiguration) -> Option<(IVec2, IVec2)> {
+        if self.landscape != Some(true) {
+            return None;
+        }
+        self.terrain_bounds(listed_bounds(config))
+    }
+
+    /// Inclusive parcel bounds of the coast: the terrain's ([`Self::terrain_bounds`]), a city's
+    /// from its realm bounds.
+    pub fn coast_bounds(&self) -> Option<(IVec2, IVec2)> {
+        self.terrain_bounds(self.realm_bounds)
     }
 
     /// Fix the terrain grid and its height scale across offline captures of the same city.
@@ -1410,6 +1562,23 @@ impl PointerResult {
     }
 }
 
+/// Inclusive parcel bounds of the parcels a realm's `about` names: its map's regions and a
+/// project's parcels. Empty (min above max) when it names none.
+fn listed_bounds(config: &ServerConfiguration) -> (IVec2, IVec2) {
+    let map = config.map.iter().flat_map(|map| map.sizes.iter());
+    let (min, max) = map.fold((IVec2::MAX, IVec2::MIN), |(min, max), region| {
+        (
+            min.min(IVec2::new(region.left, region.bottom)),
+            max.max(IVec2::new(region.right, region.top)),
+        )
+    });
+    config
+        .local_parcels()
+        .fold((min, max), |(min, max), parcel| {
+            (min.min(parcel), max.max(parcel))
+        })
+}
+
 pub fn parcels_in_range(
     focus: &GlobalTransform,
     range: f32,
@@ -1580,6 +1749,43 @@ impl ListedParcels {
     }
 }
 
+/// A World can cover thousands of parcels with one scene. Walk its pointers only as
+/// far as the listed hashes require, keeping earlier matches for later URNs.
+fn missing_scene_urns<'a>(
+    urns: &[String],
+    pointers: impl Iterator<Item = &'a PointerResult>,
+) -> (Vec<IpfsPath>, HashMap<String, String>) {
+    let mut available = HashSet::new();
+    let mut placed = pointers.filter_map(|pointer| match pointer {
+        PointerResult::Nothing => None,
+        PointerResult::Exists { hash, .. } => Some(hash.as_str()),
+    });
+    let mut paths = Vec::new();
+    let mut lookup = HashMap::new();
+    for urn in urns {
+        let Ok(path) = IpfsPath::new_from_urn::<EntityDefinition>(urn) else {
+            continue;
+        };
+        let Ok(Some(hash)) = path.context_free_hash() else {
+            continue;
+        };
+        if available.contains(hash.as_str()) {
+            continue;
+        }
+        for found in placed.by_ref() {
+            available.insert(found);
+            if found == hash {
+                break;
+            }
+        }
+        if !available.contains(hash.as_str()) {
+            paths.push(path);
+            lookup.insert(hash, urn.clone());
+        }
+    }
+    (paths, lookup)
+}
+
 fn load_active_entities(
     current_realm: Res<CurrentRealm>,
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
@@ -1625,22 +1831,7 @@ fn load_active_entities(
         *stored_parcels = ListedParcels::none();
 
         // set current realm and clear
-        // take map bounds
-        let map_data = current_realm.config.map.as_ref();
-        let (mut bounds_min, mut bounds_max) = map_data
-            .map(|data| data.sizes.iter())
-            .unwrap_or_default()
-            .fold((IVec2::MAX, IVec2::MIN), |(min, max), region| {
-                (
-                    min.min(IVec2::new(region.left, region.bottom)),
-                    max.max(IVec2::new(region.right, region.top)),
-                )
-            });
-        // take local parcel bounds
-        for parcel in current_realm.config.local_parcels() {
-            bounds_min = bounds_min.min(parcel);
-            bounds_max = bounds_max.max(parcel);
-        }
+        let (bounds_min, bounds_max) = listed_bounds(&current_realm.config);
         pointers.set_realm(bounds_min, bounds_max);
         pointers.reset_terrain(current_realm.config.lists_scenes());
         for mut context in global_crdt.iter_mut() {
@@ -1895,42 +2086,9 @@ fn load_active_entities(
                 ));
             }
         } else {
-            // TODO perf might be worth caching available and required
-            let available_hashes = pointers
-                .pointers
-                .values()
-                .flat_map(|ptr| match ptr {
-                    PointerResult::Nothing => None,
-                    PointerResult::Exists { hash, .. } => Some(hash.as_str()),
-                })
-                .collect::<HashSet<_>>();
-
-            let required_hashes_and_urns = current_realm
-                .config
-                .scenes_urn
-                .as_ref()
-                .unwrap()
-                .iter()
-                .flat_map(|urn| {
-                    IpfsPath::new_from_urn::<EntityDefinition>(urn)
-                        .ok()
-                        .and_then(|path| {
-                            path.context_free_hash()
-                                .unwrap_or_default()
-                                .map(|hash| (hash, path, urn))
-                        })
-                })
-                .filter(|(hash, ..)| !available_hashes.contains(hash.as_str()))
-                .collect::<Vec<_>>();
-
-            let required_paths = required_hashes_and_urns
-                .iter()
-                .map(|(_, path, _)| path.clone())
-                .collect::<Vec<_>>();
-            let lookup = HashMap::from_iter(
-                required_hashes_and_urns
-                    .into_iter()
-                    .map(|(hash, _, urn)| (hash, urn.clone())),
+            let (required_paths, lookup) = missing_scene_urns(
+                current_realm.config.scenes_urn.as_ref().unwrap(),
+                pointers.pointers.values(),
             );
 
             // issue request if either parcels or urns are non-empty, so that we populate `PointerResult::Nothing`s
@@ -1967,7 +2125,7 @@ fn load_active_entities(
             Ok(res) => {
                 ipfas.ipfs().record_scene_batch(res.len());
                 *consecutive_fetch_fail_count = 0;
-                *fetch_count = (*fetch_count * 2).min(1000);
+                *fetch_count = (*fetch_count * 2).min(ipfs::MAX_ACTIVE_ENTITY_POINTERS);
                 res
             }
             Err(e) => {
@@ -2119,7 +2277,7 @@ pub struct WaveSlotSince(Duration);
 pub fn process_scene_lifecycle(
     mut commands: Commands,
     portables: Res<PortableScenes>,
-    focus: Query<&GlobalTransform, With<PrimaryUser>>,
+    focus: Query<(&GlobalTransform, Option<&OutOfWorld>), With<PrimaryUser>>,
     camera: Query<&GlobalTransform, (With<PrimaryCamera>, With<Camera>)>,
     scene_entities: Query<
         (
@@ -2129,11 +2287,20 @@ pub fn process_scene_lifecycle(
             Option<&SceneLoading>,
             Has<SuperUserScene>,
             Option<&WaveSlotSince>,
+            (
+                Has<SceneLoadMayPass>,
+                Option<&SceneLoadRetryAt>,
+                Option<&SceneLoadRetried>,
+            ),
         ),
         Or<(With<SceneLoading>, With<RendererSceneContext>)>,
     >,
     range: Res<SceneLoadDistance>,
-    (mut live_scenes, mut required_scenes): (ResMut<LiveScenes>, ResMut<RequiredScenes>),
+    (mut live_scenes, mut required_scenes, load_retry): (
+        ResMut<LiveScenes>,
+        ResMut<RequiredScenes>,
+        Res<SceneLoadRetry>,
+    ),
     mut spawn: EventWriter<LoadSceneEvent>,
     pointers: Res<ScenePointers>,
     imposter_scene: Res<CurrentImposterScene>,
@@ -2148,7 +2315,7 @@ pub fn process_scene_lifecycle(
     let mut required_scene_ids: HashMap<(String, Option<String>), bool> = HashMap::new();
 
     // add nearby scenes to requirements
-    let Ok(focus) = focus.single() else {
+    let Ok((focus, out_of_world)) = focus.single() else {
         return;
     };
     let player_parcel = vec3_to_parcel(focus.translation());
@@ -2269,19 +2436,71 @@ pub fn process_scene_lifecycle(
 
     let mut existing_ids = HashSet::new();
     let mut removed_hashes = Vec::default();
+    // the failed scenes to load again this pass, by hash: the failed entity, the count it hands
+    // over and its spawn time. It stays live until a pass spawns its replacement
+    let mut due_retries: HashMap<&String, (Entity, u32)> = HashMap::new();
 
     // despawn any no-longer required entities
     let mut current_scene_loading = false;
     let mut startup_loading = false;
     // the scenes holding a wave slot: spawned into one, still loading and not stalled
     let mut wave_loading = 0usize;
-    for (entity, scene_hash, maybe_ctx, maybe_loading, is_super, slot_since) in &scene_entities {
-        let kept = match keep_entities.get(&entity) {
-            Some((hash, _)) => {
-                existing_ids.insert(*hash);
+    for (
+        entity,
+        scene_hash,
+        maybe_ctx,
+        maybe_loading,
+        is_super,
+        slot_since,
+        (may_pass, retry_at, retried),
+    ) in &scene_entities
+    {
+        // the entity is kept while in range, so the scene isn't spawned again; after a failure
+        // that may pass, once its wait is over and while the scene is required, the scene is
+        // spawned again below, in its place
+        let failures = retried.map_or(0, |retried| retried.0).saturating_add(1);
+        let mut due = false;
+        let kept_hash = keep_entities.get(&entity).map(|(hash, _)| *hash);
+        let loads_again = load_retry.loads_again(maybe_loading, may_pass);
+        if let Some(hash) = kept_hash.filter(|_| loads_again) {
+            match retry_at {
+                None => {
+                    let delay = scene_load_retry_delay(failures);
+                    info!(
+                        "scene {hash}: loading it again in {delay:?} ({failures} failed in a row)"
+                    );
+                    commands
+                        .entity(entity)
+                        .try_insert(SceneLoadRetryAt(time.elapsed() + delay));
+                }
+                Some(at) => {
+                    due = time.elapsed() >= at.0 && required_scenes.hashes.contains(hash);
+                }
+            }
+        }
+        // a scene loading again does not hold back the other scenes as the player's own scene or
+        // a startup scene does on its first load, since it may keep failing; one that is not
+        // exempt still takes a wave slot
+        let is_retry = retried.is_some();
+
+        let kept = match kept_hash {
+            Some(hash) => {
+                if due {
+                    due_retries.insert(&scene_hash.0, (entity, failures));
+                } else {
+                    existing_ids.insert(hash);
+                }
                 true
             }
             None => {
+                // Read the departing hierarchy before the queued recursive despawn.
+                // During a teleport the partition can still describe the old location.
+                if range.stand_ins
+                    && !out_of_world.is_some_and(OutOfWorld::shows_loading_screen)
+                    && maybe_ctx.is_some()
+                {
+                    commands.run_system_cached_with(crate::scene_lod::keep_scene_draws, entity);
+                }
                 if let Ok(mut commands) = commands.get_entity(entity) {
                     info!("despawning {:?}", entity);
                     commands.despawn();
@@ -2291,8 +2510,8 @@ pub fn process_scene_lifecycle(
             }
         };
 
-        // a failed load is terminal: the entity is kept (so the scene isn't respawned while
-        // in range) but it will never get further, so it must not defer other scenes. a
+        // a failed load gets no further on this entity (the scene may be spawned again in its
+        // place, above), so it must not defer other scenes. a
         // frozen scene never advances its tick, so it's as loaded as it's going to get;
         // without the exemption a scene frozen before tick 7 defers other scenes (and
         // imposters) forever
@@ -2306,7 +2525,7 @@ pub fn process_scene_lifecycle(
         let is_current = current_scene
             .as_ref()
             .is_some_and(|(current_hash, _)| &scene_hash.0 == current_hash);
-        if is_current && still_loading {
+        if is_current && still_loading && !is_retry {
             current_scene_loading = true;
         }
 
@@ -2328,7 +2547,7 @@ pub fn process_scene_lifecycle(
                 .iter()
                 .any(|scene| !scene.flagged && scene.hash.as_ref() == Some(&scene_hash.0))
         });
-        if (is_super || startup_portable) && still_loading {
+        if (is_super || startup_portable) && still_loading && !is_retry {
             startup_loading = true;
         }
     }
@@ -2347,7 +2566,11 @@ pub fn process_scene_lifecycle(
             .filter(|scene| !scene.flagged)
             .any(|scene| match &scene.hash {
                 None => !scene.failed,
-                Some(hash) => portables.contains_key(hash) && !existing_ids.contains(hash),
+                Some(hash) => {
+                    portables.contains_key(hash)
+                        && !existing_ids.contains(hash)
+                        && !due_retries.contains_key(hash)
+                }
             })
     });
     // hold the world until the startup set has come up: its requests (a movement
@@ -2361,6 +2584,7 @@ pub fn process_scene_lifecycle(
     if let Some(current_scene) = current_scene.as_ref() {
         if required_scene_ids.contains_key(current_scene)
             && (!existing_ids.contains(&current_scene.0) || current_scene_loading)
+            && !due_retries.contains_key(&current_scene.0)
         {
             defer_to_current_scene = true;
             // if the current scene is not even spawned, spawn only that scene
@@ -2406,10 +2630,15 @@ pub fn process_scene_lifecycle(
             }
         }
         let camera = camera_facing(&camera);
+        // a scene loading again after a failure, which may keep failing, comes after the scenes
+        // of its own ring loading for the first time, so a host that fails many scenes at once
+        // does not fill the wave with their reloads; it still comes before farther rings
         wave.sort_by_cached_key(|((hash, _), _)| {
             let parcels = parcels_by_hash.get(hash.as_str()).into_iter().flatten();
-            scene_partition(focus.translation(), camera, parcels.copied())
-                .load_priority(Tier::Scene)
+            let priority = scene_partition(focus.translation(), camera, parcels.copied())
+                .load_priority(Tier::Scene);
+            let is_retry = due_retries.contains_key(hash);
+            (priority.tier, priority.parcel_distance, is_retry, priority)
         });
     }
     wave.truncate(free);
@@ -2417,11 +2646,23 @@ pub fn process_scene_lifecycle(
     let exempt = exempt.into_iter().map(|scene| (scene, false));
     let wave = wave.into_iter().map(|scene| (scene, true));
     for (((required_scene_hash, maybe_urn), super_user), takes_slot) in exempt.chain(wave) {
+        // a scene loaded again replaces its failed entity, despawned first so that the hash is
+        // released before the new entity registers it, and takes over its count
+        let retry = due_retries.get(required_scene_hash).copied();
+        if let Some((failed, _)) = retry {
+            debug!("loading scene {required_scene_hash} again in place of {failed:?}");
+            if let Ok(mut failed) = commands.get_entity(failed) {
+                failed.despawn();
+            }
+        }
         let mut scene = commands.spawn((
             SceneHash(required_scene_hash.clone()),
             SceneLoading::SceneSpawned,
             crate::load_timing::SpawnedAt(web_time::Instant::now()),
         ));
+        if let Some((_, failures)) = retry {
+            scene.insert(SceneLoadRetried(failures));
+        }
         if takes_slot {
             scene.insert(WaveSlotSince(time.elapsed()));
         }
@@ -2457,6 +2698,10 @@ pub fn process_scene_lifecycle(
 )]
 pub struct SceneHash(pub String);
 
+pub(crate) fn scene_is_parked(root: &Transform) -> bool {
+    root.translation.y < 0.0
+}
+
 /// Raises a scene from its parking spot below the world once it is ready (its fifth tick, broken
 /// or frozen), and in preview mode lays the grid plane under each of its parcels. Until then a
 /// loading scene shows nothing of its own and its stand-in (the near LOD, else the far LOD, else
@@ -2488,7 +2733,7 @@ fn animate_ready_scene(
         // or paused by the inspector. Without the frozen case, a scene frozen before tick 5 has its
         // (already-spawned) main.crdt content stuck underground and looks empty until unfrozen.
         let frozen = ctx.blocked.contains(FROZEN_BLOCK);
-        if transform.translation.y < 0.0 && (ctx.tick_number >= 5 || ctx.broken() || frozen) {
+        if scene_is_parked(&transform) && (ctx.tick_number >= 5 || ctx.broken() || frozen) {
             transform.translation.y = 0.0;
         }
 

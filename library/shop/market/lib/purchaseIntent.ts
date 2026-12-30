@@ -12,35 +12,20 @@
 //
 // Every layer is decoded and encoded again, and must come out byte for byte the same: nothing unread rides along.
 // A NAME bought with Credits is its own intent: the node signs its route (`customExternalCallSignature`), so the call
-// is held to the confirmed price and MANA, one credit.
+// is held to the confirmed price and MANA, one credit, and to a route for the confirmed NAME and account through the
+// executor the book pairs with the manager.
 //
 // The checks are pure: no reads, no clock, no memory of what was signed (`intentProvider.ts` keeps that).
 
-import { decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAbiItem, toFunctionSelector, type Hex } from "viem";
+import { decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAbiItem, keccak256, toFunctionSelector, type Hex } from "viem";
 
+import { parseNameLabel } from "../../model/asset";
 import type { ChainId } from "../../model/chain";
 import type { Quote } from "../../model/settlement";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI } from "../../checkout/chain/abi";
-import { createShopContracts, type ContractInfo, type MetaTxStyle } from "../../checkout/chain/contracts";
+import { createShopContracts, type ContractInfo } from "../../checkout/chain/contracts";
 import { listingPriceMatches, manaPriceQuote, RATE_DISCOUNT, storePriceMatches } from "../../checkout/lib/settlement-terms";
-import {
-  ADDRESS,
-  ASSET_TYPE,
-  chainSalt,
-  DOMAIN_FIELDS,
-  DOMAIN_TYPES,
-  emptyBytes,
-  hasExactly,
-  HEX,
-  IntentMismatchError,
-  isRecord,
-  lower,
-  mismatch,
-  sameFields,
-  uint,
-  WORD,
-  type IntentAsset,
-} from "./intentParts";
+import { ADDRESS, ASSET_TYPE, emptyBytes, HEX, IntentMismatchError, isRecord, lower, mismatch, readMetaTransaction, WORD, type IntentAsset } from "./intentParts";
 
 /** One item the account confirmed buying, at the terms its offer was reviewed at. A line of quantity 3 is three. */
 export type PurchaseUnit = {
@@ -95,6 +80,8 @@ export type NameIntent = {
   priceWei: bigint;
   /** The MANA the confirmed payment takes from the wallet, in wei: 0 with Credits alone. */
   manaWei: bigint;
+  /** The NAME as confirmed and as the route is asked for, exactly as typed: the route's salt binds it. */
+  name: string;
 };
 
 const USE_CREDITS = getAbiItem({ abi: CREDITS_MANAGER_ABI, name: "useCredits" });
@@ -136,6 +123,19 @@ const COLLECTION_MANAGERS: Partial<Record<number, string>> = {
 // The contracts as the Shop's book lists them: the CreditsManager's address is the intent's (the Shop's current one).
 const BOOK = createShopContracts(() => null);
 
+/** The NAME executor's `execute((address,bytes,bytes))`: the custom external call a NAME route runs. */
+export const NAME_ROUTE_SELECTOR = toFunctionSelector("execute((address,bytes,bytes))");
+const NAME_ROUTE_BINDING = [{ type: "string" }, { type: "string" }, { type: "address" }] as const;
+
+/**
+ * The first 16 bytes of `keccak256(abi.encode("dcl-one:name-route:v1", name, beneficiary))`, as `0x` and 32 hex digits:
+ * the half of a NAME route's signed salt that names what the route registers and for whom (the node's
+ * `name_route::route::binding`).
+ */
+export function nameRouteBinding(name: string, beneficiary: string): Hex {
+  return keccak256(encodeAbiParameters(NAME_ROUTE_BINDING, ["dcl-one:name-route:v1", name, beneficiary.toLowerCase() as Hex])).slice(0, 34) as Hex;
+}
+
 // The coupon's terms (CollectionDiscountCoupon) and the proofs its caller passes.
 const COUPON_DATA = [{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }] as const;
 const COUPON_CALLER_DATA = [{ type: "tuple", components: [{ name: "proofs", type: "bytes32[][]" }] }] as const;
@@ -157,35 +157,6 @@ type OnChainTrade = { sent: readonly OnChainAsset[]; received: readonly OnChainA
 type Settled =
   | { venue: "store"; contract: string; collection: string; itemId: bigint; price: bigint; beneficiary: string }
   | { venue: "market"; contract: string; trade: OnChainTrade; coupon: { couponAddress: string; discountType: bigint; discount: bigint } | null };
-
-function metaTxType(style: MetaTxStyle) {
-  return [
-    { name: "nonce", type: "uint256" },
-    { name: "from", type: "address" },
-    { name: style, type: "bytes" },
-  ] as const;
-}
-
-/**
- * The call a meta-transaction signs, when it is one for `account` to one of `targets`, under that contract's own domain
- * and type, with nothing else in its message.
- */
-function readMetaTx(typed: Record<string, unknown>, targets: readonly ContractInfo[], chainId: ChainId, account: string): { target: ContractInfo; data: Hex } {
-  if (typed.primaryType !== "MetaTransaction") mismatch("kind");
-  const { domain, types, message } = typed;
-  if (!hasExactly(domain, DOMAIN_FIELDS)) mismatch("domain");
-  const target = targets.find((t) => t.address === lower(domain.verifyingContract));
-  if (!target?.metaTx || domain.name !== target.name || domain.version !== target.version || lower(domain.salt) !== chainSalt(chainId)) mismatch("domain");
-  if (!isRecord(types)) mismatch("types");
-  // Wallets derive the domain's type from the domain when it is left out; written, it must be the domain's.
-  if ("EIP712Domain" in types && !sameFields(types.EIP712Domain, DOMAIN_TYPES)) mismatch("types");
-  if (Object.keys(types).filter((name) => name !== "EIP712Domain").length !== 1 || !sameFields(types.MetaTransaction, metaTxType(target.metaTx))) mismatch("types");
-  if (!hasExactly(message, ["nonce", "from", target.metaTx]) || uint(message.nonce) === null) mismatch("message");
-  if (lower(message.from) !== account.toLowerCase()) mismatch("from");
-  const data = message[target.metaTx];
-  if (typeof data !== "string" || !HEX.test(data) || data.length < 10) mismatch("call");
-  return { target, data: data.toLowerCase() as Hex };
-}
 
 /** `useCredits`, decoded, when `data` is exactly its canonical encoding. */
 function readUseCredits(data: Hex): UseCreditsCall {
@@ -373,7 +344,8 @@ export function checkPurchase(intent: PurchaseIntent, typed: Record<string, unkn
   const venues = [book?.collectionStore ?? null, ...(book?.offChainMarketplaces ?? [])].filter((c): c is ContractInfo => c !== null);
   const venueOf = (address: string): "store" | "market" | null =>
     address === book?.collectionStore?.address ? "store" : book?.offChainMarketplaces.some((m) => m.address === address) ? "market" : null;
-  const { target, data } = readMetaTx(typed, manager ? [manager, ...venues] : venues, chainId, account);
+  // Wallets derive the domain's type from the domain when it is left out, so a purchase may leave it out.
+  const { contract: target, call: data } = readMetaTransaction(typed, manager ? [manager, ...venues] : venues, (c) => c.metaTx, chainId, account, "derived");
 
   let items: Settled[];
   let credited = false;
@@ -411,20 +383,29 @@ export function checkPurchase(intent: PurchaseIntent, typed: Record<string, unkn
 
 /** Throws `IntentMismatchError` unless `typed` is the NAME's `useCredits` as confirmed. */
 export function checkName(intent: NameIntent, typed: Record<string, unknown>): void {
-  if (!isAddress(intent.account) || !isAddress(intent.manager)) mismatch("intent");
+  if (!isAddress(intent.account) || !isAddress(intent.manager) || parseNameLabel(intent.name) === null) mismatch("intent");
   if (typeof intent.priceWei !== "bigint" || intent.priceWei <= 0n || typeof intent.manaWei !== "bigint" || intent.manaWei < 0n || intent.manaWei > intent.priceWei) {
     mismatch("intent");
   }
   const manager = managerTarget(intent.chainId, intent.manager);
   if (!manager) mismatch("domain");
-  const { data } = readMetaTx(typed, [manager], intent.chainId, intent.account.toLowerCase());
+  const { call: data } = readMetaTransaction(typed, [manager], (c) => c.metaTx, intent.chainId, intent.account, "derived");
   const args = readUseCredits(data);
   // One credit, the confirmed price credited, no more MANA from the wallet than shown, and the route the node signed.
   if (args.credits.length !== 1 || args.creditsSignatures.length !== 1) mismatch("credits");
   if (args.maxCreditedValue !== intent.priceWei || args.maxUncreditedValue > intent.manaWei) mismatch("credits");
   if (emptyBytes(lower(args.customExternalCallSignature))) mismatch("credits");
   // The route is a call the manager checks the node's signature for: the custom path, never a venue call.
-  if (VENUE_SELECTORS.has(lower(args.externalCall.selector))) mismatch("call");
+  const call = args.externalCall;
+  if (VENUE_SELECTORS.has(lower(call.selector))) mismatch("call");
+  // The executor's `execute`, on the executor the book pairs with this manager; none paired, nothing signs.
+  const route = BOOK.chainContracts(intent.chainId)?.nameRoute ?? null;
+  if (!route || route.creditsManager !== manager.address) mismatch("call");
+  if (lower(call.target) !== route.executor || lower(call.selector) !== NAME_ROUTE_SELECTOR) mismatch("call");
+  // The node signs a route only once its bridge message registers this NAME for this account, and puts that pair's binding
+  // in the salt it signs; the manager runs the call only under that signature. So the binding is read here, never the
+  // bridge's own encoding.
+  if (lower(call.salt).slice(0, 34) !== nameRouteBinding(intent.name, intent.account)) mismatch("call");
 }
 
 /**

@@ -33,7 +33,7 @@ use sqlx::PgPool;
 use crate::jobs::{Jobs, PeriodicCfg};
 
 /// The settings `serve` resolves from `Config` (`SocialConfig`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Settings {
     /// `SEGMENT_SIGNING_KEY`; unset, every route answers 503.
     pub signing_key: Option<String>,
@@ -49,6 +49,12 @@ pub struct Settings {
     pub retention: Duration,
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
+}
+
 pub struct State {
     pub pool: PgPool,
     pub settings: Settings,
@@ -56,20 +62,26 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
+/// Follows the backlog: a full batch resumes after 5 s, so at most 1,000 rows a second and no
+/// burst of deletes and WAL after a long stop; otherwise look again in a minute.
+fn purge_delay(deleted: u64) -> Duration {
+    let full = deleted == store::PURGE_BATCH.unsigned_abs();
+    Duration::from_secs(if full { 5 } else { 60 })
+}
+
 impl State {
     pub fn new(pool: PgPool, settings: Settings) -> Self {
         Self { pool, settings }
     }
 
-    /// The hourly purge of rows older than the retention: at most a million
-    /// rows a pass, so the table keeps up with some 280 inserts a second.
+    /// Check retention every minute and pace the deletes of a backlog.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "client-events-purge",
-            PeriodicCfg::every(Duration::from_secs(3600))
+            PeriodicCfg::every(Duration::from_secs(5))
                 .with_jitter(Duration::from_secs(60))
-                .with_error_backoff(Duration::from_secs(3600)),
+                .with_error_backoff(Duration::from_secs(60)),
             move |ctx| {
                 let state = state.clone();
                 async move {
@@ -79,7 +91,7 @@ impl State {
                         tracing::info!(deleted, "client events purge pass");
                         ctx.progress(format!("deleted {deleted}"));
                     }
-                    Ok(())
+                    Ok(purge_delay(deleted))
                 }
             },
         );

@@ -37,7 +37,7 @@ export const MACHINE_PATHS: Record<string, string> = {
   EventsPage: "library/ui/apps/hud/features/events/EventsPage.tsx",
   PlacesPage: "library/ui/apps/hud/features/places/PlacesPage.tsx",
   MapPage: "library/ui/apps/hud/features/map/MapPage.tsx",
-  WorldVisitModal: "library/ui/apps/hud/components/WorldVisitModal.tsx",
+  chatLinkPrompts: "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
   "initialize_scene.rs":
     "rendering/bevy-explorer/source/crates/scene_runner/src/initialize_scene.rs",
   "scene_runner/lib.rs":
@@ -375,7 +375,7 @@ export const SECTIONS: FlowSection[] = [
             "panic \u{B7} wgpu error flood \u{B7} GPU lost \u{B7} no frames ~16 s",
           ),
           node("modal", "CRASH", {
-            sub: "\u{201C}The world crashed\u{201D} \u{B7} \u{201C}The 3D engine stopped unexpectedly.\u{201D}",
+            sub: "\u{201C}The world crashed\u{201D} \u{B7} \u{201C}The 3D engine stopped unexpectedly.\u{201D} \u{B7} from memory: \u{201C}The world ran out of memory\u{201D}",
           }),
         ],
         branches: [
@@ -498,7 +498,6 @@ export const SECTIONS: FlowSection[] = [
             chips: true,
             note: "rail bottom",
             items: [
-              node("chip", "Scene permissions"),
               node("chip", "Portables", { sub: "only while one runs" }),
               node("chip", "Skybox"),
               node("chip", "Volume"),
@@ -572,7 +571,9 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-coords",
             items: [
               click("coordinates in a message"),
-              node("modal", "JUMP TO THIS LOCATION?"),
+              node("modal", "TELEPORT PROMPT", {
+                sub: "the place\u{2019}s picture, name and creator",
+              }),
               click("Jump in"),
               node("jump", "travel", { href: "#go" }),
             ],
@@ -581,8 +582,8 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-world",
             items: [
               click("world link"),
-              node("modal", "VISIT WORLD?", {
-                sub: "\u{201C}Do you want to jump to the following world?\u{201D}",
+              node("modal", "CHANGE REALM?", {
+                sub: "\u{201C}Are you sure you want to enter this World?\u{201D}",
               }),
               click("CONTINUE"),
               node("jump", "travel", { href: "#go", sub: "changeRealm" }),
@@ -592,7 +593,9 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-url",
             items: [
               click("web link"),
-              node("modal", "OPEN THIS LINK?"),
+              node("modal", "FOLLOW THIS LINK?", {
+                sub: "\u{201C}Are you sure you want to follow this link?\u{201D}",
+              }),
               click("Continue"),
               outcome("new tab"),
             ],
@@ -815,7 +818,7 @@ export const SECTIONS: FlowSection[] = [
     id: "go",
     num: "05",
     title: "Explore & Travel",
-    machines: ["EventsPage", "PlacesPage", "MapPage", "WorldVisitModal"],
+    machines: ["EventsPage", "PlacesPage", "MapPage", "chatLinkPrompts"],
     blurb:
       "Events, Places, the Map and photos travel the same way, with no confirmation step: a parcel is a teleport, a world is a realm change. A realm change shows the scene loader until the destination is ready. Only links clicked in chat ask first.",
     tracks: [
@@ -1458,15 +1461,6 @@ export const SECTIONS: FlowSection[] = [
             chain: "permission-esc",
             items: [auto("Esc or a click outside"), outcome("denied once")],
           },
-          {
-            chain: "permission-list",
-            items: [
-              click("rail Scene permissions"),
-              state("PERMISSIONS", {
-                sub: "in force now \u{B7} stored rules \u{B7} reset",
-              }),
-            ],
-          },
         ],
       },
       {
@@ -1555,12 +1549,13 @@ apps/bevy-explorer/src/play and the engine crates in rendering/bevy-explorer/sou
 \u{2502}    \u{2500}[JUMP IN / card / Go to]\u{25B6} LOADING \u{B7} \u{2500}[Sign Out]\u{25B6} "Sign out?" \u{25B6} START
 \u{251C}\u{2500}\u{2500} LOADING  "LOADING N%" \u{B7} "TRAVELLING TO <realm>" \u{B7} tips \u{2039}\u{21C4}\u{203A} (10s) \u{25B6} WORLD
 \u{251C}\u{2500}\u{2500} crash: panic / wgpu flood / GPU lost / no frames ~16s \u{25B6} CRASH "The world
-\u{2502}    crashed" \u{2500}[Reload] \u{B7} \u{2500}[Dismiss] \u{B7} launch failure \u{25B6} "Something went wrong"
+\u{2502}    crashed" / "The world ran out of memory" \u{2500}[Reload] \u{B7} \u{2500}[Dismiss]
+\u{2502}    launch failure \u{25B6} "Something went wrong"
 \u{2502}    HUD render error \u{25B6} FATAL ERROR \u{2500}[Reload] \u{B7} offline \u{25B6} CONNECTION LOST
 \u{2502}
 \u{251C}\u{2500}\u{2500} WORLD  rail + chat + toasts (+ minimap)
 \u{2502}    \u{251C}\u{2500} rail top: Me \u{B7} Map \u{B7} Discover \u{B7} Shop \u{B7} System \u{B7} Notifications
-\u{2502}    \u{251C}\u{2500} rail bottom: permissions \u{B7} portables \u{B7} Skybox \u{B7} Volume \u{B7} Emotes[B] \u{B7}
+\u{2502}    \u{251C}\u{2500} rail bottom: portables \u{B7} Skybox \u{B7} Volume \u{B7} Emotes[B] \u{B7}
 \u{2502}    \u{2502}  Friends[L] \u{B7} Camera \u{B7} Nearby Voice \u{B7} Chat
 \u{2502}    \u{251C}\u{2500} MENU tabs: Events[X] Places[Z] Shop Communities[O] Map[M] Backpack[I]
 \u{2502}    \u{2502}  Gallery[K] Settings[P] \u{B7} Lobby \u{B7} Esc/\u{2715}/same key \u{25B6} WORLD
@@ -1575,7 +1570,7 @@ apps/bevy-explorer/src/play and the engine crates in rendering/bevy-explorer/sou
 \u{2502}
 \u{251C}\u{2500}\u{2500} TRAVEL (Events \u{B7} Places \u{B7} Map \u{B7} photos): parcel \u{23F3} teleport \u{B7}
 \u{2502}    world \u{23F3} changeRealm \u{25B6} LOADING "TRAVELLING TO <realm>" \u{B7} no confirm step
-\u{2502}    chat world link \u{25B6} VISIT WORLD? \u{2500}[CONTINUE] \u{B7} refused \u{25B6} "Can't travel there"
+\u{2502}    chat world link \u{25B6} CHANGE REALM? \u{2500}[CONTINUE] \u{B7} refused \u{25B6} "Can't travel there"
 \u{2502}
 \u{251C}\u{2500}\u{2500} SCENE LIFECYCLE (engine)
 \u{2502}    GET /entities/active/scenes places every scene \u{B7} fallback POST

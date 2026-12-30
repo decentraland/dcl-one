@@ -294,6 +294,29 @@ async fn a_published_collection_gets_one_topic_in_the_nodes_words() {
 }
 
 #[tokio::test]
+async fn a_topic_says_nothing_of_changes_not_sent_to_review() {
+    let Some(e) = env().await else {
+        return;
+    };
+    let (id, _) = standard(&e.pool, "Hats", true).await;
+    sqlx::query("UPDATE builder.items SET sent_files = '{}' WHERE name = 'Red hat'")
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let path = format!("/v1/collections/{id}/post");
+    let (status, body) = send(&e.app, Some(OWNER_KEY), &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let raw = e.forum.take()[0]["body"]["raw"].to_string();
+    assert!(raw.contains("Red hat") && raw.contains("Blue hat"), "{raw}");
+    assert_eq!(raw.matches("Description").count(), 1, "{raw}");
+    assert_eq!(raw.matches("![]").count(), 1, "no empty image: {raw}");
+    assert!(
+        !raw.contains("bafkreithumb0") && raw.contains("bafkreithumb1"),
+        "{raw}"
+    );
+}
+
+#[tokio::test]
 async fn a_title_names_the_creators_claimed_name_and_a_taken_title_gets_the_contract() {
     let Some(e) = env().await else {
         return;

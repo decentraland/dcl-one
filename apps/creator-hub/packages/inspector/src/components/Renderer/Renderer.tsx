@@ -2,14 +2,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useDrop, useDragLayer } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
 import { cx } from '../../lib/utils/cx';
-import type { Entity, Vector3Type } from '@dcl/ecs';
+import type { Vector3Type } from '@dcl/ecs';
 
-import { DIRECTORY, withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import { useAppSelector } from '../../redux/hooks';
 import type {
   CatalogAssetDrop,
   IDrop,
   LocalAssetDrop,
+  BlueprintDrop,
   CustomAssetDrop,
 } from '../../lib/sdk/drag-drop';
 import { getNode, DROP_TYPES, isDropType, DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -17,12 +17,22 @@ import { useRenderer } from '../../hooks/sdk/useRenderer';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { getConfig } from '../../lib/logic/config';
 import { setViewportElement } from '../../lib/logic/viewport-rect';
-import { snapPositionValue } from '../../lib/babylon/decentraland/snap-manager';
 import { ROOT } from '../../lib/sdk/tree';
 import type { CustomAsset } from '../../lib/logic/catalog';
-import { getAssetById, isFileOnly, isGround, isSmart, type Asset } from '../../lib/logic/catalog';
+import {
+  COMPOSITE_PATH,
+  getVersionedCompositePath,
+  getAssetById,
+  isFileOnly,
+  isGround,
+  isSmart,
+  type Asset,
+} from '../../lib/logic/catalog';
+import { hasOutdatedCopies } from '../../lib/sdk/smart-item-updates';
+import { getDataLayerInterface } from '../../redux/data-layer';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { useSnackbar } from '../../hooks/useSnackbar';
+import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
 import {
   areGizmosDisabled,
   getHiddenPanels,
@@ -59,6 +69,7 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
+import { findDropPosition } from '../../lib/logic/drop-position';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
 import {
@@ -67,6 +78,7 @@ import {
   updateSceneSdk,
 } from '../../lib/sdk/operations/add-asset/scene-sdk';
 import { IncompatibleAssetModal } from '../IncompatibleAssetModal';
+import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { Warnings } from '../Warnings';
 import { CameraSpeed } from './CameraSpeed';
 import { Shortcuts } from './Shortcuts';
@@ -74,11 +86,18 @@ import { TransformInput } from './TransformInput';
 import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
-import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
+import { EditorToolOverlay } from '../EditorTools';
+import { SdkScope } from '../SdkProvider';
+import { DocumentBar, SelectionBar, ViewportFrame, useBlueprints } from '../Blueprints';
+import type { Copied } from './entity-shortcuts';
+import {
+  copySelectedEntities,
+  deleteSelectedEntities,
+  duplicateSelectedEntities,
+  pasteBeside,
+} from './entity-shortcuts';
 
 import './Renderer.css';
-
-const fixedNumber = (val: number) => Math.round(val * 1e2) / 1e2;
 
 const SINGLE_TILE_HINT_OFFSET = 30;
 
@@ -103,14 +122,17 @@ const Renderer: React.FC = () => {
     return () => setViewportElement(null);
   }, []);
   const sdk = useSdk();
+  const scene = useSceneSdk();
+  const blueprints = useBlueprints();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
+  const noticeIfUnpublished = useUnpublishedAssetNotice();
   const { importCatalogAssetToFilesystem, importCustomAssetToFilesystem } =
     useImportAssetToFilesystem();
   const gizmosDisabled = useAppSelector(areGizmosDisabled);
   const groundGridDisabled = useAppSelector(isGroundGridDisabled);
-  const [copyEntities, setCopyEntities] = useState<Entity[]>([]);
+  const [copied, setCopied] = useState<Copied | null>(null);
   const hiddenPanels = useAppSelector(getHiddenPanels);
   const [placeSingleTile, setPlaceSingleTile] = useState(false);
   const [showSingleTileHint, setShowSingleTileHint] = useState(false);
@@ -151,27 +173,22 @@ const Renderer: React.FC = () => {
     duplicateSelectedEntities(sdk);
   }, [sdk, isUIDesignerOpen]);
 
-  const copySelectedEntities = useCallback(() => {
+  const handleCopyShortcut = useCallback(() => {
     if (!sdk || isUIDesignerOpen) return;
-    const selectedEntitites = sdk.operations.getSelectedEntities();
-    setCopyEntities([...selectedEntitites]);
-  }, [sdk, setCopyEntities, isUIDesignerOpen]);
+    setCopied(copySelectedEntities(sdk));
+  }, [sdk, isUIDesignerOpen]);
 
-  const pasteSelectedEntities = useCallback(() => {
-    if (!sdk || isUIDesignerOpen) return;
-    const selectedEntities = sdk.operations.getSelectedEntities();
-    const preferredGizmo =
-      selectedEntities.length > 0
-        ? sdk.components.Selection.getOrNull(selectedEntities[0])?.gizmo
-        : undefined;
-    sdk.operations.removeSelectedEntities();
-    let insertAfter = copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined;
-    copyEntities.forEach(entity => {
-      const cloned = sdk.operations.duplicateEntity(entity, preferredGizmo, insertAfter);
-      insertAfter = cloned;
-    });
-    void sdk.operations.dispatch();
-  }, [sdk, copyEntities, isUIDesignerOpen]);
+  const handlePasteShortcut = useCallback(() => {
+    if (!sdk || isUIDesignerOpen || !copied?.entities.length) return;
+    const { engine, entities, clip } = copied;
+    if (engine === sdk.engine) return pasteBeside(sdk, entities);
+    if (clip) return void blueprints?.run(async () => blueprints.session?.paste(clip));
+    void pushNotification(
+      'info',
+      'A part of a blueprint can’t be pasted in another tab',
+      'Place the whole blueprint from its card instead',
+    );
+  }, [sdk, blueprints, copied, isUIDesignerOpen, pushNotification]);
 
   const zoomIn = useCallback(() => {
     if (!sdk) return;
@@ -199,8 +216,8 @@ const Renderer: React.FC = () => {
 
   const entityKeys = { enabled: !assetExplorerActive };
   useHotkey([DELETE, BACKSPACE], handleDeleteShortcut, document.body, entityKeys);
-  useHotkey([COPY, COPY_ALT], copySelectedEntities, document.body, entityKeys);
-  useHotkey([PASTE, PASTE_ALT], pasteSelectedEntities, document.body, entityKeys);
+  useHotkey([COPY, COPY_ALT], handleCopyShortcut, document.body, entityKeys);
+  useHotkey([PASTE, PASTE_ALT], handlePasteShortcut, document.body, entityKeys);
   useHotkey([DUPLICATE, DUPLICATE_ALT], handleDuplicateShortcut, document.body, entityKeys);
   const cameraKeys = { enabled: !isUIDesignerOpen };
   useHotkey([ZOOM_IN, ZOOM_IN_ALT], zoomIn, document.body, cameraKeys);
@@ -255,9 +272,7 @@ const Renderer: React.FC = () => {
             y: -(((clientOffset.y - rect.top) / rect.height) * 2 - 1),
           }
         : undefined;
-    const point = (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
-    // Plain {x,y,z} throughout — no Babylon Vector3, so this works for any renderer.
-    return snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
+    return findDropPosition(sdk!.renderer, ndc);
   };
 
   const addAsset = async (
@@ -304,6 +319,15 @@ const Renderer: React.FC = () => {
     canvasRef.current?.focus();
   };
 
+  // See `hasOutdatedCopies`: the composite in the folder belongs to the older copies.
+  const getCompositeRename = async (asset: Asset) => {
+    const dataLayer = getDataLayerInterface();
+    if (!sdk || !dataLayer || asset.version === undefined) return undefined;
+    if (!(await hasOutdatedCopies(sdk.engine, dataLayer, asset))) return undefined;
+    const compositePath = getVersionedCompositePath(asset.version);
+    return (path: string) => (path === COMPOSITE_PATH ? compositePath : path);
+  };
+
   const importCustomAsset = async (asset: CustomAsset) => {
     const position = await getDropPosition();
     const result = await importCustomAssetToFilesystem(asset);
@@ -344,9 +368,14 @@ const Renderer: React.FC = () => {
     }
 
     const position = await getDropPosition();
+    const fillsGround = isGround(asset) && !placeSingleTile;
 
     setIsLoading(true);
-    const result = await importCatalogAssetToFilesystem(asset);
+    const result = await importCatalogAssetToFilesystem(asset, {
+      renameContent: await getCompositeRename(asset),
+      // Filling the ground reports `Set Ground`, so the import still reports the item.
+      willPlace: !fillsGround,
+    });
     if (!isMounted()) return;
     setIsLoading(false);
 
@@ -361,7 +390,7 @@ const Renderer: React.FC = () => {
       },
       composite: asset.composite,
     };
-    if (isGround(asset) && !placeSingleTile) {
+    if (fillsGround) {
       await setGround(model, result.basePath);
     } else {
       if (isGround(asset)) {
@@ -369,6 +398,12 @@ const Renderer: React.FC = () => {
       }
       await addAsset(model, position, result.basePath, false);
     }
+  };
+
+  const placeBlueprint = async (id: string) => {
+    const position = await getDropPosition();
+    await blueprints?.actions.place(id, position);
+    canvasRef.current?.focus();
   };
 
   // A dropped image, sound or video spawns the matching catalog item pointed at that
@@ -388,8 +423,11 @@ const Renderer: React.FC = () => {
     if (kind === 'image') position.y += 0.5;
 
     setIsLoading(true);
+    const renameContent = await getCompositeRename(template);
     const result = await importCatalogAssetToFilesystem(template, {
       skipContent: path => isTemplateMedia(kind, path),
+      renameContent,
+      willPlace: true,
     });
     if (!isMounted()) return;
     setIsLoading(false);
@@ -407,7 +445,8 @@ const Renderer: React.FC = () => {
       template.id,
       false,
     );
-    operations.setQuickItemSource(entity, kind, withAssetDir(asset.asset.src), name);
+    operations.setQuickItemSource(entity, kind, asset.asset.src, name);
+    noticeIfUnpublished(asset.asset.src);
     await operations.dispatch();
     analytics.track(Event.ADD_ITEM, {
       itemId: template.id,
@@ -444,7 +483,9 @@ const Renderer: React.FC = () => {
             // promise, so run the async placement without awaiting it here.
             void (async () => {
               const position = await getDropPosition();
-              await addAsset(model, position, DIRECTORY.ASSETS, false);
+              // A local asset's path is relative to the scene folder already.
+              await addAsset(model, position, '', false);
+              noticeIfUnpublished(model.asset.src);
             })();
             return;
           }
@@ -455,6 +496,11 @@ const Renderer: React.FC = () => {
 
         if (isDropType<CustomAssetDrop>(item, itemType, DropTypesEnum.CustomAsset)) {
           void importCustomAsset(item.value);
+          return;
+        }
+
+        if (isDropType<BlueprintDrop>(item, itemType, DropTypesEnum.Blueprint)) {
+          void placeBlueprint(item.value);
           return;
         }
       },
@@ -471,7 +517,7 @@ const Renderer: React.FC = () => {
         }
       },
     }),
-    [addAsset, showSingleTileHint, setShowSingleTileHint],
+    [addAsset, placeBlueprint, showSingleTileHint, setShowSingleTileHint],
   );
 
   // Out-of-process renderers (Bevy) run the viewport in an iframe on top of the
@@ -521,14 +567,21 @@ const Renderer: React.FC = () => {
       )}
       {isLoading && <Loading />}
       <PreviewStatus />
+      <DocumentBar />
+      <ViewportFrame />
       <Warnings />
       <CameraSpeed />
-      <TransformInput />
-      {!hiddenPanels[PanelName.METRICS] && <Metrics />}
-      <SceneMinimap />
+      <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
+      <SelectionBar />
+      <SdkScope sdk={scene}>
+        {!hiddenPanels[PanelName.METRICS] && <Metrics />}
+        <SceneMinimap />
+      </SdkScope>
+      <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts
           viewport={viewportRef}
+          areaSelect={!!sdk?.renderer.areaSelect}
           onResetCamera={resetCamera}
           onZoomIn={zoomIn}
           onZoomOut={zoomOut}

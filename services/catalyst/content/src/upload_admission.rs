@@ -20,12 +20,8 @@
 //! bound it. A coarser prefix would put unrelated hosts of one provider
 //! under one quota.
 //!
-//! The source is the address the gateway stamps, so a node forwarding its
-//! accepted deploys here (`content::forward`) is one source: every deploy
-//! it forwards shares its quota, and past it the forwarder's sends get 429,
-//! retry and end `failed`. No forwarder is trusted to name its
-//! own clients; such an upstream raises `POST_ENTITIES_DAILY_QUOTA_MAX` or
-//! sets it to 0.
+//! The gateway stamps the source address. Clients behind the same proxy
+//! share its quota unless the gateway can identify them individually.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

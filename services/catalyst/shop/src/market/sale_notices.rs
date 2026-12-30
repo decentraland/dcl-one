@@ -1,8 +1,9 @@
 //! The `item_sold` and `bid_accepted` producer. An off-chain `Traded` log
 //! (`shop.trade_event`) of a listing tells its seller (the signer) "Item
-//! Sold", of a bid tells its bidder (the signer) "Bid Accepted"; a legacy
-//! Polygon `OrderSuccessful` (`shop.nft_event`) tells its seller. One
-//! notification per log, so every use of a multi-use trade notifies. The
+//! Sold". A bid tells its signer "Bid Accepted". For a paid single-asset
+//! bid the acceptor also gets "Item Sold" in the inbox only. A legacy
+//! Polygon `OrderSuccessful` (`shop.nft_event`) tells its seller. Each
+//! execution of a multi-use trade has its own notices. The
 //! metadata is notifications-workers' parse of the old events:
 //! marketplace-server's accept events for trades (the `trade_events`
 //! builders), events-notifier's sales poller for legacy orders.
@@ -19,6 +20,8 @@
 //! its publication covering the sale's block, however long that takes), as
 //! the badge processor's do ([`ItemWait`]). A held cursor shows as a growing
 //! `shop_notification_cursor_lag`. The Ethereum ERC721Bid was never polled.
+//! A trade of a token the nft index has no row for holds its cursor too,
+//! until that index covers the trade and for a day at most ([`TokenWait`]).
 //!
 //! Each (source, network) reads only up to its index's `folded_block` while
 //! `chain_walk::is_ready`; its first pass starts at that published block, so
@@ -33,16 +36,22 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::MarketplaceState;
 use super::catalogue::{self, ItemWait, Waited};
 use super::chain_walk::{self, ChainNet, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS};
+use super::listings;
+use super::nft_index::BACKFILL_PENDING_SQL;
+use super::nft_reads;
 use super::notice_cursor;
 use super::trade_events::{self, AssetMeta, StoredTrade};
-use crate::shared::identity::Address;
+use crate::shared::identity::{Address, ZERO_ADDRESS};
 use crate::shared::notifications::format_mana;
-use crate::shared::notifications::{NewNotification, insert_notifications};
+use crate::shared::notifications::{
+    NewNotification, insert_in_app_notifications, queue_shop_notifications,
+};
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
 };
@@ -78,7 +87,7 @@ const BID_ACCEPTED_FIELDS: &[&str] = &[
     "network",
 ];
 
-use crate::shared::collections::ITEM_SHIFT;
+use crate::shared::collections::{ITEM_HOLD_MAX_SECS, ITEM_SHIFT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -184,6 +193,7 @@ const SALE_CONTENT: &str =
 pub fn notification_id(source: &str, network: &str, key: &str) -> Uuid {
     let prefix = match source {
         "traded" => "traded",
+        "traded_bid_sold" => "traded-bid-sold",
         "mint" => "mint-sold",
         "bid_accepted" => "bid-accepted",
         "bid_sold" => "bid-sold",
@@ -303,6 +313,61 @@ fn wanted(source: Source, row: &LogRow) -> Option<(bool, String, String)> {
 struct Metas {
     nfts: HashMap<(String, String), AssetMeta>,
     items: HashMap<(String, String), AssetMeta>,
+    /// For a page of trades with a token `nfts` lacks.
+    tokens: Option<TokenWait>,
+}
+
+/// What the nft index can still say of the traded tokens it has no row for.
+struct TokenWait {
+    /// The block it is published through; `None` while it is not published.
+    published: Option<i64>,
+    /// The contracts of those tokens, each with whether it is a listed
+    /// collection whose transfers the index has not read whole.
+    contracts: HashMap<String, bool>,
+}
+
+impl TokenWait {
+    /// `None` where no nft index of that chain ever ran: nothing would come.
+    async fn read(
+        conn: &mut sqlx::PgConnection,
+        net: ChainNet,
+        chain_id: i64,
+        contracts: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let Some(cursor) = chain_walk::cursor(&mut *conn, INDEXER_NFT, net)
+            .await?
+            .filter(|c| c.chain_id.is_none_or(|id| id == chain_id))
+        else {
+            return Ok(None);
+        };
+        let contracts: Vec<(String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT t.contract, EXISTS (SELECT FROM shop.collections c \
+                 LEFT JOIN shop.nft_contract k ON k.network = c.network AND k.contract_address = c.contract_address \
+                 WHERE {membership} AND c.contract_address = t.contract \
+                   AND (k.contract_address IS NULL OR k.refold_owed OR ({BACKFILL_PENDING_SQL}))) \
+             FROM unnest($1::text[]) AS t (contract)",
+            membership = catalogue::collection_membership_sql(net, chain_id)
+        )))
+        .bind(contracts)
+        .fetch_all(conn)
+        .await?;
+        Ok(Some(Self {
+            published: chain_walk::fresh_fold_on(&cursor, chain_id, now),
+            contracts: contracts.into_iter().collect(),
+        }))
+    }
+
+    /// Whether a trade of one of `contract`'s tokens waits: until the index
+    /// is published over its block and has read a late collection's past, and
+    /// for at most [`ITEM_HOLD_MAX_SECS`] after the trade, so an index that
+    /// stands still delays the later sales no longer than that.
+    fn holds(&self, contract: &str, block: i64, block_time: i64, now: i64) -> bool {
+        now.saturating_sub(block_time) < ITEM_HOLD_MAX_SECS
+            && self.contracts.get(contract).is_some_and(|behind| {
+                *behind || self.published.is_none_or(|through| through < block)
+            })
+    }
 }
 
 impl Metas {
@@ -312,6 +377,7 @@ impl Metas {
         source: Source,
         net: ChainNet,
         rows: &[LogRow],
+        now: DateTime<Utc>,
     ) -> Result<Self, sqlx::Error> {
         let (mut nfts, mut items) = (Vec::new(), Vec::new());
         for (nft, contract, value) in rows.iter().filter_map(|r| wanted(source, r)) {
@@ -332,6 +398,18 @@ impl Metas {
                 &nfts,
             )
             .await?;
+        }
+        if source == Source::Traded {
+            let chain = links.chain(source, net);
+            let missing: Vec<String> = nfts
+                .into_iter()
+                .filter(|key| !metas.nfts.contains_key(key))
+                .map(|(contract, _)| contract)
+                .filter(|contract| !nft_reads::described_by_land(net, contract, chain))
+                .collect();
+            if !missing.is_empty() {
+                metas.tokens = TokenWait::read(&mut *conn, net, chain, &missing, now).await?;
+            }
         }
         if !items.is_empty() {
             metas.items =
@@ -376,8 +454,38 @@ fn is_paid(price: Option<&str>) -> bool {
     })
 }
 
-/// One notification: recipient, kind, metadata and id.
-type Notice = (String, &'static str, Value, Uuid);
+enum Delivery {
+    Standard,
+    InAppOnly,
+}
+
+type Notice = (String, &'static str, Value, Uuid, Delivery);
+
+/// Only extend the inbox for the single-price, single-good bid shape Shop accepts.
+/// The original signer notification keeps its existing eligibility.
+fn paid_bid(
+    assets: &Value,
+    sent: &[(i32, String, String)],
+    chain: i64,
+    buyer: &str,
+    seller: &str,
+) -> bool {
+    let [(kind, contract, price)] = sent else {
+        return false;
+    };
+    assets["sent"].as_array().is_some_and(|a| a.len() == 1)
+        && assets["received"].as_array().is_some_and(|a| a.len() == 1)
+        && listings::is_mana_price(*kind, contract, chain)
+        && is_paid(Some(price))
+        && assets["sent"][0]["beneficiary"]
+            .as_str()
+            .is_some_and(|to| to == ZERO_ADDRESS || to.eq_ignore_ascii_case(seller))
+        && !buyer.eq_ignore_ascii_case(seller)
+        && buyer != ZERO_ADDRESS
+        && seller != ZERO_ADDRESS
+        && Address::parse(buyer).is_ok()
+        && Address::parse(seller).is_ok()
+}
 
 /// The notifications of one log; `None` when it names no single described asset.
 fn notices(
@@ -408,7 +516,13 @@ fn notices(
             };
             let key = format!("{}:{creator}", row.tx_hash.as_deref()?);
             let metadata = polygon_item_sold(links, &creator, &counterparty, &asset);
-            return Some(vec![(creator, KIND_ITEM_SOLD, metadata, id("mint", &key))]);
+            return Some(vec![(
+                creator,
+                KIND_ITEM_SOLD,
+                metadata,
+                id("mint", &key),
+                Delivery::Standard,
+            )]);
         }
         Source::BidAccepted => {
             let bidder = row.recipient.as_deref()?.to_ascii_lowercase();
@@ -438,6 +552,7 @@ fn notices(
                 KIND_BID_ACCEPTED,
                 project(&event, BID_ACCEPTED_FIELDS),
                 id("bid_accepted", &row.id_key),
+                Delivery::Standard,
             )];
             if is_paid(Some(&price)) {
                 out.push((
@@ -445,6 +560,7 @@ fn notices(
                     KIND_ITEM_SOLD,
                     polygon_item_sold(links, &counterparty, &bidder, &asset),
                     id("bid_sold", &row.id_key),
+                    Delivery::Standard,
                 ));
             }
             return Some(out);
@@ -457,6 +573,7 @@ fn notices(
                 KIND_ITEM_SOLD,
                 metadata,
                 id(source.db_name(), &row.id_key),
+                Delivery::Standard,
             )]);
         }
         Source::Traded => {}
@@ -471,12 +588,16 @@ fn notices(
         sent_amount: None,
         assets: Vec::new(),
     };
-    let sent = side(row.assets.as_ref()?, "sent");
+    let assets = row.assets.as_ref()?;
+    let sent = side(assets, "sent");
     let bid = !sent.iter().any(|a| is_good(a.0));
     trade.sent_amount = sent
         .iter()
         .find(|a| a.0 == ASSET_TYPE_ERC20 || a.0 == ASSET_TYPE_USD_PEGGED_MANA)
         .map(|a| a.2.clone());
+    // A collection item is minted by its creator. For an NFT the indexed
+    // owner may have changed again, so the transferor comes from the log.
+    let seller_matches = nft || asset.seller.eq_ignore_ascii_case(&counterparty);
     // The seller is who parted with the asset: the listing's signer, the bid's acceptor.
     let asset = AssetMeta {
         seller: if bid {
@@ -486,25 +607,46 @@ fn notices(
         },
         ..asset
     };
-    let id = id(source.db_name(), &row.id_key);
-    Some(vec![if bid {
-        let event = trade_events::bid_accepted_event(&trade, &asset, &links.marketplace);
-        (
-            recipient,
-            KIND_BID_ACCEPTED,
-            project(&event, BID_ACCEPTED_FIELDS),
-            id,
-        )
-    } else {
+    let signer_id = id(source.db_name(), &row.id_key);
+    if !bid {
         let event =
             trade_events::item_sold_event(&trade, &asset, &counterparty, &links.marketplace);
-        (
+        return Some(vec![(
             recipient,
             KIND_ITEM_SOLD,
             project(&event, ITEM_SOLD_FIELDS),
-            id,
+            signer_id,
+            Delivery::Standard,
+        )]);
+    }
+    let event = trade_events::bid_accepted_event(&trade, &asset, &links.marketplace);
+    let mut out = vec![(
+        recipient.clone(),
+        KIND_BID_ACCEPTED,
+        project(&event, BID_ACCEPTED_FIELDS),
+        signer_id,
+        Delivery::Standard,
+    )];
+    if seller_matches
+        && paid_bid(
+            assets,
+            &sent,
+            links.chain(source, net),
+            &recipient,
+            &counterparty,
         )
-    }])
+    {
+        trade.signer.clone_from(&counterparty);
+        let sale = trade_events::item_sold_event(&trade, &asset, &recipient, &links.marketplace);
+        out.push((
+            counterparty,
+            KIND_ITEM_SOLD,
+            project(&sale, ITEM_SOLD_FIELDS),
+            id("traded_bid_sold", &row.id_key),
+            Delivery::InAppOnly,
+        ));
+    }
+    Some(out)
 }
 
 /// Every published log of one (source, network) after its cursor, a page
@@ -518,7 +660,10 @@ async fn drain(
     now: i64,
 ) -> anyhow::Result<u64> {
     let producer = source.producer(net);
-    notice_cursor::seed(pool, producer, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, producer, published).await? {
+        notice_cursor::report_lag(producer, published, published);
+        return Ok(0);
+    }
     let mut emitted = 0;
     loop {
         let mut txn = pool.begin().await?;
@@ -532,7 +677,7 @@ async fn drain(
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            txn.rollback().await?;
+            notice_cursor::finish_empty_on(txn, producer, published, links.trade_chains).await?;
             // Nothing left up to `published`.
             notice_cursor::report_lag(producer, published, published);
             break;
@@ -542,17 +687,14 @@ async fn drain(
         // of its item.
         let (metas, wait) = {
             let mut snap = catalogue::read_snapshot(pool).await?;
-            let metas = Metas::fetch(&mut snap, links, source, net, &rows).await?;
-            let wait = ItemWait::read(
-                &mut snap,
-                net.db_name(),
-                links.chain(source, net),
-                DateTime::from_timestamp(now, 0).unwrap_or_default(),
-            )
-            .await?;
+            let at = DateTime::from_timestamp(now, 0).unwrap_or_default();
+            let metas = Metas::fetch(&mut snap, links, source, net, &rows, at).await?;
+            let wait =
+                ItemWait::read(&mut snap, net.db_name(), links.chain(source, net), at).await?;
             (metas, wait)
         };
         let mut batch: Vec<NewNotification> = Vec::with_capacity(rows.len());
+        let mut inbox = Vec::new();
         let mut done: Option<(i64, i32)> = None;
         let mut held = false;
         for row in &rows {
@@ -562,7 +704,7 @@ async fn drain(
                         source = source.db_name(),
                         block = row.block_number,
                         log = row.log_index,
-                        "sale of an item the catalogue does not describe yet: held"
+                        "sale of an asset nothing here describes yet: held"
                     );
                     held = true;
                     break;
@@ -580,9 +722,13 @@ async fn drain(
                     "sale without a single described, paid asset: no notification"
                 );
             }
-            for (recipient, kind, metadata, id) in found {
+            for (recipient, kind, metadata, id, delivery) in found {
                 let Ok(address) = Address::parse(&recipient) else {
                     continue;
+                };
+                let batch = match delivery {
+                    Delivery::Standard => &mut batch,
+                    Delivery::InAppOnly => &mut inbox,
                 };
                 // A mint's later item in the same transaction: the first wins.
                 if batch.iter().any(|n| n.id == id) {
@@ -604,9 +750,13 @@ async fn drain(
             notice_cursor::report_lag(producer, published, since_block);
             break;
         };
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
+        emitted += added + insert_in_app_notifications(&mut *txn, &inbox).await?;
         notice_cursor::advance(&mut txn, producer, None, done_block, done_log).await?;
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         // A page short of full read everything up to `published`.
         let drained = !held && rows.len() < crate::market::casts::page(PAGE_SIZE);
         notice_cursor::report_lag(
@@ -627,7 +777,8 @@ async fn drain(
 /// whose asset the catalogue describes waits for the publication over its
 /// block, since its description (a mint's creator is its recipient) must
 /// come from a published row; a LAND, estate or NAME token, which other
-/// sources describe, never waits for it.
+/// sources describe, never waits for it. A traded token without a
+/// description also waits for the nft index ([`TokenWait`]).
 fn decided(
     source: Source,
     net: ChainNet,
@@ -640,12 +791,19 @@ fn decided(
     let Some((nft, contract, value)) = wanted(source, row) else {
         return Waited::Describe;
     };
-    if matches!(wait, ItemWait::Index(_))
-        && !super::nft_reads::described_by_catalogue(net, &contract, links.chain(source, net))
-    {
+    let by_catalogue = nft_reads::described_by_catalogue(net, &contract, links.chain(source, net));
+    let token_awaited = nft
+        && metas
+            .tokens
+            .as_ref()
+            .is_some_and(|t| t.holds(&contract, row.block_number, row.block_time, now));
+    let described = metas.get(nft, contract, value).is_some();
+    if token_awaited && !described {
+        return Waited::Hold;
+    }
+    if matches!(wait, ItemWait::Index(_)) && !by_catalogue {
         return Waited::Describe;
     }
-    let described = metas.get(nft, contract, value).is_some();
     wait.decide(
         links.items_mirror_enabled && matches!(source, Source::Mint | Source::BidAccepted),
         described,
@@ -664,15 +822,35 @@ pub struct Pass {
 
 /// One pass over every (source, network) whose index is published at `now`.
 pub async fn run_once(pool: &PgPool, links: &Links, now: DateTime<Utc>) -> anyhow::Result<Pass> {
+    run_sources(pool, links, now, &CancellationToken::new()).await
+}
+
+/// A failing source is logged and never starves the later ones; the first
+/// error fails the pass. A cancelled pass starts no further source.
+async fn run_sources(
+    pool: &PgPool,
+    links: &Links,
+    now: DateTime<Utc>,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Pass> {
     let mut pass = Pass::default();
+    let mut failed = None;
     for source in Source::ALL {
         for net in source.networks() {
+            if cancel.is_cancelled() {
+                break;
+            }
             let chain = links.chain(source, *net);
             match chain_walk::ready_cursor_on(pool, source.indexer(), *net, chain, now).await {
                 Some(c) => {
                     let published = c.folded_block.unwrap_or(c.last_block);
-                    pass.emitted +=
-                        drain(pool, links, source, *net, published, now.timestamp()).await?;
+                    match drain(pool, links, source, *net, published, now.timestamp()).await {
+                        Ok(emitted) => pass.emitted += emitted,
+                        Err(e) => {
+                            tracing::warn!(producer = source.producer(*net), error = %e, "sale notices pass failed");
+                            failed.get_or_insert(e);
+                        }
+                    }
                 }
                 None => pass
                     .waiting
@@ -680,7 +858,7 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: DateTime<Utc>) -> anyho
             }
         }
     }
-    Ok(pass)
+    failed.map_or(Ok(pass), Err)
 }
 
 pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
@@ -701,15 +879,20 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
         sales = ix.sales_enabled,
         "item_sold/bid_accepted producer up: it reads the trade_events, nft and sales indexes once published"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "sale-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::TRADES)
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::SALES)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());
             async move {
-                let pass = run_once(&pool, &links, Utc::now()).await?;
+                let pass = run_sources(&pool, &links, Utc::now(), &ctx.cancel).await?;
                 if pass.emitted > 0 {
                     tracing::info!(emitted = pass.emitted, "sale notifications emitted");
                 }
@@ -808,8 +991,203 @@ mod tests {
         );
     }
 
+    /// A trade of a token the nft index has no row for holds the cursor until
+    /// that index is published over the trade: a walk that starts again says
+    /// nothing of the token. The trades before it go out, the ones after it
+    /// follow, and a contract the index never reads passes once it covers it,
+    /// or a day after the trade while it is not published.
+    #[tokio::test]
+    async fn a_trade_waits_for_the_nft_index_to_read_its_token() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        seed_assets(&pool).await;
+        let links = Links {
+            marketplace: "https://market.example".into(),
+            land_images: "https://api.example".into(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        let emitted = async || run_once(&pool, &links, Utc::now()).await.unwrap().emitted;
+        let price = || {
+            json!([asset(
+                ASSET_TYPE_ERC20,
+                listings::mana_token(137).unwrap(),
+                "1500000000000000000"
+            )])
+        };
+        let item = || json!([asset(ASSET_TYPE_COLLECTION_ITEM, COLLECTION, "0")]);
+        let token = |contract: &str| json!([asset(ASSET_TYPE_ERC721, contract, "7")]);
+        let traded_ago = async |secs: i64| {
+            sqlx::query("UPDATE shop.trade_event SET block_time = $1")
+                .bind(Utc::now().timestamp() - secs)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        publish(&pool, INDEXER_TRADE_EVENTS, 100).await;
+        publish(&pool, INDEXER_NFT, 100).await;
+        assert_eq!(emitted().await, 0);
+
+        // The nft index walks again from its start.
+        sqlx::raw_sql(
+            "CREATE TABLE sold AS SELECT * FROM shop.nft; DELETE FROM shop.nft; \
+             UPDATE shop.chain_cursor SET last_block = 1, fold_through = NULL, folded_block = NULL, folded_at = NULL WHERE indexer = 'nft'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        traded(&pool, 101, 0, CREATOR, BUYER, item(), price()).await;
+        traded(&pool, 102, 0, SELLER, BUYER, token(COLLECTION), price()).await;
+        traded(&pool, 103, 0, CREATOR, BUYER, item(), price()).await;
+        traded_ago(0).await;
+        publish(&pool, INDEXER_TRADE_EVENTS, 120).await;
+        assert_eq!(emitted().await, 1, "the trade before the token's");
+        publish(&pool, INDEXER_NFT, 101).await;
+        assert_eq!(emitted().await, 0, "published below the trade");
+        sqlx::raw_sql("INSERT INTO shop.nft SELECT * FROM sold; DROP TABLE sold")
+            .execute(&pool)
+            .await
+            .unwrap();
+        publish(&pool, INDEXER_NFT, 120).await;
+        assert_eq!(emitted().await, 2, "late, not lost");
+        assert_eq!(emitted().await, 0, "nothing twice");
+        let sold = stored(&pool, KIND_ITEM_SOLD).await;
+        assert_eq!(sold.iter().filter(|(a, _)| a == SELLER).count(), 1);
+
+        // A contract no index reads.
+        traded(&pool, 130, 0, SELLER, BUYER, token(CREATOR), price()).await;
+        traded(&pool, 131, 0, CREATOR, BUYER, item(), price()).await;
+        traded_ago(0).await;
+        publish(&pool, INDEXER_TRADE_EVENTS, 140).await;
+        assert_eq!(emitted().await, 0);
+        publish(&pool, INDEXER_NFT, 140).await;
+        assert_eq!(emitted().await, 1, "only the item's");
+
+        // The index is not published for a day.
+        sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = 'nft'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        traded(&pool, 141, 0, SELLER, BUYER, token(CREATOR), price()).await;
+        for block in 142..149 {
+            traded(&pool, block, 0, CREATOR, BUYER, item(), price()).await;
+        }
+        publish(&pool, INDEXER_TRADE_EVENTS, 150).await;
+        traded_ago(ITEM_HOLD_MAX_SECS / 2).await;
+        assert_eq!(emitted().await, 0, "half a day after the trades");
+        traded_ago(ITEM_HOLD_MAX_SECS).await;
+        assert_eq!(emitted().await, 7, "every sale but the token's");
+        assert_eq!(emitted().await, 0, "nothing twice");
+    }
+
+    /// Which tokens wait, for a day at most: a LAND token never does (the LAND
+    /// index describes it), and a collection whose past the nft index still
+    /// reads does. Where no nft index ran, none does.
+    #[tokio::test]
+    async fn only_a_token_the_nft_index_may_still_describe_waits() {
+        use crate::land_authz::LAND_REGISTRY_MAINNET;
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_assets(&pool).await;
+        let links = Links {
+            marketplace: String::new(),
+            land_images: String::new(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        let trade = |contract: &str| LogRow {
+            id_key: String::new(),
+            block_number: 105,
+            log_index: 0,
+            block_time: 0,
+            recipient: None,
+            counterparty: None,
+            assets: Some(
+                json!({ "sent": [asset(ASSET_TYPE_ERC721, contract, "99")], "received": [] }),
+            ),
+            contract_address: None,
+            token_id: None,
+            item_id: None,
+            price: None,
+            tx_hash: None,
+        };
+        let rows = [trade(LAND_REGISTRY_MAINNET), trade(COLLECTION)];
+        let tokens = async |net| {
+            let mut conn = pool.acquire().await.unwrap();
+            Metas::fetch(&mut conn, &links, Source::Traded, net, &rows, Utc::now())
+                .await
+                .unwrap()
+                .tokens
+        };
+        assert!(tokens(ChainNet::Matic).await.is_none(), "no index ran");
+        publish(&pool, INDEXER_NFT, 120).await;
+        sqlx::raw_sql(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, chain_id, full_history) VALUES ('nft', 'ethereum', 1, 1, 1, true)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ethereum = tokens(ChainNet::Ethereum).await.unwrap();
+        assert!(ethereum.holds(COLLECTION, 105, 0, ITEM_HOLD_MAX_SECS - 1));
+        assert!(!ethereum.holds(COLLECTION, 105, 0, ITEM_HOLD_MAX_SECS));
+        assert!(!ethereum.holds(LAND_REGISTRY_MAINNET, 105, 0, 0));
+
+        // Listed, and not watched yet, then watched with a backfill owed.
+        let late = tokens(ChainNet::Matic).await.unwrap();
+        assert!(late.holds(COLLECTION, 105, 0, ITEM_HOLD_MAX_SECS - 1));
+        assert!(!late.holds(COLLECTION, 105, 0, ITEM_HOLD_MAX_SECS));
+        for (watch, owed) in [
+            (
+                "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) VALUES ('matic', $1, 100, 10)",
+                true,
+            ),
+            (
+                "UPDATE shop.nft_contract SET backfilled_to_block = 99 WHERE contract_address = $1",
+                false,
+            ),
+        ] {
+            sqlx::query(watch)
+                .bind(COLLECTION)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let tokens = tokens(ChainNet::Matic).await.unwrap();
+            assert_eq!(tokens.holds(COLLECTION, 105, 0, 0), owed);
+        }
+    }
+
     fn asset(asset_type: i32, contract: &str, value: &str) -> Value {
         json!({ "assetType": asset_type.to_string(), "contractAddress": contract, "value": value, "beneficiary": "0x0000000000000000000000000000000000000000" })
+    }
+
+    #[test]
+    fn only_a_single_paid_bid_between_distinct_wallets_adds_a_sale() {
+        let eligible =
+            |assets: &Value, seller| paid_bid(assets, &side(assets, "sent"), 137, BUYER, seller);
+        let mana = listings::mana_token(137).unwrap();
+        let nft = asset(ASSET_TYPE_ERC721, COLLECTION, "7");
+        let bid = |contract, price| {
+            json!({
+                "sent": [asset(ASSET_TYPE_ERC20, contract, price)],
+                "received": [nft]
+            })
+        };
+        let mut valid = bid(mana, "1");
+        assert!(eligible(&valid, SELLER));
+        assert!(!eligible(&valid, BUYER));
+        assert!(!eligible(&valid, ZERO_ADDRESS));
+        assert!(!eligible(&valid, "invalid"));
+        assert!(!eligible(&bid(mana, "0"), SELLER));
+        assert!(!eligible(&bid(COLLECTION, "1"), SELLER));
+        valid["sent"][0]["beneficiary"] = json!(CREATOR);
+        assert!(!eligible(&valid, SELLER));
+        valid["sent"][0]["beneficiary"] = json!(SELLER);
+        valid["sent"][0]["assetType"] = json!(ASSET_TYPE_USD_PEGGED_MANA.to_string());
+        assert!(eligible(&valid, SELLER));
+        valid["received"] = json!([nft, nft]);
+        assert!(!eligible(&valid, SELLER));
     }
 
     async fn traded(
@@ -905,6 +1283,66 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn a_failing_source_never_starves_the_later_ones() {
+        let Some(db) = crate::market::transfer_notices::tests::PrivateDb::create("salestuck").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        seed_assets(pool).await;
+        let links = Links {
+            marketplace: "https://market.example".into(),
+            land_images: "https://api.example".into(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        publish(pool, INDEXER_TRADE_EVENTS, 100).await;
+        publish(pool, INDEXER_NFT, 100).await;
+        run_once(pool, &links, Utc::now()).await.unwrap();
+        let mana = listings::mana_token(137).unwrap();
+        let item = json!([asset(ASSET_TYPE_COLLECTION_ITEM, COLLECTION, "0")]);
+        let price = json!([asset(ASSET_TYPE_ERC20, mana, "1500000000000000000")]);
+        traded(pool, 101, 0, CREATOR, BUYER, item, price).await;
+        order_successful(pool, "matic", 101, "7").await;
+        publish(pool, INDEXER_TRADE_EVENTS, 120).await;
+        publish(pool, INDEXER_NFT, 120).await;
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let pass = run_sources(pool, &links, Utc::now(), &cancelled).await;
+        assert_eq!(pass.unwrap().emitted, 0, "a cancelled pass reads nothing");
+
+        sqlx::query("ALTER TABLE shop.notification_cursor ADD CONSTRAINT stuck CHECK (producer <> 'sales:traded:matic' OR block_number <= 100)")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(run_once(pool, &links, Utc::now()).await.is_err());
+        let sellers = || async {
+            stored(pool, KIND_ITEM_SOLD)
+                .await
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sellers().await,
+            [SELLER],
+            "the order after the failing trade"
+        );
+
+        sqlx::query("ALTER TABLE shop.notification_cursor DROP CONSTRAINT stuck")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            run_once(pool, &links, Utc::now()).await.unwrap().emitted,
+            1,
+            "late, not lost"
+        );
+        db.drop().await;
+    }
+
     /// On a database of its own (the chain cursors are global): nothing
     /// before the indexes publish; the first pass starts at the published
     /// block; later listing trades, bids and legacy orders notify their
@@ -944,7 +1382,7 @@ mod tests {
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
-        let mana = "0x0000000000000000000000000000000000000ffa";
+        let mana = listings::mana_token(137).unwrap();
         let item = || json!([asset(ASSET_TYPE_COLLECTION_ITEM, COLLECTION, "0")]);
         let price = || json!([asset(ASSET_TYPE_ERC20, mana, "1500000000000000000")]);
 
@@ -975,6 +1413,14 @@ mod tests {
             "the first pass starts at the published block"
         );
 
+        sqlx::query(
+            "INSERT INTO social.subscriptions (address,email,details) VALUES ($1,'creator@example.org',$2)",
+        )
+        .bind(CREATOR)
+        .bind(json!({"message_type":{"item_sold":{"in_app":false,"email":true}}}))
+        .execute(&pool)
+        .await
+        .unwrap();
         // A listing of an item sold twice (multi-use), a bid on it, a legacy order.
         traded(&pool, 101, 0, CREATOR, BUYER, item(), price()).await;
         traded(&pool, 101, 1, CREATOR, SELLER, item(), price()).await;
@@ -998,7 +1444,7 @@ mod tests {
 
         assert_eq!(
             run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
-            4
+            5
         );
         assert_eq!(
             run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
@@ -1007,7 +1453,26 @@ mod tests {
         );
 
         let sold = stored(&pool, KIND_ITEM_SOLD).await;
-        assert_eq!(sold.len(), 3);
+        assert_eq!(sold.len(), 4);
+        let (pending, skipped, hidden): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE d.state='pending'), count(*) FILTER (WHERE d.state='skipped'),
+                    count(*) FILTER (WHERE NOT n.in_app AND n.read AND n.read_at IS NOT NULL)
+             FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id
+             WHERE n.type='item_sold' AND n.address=$1 AND d.channel='email'",
+        )
+        .bind(CREATOR)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            hidden, 3,
+            "both listing sales honor the mute just like the inbox-only signed bid sale"
+        );
+        assert_eq!(
+            (pending, skipped),
+            (2, 1),
+            "only the two listings queue mail"
+        );
         let listing = sold
             .iter()
             .find(|(a, m)| a == CREATOR && m["network"] == "MATIC")
@@ -1080,6 +1545,23 @@ mod tests {
             1,
             "the moved transaction is not announced twice"
         );
+
+        // An acceptor other than the indexed creator cannot establish an item sale.
+        let sales_before = stored(&pool, KIND_ITEM_SOLD).await;
+        traded(&pool, 121, 0, BUYER, SELLER, price(), item()).await;
+        publish(&pool, INDEXER_TRADE_EVENTS, 121).await;
+        assert_eq!(
+            run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
+            1
+        );
+        assert_eq!(stored(&pool, KIND_ITEM_SOLD).await, sales_before);
+        assert!(
+            stored(&pool, KIND_BID_ACCEPTED)
+                .await
+                .iter()
+                .any(|(wallet, meta)| wallet == BUYER && meta["seller"] == SELLER)
+        );
+
         let names: Vec<String> =
             sqlx::query_scalar("SELECT producer FROM shop.notification_cursor")
                 .fetch_all(&pool)
@@ -1241,6 +1723,41 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    /// The sales repair can add a mint below the published block, once its
+    /// collection is listed. A page emptied by a long bid tail leaves the
+    /// cursor where it was, so that mint is still announced.
+    #[tokio::test]
+    async fn a_mint_repaired_after_an_empty_page_is_still_announced() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_assets(&pool).await;
+        let links = Links {
+            marketplace: "https://market.example".into(),
+            land_images: "https://api.example".into(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        publish_sales(&pool, 100).await;
+        run_once(&pool, &links, Utc::now()).await.unwrap();
+        for block in 101..=140 {
+            let cancelled = Ev {
+                kind: "bid_cancelled",
+                ..bid(block, "7", "1", 4)
+            };
+            sale_event(&pool, cancelled).await;
+        }
+        publish_sales(&pool, 150).await;
+        run_once(&pool, &links, Utc::now()).await.unwrap();
+        assert_eq!(
+            sales_cursor(&pool, notice_cursor::SALES_MINT_MATIC).await,
+            (100, i32::MAX)
+        );
+        sale_event(&pool, mint(120, 1, COLLECTION, "8", "0", Some("7"), 9)).await;
+        let emitted = run_once(&pool, &links, Utc::now()).await.unwrap().emitted;
+        assert_eq!(emitted, 1);
     }
 
     /// On a network the collections index owns, a sale of an item the

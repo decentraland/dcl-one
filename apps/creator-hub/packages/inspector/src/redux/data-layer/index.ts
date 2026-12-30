@@ -10,6 +10,7 @@ import type {
   ImportAssetRequest,
   SaveFileRequest,
 } from '../../lib/data-layer/remote-data-layer';
+import type { ImportedModel } from '../app';
 import type { AssetsTab } from '../ui/types';
 
 export enum ErrorType {
@@ -42,6 +43,23 @@ export type IDataLayer = Readonly<DataLayerRpcClient | undefined>;
 export function getDataLayerInterface(): IDataLayer {
   return dataLayerInterface;
 }
+
+let documentDataLayer: DataLayerRpcClient | null = null;
+
+/** Sets the data layer of the blueprint that is on screen, or null while that is the scene. */
+export function setDocumentDataLayer(dataLayer: DataLayerRpcClient | null): void {
+  documentDataLayer = dataLayer;
+}
+
+/**
+ * The data layer whose undo history the creator's edits go to. The files are the same for all, but
+ * the scene and each open blueprint have a history of their own.
+ */
+export function getActiveDataLayer(): IDataLayer {
+  return documentDataLayer ?? dataLayerInterface;
+}
+
+export const isDocumentActive = (): boolean => documentDataLayer !== null;
 
 export interface DataLayerState {
   reconnectAttempts: number;
@@ -116,7 +134,16 @@ export const dataLayer = createSlice({
     undo: () => {},
     redo: () => {},
     refreshUndoRedoState: () => {},
-    importAsset: (state, payload: PayloadAction<ImportAssetRequest & { reload?: boolean }>) => {
+    importAsset: (
+      state,
+      payload: PayloadAction<
+        ImportAssetRequest & {
+          reload?: boolean;
+          /** The model among the files, if any. */
+          model?: ImportedModel;
+        }
+      >,
+    ) => {
       const { reload, ...importAssetRequest } = payload.payload;
       state.reloadAssets = reload ? Array.from(importAssetRequest.content.keys()) : [];
     },

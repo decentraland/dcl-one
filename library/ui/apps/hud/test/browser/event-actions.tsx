@@ -14,7 +14,6 @@ const upcoming = { id: 'upcoming', name: 'Open Mic', live: false, attending: fal
 const live = { id: 'live', name: 'Trivia Night', live: true, attending: false } as unknown as EventData
 const actions = {
   remind: () => undefined,
-  reminding: () => false,
   addToCalendar: () => undefined,
   jumpIn: () => true,
   shareOnX: () => undefined,

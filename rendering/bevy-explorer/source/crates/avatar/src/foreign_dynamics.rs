@@ -10,16 +10,20 @@
 //!    colliders.
 //! 4. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
-//! 5. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
-//!    movement state to the animation state.
+//! 5. [`write_remote_poses`] writes the pose to the transform, and the velocity it is drawn at and
+//!    the movement state to the animation state.
 //! 6. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
 //!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
-//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. On
-//! the far tier, which sends no blend, it comes from that velocity: the path's derivative at the
-//! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
-//! The scene's movement clip is still applied from the newest received state, not from the
-//! playhead.
+//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne.
+//! Where the state carries none, it comes from the speed the body is drawn moving at. The clip's
+//! pace always follows that speed: a clip the engine picks by its own, one the sender's scene
+//! plays by its share of the speed sent ([`RemotePace`]). In the air both play as sent.
+//! A scene's clip that came with a Pulse state plays when the playhead reaches that state
+//! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
+//! applied from the newest received state, not from the playhead.
+
+use std::collections::VecDeque;
 
 use bevy::{
     ecs::entity::EntityHashMap,
@@ -41,21 +45,25 @@ use common::{
 use crate::{
     animate::{ActiveEmote, ActiveEmoteSource},
     remote_timeline::{
-        buffer::{Inserted, SampleBuffer},
+        buffer::{Inserted, SampleBuffer, NOMINAL_INTERVAL_SECS},
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
         curve::{EdgeMode, PoseSampler, RenderedPose, RunOn},
-        delay::{DelayController, PlayheadStep, Tier},
-        legacy_animation::{Announced, Locomotion, StateSampler},
+        delay::{DelayController, PlayheadStep},
+        legacy_animation::{Announced, Locomotion, Stance, StateSampler},
         Pose, Sample, SampleKind,
     },
 };
 use comms::{
     global_crdt::{
-        process_transport_updates, ForeignPlayer, PlayerPositionEvent, PlayerSceneAnimEvent,
+        process_transport_updates, ForeignPlayer, ForeignSceneAnim, PlayerPositionEvent,
+        PlayerSceneAnimEvent, PulseCarriesSceneAnimation,
     },
     pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
-use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
+use dcl_component::{
+    proto_components::kernel::comms::rfc4::movement::GlideState,
+    transform_and_parent::DclTransformAndParent, SceneEntityId,
+};
 use scene_runner::update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData};
 
 use bevy_console::ConsoleCommand;
@@ -75,15 +83,14 @@ pub(crate) const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
 /// its samples rather than held at the oldest one kept.
 const PRUNE_MARGIN_SECS: f64 = 0.6;
 
-/// Regular delta gaps the cadence reads the tier from: enough that loss rarely lengthens all of
-/// them at once. At 30% random loss, six gaps in a row lengthened by a loss come about once in
-/// three and a half minutes.
+/// Regular delta gaps an avatar's delta interval is the median of: enough that loss rarely
+/// lengthens half of them at once.
 const CADENCE_GAPS: usize = 6;
-/// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
-/// one 200 ms gap among 100 ms ones. So the far tier is taken only once each of the last
-/// [`CADENCE_GAPS`] gaps is over the first bound, and left on the first gap under the second.
-const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
-const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
+/// The longest gap between two deltas the cadence takes in, server seconds. A longer one is a
+/// pause or a loss: a stream of fewer than two deltas a second is not told apart from a sender that
+/// moves now and then. So an interval longer than this is not measured: an avatar a server sends
+/// that seldom plays at the nominal interval, its pairs read as pauses.
+const CADENCE_GAP_MAX_SECS: f64 = 0.5;
 
 /// Half a step of the `movement_blend` Pulse sends, 5 bits over 0 to 3: a blend at a gait's
 /// index, the top of its speed range, arrives up to this much above it.
@@ -95,6 +102,8 @@ const BLEND_IDLE: f32 = 0.05;
 /// interval, so a new lean blends in instead of snapping.
 const TILT_BLEND_SECS: f32 = 0.1;
 
+pub(crate) mod pace;
+pub(crate) use pace::RemotePace;
 pub(crate) mod playback_probe;
 pub(crate) use playback_probe::PlaybackProbe;
 pub(crate) mod remote_playback;
@@ -128,6 +137,7 @@ impl Plugin for PlayerMovementPlugin {
                     ("Target yaw (degrees)", "yaw"),
                     ("Packet velocity (X / Y / Z)", "velocity"),
                     ("Movement kind", "movement"),
+                    ("Fall or landing sent in the movement", "stance"),
                     (
                         "Remote players animated by a room clip",
                         "animation.room_clip",
@@ -167,6 +177,7 @@ pub(crate) fn add_playback_systems(app: &mut App) {
     app.add_event::<SilenceProbe>();
     app.init_resource::<PulseClock>()
         .init_resource::<RemotePlayback>()
+        .init_resource::<PulseCarriesSceneAnimation>()
         .add_systems(
             Update,
             (
@@ -313,8 +324,15 @@ fn foreign_movement(
 }
 
 /// The selected player's movement in the `/foreign_movement` report: its rendered transform, its
-/// animation state and, once a state arrived, the newest one and its playback. The comms
-/// end-to-end tool reads `position`, the rendered translation.
+/// animation state and, once a state arrived, the newest one and its playback.
+///
+/// `timeline.drawn_secs` is the real time, seconds since the engine started, of the frame that
+/// drew `position`. Commands run before a frame's poses are written, so that is the frame before
+/// the one that answers.
+///
+/// The comms end-to-end tool reads `position` (rendered translation in Bevy coordinates),
+/// `timestamp`, `age`, `timeline.lead_ms` and `timeline.drawn_secs`, along with the report's
+/// `count` and `wallet`.
 fn movement_report(
     report: &mut serde_json::Value,
     pose: Option<&Transform>,
@@ -336,12 +354,21 @@ fn movement_report(
         MoveKind::Glide => "glide",
         MoveKind::Emote => "emote",
     }));
+    let stance = timeline
+        .and_then(|timeline| timeline.locomotion)
+        .and_then(|locomotion| locomotion.stance());
+    report["stance"] = json!(stance.map(|stance| match stance {
+        Stance::LongFall => "long fall",
+        Stance::Slide => "slide",
+        Stance::Stunned => "stunned",
+    }));
     report["unavailable"] = json!({
         "": "No movement packet received for this player",
         "name": "Waiting for the player profile",
         "position": "The player has no rendered transform",
         "movement": "The player has no animation state",
         "jump": "The player has no animation state",
+        "stance": "No long fall, slide or stun at the playhead",
     });
     let Some((timeline, newest)) = timeline.and_then(|timeline| Some((timeline, timeline.newest?)))
     else {
@@ -353,16 +380,16 @@ fn movement_report(
     report["age"] = json!((now_real - sample.received_secs).max(0.0));
     report["interval"] = json!(timeline.cadence.interval());
     report["target"] = json!(sample.pose.position.to_array());
-    report["velocity"] = json!(newest.velocity.to_array());
+    report["velocity"] = json!(sample.pose.velocity.map(|velocity| velocity.to_array()));
     report["yaw"] = json!(sample.pose.yaw.to_degrees());
     report["timeline"] = json!({
         "delay_target_ms": timeline.target_delay() * 1000.0,
         "lead_ms": timeline.step.map(|step| (sample.server_secs - step.t_play) * 1000.0),
+        "drawn_secs": timeline.stepped_secs,
         "rate": timeline.step.map(|step| step.rate),
         "buffered": timeline.buffer.points().len(),
         "offset_m": timeline.pose.map(|pose| pose.offset.length()),
         "extrapolating": timeline.pose.map(|pose| pose.extrapolating),
-        "far_tier": timeline.cadence.tier() == Tier::Far,
     });
     report["unavailable"]["interval"] = json!("Too few regular packets to estimate the interval");
 }
@@ -376,8 +403,8 @@ struct PulseClock {
 }
 
 /// The gait blend a remote avatar's sender sends, read at the playhead
-/// ([`Locomotion::movement_blend`]). `None` where the server sends none (the far tier): the
-/// animation then reads the gait from the drawn speed.
+/// ([`Locomotion::movement_blend`]). `None` where the state carries none: the animation then
+/// reads the gait from the drawn speed.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub struct RemoteGait(pub(crate) Option<f32>);
 
@@ -398,6 +425,10 @@ impl RemoteGait {
     }
 }
 
+/// The fall or hard landing the sender sends, at the playhead ([`Locomotion::stance`]).
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
+pub struct RemoteStance(pub(crate) Option<Stance>);
+
 /// One remote avatar's playback: its received states on the clock that stamped them, a playhead a
 /// measured delay behind the newest one, and the pose drawn there.
 #[derive(Component)]
@@ -413,6 +444,8 @@ pub(crate) struct RemoteTimeline {
     newest: Option<Received>,
     /// This frame's playhead, from [`advance_remote_playheads`].
     step: Option<PlayheadStep>,
+    /// The real time `step` was made at, seconds: the pose drawn from it is the avatar's then.
+    stepped_secs: Option<f64>,
     /// This frame's pose, from [`sample_remote_poses`].
     pose: Option<RenderedPose>,
     states: StateSampler,
@@ -466,15 +499,15 @@ const RESWEEP_DISTANCE: f32 = 0.001;
 impl RemoteTimeline {
     /// A new avatar's playback.
     fn new() -> Self {
-        let cadence = Cadence::default();
         Self {
             sender_clock: ClockFloor::default(),
             delay: DelayController::default(),
-            buffer: SampleBuffer::new(cadence.tier()),
+            buffer: SampleBuffer::new(),
             sampler: new_sampler(),
-            cadence,
+            cadence: Cadence::default(),
             newest: None,
             step: None,
+            stepped_secs: None,
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
@@ -503,6 +536,18 @@ impl RemoteTimeline {
         self.sampler.tune(playback.shaping);
     }
 
+    /// Whether `sample` is on another clock than the states kept: of another clock epoch, or more
+    /// than [`CLOCK_ROLLBACK_SECS`] behind the newest. A clip change's state is never that far
+    /// behind by a restarted clock: it is late because the key of its clip was, and keeps its
+    /// time however long that took.
+    fn starts_new_clock(&self, sample: &Sample) -> bool {
+        self.newest.is_some_and(|newest| {
+            newest.sample.clock_epoch != sample.clock_epoch
+                || (sample.kind != SampleKind::Change
+                    && sample.server_secs < newest.sample.server_secs - CLOCK_ROLLBACK_SECS)
+        })
+    }
+
     /// Takes in one received state, `frame_dt_real` being the real length of the frame that
     /// decoded it and `pulse_clock` the Pulse clock's floor. Returns whether it is the newest
     /// state now: newer than every kept one, or the newest one's tick sent again.
@@ -516,14 +561,10 @@ impl RemoteTimeline {
         frame_dt_real: f64,
         pulse_clock: &mut PulseClock,
     ) -> bool {
-        let mut sample = received.sample;
-        let new_clock = self.newest.is_some_and(|newest| {
-            newest.sample.clock_epoch != sample.clock_epoch
-                || sample.server_secs < newest.sample.server_secs - CLOCK_ROLLBACK_SECS
-        });
-        if new_clock {
+        let sample = received.sample;
+        if self.starts_new_clock(&sample) {
             self.sender_clock = ClockFloor::default();
-            self.buffer.reset(self.cadence.tier());
+            self.buffer.reset();
             self.cadence.restart();
             self.states.restart();
             self.delay.restart();
@@ -545,17 +586,9 @@ impl RemoteTimeline {
         };
         let theta = clock.theta_for(&sample);
 
-        let tier = self.cadence.tier();
+        // The pair this state ends is judged by the interval measured before it.
+        self.buffer.set_interval(self.cadence.interval_or_nominal());
         self.cadence.observe(&sample);
-        if self.cadence.tier() != tier {
-            self.buffer.set_tier(self.cadence.tier());
-        }
-        if self.cadence.tier() == Tier::Far {
-            // The far tier sends neither velocity nor gait blend: what the decoder holds is from
-            // the last nearer state.
-            sample.pose.velocity = None;
-            sample.pose.movement_blend = None;
-        }
 
         self.delay.observe(&sample, theta, frame_dt_real);
         let newest = match self.buffer.insert(sample) {
@@ -568,7 +601,7 @@ impl RemoteTimeline {
             Inserted::Reordered | Inserted::Stale => false,
         };
         if newest {
-            self.newest = Some(Received { sample, ..received });
+            self.newest = Some(received);
         }
         newest
     }
@@ -598,6 +631,7 @@ impl RemoteTimeline {
             self.delay
                 .advance_to(now_real, theta, dt_real, &playback.pace),
         );
+        self.stepped_secs = Some(now_real);
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
@@ -624,8 +658,6 @@ fn new_sampler() -> PoseSampler {
 #[derive(Clone, Copy)]
 struct Received {
     sample: Sample,
-    /// As received, before the far tier's is dropped from the sample.
-    velocity: Vec3,
     teleport: bool,
     /// The Pulse sequence of the state; 0 for a state without a receipt.
     seq: u32,
@@ -686,12 +718,13 @@ impl Received {
                         Some(MoveKind::Glide) => Announced::Glide,
                         _ => Announced::None,
                     },
+                    fall: ev.fall,
+                    glide_opening: ev.glide_state == GlideState::OpeningProp,
                     movement_blend: Some(ev.movement_blend),
                     full_velocity: animated,
                     half_step: ev.precision,
                 },
             },
-            velocity: ev.velocity,
             teleport: ev.teleport,
             seq,
         }
@@ -706,16 +739,15 @@ fn sample_kind(kind: PulseSampleKind) -> SampleKind {
         PulseSampleKind::Teleport => SampleKind::Teleport,
         PulseSampleKind::Join => SampleKind::Join,
         PulseSampleKind::Replay => SampleKind::Replay,
+        PulseSampleKind::Change => SampleKind::Change,
     }
 }
 
-/// The server-time gaps between one avatar's regular deltas: the receiver's only view of the
-/// interest tier the server serves that avatar at. Nothing received names the tier, and the
-/// observer's distance does not settle it either: the server's tier radii are configurable, and a
-/// parcel-set realm serves everyone at the near tier. The near and middle tiers both carry the
-/// sender's 100 ms cadence (they differ in the tick a delta waits for, which the measured delay
-/// covers), the far tier one delta per 200 ms tick. So the cadence tells the far tier alone, and
-/// every other avatar plays as the middle tier.
+/// The server-time gaps between one avatar's regular deltas. How often the server sends them
+/// (its interest tiers, their ticks and radii) is its own configuration, which nothing received
+/// states: the gaps are what the receiver sees of it. Their median, the avatar's delta interval,
+/// sets how long a pair is still the regular stream ([`SampleBuffer::set_interval`]) and how
+/// long a silence lasts before a probe ([`silence_probe`]).
 #[derive(Default)]
 struct Cadence {
     previous: Option<f64>,
@@ -724,10 +756,10 @@ struct Cadence {
     next: usize,
     /// Gaps taken in, up to [`CADENCE_GAPS`].
     filled: usize,
-    far: bool,
 }
 
 impl Cadence {
+    /// Takes in a state; the gaps are read from the regular deltas alone.
     fn observe(&mut self, sample: &Sample) {
         if sample.kind != SampleKind::Delta {
             return;
@@ -740,33 +772,33 @@ impl Cadence {
             self.previous = Some(previous);
             return;
         }
-        // A longer gap is a pause or a loss, not the cadence.
-        if gap > Tier::Far.interval_cap() {
+        if gap > CADENCE_GAP_MAX_SECS {
             return;
         }
         self.gaps[self.next] = gap;
         self.next = (self.next + 1) % CADENCE_GAPS;
         self.filled = (self.filled + 1).min(CADENCE_GAPS);
-        self.far = if self.far {
-            gap >= NEAR_CADENCE_BELOW_SECS
-        } else {
-            self.interval()
-                .is_some_and(|interval| interval > FAR_CADENCE_ABOVE_SECS)
-        };
     }
 
-    /// The shortest of the last [`CADENCE_GAPS`] gaps between regular deltas, server seconds,
-    /// once that many were seen: a loss only lengthens a gap.
+    /// The avatar's delta interval, server seconds: the median of the last [`CADENCE_GAPS`] gaps,
+    /// once that many were seen. A loss lengthens a gap, and a delta stamped at its input rather
+    /// than at the server's tick shortens one gap and lengthens the next; the median is the
+    /// regular gap while fewer than half of them are off it.
     fn interval(&self) -> Option<f64> {
-        (self.filled == CADENCE_GAPS).then(|| self.gaps.iter().copied().fold(f64::MAX, f64::min))
+        (self.filled == CADENCE_GAPS).then(|| {
+            let mut gaps = self.gaps;
+            gaps.sort_by(f64::total_cmp);
+            (gaps[CADENCE_GAPS / 2 - 1] + gaps[CADENCE_GAPS / 2]) / 2.0
+        })
     }
 
-    fn tier(&self) -> Tier {
-        if self.far {
-            Tier::Far
-        } else {
-            Tier::Mid
-        }
+    /// [`Self::interval`], or [`NOMINAL_INTERVAL_SECS`] until it is measured, and never under
+    /// it: the sender spaces its regular states no closer, so a run of shorter gaps is a queue
+    /// draining, not the cadence.
+    fn interval_or_nominal(&self) -> f64 {
+        self.interval()
+            .unwrap_or(NOMINAL_INTERVAL_SECS)
+            .max(NOMINAL_INTERVAL_SECS)
     }
 
     /// A new clock: the next gap is measured from its first delta. The gaps seen stay; the
@@ -776,12 +808,20 @@ impl Cadence {
     }
 }
 
-/// Pending scene-driven animation for a foreign player, fed by [`PlayerSceneAnimEvent`] (which rides
+/// Pending scene-driven animation for a foreign player.
+///
+/// While the Pulse server carries the animation, each update comes with the Pulse state it was
+/// made at ([`PlayerPositionEvent::scene_anim`]) and waits in `timed` for the playhead to reach
+/// that state: the clip starts with the body where the player started it.
+///
+/// Otherwise it is fed by [`PlayerSceneAnimEvent`] (which rides
 /// LiveKit, separate from the Pulse position stream) and applied in sync with the position packet
 /// whose motion it belongs to, so the clip starts/stops with the visible avatar. Ordering/dedup is
 /// already done in `global_crdt` (by the sender's sequence), so events arrive here in order.
 #[derive(Component, Default)]
 struct PendingSceneAnim {
+    /// The updates Pulse states brought, in arrival order, each with the server time it plays at.
+    timed: VecDeque<(f64, ForeignSceneAnim)>,
     /// The animation awaiting its movement trigger (`None` = clear). Fired in sync with the position
     /// packet whose motion it belongs to: the next packet arms it ([`fire_on_next_movement`]) and the
     /// one after fires it, delaying the clip by ~one packet interval so it lands with the delayed
@@ -803,6 +843,49 @@ struct PendingSceneAnim {
     animated: bool,
 }
 
+impl PendingSceneAnim {
+    /// Queues the update a Pulse state brought, to play at that state's server time `stamp`.
+    /// Updates play in arrival order.
+    fn queue(&mut self, stamp: f64, anim: &ForeignSceneAnim) {
+        let stamp = self
+            .timed
+            .back()
+            .map_or(stamp, |(last, _)| stamp.max(*last));
+        self.timed.push_back((stamp, anim.clone()));
+        self.animated |= anim.anim.is_some();
+    }
+
+    /// A state started a new clock, which the times of the updates still queued mean nothing on:
+    /// they play now.
+    fn play_queued_now(&mut self) {
+        for (stamp, _) in &mut self.timed {
+            *stamp = f64::NEG_INFINITY;
+        }
+    }
+
+    /// The queued updates due by server time `t_play`, as one: the last one's clip, with the
+    /// sounds of every one since the last that played no clip and, if it plays the same clip, an
+    /// earlier seek it does not replace.
+    fn take_due(&mut self, t_play: f64) -> Option<ForeignSceneAnim> {
+        let mut due: Option<ForeignSceneAnim> = None;
+        while self.timed.front().is_some_and(|(at, _)| *at <= t_play) {
+            let (_, mut next) = self.timed.pop_front()?;
+            if let (Some(Some(earlier)), Some(later)) =
+                (due.as_ref().map(|d| d.anim.as_ref()), next.anim.as_mut())
+            {
+                if earlier.urn == later.urn {
+                    later.seek = later.seek.or(earlier.seek);
+                }
+                let mut sounds = earlier.sounds.clone();
+                sounds.append(&mut later.sounds);
+                later.sounds = sounds;
+            }
+            due = Some(next);
+        }
+        due
+    }
+}
+
 fn ingest_remote_samples(
     mut commands: Commands,
     mut move_events: EventReader<PlayerPositionEvent>,
@@ -812,30 +895,51 @@ fn ingest_remote_samples(
     >,
     mut pulse_clock: ResMut<PulseClock>,
     playback: Res<RemotePlayback>,
+    over_pulse: Res<PulseCarriesSceneAnimation>,
     real: Res<Time<Real>>,
 ) {
     let frame_dt_real = real.delta_secs_f64();
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
     // frame reaches it.
-    let mut first_seen = EntityHashMap::<RemoteTimeline>::default();
+    let mut first_seen = EntityHashMap::<(RemoteTimeline, PendingSceneAnim)>::default();
     for ev in move_events.read() {
-        let Ok((timeline, pending)) = players.get_mut(ev.player) else {
+        let Ok((timeline, mut pending)) = players.get_mut(ev.player) else {
             continue;
         };
-        let animated = pending.as_ref().is_some_and(|slot| slot.animated);
-        let received = Received::from_event(ev, &real, animated);
+        // A Pulse server that does not carry the animation states no clip, which reads as "none
+        // plays": the clips then come in the standalone packet ([`PlayerSceneAnimEvent`]), and a
+        // Pulse state must not end them.
+        let clip = ev.scene_anim.as_ref().filter(|_| over_pulse.0);
+        let animated = pending.as_ref().is_some_and(|slot| slot.animated)
+            || clip.is_some_and(|clip| clip.anim.is_some());
         let Some(mut timeline) = timeline else {
-            first_seen
-                .entry(ev.player)
-                .or_insert_with(|| {
-                    let mut timeline = RemoteTimeline::new();
-                    // by the settings' delay rule from its first state
-                    timeline.follow(&playback);
-                    timeline
-                })
-                .ingest(received, frame_dt_real, &mut pulse_clock);
+            let (timeline, pending) = first_seen.entry(ev.player).or_insert_with(|| {
+                let mut timeline = RemoteTimeline::new();
+                // by the settings' delay rule from its first state
+                timeline.follow(&playback);
+                (timeline, PendingSceneAnim::default())
+            });
+            let received = Received::from_event(ev, &real, animated || pending.animated);
+            if timeline.starts_new_clock(&received.sample) {
+                pending.play_queued_now();
+            }
+            if let Some(clip) = clip {
+                pending.queue(ev.timestamp, clip);
+            }
+            timeline.ingest(received, frame_dt_real, &mut pulse_clock);
             continue;
         };
+        let received = Received::from_event(ev, &real, animated);
+        if let Some(pending) = pending.as_deref_mut() {
+            if timeline.starts_new_clock(&received.sample) {
+                pending.play_queued_now();
+            }
+            // Queued whether or not the state is the newest: a clip a late key released comes
+            // with a state older than ones already taken in, and keeps its own time.
+            if let Some(clip) = clip {
+                pending.queue(ev.timestamp, clip);
+            }
+        }
         if !timeline.ingest(received, frame_dt_real, &mut pulse_clock) {
             continue;
         }
@@ -854,12 +958,14 @@ fn ingest_remote_samples(
             }
         }
     }
-    for (player, timeline) in first_seen {
+    for (player, (timeline, pending)) in first_seen {
         commands.entity(player).try_insert((
             timeline,
             AvatarDynamicState::default(),
             RemoteGait::default(),
-            PendingSceneAnim::default(),
+            RemotePace::default(),
+            RemoteStance::default(),
+            pending,
         ));
     }
 }
@@ -898,6 +1004,7 @@ fn update_foreign_scene_anim(
                 tilt,
                 shown_tilt: Quat::IDENTITY,
                 animated: ev.anim.is_some(),
+                timed: VecDeque::new(),
             });
         }
     }
@@ -1070,7 +1177,7 @@ fn sample_remote_poses(
 fn apply_locomotion(dynamic_state: &mut AvatarDynamicState, locomotion: &Locomotion) {
     dynamic_state.jump_time = locomotion.take_off.unwrap_or(-1.0);
     dynamic_state.ground_height = if locomotion.grounded { 0.0 } else { 1.0 };
-    match locomotion.announced {
+    match locomotion.drawn() {
         Announced::DoubleJump => dynamic_state.move_kind = MoveKind::DoubleJump,
         Announced::Glide => dynamic_state.move_kind = MoveKind::Glide,
         Announced::Jump | Announced::None => {
@@ -1091,14 +1198,20 @@ fn write_remote_poses(
         &RemoteTimeline,
         &mut Transform,
         &mut AvatarDynamicState,
-        &mut RemoteGait,
+        (&mut RemoteGait, &mut RemotePace, &mut RemoteStance),
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut gait, mut maybe_pending) in
-        avatars.iter_mut()
+    for (
+        foreign_ent,
+        timeline,
+        mut actual,
+        mut dynamic_state,
+        (mut gait, mut pace, mut stance),
+        mut maybe_pending,
+    ) in avatars.iter_mut()
     {
         let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
             continue;
@@ -1106,11 +1219,27 @@ fn write_remote_poses(
         // No lower than the world's floor, as the local player is held: a run-on down with no
         // collider in its way stops there.
         actual.translation = pose.position.with_y(pose.position.y.max(0.0));
-        // The path's own velocity, without the correction offset's motion: the gait follows the
-        // movement played, not the corrections.
-        dynamic_state.velocity = pose.velocity;
+        // On the ground the legs follow the motion drawn, corrections included. In the air the
+        // velocity stays the path's own.
+        dynamic_state.velocity = if locomotion.grounded {
+            pose.drawn_velocity.with_y(pose.velocity.y)
+        } else {
+            pose.velocity
+        };
+        *pace = timeline.pace();
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
+        stance.0 = locomotion.stance();
+
+        // The animation updates the playhead has reached land now, the lean with them.
+        if let (Some(pending), Some(step)) = (maybe_pending.as_deref_mut(), timeline.step) {
+            if let Some(due) = pending.take_due(step.t_play) {
+                pending.tilt = avatar_tilt_quat(due.tilt.0, due.tilt.1);
+                commands
+                    .entity(foreign_ent)
+                    .try_insert(SceneDrivenAnim { active: due.anim });
+            }
+        }
 
         // Compose the render-only lean onto the played yaw. The yaw itself is what scenes read
         // through the CRDT transform, so the lean never enters it.
@@ -1144,13 +1273,21 @@ mod tests {
     use std::{collections::VecDeque, time::Duration};
 
     use bevy::time::TimeUpdateStrategy;
-    use comms::pulse::PulseReceipt;
+    use common::structs::EmoteLifecycleEvent;
+    use comms::{
+        global_crdt::{position_event, SentFall},
+        pulse::{from_movement, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt},
+    };
     use dcl_component::{
-        proto_components::kernel::comms::rfc4::movement::GlideState,
+        proto_components::{
+            kernel::comms::rfc4::{self, movement::GlideState},
+            pulse,
+        },
         transform_and_parent::{DclQuat, DclTranslation},
     };
 
     use super::*;
+    use crate::animate::{animate, remote_stance::MovementSceneClips};
 
     /// A 60 Hz frame.
     const FRAME: Duration = Duration::from_micros(16_667);
@@ -1189,9 +1326,11 @@ mod tests {
             jump_count: 0,
             glide_state: GlideState::PropClosed,
             jumping: false,
+            fall: SentFall::default(),
             movement_blend: 0.0,
             teleport: false,
             precision: Vec3::ZERO,
+            scene_anim: None,
             receipt: None,
         }
     }
@@ -1949,19 +2088,174 @@ mod tests {
         assert!(state(&app, avatar).0 > 0.0, "the take-off was not applied");
     }
 
+    /// The clip `urn`, as a Pulse state brings it.
+    fn clip(urn: &str) -> ForeignSceneAnim {
+        ForeignSceneAnim {
+            anim: Some(SceneDrivenAnimationRequest {
+                urn: urn.to_owned(),
+                ..Default::default()
+            }),
+            tilt: (0.0, 0.0),
+        }
+    }
+
+    /// The urn of the scene clip the avatar plays.
+    fn playing(app: &App, avatar: Entity) -> Option<String> {
+        let anim = app.world().get::<SceneDrivenAnim>(avatar)?;
+        anim.active.as_ref().map(|anim| anim.urn.clone())
+    }
+
+    /// A clip a Pulse state brought starts when the playhead reaches that state, not when the
+    /// state arrives, and the next one in its turn.
     #[test]
-    fn the_movement_report_keeps_the_position_the_comms_end_to_end_tool_reads() {
+    fn a_pulse_clip_plays_when_the_playhead_reaches_its_state() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        let mut states = walk(&app, avatar, (SERVER_AHEAD + 0.5, 0.0), 40, 0, SERVER_AHEAD);
+        states[20].1.scene_anim = Some(clip("walk"));
+        states[23].1.scene_anim = Some(clip("run"));
+        let (s_walk, s_run) = (states[20].1.timestamp, states[23].1.timestamp);
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+
+        let mut waited = false;
+        while real_now(&app) < 4.5 {
+            frame(&mut app, &mut feed);
+            let t = t_play(&app, avatar);
+            let expected = match t {
+                t if t < s_walk => None,
+                t if t < s_run => Some("walk"),
+                _ => Some("run"),
+            };
+            assert_eq!(playing(&app, avatar).as_deref(), expected, "at {t}");
+            let newest = timeline(&app, avatar).newest.unwrap().sample.server_secs;
+            waited |= newest >= s_walk && t < s_walk;
+        }
+        assert!(waited, "the clip's state never waited for the playhead");
+        assert_eq!(playing(&app, avatar).as_deref(), Some("run"));
+    }
+
+    /// A Pulse server that does not carry the animation states no clip on any state, which is not
+    /// an update: the clip the standalone packet brought keeps playing.
+    #[test]
+    fn a_pulse_state_changes_no_clip_while_the_server_carries_none() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let mut states = walk(&app, avatar, (SERVER_AHEAD + 0.5, 0.0), 30, 0, SERVER_AHEAD);
+        for (_, state) in &mut states[10..] {
+            state.scene_anim = Some(ForeignSceneAnim {
+                anim: None,
+                tilt: (0.0, 0.0),
+            });
+        }
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        app.world_mut().send_event(PlayerSceneAnimEvent {
+            player: avatar,
+            time: 0.0,
+            anim: clip("walk").anim,
+            tilt: (0.0, 0.0),
+        });
+        while real_now(&app) < 4.0 {
+            frame(&mut app, &mut feed);
+        }
+        assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// The clip of a player's first state is not lost to a second state in the same frame, which
+    /// finds no timeline on the avatar yet.
+    #[test]
+    fn a_new_players_pulse_clip_survives_a_second_state_in_the_same_frame() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        let mut first = event(avatar, 7.0, 0.0, 1.0);
+        first.scene_anim = Some(clip("walk"));
+        app.world_mut().send_event(first);
+        app.world_mut().send_event(event(avatar, 7.1, 0.1, 1.0));
+        app.update();
+        until_played(&mut app, avatar, 7.0);
+        assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// A clip still waiting when its player's states start a new clock plays at once: its time
+    /// means nothing on the new one.
+    #[test]
+    fn a_new_clock_plays_the_pulse_clips_still_waiting() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        // A set delay longer than the gap between the two clocks' states.
+        let delay = &mut app.world_mut().resource_mut::<RemotePlayback>().delay;
+        (delay.measured, delay.set) = (false, 0.3);
+        let old_ahead = 5000.0;
+        let mut states = walk(&app, avatar, (old_ahead + 0.5, 0.0), 10, 0, old_ahead);
+        let (received, last) = states.last_mut().unwrap();
+        last.scene_anim = Some(clip("walk"));
+        // The new connection's first state comes 100 ms after it, on a clock far behind.
+        let new_ahead = 20.0 - (*received + 0.1);
+        states.extend(walk(&app, avatar, (20.02, 1.0), 10, 1, new_ahead));
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+
+        while timeline(&app, avatar).newest.unwrap().sample.clock_epoch == 0 {
+            assert_eq!(playing(&app, avatar), None, "the clip played on arrival");
+            frame(&mut app, &mut feed);
+        }
+        assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// Updates the playhead passes in one frame land as one: the last one's clip, with the sounds
+    /// of each and a seek made on that clip. They play in the order they arrived, so one that
+    /// came late with an earlier time waits for those ahead of it.
+    #[test]
+    fn pulse_clips_due_together_keep_their_sounds_and_seek() {
+        let update = |urn: &str, seek: Option<f32>, sounds: &[&str]| {
+            let mut update = clip(urn);
+            let anim = update.anim.as_mut().unwrap();
+            anim.seek = seek;
+            anim.sounds = sounds.iter().map(|sound| sound.to_string()).collect();
+            update
+        };
+        let mut pending = PendingSceneAnim::default();
+        pending.queue(1.0, &update("walk", Some(0.5), &["a"]));
+        pending.queue(1.1, &update("walk", None, &["b"]));
+        pending.queue(1.2, &update("run", None, &["c"]));
+        pending.queue(1.15, &update("jump", None, &[]));
+        assert_eq!(pending.take_due(0.9), None);
+
+        let due = pending.take_due(1.1).unwrap().anim.unwrap();
+        assert_eq!((due.urn.as_str(), due.seek), ("walk", Some(0.5)));
+        assert_eq!(due.sounds, ["a", "b"]);
+
+        assert_eq!(pending.take_due(1.15), None);
+        let due = pending.take_due(1.2).unwrap().anim.unwrap();
+        assert_eq!((due.urn.as_str(), due.seek), ("jump", None));
+        assert_eq!(due.sounds, ["c"]);
+    }
+
+    #[test]
+    fn the_movement_report_keeps_the_fields_the_comms_end_to_end_tool_reads() {
         let mut timeline = RemoteTimeline::new();
-        timeline.ingest(
-            received(5.0, Vec3::X),
-            1.0 / 60.0,
-            &mut PulseClock::default(),
-        );
-        let mut report = json!({});
+        let mut clock = PulseClock::default();
+        timeline.ingest(received(5.0, Vec3::X), 1.0 / 60.0, &mut clock);
         let rendered = Transform::from_xyz(1.0, 2.0, 3.0);
-        movement_report(&mut report, Some(&rendered), Some(&timeline), None, 6.0);
+        let report = |timeline: &RemoteTimeline| {
+            let mut report = json!({});
+            movement_report(&mut report, Some(&rendered), Some(timeline), None, 6.0);
+            report
+        };
+        // A state arrived and no frame has played it yet.
+        let waiting = report(&timeline);
+        assert!(waiting["timeline"]["lead_ms"].is_null());
+        assert!(waiting["timeline"]["drawn_secs"].is_null());
+
+        timeline.advance(5.75, 1.0 / 60.0, &clock.floor, &RemotePlayback::default());
+        let report = report(&timeline);
         assert_eq!(report["position"], json!([1.0, 2.0, 3.0]));
         assert_eq!(report["target"], json!([5.0, 0.0, 0.0]));
+        assert_eq!(report["timestamp"], json!(5.0));
+        assert_eq!(report["age"], json!(1.0));
+        assert!(report["timeline"]["lead_ms"].is_f64());
+        // The frame that drew the pose, not the later one that answers.
+        assert_eq!(report["timeline"]["drawn_secs"], json!(5.75));
     }
 
     /// A regular delta at `s`, at `x = s` and moving at `velocity`, as playback takes it in.
@@ -1980,10 +2274,72 @@ mod tests {
                     ..Pose::default()
                 },
             },
-            velocity,
             teleport: false,
             seq: 0,
         }
+    }
+
+    /// The state a clip change comes as is stamped before the delta that brought it and received
+    /// with it. It adds a point to the path and nothing to what the delay is measured from: the
+    /// clock's offset, the delay's needs and the cadence are those of the deltas alone.
+    #[test]
+    fn the_state_of_a_clip_change_measures_nothing() {
+        let run = |changes: bool| {
+            let mut timeline = RemoteTimeline::new();
+            let mut clock = PulseClock::default();
+            for k in 0..15 {
+                let s = 10.0 + 0.1 * k as f64;
+                let state = |stamp: f64, kind| {
+                    let mut state = received(stamp, Vec3::X);
+                    state.sample.received_secs = s + 0.02 + 3.0 * jitter(k);
+                    state.sample.kind = kind;
+                    state.sample.pose.half_step = Vec3::splat(0.03);
+                    state
+                };
+                let frame = FRAME.as_secs_f64();
+                if changes {
+                    timeline.ingest(state(s - 0.03, SampleKind::Change), frame, &mut clock);
+                }
+                timeline.ingest(state(s, SampleKind::Delta), frame, &mut clock);
+            }
+            let measured = (
+                timeline.target_delay(),
+                clock.floor.theta(),
+                timeline.cadence.interval(),
+            );
+            (measured, timeline.buffer.points().len())
+        };
+        let ((plain, plain_points), (with_changes, points)) = (run(false), run(true));
+        assert_eq!(plain, with_changes);
+        assert_ne!(plain.0, RemoteTimeline::new().target_delay());
+        assert_eq!(points, 2 * plain_points);
+    }
+
+    /// A clip change whose key came long after it keeps its time, however far behind the newest
+    /// state that is, and starts no new clock: the states kept stay, and so does the newest. A
+    /// delta that far behind does start one.
+    #[test]
+    fn a_clip_change_released_late_starts_no_new_clock() {
+        let mut timeline = RemoteTimeline::new();
+        let mut clock = PulseClock::default();
+        let frame = FRAME.as_secs_f64();
+        for k in 0..15 {
+            timeline.ingest(received(100.0 + 0.1 * k as f64, Vec3::X), frame, &mut clock);
+        }
+        let points = timeline.buffer.points().len();
+        let newest = timeline.newest.map(|newest| newest.sample.server_secs);
+
+        let behind = 100.0 - CLOCK_ROLLBACK_SECS - 5.0;
+        assert!(timeline.starts_new_clock(&received(behind, Vec3::X).sample));
+        let mut late = received(behind, Vec3::X);
+        late.sample.kind = SampleKind::Change;
+        assert!(!timeline.starts_new_clock(&late.sample));
+        timeline.ingest(late, frame, &mut clock);
+        assert_eq!(
+            timeline.newest.map(|newest| newest.sample.server_secs),
+            newest
+        );
+        assert!(timeline.buffer.points().len() >= points);
     }
 
     fn cadence_of(times: impl IntoIterator<Item = f64>) -> Cadence {
@@ -1994,63 +2350,623 @@ mod tests {
         cadence
     }
 
-    /// Losing every other delta for half a second, each loss alone, leaves five 200 ms gaps in a
-    /// row among the 100 ms ones: the tier stays put.
+    fn assert_interval(cadence: &Cadence, expected: f64) {
+        let interval = cadence.interval();
+        assert!(
+            interval.is_some_and(|interval| (interval - expected).abs() < 1e-9),
+            "{interval:?}, not {expected}"
+        );
+    }
+
+    /// Losing every third delta leaves a 200 ms gap after each 100 ms one: the interval reads
+    /// 150 ms, so the gap a lost delta leaves is still the regular stream.
     #[test]
-    fn a_tenth_of_a_second_cadence_with_lost_deltas_stays_off_the_far_tier() {
+    fn a_tenth_of_a_second_cadence_with_every_third_delta_lost_reads_150_ms() {
         let mut cadence = Cadence::default();
+        for k in 0..200 {
+            if k % 3 == 1 {
+                continue;
+            }
+            cadence.observe(&received(0.1 * k as f64, Vec3::X).sample);
+            if k > 10 {
+                assert_interval(&cadence, 0.15);
+            }
+        }
+    }
+
+    /// Losing every other delta for half a second, each loss alone, every two seconds leaves five
+    /// 200 ms gaps in a row among the 100 ms ones. While most of the last six gaps are those, the
+    /// interval reads up to 200 ms, which only lengthens the pause cap and the probe wait; with
+    /// none of them left it is 100 ms again.
+    #[test]
+    fn a_burst_of_losses_lengthens_the_interval_while_it_lasts() {
+        let mut cadence = Cadence::default();
+        let mut longest = 0.0f64;
         for k in 0..200 {
             if matches!(k % 20, 1 | 3 | 5 | 7 | 9) {
                 continue;
             }
             cadence.observe(&received(0.1 * k as f64, Vec3::X).sample);
-            assert_eq!(cadence.tier(), Tier::Mid, "at delta {k}");
+            let Some(interval) = cadence.interval() else {
+                continue;
+            };
+            assert!(interval <= 0.2 + 1e-9, "at delta {k}: {interval}");
+            if matches!(k % 20, 14..=19) {
+                assert_interval(&cadence, 0.1);
+            }
+            longest = longest.max(interval);
         }
-        assert!((cadence.interval().unwrap() - 0.1).abs() < 1e-9);
+        assert!((longest - 0.2).abs() < 1e-9, "{longest}");
     }
 
+    /// A steady 200 ms cadence reads 200 ms once six gaps are in. A lost delta's 400 ms gap and a
+    /// delta stamped 100 ms early do not move it.
     #[test]
-    fn a_steady_fifth_of_a_second_cadence_is_the_far_tier() {
+    fn a_steady_fifth_of_a_second_cadence_reads_its_interval() {
         let mut cadence = cadence_of((0..6).map(|k| 0.2 * k as f64));
-        assert_eq!(cadence.tier(), Tier::Mid, "five gaps are too few");
+        assert_eq!(cadence.interval(), None, "five gaps are too few");
         cadence.observe(&received(1.2, Vec3::X).sample);
-        assert_eq!(cadence.tier(), Tier::Far);
-        // A lost far delta leaves a longer gap, not a shorter one.
-        cadence.observe(&received(1.6, Vec3::X).sample);
-        assert_eq!(cadence.tier(), Tier::Far);
-        // The first 100 ms gap leaves it.
-        cadence.observe(&received(1.7, Vec3::X).sample);
-        assert_eq!(cadence.tier(), Tier::Mid);
+        assert_interval(&cadence, 0.2);
+        for s in [1.6, 1.7, 1.9] {
+            cadence.observe(&received(s, Vec3::X).sample);
+            assert_interval(&cadence, 0.2);
+        }
+    }
+
+    /// Far gaps jittered by up to 50 ms either way: their median is the tier's 200 ms.
+    #[test]
+    fn a_jittered_fifth_of_a_second_cadence_reads_its_interval() {
+        let lead = [0.0, 0.05, 0.0, 0.05, 0.01, 0.05, 0.0];
+        let cadence = cadence_of((0..7).map(|k| 0.2 * k as f64 - lead[k]));
+        assert_interval(&cadence, 0.2);
+    }
+
+    /// A sender paces its movement at least 100 ms apart, on the first frame past that: 125 ms
+    /// at 24 fps, about 111 ms at 45 or 72 fps, 133 ms at 15 fps. A far delta carries the newest
+    /// input that reached the server before its 200 ms tick, stamped at that input on a steady
+    /// link (at its arrival or at its sampling time), so a gap as short as 111 ms comes every two
+    /// to five gaps. The interval still reads 185 to 260 ms once six gaps are in. The same sender
+    /// at a nearer tier, one delta per input, reads its own pace.
+    #[test]
+    fn a_far_tier_sender_paced_over_a_tenth_of_a_second_reads_the_far_interval() {
+        for spacing_ms in [111u32, 125, 133] {
+            let mut far = Cadence::default();
+            for k in 1..=40u32 {
+                let input_ms = 200 * k / spacing_ms * spacing_ms;
+                far.observe(&received(f64::from(input_ms) / 1000.0, Vec3::X).sample);
+                let interval = far.interval();
+                if k <= CADENCE_GAPS as u32 {
+                    assert_eq!(interval, None, "{spacing_ms} ms apart, at far delta {k}");
+                } else {
+                    assert!(
+                        interval.is_some_and(|interval| (0.185..0.26).contains(&interval)),
+                        "{spacing_ms} ms apart, at far delta {k}: {interval:?}"
+                    );
+                }
+            }
+            let near = cadence_of((0..40u32).map(|i| f64::from(i * spacing_ms) / 1000.0));
+            assert_interval(&near, f64::from(spacing_ms) / 1000.0);
+        }
+    }
+
+    /// Only the regular deltas' gaps are measured: no state off that stream changes the interval,
+    /// whatever it carries, and the next gap is still measured from the delta before it.
+    #[test]
+    fn no_state_off_the_regular_stream_changes_the_interval() {
+        for kind in [
+            SampleKind::ResyncReply,
+            SampleKind::Replay,
+            SampleKind::Full,
+            SampleKind::Join,
+            SampleKind::Change,
+        ] {
+            let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
+            let mut state = received(1.3, Vec3::Z);
+            state.sample.kind = kind;
+            cadence.observe(&state.sample);
+            assert_interval(&cadence, 0.2);
+            cadence.observe(&received(1.4, Vec3::X).sample);
+            assert_interval(&cadence, 0.2);
+        }
     }
 
     #[test]
     fn a_sender_idle_at_one_state_a_second_is_not_a_cadence() {
         let idle = cadence_of((0..10).map(f64::from));
         assert_eq!(idle.interval(), None);
-        assert_eq!(idle.tier(), Tier::Mid);
         let walked = cadence_of(
             (0..7)
                 .map(|k| 0.1 * k as f64)
                 .chain((1..10).map(|k| 0.6 + k as f64)),
         );
-        assert_eq!(walked.tier(), Tier::Mid);
-        assert!((walked.interval().unwrap() - 0.1).abs() < 1e-9);
+        assert_interval(&walked, 0.1);
     }
 
-    /// The far tier sends no velocity and no gait blend, so the path is drawn without the ones
-    /// the decoder kept; the report still shows the velocity as received.
+    /// A cadence between the default tiers' 100 and 200 ms, as a server with other tick settings
+    /// sends it: gaps of 130 to 170 ms, 150 ms their median. A silence starts a probe after three
+    /// of those, 450 ms, not three of the shortest gap. A pair is the regular stream up to two
+    /// and a half, 375 ms, before the new pair is measured: a lost delta's 300 ms pair is, and
+    /// after it (the median now 160 ms) a 450 ms pair is not.
     #[test]
-    fn the_far_tier_drops_the_velocity() {
+    fn the_median_gap_sets_the_pause_cap_and_the_probe_wait() {
         let mut timeline = RemoteTimeline::new();
         let mut clock = PulseClock::default();
-        for k in 0..8 {
-            timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
-            let newest = timeline.buffer.points().last().unwrap();
-            let velocity = newest.velocity;
-            assert_eq!(velocity.is_none(), k >= 6, "delta {k}: {velocity:?}");
-            assert_eq!(newest.movement_blend.is_none(), k >= 6, "delta {k}");
-            assert_eq!(timeline.newest.unwrap().velocity, Vec3::X);
+        let mut s = 0.0;
+        timeline.ingest(received(s, Vec3::X), 1.0 / 60.0, &mut clock);
+        for gap in [0.13, 0.17, 0.15, 0.13, 0.17, 0.15] {
+            s += gap;
+            timeline.ingest(received(s, Vec3::X), 1.0 / 60.0, &mut clock);
         }
+        assert_interval(&timeline.cadence, 0.15);
+        // each state is received at its server time
+        assert_eq!(timeline.silent_in_motion(s + 0.42), None);
+        assert!(timeline.silent_in_motion(s + 0.46).is_some());
+        for (gap, continuous) in [(0.3, true), (0.45, false)] {
+            s += gap;
+            timeline.ingest(received(s, Vec3::X), 1.0 / 60.0, &mut clock);
+            let newest = timeline.buffer.points().last().unwrap();
+            assert_eq!(newest.continuous, continuous, "a {gap} s pair");
+        }
+    }
+
+    /// The message that brings a player in view, standing at `state`.
+    fn joined_message(state: &pulse::PlayerState, server_tick: u32) -> pulse::ServerMessage {
+        pulse::ServerMessage {
+            message: Some(pulse::server_message::Message::PlayerJoined(
+                pulse::PlayerJoined {
+                    user_id: format!("{:#x}", alloy_core::primitives::Address::repeat_byte(0xbb)),
+                    profile_version: 1,
+                    state: Some(pulse::PlayerStateFull {
+                        subject_id: 1,
+                        sequence: 1,
+                        server_tick,
+                        state: Some(state.clone()),
+                    }),
+                    realm: "far".to_owned(),
+                },
+            )),
+        }
+    }
+
+    /// One far-tier delta from the state at sequence `from_seq` to the one at `seq`, as Pulse
+    /// builds it for any tier: the fields that changed, the velocity and gait blend included.
+    fn far_delta(
+        (from_seq, from): (u32, &pulse::PlayerState),
+        (seq, to): (u32, &pulse::PlayerState),
+        server_tick: u32,
+    ) -> pulse::ServerMessage {
+        let changed = |a: u32, b: u32| (a != b).then_some(b);
+        pulse::ServerMessage {
+            message: Some(pulse::server_message::Message::PlayerStateDelta(
+                pulse::PlayerStateDeltaTier0 {
+                    subject_id: 1,
+                    baseline_seq: from_seq,
+                    new_seq: seq,
+                    server_tick,
+                    parcel_index: (from.parcel_index != to.parcel_index).then_some(to.parcel_index),
+                    position_x: changed(from.position_x, to.position_x),
+                    position_y: changed(from.position_y, to.position_y),
+                    position_z: changed(from.position_z, to.position_z),
+                    rotation_y: changed(from.rotation_y, to.rotation_y),
+                    velocity_x: changed(from.velocity_x, to.velocity_x),
+                    velocity_y: changed(from.velocity_y, to.velocity_y),
+                    velocity_z: changed(from.velocity_z, to.velocity_z),
+                    movement_blend: changed(from.movement_blend, to.movement_blend),
+                    state_flags: changed(from.state_flags, to.state_flags),
+                    jump_count: (from.jump_count != to.jump_count).then_some(to.jump_count),
+                    glide_state: (from.glide_state != to.glide_state).then_some(to.glide_state),
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+
+    /// The same at the nearest tier, the only one that carries the slide blend.
+    fn near_delta(
+        from: (u32, &pulse::PlayerState),
+        to: (u32, &pulse::PlayerState),
+        server_tick: u32,
+    ) -> pulse::ServerMessage {
+        let mut message = far_delta(from, to, server_tick);
+        if let Some(pulse::server_message::Message::PlayerStateDelta(delta)) = &mut message.message
+        {
+            delta.slide_blend =
+                (from.1.slide_blend != to.1.slide_blend).then_some(to.1.slide_blend);
+        }
+        message
+    }
+
+    /// A player who joined standing runs on at the far tier: steadily, then speeding up and
+    /// slowing down between a jog and a run, then steadily again. Each far delta brings the
+    /// velocity and gait blend when they changed since the one before, and is stamped at its
+    /// input, not at its tick (the input's arrival, or the time the sender sampled it): up to
+    /// 90 ms before the 200 ms tick that sends it, so a pair every 0.8 s is as little as 110 ms
+    /// apart. From the playhead's 1.6 s on, once six gaps are in, the interval reads the far
+    /// tier's 200 ms through the changes of pace; every state is drawn with a velocity and a
+    /// blend, the sender's; the delay is measured from them, the far tier's wait for its tick
+    /// included, so the avatar is seldom drawn past the newest state; and it is never drawn
+    /// stepping back while the player runs forward, nor plays the idle gait. Before then the
+    /// interval is not measured yet and is not checked.
+    #[test]
+    fn a_far_tier_runner_is_drawn_at_the_velocity_it_sends() {
+        const X0: f32 = 8.0;
+        const PATH: f64 = 0.05;
+        // The pace changes for 2.4 s after 2.4 s of a steady run, by up to 1.5 m/s either way.
+        const STEADY: f64 = 2.4;
+        const SWING: f64 = 2.4;
+        let speed_at = |t: f64| {
+            let swing = (t - STEADY).clamp(0.0, SWING);
+            5.0 + 1.5 * (std::f64::consts::TAU * swing / SWING).sin()
+        };
+        let x_at = |t: f64| {
+            let swing = (t - STEADY).clamp(0.0, SWING);
+            let swung = 1.5 * SWING / std::f64::consts::TAU
+                * (1.0 - (std::f64::consts::TAU * swing / SWING).cos());
+            X0 + (5.0 * t + swung) as f32
+        };
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let first = app.world().resource::<Time<Real>>().first_update().unwrap();
+        let grid = PulseParcelGrid::default();
+        let state_at = |x: f32, speed: f32, blend: f32| {
+            from_movement(
+                &rfc4::Movement {
+                    position_x: x,
+                    position_z: 8.0,
+                    velocity_x: speed,
+                    movement_blend_value: blend,
+                    is_grounded: true,
+                    ..Default::default()
+                },
+                &grid,
+            )
+            .unwrap()
+        };
+        let tick = |s: f64| (s * 1000.0).round() as u32;
+        let start = SERVER_AHEAD + 0.5;
+        // How long before its tick each delta is stamped, from the join: a short pair every
+        // fourth delta.
+        let lead = |k: usize| [0.03, 0.0, 0.09, 0.03][k % 4];
+
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        let mut states = Vec::new();
+        let mut take = |events: Vec<PulseEvent>, received: f64| {
+            for event in events {
+                if let PulseEvent::Movement {
+                    movement,
+                    timestamp,
+                    teleport,
+                    receipt,
+                    ..
+                } = event
+                {
+                    let ev = position_event(&movement, avatar, timestamp, teleport, Some(receipt));
+                    states.push((received, ev));
+                }
+            }
+        };
+        let joined = state_at(X0, 0.0, 0.0);
+        let received = start - SERVER_AHEAD + PATH;
+        let message = joined_message(&joined, tick(start));
+        let at = first + Duration::from_secs_f64(received);
+        take(decoder.handle_received(message, at, at, true), received);
+        let mut held = (1, joined);
+        let mut last = start;
+        for k in 1..=36 {
+            let tick_s = start + 0.2 * k as f64;
+            let s = tick_s - lead(k);
+            let speed = speed_at(s - start);
+            // a jog at 3.5 m/s and slower, a run at 6.5 and faster
+            let blend = (2.0 + (speed - 3.5) / 3.0).clamp(2.0, 3.0) as f32;
+            let state = state_at(x_at(s - start), speed as f32, blend);
+            let seq = 1 + 2 * k as u32;
+            let message = far_delta((held.0, &held.1), (seq, &state), tick(s));
+            let received = tick_s - SERVER_AHEAD + PATH;
+            let at = first + Duration::from_secs_f64(received);
+            take(decoder.handle_received(message, at, at, false), received);
+            held = (seq, state);
+            last = s;
+        }
+        assert_eq!(states.len(), 37);
+
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let mut previous: Option<f32> = None;
+        let (mut checked, mut extrapolated) = (0, 0);
+        for _ in 0..1000 {
+            frame(&mut app, &mut feed);
+            let t = t_play(&app, avatar);
+            if t >= last - 0.1 {
+                break;
+            }
+            // six gaps in, by 1.4 s
+            if t < start + 1.6 {
+                continue;
+            }
+            let playback = timeline(&app, avatar);
+            let interval = playback.cadence.interval();
+            assert!(
+                interval.is_some_and(|interval| (interval - 0.2).abs() < 0.03),
+                "interval {interval:?} at {:.3} s",
+                t - start
+            );
+            for point in playback.buffer.points() {
+                assert!(
+                    point.velocity.is_some() && point.movement_blend.is_some(),
+                    "a state at {:.3} s drawn without the velocity or blend sent",
+                    point.s - start
+                );
+            }
+            extrapolated += usize::from(playback.pose.is_none_or(|pose| pose.extrapolating));
+            let x = rendered_x(&app, avatar);
+            if let Some(before) = previous {
+                assert!(
+                    x >= before - 0.001,
+                    "drawn stepping back {:.3} m at {:.3} s",
+                    before - x,
+                    t - start
+                );
+            }
+            previous = Some(x);
+            let gait = *app.world().get::<RemoteGait>(avatar).unwrap();
+            assert!(gait.0.is_some(), "no sent gait at {:.3} s", t - start);
+            assert_ne!(
+                gait.move_kind(),
+                Some(MoveKind::Idle),
+                "idle while running at {:.3} s: {gait:?}",
+                t - start
+            );
+            checked += 1;
+        }
+        assert!(checked > 250, "{checked} frames checked");
+        // the latest-input delta of a tick can come up to 90 ms later than the delay saw: at most
+        // a frame in fifty past the newest state
+        assert!(
+            extrapolated * 50 <= checked,
+            "{extrapolated} of {checked} frames drawn past the newest state"
+        );
+        let delay = timeline(&app, avatar).target_delay();
+        assert!(
+            delay > crate::remote_timeline::delay::DELAY_SECS,
+            "the delay was not measured: {delay}"
+        );
+    }
+
+    /// The clips one remote avatar plays, in order, while `sent` reaches it over Pulse, a state
+    /// every 100 ms from its join on. The local player's movement scene runs.
+    fn clips_played(sent: &[rfc4::Movement]) -> Vec<String> {
+        clips_played_far_from(sent, sent.len())
+    }
+
+    /// The same, with the states from index `far` on sent at a far tier.
+    fn clips_played_far_from(sent: &[rfc4::Movement], far: usize) -> Vec<String> {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        app.world_mut().spawn(
+            MovementSceneClips::resolve("bafyown", |path| {
+                let file = path.rsplit('/').next()?.strip_suffix(".glb")?;
+                Some(file.replace('_', "").to_lowercase())
+            })
+            .expect("the movement scene has the clips"),
+        );
+        app.insert_resource(PulseCarriesSceneAnimation(true))
+            .add_event::<EmoteLifecycleEvent>()
+            .add_systems(PostUpdate, animate);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(GlobalTransform::default());
+        let first = app.world().resource::<Time<Real>>().first_update().unwrap();
+        let grid = PulseParcelGrid::default();
+        let tick = |s: f64| (s * 1000.0).round() as u32;
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        let mut states = Vec::new();
+        let mut held = None;
+        for (k, movement) in sent.iter().enumerate() {
+            let state = from_movement(movement, &grid).unwrap();
+            let (seq, s) = (1 + k as u32, SERVER_AHEAD + 0.5 + 0.1 * k as f64);
+            let message = match &held {
+                Some((from_seq, from)) => {
+                    let delta = if k < far { near_delta } else { far_delta };
+                    delta((*from_seq, from), (seq, &state), tick(s))
+                }
+                None => joined_message(&state, tick(s)),
+            };
+            let received = s - SERVER_AHEAD + 0.05;
+            let at = first + Duration::from_secs_f64(received);
+            for event in decoder.handle_received(message, at, at, held.is_none()) {
+                if let PulseEvent::Movement {
+                    movement: mut decoded,
+                    timestamp,
+                    teleport,
+                    receipt,
+                    ..
+                } = event
+                {
+                    // the clip rides the state it was sent with
+                    decoded.scene_driven_animation = movement.scene_driven_animation.clone();
+                    let ev = position_event(&decoded, avatar, timestamp, teleport, Some(receipt));
+                    states.push((received, ev));
+                }
+            }
+            held = Some((seq, state));
+        }
+        assert_eq!(states.len(), sent.len());
+
+        let mut feed = feed(states);
+        let mut played: Vec<String> = Vec::new();
+        while real_now(&app) < 1.5 + 0.1 * sent.len() as f64 {
+            frame(&mut app, &mut feed);
+            let Some(shown) = app.world().get::<ActiveEmote>(avatar) else {
+                continue;
+            };
+            let urn = shown.urn.as_str();
+            let clip = match shown.urn.scene_emote_hashes() {
+                Some((scene, file)) => format!("{scene}/{file}"),
+                None => urn.rsplit(':').next().unwrap_or(urn).to_owned(),
+            };
+            if played.last() != Some(&clip) {
+                played.push(clip);
+            }
+        }
+        played
+    }
+
+    /// A state of a player in the middle of a parcel, `height` up, falling at `speed`.
+    fn fallen(height: f32, speed: f32) -> rfc4::Movement {
+        rfc4::Movement {
+            position_x: 8.0,
+            position_y: height,
+            position_z: 8.0,
+            velocity_y: -speed,
+            is_grounded: speed == 0.0,
+            is_falling: speed > 3.0,
+            is_long_fall: speed > 8.0,
+            ..Default::default()
+        }
+    }
+
+    /// `count` states of a fall at `speed` that ends at `end` metres.
+    fn fall_to(end: f32, speed: f32, count: usize) -> Vec<rfc4::Movement> {
+        (0..count)
+            .map(|k| fallen(end + speed * 0.1 * (count - 1 - k) as f32, speed))
+            .collect()
+    }
+
+    #[test]
+    fn a_player_without_scene_clips_is_drawn_in_its_long_fall_and_stun() {
+        let mut sent = vec![fallen(14.0, 0.0); 3];
+        sent.extend(fall_to(9.0, 9.0, 6));
+        sent.extend(fall_to(0.9, 9.0, 9));
+        let stunned = rfc4::Movement {
+            is_stunned: true,
+            ..fallen(0.0, 0.0)
+        };
+        sent.extend(vec![stunned; 7]);
+        sent.extend(vec![fallen(0.0, 0.0); 5]);
+        assert_eq!(
+            clips_played(&sent),
+            [
+                "idle_male",
+                "bafyown/longfallloop",
+                "bafyown/hardlandingenter",
+                "idle_male"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_player_without_scene_clips_is_drawn_in_its_slide() {
+        let mut sent = vec![fallen(10.0, 0.0); 3];
+        for (k, blend) in [0.0, 0.0, 0.7, 1.0, 1.0, 1.0, 0.3, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            sent.push(rfc4::Movement {
+                slide_blend_value: blend,
+                ..fallen(9.5 - 0.5 * k as f32, 5.0)
+            });
+        }
+        assert_eq!(
+            clips_played(&sent),
+            ["idle_male", "jump", "bafyown/slide", "jump"]
+        );
+    }
+
+    /// The server sends the slide blend at its nearest tier alone, so the end of a slide that
+    /// leaves that tier never arrives: the landing ends it, or the jump off that landing when it
+    /// falls between two updates, and the next fall shows as itself.
+    #[test]
+    fn a_slide_that_ends_far_away_does_not_show_in_the_next_fall() {
+        let landing = vec![fallen(16.0, 0.0); 5];
+        let jump = [6.0, 4.0, 2.0].map(|rise| fallen(17.5 - 0.25 * rise, -rise));
+        for (case, end) in [("a landing", landing), ("a jump", jump.to_vec())] {
+            let mut sent = vec![fallen(20.0, 0.0); 3];
+            for (k, blend) in [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0].into_iter().enumerate() {
+                sent.push(rfc4::Movement {
+                    slide_blend_value: blend,
+                    ..fallen(19.5 - 0.5 * k as f32, 5.0)
+                });
+            }
+            let far = 8;
+            assert_eq!(sent[far - 1].slide_blend_value, 1.0);
+            assert_eq!(sent[far].slide_blend_value, 0.0);
+            sent.extend(end);
+            sent.extend(fall_to(4.0, 12.0, 10));
+            sent.extend(vec![
+                rfc4::Movement {
+                    is_stunned: true,
+                    ..fallen(4.0, 0.0)
+                };
+                4
+            ]);
+            let mut played = clips_played_far_from(&sent, far);
+            played.retain(|clip| clip.starts_with("bafyown/"));
+            assert_eq!(
+                played,
+                [
+                    "bafyown/slide",
+                    "bafyown/longfallloop",
+                    "bafyown/hardlandingenter"
+                ],
+                "{case}"
+            );
+        }
+    }
+
+    /// The sender keeps its jump count at 2 until it lands: the fall after a slide does not play
+    /// the air jump again.
+    #[test]
+    fn a_slide_after_an_air_jump_ends_in_a_plain_fall() {
+        let mut sent = vec![fallen(14.0, 0.0); 3];
+        for (k, blend) in [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+            .into_iter()
+            .enumerate()
+        {
+            sent.push(rfc4::Movement {
+                slide_blend_value: blend,
+                jump_count: 2,
+                ..fallen(13.5 - 0.5 * k as f32, 5.0)
+            });
+        }
+        assert_eq!(
+            clips_played(&sent),
+            ["idle_male", "double_jump", "bafyown/slide", "jump"]
+        );
+    }
+
+    /// A player whose client sends its scene's clip is drawn from the clip, whatever the fields
+    /// beside it say.
+    #[test]
+    fn a_player_with_scene_clips_is_drawn_from_them_in_every_fall_state() {
+        let clip = |file: &str, state: rfc4::Movement| rfc4::Movement {
+            scene_driven_animation: Some(rfc4::SceneDrivenAnimation {
+                scene_hash: Some("bafytheirs".to_owned()),
+                content_hash: Some(file.to_owned()),
+                r#loop: Some(true),
+                speed: Some(1.0),
+                ..Default::default()
+            }),
+            ..state
+        };
+        let mut sent = vec![clip("stand", fallen(17.4, 0.0)); 3];
+        sent.extend(fall_to(12.0, 9.0, 6).into_iter().map(|s| clip("fall", s)));
+        let slide = |state| rfc4::Movement {
+            slide_blend_value: 1.0,
+            ..state
+        };
+        let sliding = fall_to(9.0, 5.0, 5).into_iter().map(slide);
+        sent.extend(sliding.map(|s| clip("slide", s)));
+        sent.extend(fall_to(0.9, 9.0, 9).into_iter().map(|s| clip("fall", s)));
+        let stunned = rfc4::Movement {
+            is_stunned: true,
+            ..fallen(0.0, 0.0)
+        };
+        sent.extend(vec![clip("landing", stunned); 7]);
+        let played = clips_played(&sent);
+        // before the playhead reaches the first state
+        assert_eq!(played[0], "idle_male");
+        assert_eq!(
+            played[1..],
+            ["stand", "fall", "slide", "fall", "landing"].map(|file| format!("bafytheirs/{file}"))
+        );
     }
 
     /// One movement state with no receipt, stamped with the virtual clock, then the frames until

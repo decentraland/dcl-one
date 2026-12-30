@@ -30,8 +30,7 @@ export function offlineTitle(dest: LandingDestination): string {
   return dest.parcel.x === 0 && dest.parcel.y === 0 ? 'Genesis Plaza' : `${dest.parcel.x},${dest.parcel.y}`
 }
 
-/** How often an open lobby reads its live counts again. The places service keeps a count and a room
- *  roster for 30 s, so a faster read would only repeat its answer. */
+/** How often an open lobby reads its live counts again: players come and go while it is open. */
 export const LIVE_COUNT_REFRESH_MS = 30_000
 /** Spread over the refreshes, so lobbies opened together (a crowd entering at once) do not all ask together. */
 const REFRESH_JITTER = 1 / 6

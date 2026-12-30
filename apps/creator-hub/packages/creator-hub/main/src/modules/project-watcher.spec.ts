@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PROJECT_ASSETS_CHANGED_EVENT, PROJECT_SCENE_SAVED_EVENT } from '/shared/types/ipc';
 
+import { ignoreUnusedBlocksFiles } from './blocks-files';
 import {
-  isCatalogAsset,
+  isListedChange,
   isSceneSaveFile,
   startProjectWatcher,
   stopProjectWatcher,
@@ -27,53 +28,92 @@ vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn() } 
 const ROOT = '/scenes/demo';
 const under = (rel: string) => `${ROOT}/${rel}`;
 
-describe('project-watcher isCatalogAsset', () => {
-  it('accepts a model dropped anywhere under assets/', () => {
-    expect(isCatalogAsset(ROOT, under('assets/tree.glb'))).toBe(true);
-    expect(isCatalogAsset(ROOT, under('assets/models/nested/tree.glb'))).toBe(true);
-  });
+describe('project-watcher isListedChange', () => {
+  const added = (rel: string) => isListedChange(ROOT, under(rel), 'add');
+  const edited = (rel: string) => isListedChange(ROOT, under(rel), 'change');
 
-  it('accepts the other catalog extensions under assets/', () => {
+  it('accepts a file added or removed anywhere the panel lists', () => {
     for (const rel of [
-      'assets/a.gltf',
-      'assets/b.png',
-      'assets/c.jpg',
-      'assets/d.jpeg',
-      'assets/e.mp3',
-      'assets/f.ogg',
-      'assets/g.wav',
-      'assets/h.mp4',
-      'assets/i.json',
+      'assets/tree.glb',
+      'assets/models/nested/tree.glb',
+      'design/gdd.md',
+      'promote/index.html',
+      'prototypes/rock.glb',
+      'src/index.ts',
+      'package.json',
+      'notes.txt',
+      '.dclignore',
+      'src/.gitignore',
     ]) {
-      expect(isCatalogAsset(ROOT, under(rel))).toBe(true);
+      expect(added(rel)).toBe(true);
+      expect(isListedChange(ROOT, under(rel), 'unlink')).toBe(true);
     }
   });
 
-  it('ignores files outside the assets/ tree', () => {
-    expect(isCatalogAsset(ROOT, under('src/index.ts'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('scene.json'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('package.json'))).toBe(false);
+  it('ignores the files the panel hides', () => {
+    for (const rel of [
+      '.env',
+      '.claude/skills/x/SKILL.md',
+      'assets/.DS_Store',
+      'design/.cache/gdd.md',
+      'node_modules/pkg/model.glb',
+      'bin/index.js',
+    ]) {
+      expect(added(rel)).toBe(false);
+    }
+  });
+
+  it('accepts a folder named bin below the top level', () => {
+    expect(added('assets/bin/rock.glb')).toBe(true);
+  });
+
+  it('accepts an edit to a file whose contents the inspector reads', () => {
+    for (const rel of [
+      'assets/tree.glb',
+      'prototypes/rock.glb',
+      'design/cover.png',
+      'assets/sound.mp3',
+      'assets/data.json',
+      'assets/script.ts',
+      '.dclignore',
+    ]) {
+      expect(edited(rel)).toBe(true);
+    }
+  });
+
+  it('ignores an edit that does not change what the panel shows', () => {
+    for (const rel of [
+      'src/index.ts',
+      'scene.json',
+      'package.json',
+      'design/gdd.md',
+      'promote/index.html',
+      '.gitignore',
+      'assets/notes.txt',
+    ]) {
+      expect(edited(rel)).toBe(false);
+    }
   });
 
   it('ignores the scene-graph autosave the editor writes itself', () => {
     // These are the feedback-loop guards: without them the inspector's own ~100ms
-    // main.composite autosave (a `.composite`, a catalog extension) would loop the refresh.
-    expect(isCatalogAsset(ROOT, under('assets/scene/main.composite'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('assets/scene/main.crdt'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('assets/scene/entity-names.ts'))).toBe(false);
-  });
-
-  it('ignores a non-catalog extension even under assets/', () => {
-    expect(isCatalogAsset(ROOT, under('assets/notes.txt'))).toBe(false);
-    expect(isCatalogAsset(ROOT, under('assets/model.blend'))).toBe(false);
+    // main.composite autosave (a `.composite`) would loop the refresh.
+    for (const rel of [
+      'assets/scene/main.composite',
+      'assets/scene/main.crdt',
+      'assets/scene/entity-names.ts',
+    ]) {
+      expect(added(rel)).toBe(false);
+      expect(edited(rel)).toBe(false);
+    }
   });
 
   it('ignores a path outside the project root', () => {
-    expect(isCatalogAsset(ROOT, '/elsewhere/assets/tree.glb')).toBe(false);
+    expect(isListedChange(ROOT, '/elsewhere/assets/tree.glb', 'add')).toBe(false);
   });
 
   it('ignores the project root itself', () => {
-    expect(isCatalogAsset(ROOT, ROOT)).toBe(false);
+    expect(isListedChange(ROOT, ROOT, 'add')).toBe(false);
   });
 });
 
@@ -131,6 +171,31 @@ describe('startProjectWatcher', () => {
     vi.mocked(watch).mockClear();
   });
 
+  describe('when the project has a Blocks file that nothing shows', () => {
+    const old = 'assets/blocks/block-00000000000000aa.glb';
+
+    beforeEach(() => {
+      fs.mkdirSync(path.join(project, 'assets/blocks'));
+      fs.writeFileSync(path.join(project, 'assets/scene/main.composite'), '{}');
+      fs.writeFileSync(path.join(project, 'src/index.ts'), '');
+      fs.writeFileSync(path.join(project, old), 'model');
+      fs.utimesSync(path.join(project, old), 0, 0);
+    });
+
+    it('should delete it as the editor opens', () => {
+      startProjectWatcher(project);
+      expect(fs.existsSync(path.join(project, old))).toBe(false);
+    });
+
+    it('should keep one that goes unused while the editor is open', () => {
+      fs.writeFileSync(path.join(project, 'src/index.ts'), `'${old}'`);
+      startProjectWatcher(project);
+      fs.writeFileSync(path.join(project, 'src/index.ts'), '');
+      startProjectWatcher(project);
+      expect(fs.existsSync(path.join(project, old))).toBe(true);
+    });
+  });
+
   describe('when the project has folders that the watcher ignores', () => {
     it('should watch the other folders only', async () => {
       startProjectWatcher(project);
@@ -182,6 +247,23 @@ describe('startProjectWatcher', () => {
       );
       expect(send).toHaveBeenCalledWith(PROJECT_SCENE_SAVED_EVENT, { path: project });
       expect(send).not.toHaveBeenCalledWith(PROJECT_ASSETS_CHANGED_EVENT, { path: project });
+    });
+  });
+
+  describe('when a deploy that crashed left its list of unused block files', () => {
+    it('should take it out of .dclignore', () => {
+      const dclignore = path.join(project, '.dclignore');
+      const block = 'assets/blocks/block-0000000000000001.glb';
+      fs.mkdirSync(path.join(project, 'assets/blocks'), { recursive: true });
+      fs.writeFileSync(path.join(project, block), '');
+      fs.writeFileSync(path.join(project, 'assets/scene/main.composite'), '{}');
+      fs.writeFileSync(dclignore, '*.md\n');
+      ignoreUnusedBlocksFiles(project);
+      expect(fs.readFileSync(dclignore, 'utf8')).toContain(block);
+
+      startProjectWatcher(project);
+
+      expect(fs.readFileSync(dclignore, 'utf8')).toBe('*.md\n');
     });
   });
 

@@ -3,7 +3,7 @@
 //! the morning after it closed, through the credits alerts outbox
 //! (`alerts.rs`).
 //!
-//! The leased `credits-daily-summary` job runs every [`INTERVAL`] where
+//! The leased `credits-daily-summary` handler runs every [`INTERVAL`] where
 //! `OPS_WRITES_ENABLED` is on. Before `CREDITS_DAILY_SUMMARY_HOUR_UTC` (9) it
 //! does nothing. From that hour it reports yesterday:
 //! - an indexed `EXISTS` on the day's `credits.alerts` row ends the pass when
@@ -17,7 +17,7 @@
 //! The row is the claim: a restart, a second replica or a pass that raced
 //! past the lease adds nothing. A missed window posts on the next tick,
 //! still for the right day, and only for yesterday, as credits-server does.
-//! The `credits-alerts` job delivers the row like every other credits alert,
+//! The `credits-alerts` handler delivers the row like every other credits alert,
 //! to `CREDITS_ALERTS_SLACK_WEBHOOK`, rendering it from its payload
 //! ([`message`]). A chain read that fails or times out makes its line say
 //! "unavailable"; the summary still goes out and the day is never retried
@@ -31,9 +31,11 @@
 //!   day (`credits.usage_settlements` by `settled_at`): items are the lines of
 //!   the purchases settled, one for a purchase whose single item sits on its
 //!   authorization (as the purchase audit counts them), never a remainder;
-//!   checkouts the distinct (wallet, transaction) pairs, credits spent the
-//!   credits debited, MANA the value used. A buyer is new when their first
-//!   purchase settlement ever is that day;
+//!   checkouts the distinct (wallet, transaction) pairs. The items' credits,
+//!   and their average per checkout, are the purchases' alone; the credits
+//!   beside the MANA moved are every credit debited, as the MANA is every
+//!   value used. A buyer is new when their first purchase settlement ever is
+//!   that day;
 //! - **card checkout**: the card purchases created that day by status, in
 //!   credits-server's order vocabulary (`history::order_status`);
 //! - **unspent**: the paid slice of every wallet (`available -
@@ -358,6 +360,8 @@ impl DailySummary {
         let mut conn = credits.pool.acquire().await?;
         // A pass that raced another past the check above adds nothing.
         if alerts::queue(&mut conn, DAILY_SUMMARY, &key, payload).await? {
+            drop(conn);
+            crate::jobs::notify(&credits.pool, alerts::WAKE).await;
             Ok(PassOutcome::Queued(day))
         } else {
             Ok(PassOutcome::AlreadyQueued(day))
@@ -399,6 +403,7 @@ pub(crate) async fn figures(
                  FROM (SELECT DISTINCT authorization_id FROM day WHERE kind = 'purchase') p) AS items, \
                 count(DISTINCT (address, checkout)) FILTER (WHERE kind = 'purchase') AS checkouts, \
                 COALESCE(sum(debited_credits), 0)::text AS credits, \
+                COALESCE(sum(debited_credits) FILTER (WHERE kind = 'purchase'), 0)::text AS item_credits, \
                 count(DISTINCT address) FILTER (WHERE kind = 'purchase') AS buyers, \
                 COALESCE(sum(value_wei), 0)::text AS mana \
          FROM day",
@@ -502,6 +507,7 @@ pub(crate) async fn figures(
             "items": bought.get::<i64, _>("items"),
             "checkouts": bought.get::<i64, _>("checkouts"),
             "credits": bought.get::<String, _>("credits"),
+            "itemCredits": bought.get::<String, _>("item_credits"),
             "buyers": bought.get::<i64, _>("buyers"),
             "newBuyers": new_buyers,
             "manaWei": bought.get::<String, _>("mana"),
@@ -619,10 +625,18 @@ pub(crate) fn message(payload: &Value) -> String {
     let (items, checkouts) = (n(&bought["items"]), n(&bought["checkouts"]));
     let spent = credits_ceil(&bought["credits"]);
     let spent_cents = spent * USD_CENTS_PER_CREDIT;
+    // What the items cost: the day's other uses (a remainder, a credit spent on
+    // something else) are in its total, and no part of an order. A summary
+    // queued before the two were told apart has the total alone.
+    let for_items = match &bought["itemCredits"] {
+        Value::Null => spent,
+        credits => credits_ceil(credits),
+    };
+    let items_cents = for_items * USD_CENTS_PER_CREDIT;
     lines.push(if items > 0 {
         // Order value is per checkout: a cart is one purchase.
         let aov = if checkouts > 0 {
-            usd(alerts::round_div(spent_cents, checkouts))
+            usd(alerts::round_div(items_cents, checkouts))
         } else {
             usd(0)
         };
@@ -630,8 +644,8 @@ pub(crate) fn message(payload: &Value) -> String {
             ":shopping_bags: *Items bought*  {} in {} · {} credits ({}) · AOV {aov}",
             plural(items, "item", "items"),
             plural(checkouts, "checkout", "checkouts"),
-            grouped(spent),
-            usd(spent_cents)
+            grouped(for_items),
+            usd(items_cents)
         )
     } else {
         ":shopping_bags: *Items bought*  0 items".to_string()
@@ -790,16 +804,16 @@ fn float_lines(payload: &Value, lines: &mut Vec<String>, warnings: &mut Vec<Stri
     lines.push(format!(":shield: *Coverage*  {}", coverage.join(" · ")));
 }
 
-/// The `credits-daily-summary` job: a pass every [`INTERVAL`]. It queues a
+/// The `credits-daily-summary` handler runs every [`INTERVAL`]. It queues a
 /// row the ledger node delivers, so it stands down while
 /// `OPS_WRITES_ENABLED` is off.
 pub fn spawn(jobs: &Jobs, credits: Credits, summary: DailySummary, writes_enabled: bool) {
     if !writes_enabled {
-        tracing::info!("OPS_WRITES_ENABLED=false: the credits daily summary job is not running");
+        tracing::info!("OPS_WRITES_ENABLED=false: the credits daily summary handler is disabled");
         return;
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         JOB_NAME,
         PeriodicCfg::every(INTERVAL)
             .with_jitter(Duration::from_secs(30))
@@ -813,9 +827,9 @@ pub fn spawn(jobs: &Jobs, credits: Credits, summary: DailySummary, writes_enable
                     ctx.progress(WRITES_DISABLED_MESSAGE);
                     return Ok(());
                 }
-                let outcome = summary
-                    .run_pass_on(&credits, now)
-                    .await
+                let outcome = ctx
+                    .interruptible(summary.run_pass_on(&credits, now))
+                    .await?
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 if let PassOutcome::Queued(day) = outcome {
                     ctx.progress(format!("queued the summary of {day}"));

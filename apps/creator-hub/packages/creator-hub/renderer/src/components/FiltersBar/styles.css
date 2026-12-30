@@ -1,29 +1,38 @@
+/* The filter-bar: the count at the start, then the filters, the sort and the search. */
 .Filters {
-  border-radius: 32px;
-  background-color: var(--transparent-gray-dark);
+  box-sizing: border-box;
+  min-height: 58px;
   margin-top: 48px;
   margin-bottom: 24px;
-  padding: 8px 16px 8px 24px;
+  padding: 8px 8px 8px 24px;
+  gap: 24px;
+  border-radius: 9999px;
+  background-color: var(--palette-whiteTransparent-faint);
 }
 
 .Filters .left {
   flex: 1 0 auto;
-  color: var(--clear-divider);
-  text-transform: uppercase;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 500;
+  color: var(--dcl-silver);
+}
+
+/* The count ("71 scenes"): body/md in the secondary text colour, whatever element carries it. */
+.Filters .left > :is(h1, h2, h3, h4, h5, h6, p, span) {
+  margin: 0;
+  color: var(--dcl-silver);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .Filters .right {
-  color: var(--clear-divider);
   display: flex;
   align-items: center;
+  gap: 24px;
+  color: var(--dcl-silver);
 }
 
-.Filters .left > p,
-.Filters .left > span,
-.Filters .right > p,
-.Filters .right > span {
-  margin: 0 8px 0 0;
+.Filters .right > :is(p, span) {
+  margin: 0;
 }

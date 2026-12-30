@@ -101,6 +101,25 @@ describe("the cart drawer, as upstream's CartPopover", () => {
     expect(within(dialog()).getByRole("button", { name: "Decrease quantity of Rainbow Hat" })).toBeDisabled();
   });
 
+  it("a line saved for an item on Ethereum has no price, no stepper and no part in the total", () => {
+    const { cart, drawer } = setup();
+    act(() => {
+      cart.add({ ...hat, asset: itemAsset(CHAIN.ETHEREUM, collection, 8n), display: { ...hat.display, name: "Ethereum Hat", priceCredits: 5 } });
+      cart.add(hat);
+      drawer.open();
+    });
+    const [ethereum, polygon] = within(dialog()).getAllByTestId("cart-drawer-line");
+    expect(ethereum).toHaveTextContent("Ethereum Hat");
+    expect(ethereum).not.toHaveTextContent(/5|Credits/);
+    expect(within(ethereum!).queryByRole("button", { name: /quantity/ })).toBeNull();
+    expect(polygon).toHaveTextContent("12");
+    expect(within(polygon!).getByRole("button", { name: "Increase quantity of Rainbow Hat" })).toBeEnabled();
+    // As with any line without a price, the total is the cart page's to say.
+    expect(within(dialog()).queryByTestId("cart-drawer-total")).toBeNull();
+    fireEvent.click(within(ethereum!).getByRole("button", { name: "Remove Ethereum Hat" }));
+    expect(within(dialog()).getByTestId("cart-drawer-total")).toHaveTextContent("12");
+  });
+
   it("a line added from a card stops at the stock it was added with, as the cart caps it", () => {
     const { cart, drawer } = setup();
     act(() => {

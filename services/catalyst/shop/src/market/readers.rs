@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 
 use super::graph::{self, Network};
 use super::{MarketplaceState, Source, unavailable};
@@ -205,14 +205,22 @@ impl Kept {
     }
 }
 
+/// One budget's memo, holding at most `mebibytes` of heap (`DATABASE.md`,
+/// "Response memo bounds").
+fn memo(ttl: Ttl, mebibytes: usize) -> TtlMap<String, Arc<Value>> {
+    TtlMap::bounded(ttl.duration(), MAX_ENTRIES).max_bytes(mebibytes << 20, |key, value| {
+        2 * key.capacity() + size_of::<Value>() + json_bytes(value)
+    })
+}
+
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            s30: TtlMap::bounded(Ttl::S30.duration(), MAX_ENTRIES),
-            s60: TtlMap::bounded(Ttl::S60.duration(), MAX_ENTRIES),
-            m5: TtlMap::bounded(Ttl::M5.duration(), MAX_ENTRIES),
-            m10: TtlMap::bounded(Ttl::M10.duration(), MAX_ENTRIES),
-            m15: TtlMap::bounded(Ttl::M15.duration(), MAX_ENTRIES),
+            s30: memo(Ttl::S30, 64),
+            s60: memo(Ttl::S60, 16),
+            m5: memo(Ttl::M5, 16),
+            m10: memo(Ttl::M10, 32),
+            m15: memo(Ttl::M15, 32),
             ranked_profile_reader: Arc::default(),
             ranked_profile_ready: tokio::sync::watch::Sender::new(()),
             ranked_profiles: TtlMap::bounded(Duration::from_secs(2), 64),
@@ -653,20 +661,35 @@ pub fn at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 /// so they share its memoized pages and count: [`Ttl::S30`] in milliseconds.
 const UNEXPIRED_WINDOW_MS: i64 = 30_000;
 
-/// Compare the two raw expiry encodings on the Graph before paging.
-/// Nest the OR under AND so it can share a query with field filters and
-/// the count cursor. The boundary matches the wire's unit conversion.
+/// The Graph filter of `fields`, an object of field conditions, for rows whose
+/// `field` expiry is past `now_ms` in either raw encoding. The boundary
+/// matches the wire's unit conversion. Every condition goes under one `and`:
+/// the graph refuses a filter with a field beside an `and` or an `or`.
 /// The filter's instant is the start of `now_ms`'s [`UNEXPIRED_WINDOW_MS`]
 /// window, so its rows and count include what expired between that start and
 /// `now_ms`; the caller drops those rows with [`unexpired_at`].
-pub(super) fn graph_unexpired(field: &str, now_ms: i64) -> Value {
+pub(super) fn graph_unexpired(fields: Value, field: &str, now_ms: i64) -> Value {
     let now_ms = now_ms - now_ms.rem_euclid(UNEXPIRED_WINDOW_MS);
     let threshold = super::nft_index::LEGACY_EXPIRY_UNIT_THRESHOLD.to_string();
     let gt = format!("{field}_gt");
-    json!([{ "or": [
+    let unexpired = json!({ "or": [
         { (&gt): now_ms.div_euclid(1_000).to_string(), (format!("{field}_lt")): threshold },
         { (&gt): now_ms.to_string(), (format!("{field}_gte")): threshold },
-    ] }])
+    ] });
+    if fields.as_object().is_some_and(|f| f.is_empty()) {
+        json!({ "and": [unexpired] })
+    } else {
+        json!({ "and": [fields, unexpired] })
+    }
+}
+
+/// Adds the condition `key: value` to `where_`: under its `and` when it has
+/// one, since the graph refuses a field beside it.
+fn also_where(where_: &mut Value, key: String, value: Value) {
+    match where_.get_mut("and").and_then(Value::as_array_mut) {
+        Some(all) => all.push(json!({ (key): value })),
+        None => where_[key] = value,
+    }
 }
 
 /// Whether a wire expiry in milliseconds, converted from either raw encoding,
@@ -735,6 +758,16 @@ pub fn deferred(label: &'static str, message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_memo_counts_what_it_keeps() {
+        let caches = Caches::default();
+        for ttl in [Ttl::S30, Ttl::S60, Ttl::M5, Ttl::M10, Ttl::M15] {
+            let memo = caches.map(ttl);
+            memo.insert("key".into(), Arc::new(json!({ "rows": "x".repeat(500) })));
+            assert!(memo.bytes() > 1_000, "{ttl:?}: {}", memo.bytes());
+        }
+    }
 
     fn protocol_error() -> sqlx::Error {
         sqlx::Error::Protocol("unexpected message".into())
@@ -1181,6 +1214,72 @@ pub async fn top_rows(
     read_top(state, network, url, ttl, p, want.min(DEEP_WINDOW)).await
 }
 
+/// What each of `sources` contributes to a page merged across them, its first
+/// `window` rows of `p`'s order ([`top_rows`]) without the open positions on a
+/// flagged asset (`moderation`), and how many rows were left out. A source
+/// that lost rows to a flag is read on, in pages of 1000 that the next pages
+/// of the list share, until it gives `window` rows or ends, or to
+/// [`DEEP_WINDOW`]: at most 25 more requests. So a flag leaves a page short
+/// only where the next one has nothing to add; a row that expired since the
+/// subgraph's filter is dropped without reading on. With none flagged each
+/// source is read once, and the flags of all are asked together.
+pub(super) async fn shown_rows<T>(
+    state: &MarketplaceState,
+    route: &str,
+    sources: &[(Network, &str)],
+    p: &GraphPage<'_>,
+    window: i64,
+    read: impl Fn(Network, &Value) -> Option<T>,
+    open: impl Fn(&T) -> Option<(&'static str, String, String)>,
+) -> Result<(Vec<T>, i64), Response> {
+    use super::casts::len_i64;
+    let size = super::graph::THE_GRAPH_PAGE_SIZE;
+    let (mut shown, mut left_out) = (Vec::new(), 0);
+    let mut reading: Vec<(Network, &str, i64)> =
+        sources.iter().map(|&(n, url)| (n, url, window)).collect();
+    while !reading.is_empty() {
+        let (mut rows, mut full) = (Vec::new(), Vec::new());
+        for (i, &(network, url, want)) in reading.iter().enumerate() {
+            let raw = top_rows(state, network, url, Ttl::S30, p, want)
+                .await
+                .map_err(|e| upstream_failed(route, &e))?;
+            full.push(len_i64(raw.len()) >= want);
+            rows.extend(raw.iter().filter_map(|row| Some((i, read(network, row)?))));
+        }
+        let flagged = super::moderation::on_flagged(&state.pool, rows.iter().map(|r| open(&r.1)))
+            .await
+            .map_err(index_read_error)?;
+        let mut lost = vec![0; reading.len()];
+        for n in &flagged {
+            lost[rows[*n].0] += 1;
+        }
+        let reads_on = |i: usize| {
+            let want = reading[i].2;
+            full[i] && want < DEEP_WINDOW && want - lost[i] < window
+        };
+        for (n, (i, row)) in rows.into_iter().enumerate() {
+            if !reads_on(i) && !flagged.contains(&n) {
+                shown.push(row);
+            }
+        }
+        let mut next = Vec::new();
+        for (i, &(network, url, want)) in reading.iter().enumerate() {
+            if reads_on(i) {
+                // Past the first page of 1000 twice as far each time, so a
+                // long run of flagged rows takes few rounds.
+                let past = if want < size { 0 } else { 2 * want };
+                let to = past.max(window + lost[i]) + size - 1;
+                let to = to - to.rem_euclid(size);
+                next.push((network, url, to.min(DEEP_WINDOW)));
+            } else {
+                left_out += lost[i];
+            }
+        }
+        reading = next;
+    }
+    Ok((shown, left_out))
+}
+
 async fn read_top(
     state: &MarketplaceState,
     network: Network,
@@ -1261,6 +1360,8 @@ fn as_number(v: &Value) -> Option<i128> {
 
 /// `where_` bounded at the cursor: rows at or past it in `direction`, the
 /// tighter of the cursor and a bound the filter already sets on the field.
+/// A filter with an `and` gets the cursor inside it, next to any bound there:
+/// both apply.
 pub fn keyset_where(where_: &Value, field: &str, direction: &str, cursor: &Value) -> Value {
     let mut w = where_.clone();
     let (key, keep_existing): (String, fn(i128, i128) -> bool) = if direction == "asc" {
@@ -1273,7 +1374,7 @@ pub fn keyset_where(where_: &Value, field: &str, direction: &str, cursor: &Value
         _ => false,
     };
     if !tighter {
-        w[key] = cursor.clone();
+        also_where(&mut w, key, cursor.clone());
     }
     w
 }
@@ -1364,7 +1465,7 @@ pub async fn count_to(
         while total < cap {
             let mut w = where_.clone();
             if let Some(id) = &last_id {
-                w["id_gt"] = Value::String(id.clone());
+                also_where(&mut w, "id_gt".to_string(), Value::String(id.clone()));
             }
             let data = query(
                 state,

@@ -150,12 +150,13 @@ async fn a_socket_handshake_checks_a_contract_wallet_under_its_client_source() {
     let pool = closed_pool();
     let ctx = test_ctx(
         Db::new(pool.clone()),
-        Arc::new(FakeVoiceRooms::new(pool.clone())),
+        Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
     );
     let state = Arc::new(State::with_context(settings, ctx, Some(records.clone())));
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
     state.spawn_jobs(&jobs);
+    jobs.start_expiry_dispatcher();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = crate::shared::eip1654_budget::scope_client_source(
@@ -422,9 +423,14 @@ async fn gated_server(auth_window_secs: i64) -> (Server, Arc<Gate>) {
 /// A frame of `who`'s as a contract wallet: its ephemeral link is the
 /// validator's to accept, then the entity link verifies as usual.
 async fn contract_wallet_frame(who: &PrivateKeySigner) -> String {
+    contract_wallet_frame_for(who, "/").await
+}
+
+/// [`contract_wallet_frame`] signed for `path`.
+async fn contract_wallet_frame_for(who: &PrivateKeySigner, path: &str) -> String {
     let (_, frame) = crate::rpc::handshake::test_support::frame_for(
         who,
-        "/",
+        path,
         chrono::Utc::now().timestamp_millis(),
     )
     .await;
@@ -709,6 +715,67 @@ fn source_numeric_auth_timer_buckets_remain_independent_from_signature_windows()
         ..Settings::default()
     };
     assert_eq!(legacy.auth_signature_expiration(), Duration::from_secs(7));
+}
+
+/// Unset, the first frame has the window, up to the default, to arrive; the
+/// verdict has the whole window. Set, `WS_AUTH_TIMEOUT_IN_MS` is both.
+#[test]
+fn an_unset_auth_timeout_gives_the_first_frame_the_window_up_to_the_default() {
+    let timers = |settings: Settings| {
+        (
+            settings.first_frame_timeout().as_secs(),
+            settings.auth_timeout().as_secs(),
+        )
+    };
+    assert_eq!(timers(Settings::default()), (10, 300));
+    let short = Settings {
+        auth_window_secs: 7,
+        ..Settings::default()
+    };
+    assert_eq!(timers(short), (7, 7));
+    let explicit = Settings {
+        ws_auth_timeout_ms: Some(300_000.0),
+        ..Settings::default()
+    };
+    assert_eq!(timers(explicit), (300, 300));
+}
+
+/// With `WS_AUTH_TIMEOUT_IN_MS` unset, a socket that sends nothing is closed
+/// at the first-frame deadline, and a frame that arrived by then is verified
+/// under the auth window: a contract wallet's check may outlast the deadline.
+#[tokio::test]
+async fn a_frame_sent_in_time_is_verified_past_the_first_frame_deadline() {
+    let gate = Arc::new(Gate::default());
+    let first_frame = Duration::from_millis(300);
+    let settings = Settings {
+        auth_window_secs: 30,
+        first_frame_timeout_for_tests: Some(first_frame),
+        ws_idle_timeout_secs: 0,
+        ..Settings::default()
+    };
+    let server = spawn_server_with(None, settings, Some(gate.clone())).await;
+    for (path, signed_path) in [
+        ("/social-rpc", "/"),
+        ("/social-rpc/v1/stream", "/v1/stream"),
+    ] {
+        let mut silent = connect(&server, path).await;
+        let mut socket = connect(&server, path).await;
+        let frame = contract_wallet_frame_for(&PrivateKeySigner::random(), signed_path).await;
+        socket.send(WsMessage::Text(frame.into())).await.unwrap();
+        gate.asked.notified().await;
+        let closed = tokio::time::timeout(Duration::from_secs(5), next_message(&mut silent))
+            .await
+            .expect("closed at the first-frame deadline, not the window");
+        assert_eq!(close_code(&closed), Some(3004), "{path}");
+        tokio::time::sleep(first_frame).await;
+        gate.release.notify_one();
+        let ready = next_message(&mut socket).await;
+        assert!(
+            !matches!(ready, WsMessage::Close(_)),
+            "verification is not held to the first-frame deadline: {path} {ready:?}"
+        );
+    }
+    server.jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -7,13 +7,21 @@ import { Vector3 as DclVector3 } from '@dcl/ecs-math';
 import type { SceneContext } from '../../babylon/decentraland/SceneContext';
 import type { CameraManager } from '../../babylon/decentraland/camera';
 import type { Gizmos } from '../../babylon/decentraland/GizmoManager';
-import { getPointerCoords } from '../../babylon/decentraland/mouse-utils';
+import { getPointerCoords, getPointerRay } from '../../babylon/decentraland/mouse-utils';
+import {
+  isMeshSelected,
+  toggleMeshSelection,
+} from '../../babylon/decentraland/editorComponents/selection';
+import { createBabylonToolSurface } from '../../babylon/decentraland/tool-surface';
 import { setupAxisHelper } from '../../babylon/setup/axisHelper';
 import { GROUND_MESH_PREFIX } from '../../utils/scene';
 import type { GizmoType } from '../../utils/gizmo';
 import type {
+  Bounds,
   GroundPlane,
   IRenderer,
+  PointerRay,
+  PreviewTransform,
   RendererActivityTracking,
   RendererAnimation,
   RendererCamera,
@@ -21,6 +29,7 @@ import type {
   RendererEvents,
   RendererGizmos,
   RendererMetrics,
+  RendererToolSurface,
   RendererViewport,
   SpawnPointController,
   SpawnPointTarget,
@@ -56,7 +65,9 @@ export class BabylonRenderer implements IRenderer {
   readonly spawnPoints: SpawnPointController;
   readonly debug: RendererDebug;
   readonly activity: RendererActivityTracking;
+  readonly tools: RendererToolSurface;
 
+  #toolSurface: ReturnType<typeof createBabylonToolSurface>;
   #axisHelper: AxisHelperHandle;
   #disposeSpeedBridge: () => void;
   #disposeCameraBridge: () => void;
@@ -78,6 +89,8 @@ export class BabylonRenderer implements IRenderer {
     this.spawnPoints = createSpawnPointsFacade(spawnPoints, babylonGizmos);
     this.debug = createDebugFacade(scene);
     this.activity = createBabylonActivityTracking(scene, cameraManager.getCamera());
+    this.#toolSurface = createBabylonToolSurface(context, () => cameraManager.getCamera());
+    this.tools = this.#toolSurface;
 
     // The axis indicator is a renderer editor-visual: it draws an orientation
     // gizmo into a secondary scene and follows the editor camera. The inspector
@@ -128,6 +141,16 @@ export class BabylonRenderer implements IRenderer {
     return point ? DclVector3.create(point.x, point.y, point.z) : null;
   }
 
+  async getPointerRay(ndc?: { x: number; y: number }): Promise<PointerRay | null> {
+    const ray = getPointerRay(this.context.scene, ndc);
+    if (!ray) return null;
+    const { origin, direction } = ray;
+    return {
+      origin: { x: origin.x, y: origin.y, z: origin.z },
+      direction: { x: direction.x, y: direction.y, z: direction.z },
+    };
+  }
+
   async getEntityAnimations(entity: Entity): Promise<RendererAnimation[]> {
     const node = this.context.getEntityOrNull(entity);
     if (!node) return [];
@@ -143,13 +166,64 @@ export class BabylonRenderer implements IRenderer {
     }));
   }
 
+  /** Set when it is mounted, as it also moves the edits to the open blueprint. */
+  showStage?: IRenderer['showStage'];
+
+  async getBounds(entity: Entity): Promise<Bounds | null> {
+    const node = this.context.getEntityOrNull(entity);
+    if (!node) return null;
+    const { min, max } = node.getHierarchyBoundingVectors();
+    // What Babylon says of a node without meshes.
+    if (min.x > max.x) return null;
+    return {
+      min: DclVector3.create(min.x, min.y, min.z),
+      max: DclVector3.create(max.x, max.y, max.z),
+    };
+  }
+
+  getCanvas(): HTMLCanvasElement | null {
+    // The browser empties it once a frame is over.
+    this.context.scene.render();
+    return this.context.scene.getEngine().getRenderingCanvas();
+  }
+
+  preview(transforms: PreviewTransform[]): void {
+    for (const { entity, position, rotation, scale } of transforms) {
+      const node = this.context.getEntityOrNull(entity);
+      node?.position.set(position.x, position.y, position.z);
+      node?.rotationQuaternion?.set(rotation.x, rotation.y, rotation.z, rotation.w);
+      node?.scaling.set(scale.x, scale.y, scale.z);
+    }
+  }
+
+  #outlined = new Set<BABYLON.AbstractMesh>();
+
+  setOutlined(entities: readonly Entity[]): void {
+    const next = new Set(
+      entities.flatMap(entity => this.context.getEntityOrNull(entity)?.getChildMeshes() ?? []),
+    );
+    for (const mesh of this.#outlined) {
+      if (next.has(mesh)) continue;
+      toggleMeshSelection(mesh, false);
+      this.#outlined.delete(mesh);
+    }
+    for (const mesh of next) {
+      // What is selected has its outline already, and keeps it.
+      if (isMeshSelected(mesh) || !mesh.isVisible || mesh.name.includes('collider')) continue;
+      toggleMeshSelection(mesh, true);
+      this.#outlined.add(mesh);
+    }
+  }
+
   setGridVisible(visible: boolean): void {
     const layout = this.context.scene.getNodeByName('layout');
     layout?.setEnabled(visible);
   }
 
   dispose(): void {
+    if (this.#disposed) return;
     this.#disposed = true;
+    this.#toolSurface.dispose();
     this.#disposeSpeedBridge();
     this.#disposeCameraBridge();
     this.#axisHelper.dispose();
@@ -187,6 +261,7 @@ function createCameraFacade(cm: CameraManager, context: SceneContext): RendererC
       camera.position.set(position.x, position.y, position.z);
       camera.setTarget(new BABYLON.Vector3(target.x, target.y, target.z));
     },
+    flyTo: (position, target, ms) => cm.flyTo(position, target, ms / 1000),
     setControlEnabled: enabled => {
       const camera = cm.getCamera();
       if (enabled) cm.reattachControl();

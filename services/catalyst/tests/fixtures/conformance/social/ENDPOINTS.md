@@ -104,7 +104,8 @@ token or an operator role, is listed as not capturable.
 
 Local routes with no production counterpart on this host, not captured:
 `PATCH /v1/communities/{id}/posts/{postId}`, `/v1/friends`,
-`/v1/friends/{peer}/messages`, `/v1/admin/communities[...]`,
+`/v1/friends/{peer}/messages`, `GET /v1/users/{address}/friend-count` (signed;
+`{ data: { total } }`, the total of that user's `/v2/friends`, for the Explorer's passport), `/v1/admin/communities[...]`,
 `/social/communities/{id}/raw-thumbnail.png`, `/federation/communities/*`.
 
 ### The social RPC's HTTP twins (#504-#507)
@@ -150,6 +151,10 @@ and the `SignedFetch` scheme from upstream `docs/openapi.yaml`
   back to `AUTH_WINDOW_SECS` (300 s, upstream's default) and bounds the
   timestamp on both sides of now as upstream's, and the signed timestamp is
   digits only, where upstream reads a JavaScript Number
+  (`docs/comms/comms-crate.md`).
+- With `WS_AUTH_TIMEOUT_IN_MS` unset, a socket has 10 s (`AUTH_WINDOW_SECS`
+  when shorter) to send its first frame, where upstream waits its 300 s
+  default; the frame's verification keeps the whole window
   (`docs/comms/comms-crate.md`).
 
 ### Community writes and notifications (read at `social-service-ea` @ `b6b2cef`)

@@ -4,7 +4,7 @@ use clap::Args;
 
 /// Content: peer sync and its failed-deployment retry, snapshot generation, the history
 /// prune and the chain endpoint local deploys verify contract-wallet signatures against.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ContentConfig {
     /// Comma-separated peer content URLs (`https://host/content`). Plaintext
     /// http:// is accepted for loopback hosts only. Empty: no sync configured.
@@ -224,10 +224,10 @@ pub struct ContentConfig {
 
     /// Bytes `POST /entities` requests buffer in memory at once: a request is
     /// admitted when 16 MiB for its fields and parsing fits, and once its
-    /// form is read reserves that, its entity file and the largest file its
-    /// validation reads (an item's thumbnail, a profile's face256); the other
-    /// files stay spooled on disk.
-    /// Never below one request's most (16 MiB plus twice
+    /// form is read reserves that, its entity file with its parsed JSON and the
+    /// largest file its validation reads (an item's thumbnail, a profile's
+    /// face256); the other files stay spooled on disk.
+    /// Never below one request's most (218 MiB plus
     /// `MAX_UPLOAD_FILE_SIZE`), so a form within the limits always fits an
     /// idle node. A request that does not fit answers 503 (unread when it
     /// does not fit on arrival).
@@ -547,12 +547,12 @@ impl ContentConfig {
 }
 
 /// The content validator: the access policy of local deploys.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read
     // ETH_RPC_URL and RPC_ENDPOINT_POLYGON.
-    /// Third Party Registry subgraph on L2: the approved providers the shop lists, and every provider the builder reads a third-party collection's managers from (unset: third-party builder requests answer 503); public https.
+    /// Legacy URL accepted for configuration compatibility. Startup still requires HTTPS and a public host outside this node. Shop and Builder read the published registry index.
     #[arg(
         long,
         env = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
@@ -573,9 +573,8 @@ pub struct ValidatorConfig {
 /// The /about comms block (`content::about_comms`) and the v4 discovery it advertises.
 #[derive(Args, Clone, Debug)]
 pub struct AboutCommsConfig {
-    // content::about_comms: the /about comms block, advertised when
-    // COMMS_FIXED_ADAPTER (above) is set; healthy while archipelago's core
-    // status is (the clustering engine's engine.discovery heartbeat).
+    // The content /about block uses the effective fixed adapter and
+    // the local Pulse population probe.
     #[arg(long, env = "COMMS_PROTOCOL", default_value = "v3")]
     pub comms_protocol: String,
 

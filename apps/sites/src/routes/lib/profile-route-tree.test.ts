@@ -29,8 +29,8 @@ describe("profile route tree", () => {
 
     expect(paths).toEqual([
       "profile",
-      "profile/:address",
-      "profile/:address/:tab",
+      "profile-pictures/:address",
+      "profile/:address/:tab?",
       "profile/accounts/:address",
       "profile/accounts/:address/:tab",
       "profile/me",

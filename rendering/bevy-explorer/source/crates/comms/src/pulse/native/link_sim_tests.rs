@@ -1,6 +1,12 @@
 //! The uplink gate over a simulated link: the driver's pass and two real ENet hosts on a virtual
 //! clock, with a round trip, jitter, loss and a stall set per test. The link draws from a seeded
-//! generator, so every run is the same.
+//! generator ([`SeededDraws`], the one the Explorer's network paths draw from), so every run is the
+//! same.
+//!
+//! The link here is a plain datagram path, not the Explorer's channel model (`avatar`'s
+//! `link_sim`): it carries the datagrams of two real ENet hosts, so ENet's own reliability,
+//! ordering and retransmission run on top of it, where `link_sim` models each channel's delivery
+//! because no ENet runs there. `avatar` sits above `comms`, so this crate cannot use that model.
 //!
 //! The client side wakes as the driver does: on an input, on a datagram, and otherwise once a
 //! [`MAINTENANCE_INTERVAL`] has passed (or sooner when the gate asks). The server side is a plain
@@ -11,6 +17,8 @@
 use std::cell::{Cell, RefCell};
 use std::net::SocketAddrV4;
 use std::rc::Rc;
+
+use common::seeded_draws::SeededDraws;
 
 use super::*;
 use crate::pulse::movement_pacing::{Change, MovementPacer};
@@ -57,7 +65,7 @@ struct Datagram {
 struct Wire {
     now: Rc<Cell<u64>>,
     link: Link,
-    random: u64,
+    draws: SeededDraws,
     order: u64,
     queued: Vec<Datagram>,
     /// Lose what the client sends until cleared.
@@ -67,10 +75,7 @@ struct Wire {
 impl Wire {
     /// A uniform draw in [0, 1).
     fn draw(&mut self) -> f64 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 7;
-        self.random ^= self.random << 17;
-        (self.random >> 11) as f64 / (1u64 << 53) as f64
+        self.draws.draw()
     }
 
     fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
@@ -215,8 +220,7 @@ impl Sim {
                 stall: None,
                 ..link
             },
-            // Never zero, which the generator would keep.
-            random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            draws: SeededDraws::new(seed),
             order: 0,
             queued: Vec::new(),
             lose_uplink: false,
@@ -386,11 +390,11 @@ impl Sim {
         holds
     }
 
-    /// Inputs the server's bucket turned away, each of which ends the session.
-    fn rejected_inputs(&self) -> usize {
+    /// Inputs the server's bucket drops.
+    fn dropped_inputs(&self) -> usize {
         let mut tokens = SERVER_INPUT_BURST;
         let mut refilled = 0;
-        let mut rejected = 0;
+        let mut dropped = 0;
         for &at in &self.arrivals {
             if refilled == 0 {
                 refilled = at;
@@ -399,12 +403,12 @@ impl Sim {
             tokens = (tokens + refills as u32).min(SERVER_INPUT_BURST);
             refilled += refills * SERVER_INPUT_REFILL_MS;
             if tokens == 0 {
-                rejected += 1;
+                dropped += 1;
             } else {
                 tokens -= 1;
             }
         }
-        rejected
+        dropped
     }
 
     /// Inputs sent from `start` to `end`.
@@ -522,7 +526,7 @@ fn a_lossy_link_rarely_holds_inputs() {
 
 /// Whatever the round trip, up to 3 s and off by up to a quarter either way, the inputs sent
 /// between the start of a stall and the gate closing, which the link delivers together when it
-/// recovers, stay within the servers' input burst, and the servers' bucket never turns one away.
+/// recovers, stay within the servers' input burst, and the servers' bucket never drops one.
 /// The movement systems offer the most `movement_pacing` lets out.
 #[test]
 fn a_stall_delivers_no_more_inputs_than_the_servers_burst() {
@@ -546,17 +550,17 @@ fn a_stall_delivers_no_more_inputs_than_the_servers_burst() {
             sim.run_for(end - sim.time() + 2 * round_trip + 2_000);
             let closed = sim.closed_at(start).map_or(u64::MAX, |at| at - start);
             let burst = sim.inputs_sent(start, end);
-            let rejected = sim.rejected_inputs();
-            if (burst, rejected) > (worst.0, worst.2) {
-                worst = (burst, closed, rejected);
+            let dropped = sim.dropped_inputs();
+            if (burst, dropped) > (worst.0, worst.2) {
+                worst = (burst, closed, dropped);
             }
         }
-        let (burst, closed, rejected) = worst;
+        let (burst, closed, dropped) = worst;
         println!(
             "stall at {round_trip} ms: gate closed {closed} ms in, {burst} inputs sent into it, \
-             {rejected} turned away"
+             {dropped} dropped"
         );
-        if burst > SERVER_INPUT_BURST as usize || rejected > 0 {
+        if burst > SERVER_INPUT_BURST as usize || dropped > 0 {
             failures.push(round_trip);
         }
     }

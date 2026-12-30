@@ -55,6 +55,26 @@
     flex: none;
   }
 
+  /* The account's address, whole, on its own line of the alert; then what can be done about it. */
+  .address {
+    display: block;
+    margin-block: var(--dcl-space-8);
+    overflow-wrap: anywhere;
+    color: var(--dcl-text-primary);
+  }
+
+  .alertActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-8);
+  }
+
+  /* On a line of its own under what changed. */
+  .accept {
+    display: flex;
+    margin-block-start: var(--dcl-space-8);
+  }
+
   .ready {
     composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
     display: inline-flex;
@@ -70,6 +90,13 @@
     gap: 2px;
     align-items: flex-end;
     margin: 0;
+    text-align: end;
+  }
+
+  /* On a narrow screen what it is in USD goes under the figure, whole, instead of breaking both. */
+  .wraps {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .valueNote {
@@ -82,6 +109,7 @@
     composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
     margin-inline-start: var(--dcl-space-4);
     color: var(--dcl-text-secondary-on-brand);
+    white-space: nowrap;
   }
 
   .struck {
@@ -131,10 +159,39 @@
     color: var(--dcl-feedback-warning);
   }
 
+  /* A step's label and what it cost: on one line while both fit, the cost at the end, and the cost under the label,
+     lined up with it, when they don't; on a phone (the Modal's breakpoint) always under it, so the steps of one purchase
+     never end some here and some there. The label never shrinks below its longest word ("Authorization"). Its own
+     class: the funds check's rows (.check) keep theirs. */
+  .stepText {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: 2px var(--dcl-space-12);
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
   .stepCost {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     flex: none;
+    max-width: 100%;
     color: var(--dcl-text-secondary-on-brand);
+  }
+
+  @media (max-width: 599.95px) {
+    .stepText {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+
+  /* A used NAME bought says one thing more, its ENS record: closer together on a phone, so that its buttons are on screen. */
+  @media (max-width: 599.95px) {
+    .fits {
+      gap: var(--dcl-space-16);
+    }
   }
 
   /* A link to the transaction on the block explorer, with the external-link icon after it. */
@@ -144,6 +201,12 @@
     gap: var(--dcl-space-4);
     align-items: center;
     color: var(--dcl-text-primary);
+    text-decoration: underline;
+  }
+
+  /* A link inside a sentence: its text, underlined. */
+  .inlineLink {
+    color: inherit;
     text-decoration: underline;
   }
 }

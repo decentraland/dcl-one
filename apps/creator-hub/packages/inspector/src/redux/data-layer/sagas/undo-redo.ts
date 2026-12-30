@@ -5,18 +5,20 @@ import {
   ErrorType,
   error,
   getAssetCatalog,
-  getDataLayerInterface,
+  getActiveDataLayer,
   updateUndoRedoState,
   connected,
   undo,
   redo,
   refreshUndoRedoState,
+  isDocumentActive,
   selectCanRedo,
   selectCanUndo,
 } from '..';
 import type { UndoRedoResponse } from '../../../lib/data-layer/remote-data-layer';
 import { selectInspectorPreferences, updateCanSave } from '../../app';
 import { notifySceneEdited } from '../../../lib/rpc/scene/scene-edit-notifier';
+import { notifyHistoryApplied, settlePendingWork } from '../../../lib/tools/history';
 
 const changesFiles = ({ type }: UndoRedoResponse) => type === 'file' || type === 'composite';
 
@@ -26,12 +28,13 @@ const changesFiles = ({ type }: UndoRedoResponse) => type === 'file' || type ===
  * off (Babylon) no write follows.
  */
 function* notifyHistoryEdit(canApply: boolean): Generator<any, void, any> {
+  if (isDocumentActive()) return;
   const preferences = yield select(selectInspectorPreferences);
   if (canApply && preferences?.autosaveEnabled !== false) yield call(notifySceneEdited);
 }
 
 function* updateUndoRedoAvailability(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
+  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
   if (!dataLayer) return;
 
   try {
@@ -50,17 +53,20 @@ function* updateUndoRedoAvailability(): Generator<any, void, any> {
 }
 
 export function* undoSaga(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
-  if (!dataLayer) return;
   try {
+    // First: a tab that is still opening or closing decides whose step it is.
+    yield call(settlePendingWork);
+    const dataLayer: IDataLayer = yield call(getActiveDataLayer);
+    if (!dataLayer) return;
     yield call(notifyHistoryEdit, yield select(selectCanUndo));
     const response: UndoRedoResponse = yield call(dataLayer.undo, {});
+    yield call(notifyHistoryApplied);
 
     if (changesFiles(response)) {
       yield put(getAssetCatalog());
     }
 
-    yield put(updateCanSave({ dirty: true }));
+    if (!isDocumentActive()) yield put(updateCanSave({ dirty: true }));
 
     yield call(updateUndoRedoAvailability);
   } catch (e) {
@@ -69,17 +75,20 @@ export function* undoSaga(): Generator<any, void, any> {
 }
 
 export function* redoSaga(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
-  if (!dataLayer) return;
   try {
+    // First: a tab that is still opening or closing decides whose step it is.
+    yield call(settlePendingWork);
+    const dataLayer: IDataLayer = yield call(getActiveDataLayer);
+    if (!dataLayer) return;
     yield call(notifyHistoryEdit, yield select(selectCanRedo));
     const response: UndoRedoResponse = yield call(dataLayer.redo, {});
+    yield call(notifyHistoryApplied);
 
     if (changesFiles(response)) {
       yield put(getAssetCatalog());
     }
 
-    yield put(updateCanSave({ dirty: true }));
+    if (!isDocumentActive()) yield put(updateCanSave({ dirty: true }));
 
     yield call(updateUndoRedoAvailability);
   } catch (e) {

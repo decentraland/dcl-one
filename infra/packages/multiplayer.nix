@@ -15,7 +15,7 @@ let
     OPENSSL_NO_VENDOR = "1";
     inherit (catalyst) cargoVendorDir;
   };
-  cargoArtifacts = craneLib.buildDepsOnly common;
+  cargoArtifacts = craneLib.buildDepsOnly (common // { cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts;
   passthru = { inherit cargoArtifacts; };

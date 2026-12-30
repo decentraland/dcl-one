@@ -54,8 +54,17 @@ The shell sets `CARGO_BUILD_BUILD_DIR` to `~/.cache/dcl-one/explorer-build` unle
 
 The engine is compiled to wasm and boots **in the React page's own document** (no iframe): the canvas sits behind the HUD, and the bridge scene relays between them.
 
-Hidden tabs and an editor viewport covered by another preview run at up to 5 FPS. Returning
-to the viewport restores the configured frame rate without changing saved graphics settings.
+Hidden tabs normally stop. Turn on **Settings → Performance → Run in Background** to keep
+playing at up to 10 FPS while hidden. This uses more CPU, GPU and battery. Browsers can
+still throttle or freeze a tab. To override it for one session, use
+`/session_graphics run_in_background true` or replace `true` with `false`.
+Omit the value to restore the saved setting. The Performance debug panel also has
+a session switch and a **Restore saved background setting** button.
+
+The editor uses this session override to pause hidden scenes until a tool needs the
+engine. The page wakes the render worker to apply the command even if the tab is
+already hidden. Leaving the editor restores the player's choice. A visible viewport
+covered by another preview stays capped at 5 FPS until uncovered.
 
 ```bash
 rustup toolchain install nightly-2026-04-15 --target wasm32-unknown-unknown --component rust-src
@@ -162,13 +171,14 @@ Precedence: `--bevy-variants-url` / `?bevyVariants=`, then an `abgen_cdn` servic
 
 With a base url:
 
-- For each scene, wearable and emote entity it loads, the explorer fetches `{base}/bevy/manifest/{entityId}.json` once per session; a scene's is requested with its entity file. Manifests and variants are fetched in one attempt with short timeouts, since the original is the retry. A 404 means no variants for that entity. The entity's files wait for the manifest for at most two seconds from the request; after that they load their originals, and a manifest that arrives later serves only the files read after it. The manifest maps each original content CID to the list of paths of its variants, `bevy/{prefix}/{name}`, and a prefix's first letter is the variant's class (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB). The `files` map is required; the manifest's `v` is abgen's and does not decide whether the manifest is accepted, and fields the explorer does not know are ignored. It names no hash for a variant: abgen keeps a path's bytes fixed for the life of its generation, so the explorer trusts a variant by its path from the configured service and rejects only what fails to decode.
+- For each scene, wearable and emote entity it loads, the explorer fetches `{base}/bevy/manifest/{entityId}.json` once per session; a scene's is requested with its entity file. Manifests and variants are fetched in one attempt with short timeouts, since the original is the retry. A 404 means no variants for that entity. The entity's files wait for the manifest for at most two seconds from the request; after that they load their originals, and a manifest that arrives later serves only the files read after it. The manifest maps each original content CID to the list of paths of its variants, `bevy/{prefix}/{name}`, and a prefix's first letter is the variant's class (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB, `a` a one-channel Ogg Vorbis audio clip). The `files` map is required; the manifest's `v` is abgen's and does not decide whether the manifest is accepted, and fields the explorer does not know are ignored. It names no hash for a variant: abgen keeps a path's bytes fixed for the life of its generation, so the explorer trusts a variant by its path from the configured service and rejects only what fails to decode.
 - Nothing in preview mode asks for a manifest, including wearables and emotes, nor do `b64-` entity ids or entities served from a loopback or `file://` content server.
 - When a content file `.png`, `.jpg`, `.jpeg`, `.webp` or `.ktx2`, or one without an extension, has a texture variant and the GPU supports BC textures, the file is read from `{base}/{path}` instead. The bytes are cached under a digest of that url, never under the original's hash.
 - The reader hands the KTX2 to the image loaders as it is, after checking that its header names a BC format (BC1, BC5 or BC7). The loaders for `.png`, `.jpg`, `.jpeg`, `.webp`, `.ktx2` and paths without an extension unwrap it into a DDS with a DX10 header, inside the asset load: each level is zstd-decoded, and its size must be exactly the block bytes its dimensions need. Dimensions above 8192, a level 0 that is not whole 4×4 blocks, more levels than the mip chain, sRGB or other formats, and any other supercompression are rejected. The asset keeps its original path, and the texture is sRGB or linear as it is requested.
 - On web, a `.glb` file with a `glb-br` variant is read from `{base}/{path}.br`, the Brotli copy of the original file, which the browser decodes. The bytes must hash to the original file's own content id (they are the original byte for byte), then go to the glTF loader of the original path; anything else falls back to the original. The native explorer loads original models for now.
+- On web, an `.mp3` or `.ogg` content file with an `ogg-mono` variant is read from `{base}/{path}`: the clip downmixed to one channel at its sample rate, as Ogg Vorbis, which the web audio host plays anyway (it averages left and right), so the engine decodes half the samples and the download is smaller. The reader checks only the `OggS` header and hands the bytes to the audio loader of the original path, which probes the container from them; a stream that fails to decode reloads the clip from the original. A loop can become shorter or longer because abgen trims MP3 padding and the decoder retains Ogg padding. Measured loop durations changed by −49 to +22 ms compared with the originals. `.wav` and `.flac` files decode to exactly their own frames and loop seamlessly, so they read their originals. Native plays both channels and reads the original. A clip requested by content hash (`$scene_content`) reads the original.
 - When a `.glb` file has a `glb` variant and the GPU supports BC textures, the file is read from `{base}/{path}` and cached as served; on web the service sends its Brotli copy, when there is one, to a browser that accepts it. Its embedded images are BC KTX2 files of the texture variants' format. The reader checks only that the file starts with the GLB magic and hands it to the glTF loader as it is. The loader decodes each embedded KTX2 through the same KTX2 transcoder as a texture variant, which unwraps it to a DDS as above, so textures stay BC in memory, sRGB or linear as each material uses them. Images left in their own format (PNG, JPEG) load as usual. A KTX2 that does not unwrap fails the GLB's load, and a GLB that fails to load from the variant is reloaded from the original. The asset keeps its original path.
-- Any failure falls back to the original for that file: no variant of a supported class, a failed fetch, a KTX2 that does not unwrap, or an image or GLB that fails to load from the variant. A failed variant is not tried again that session, and its cached copy is dropped. Five consecutive failed requests to the service turn variants off for the session.
+- Any failure falls back to the original for that file: no variant of a supported class, a failed fetch, a KTX2 that does not unwrap, or an image, GLB or audio clip that fails to load from the variant. A failed variant is not tried again that session, and its cached copy is dropped. Five consecutive failed requests to the service turn variants off for the session.
 - Image processing skips assets loaded from a variant, so their bytes are never re-encoded or written over the original's cache entry.
 - The runtime debug panel's "Optimized variants" section, and the `/bevy_variants` console command, show the base url, what set it (a launch option, an `abgen_cdn` override, or the endpoint flag and its variant with the fallback's source), whether it is waiting for the flag, the formats taken, each scene's manifest state, how many variants were served in all and per format, and fallbacks per format and recent ones with their reasons.
 
@@ -348,7 +358,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   room and media connections, and exercise supported controls. Availability depends
   on the build, platform and preview mode. `/performance_state` reports the effective
   frame-rate target and session override, the sampling status, the latest 15 s performance
-  snapshot and the frame-time breakdown independently of the panel; `/debug_memory`, and in a
+  snapshot and the frame-time breakdown independently of the panel; `/simulate_freeze` feeds the
+  performance issue detector a 2.5 s frame, so the HUD offers its freeze report; `/debug_memory`, and in a
   `performance-profiler` build `/render_state` and `/profile_top`, the rest
   ([profiling](../docs/guidelines/profiling.md)). On the web, `/scene_loop_state` reports the
   scene loop's scheduling (mode, the last loop's deadline source and budget, the frame tail's
@@ -373,11 +384,20 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   lobby or on the way to the destination; `/login_identity` alone signs the engine in under a HUD
   that keeps its start page. `/hud_logout` signs the HUD out, the engine with it, so `/hud_login`
   can sign in again; the engine's `/logout` leaves the HUD signed in.
-- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names) and
+- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names),
   `/click_at <x> <y> [--button left|right|middle] [--normalized]` (logical pixels, or 0 to 1 of the
-  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`). Natively these and the HUD commands go through
+  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`) and
+  `/drag_at <x1> <y1> <x2> <y2> [--button ...] [--normalized] [--frames N]` (press, move over `N`
+  frames, release, which is always played; both positions inside the window; replies JSON `from`,
+  `to`, `normalized`, `frames`, `button`, `screen`; it holds the mouse until it has replied, so
+  the other mouse commands fail meanwhile with `{"refused", "cause": {"holder": "drag_at"}}`, and
+  it is refused in turn while a `/click_at`, `/hud_click` or `/hud_fill` runs on the web, or a
+  `/hud_click` or `/hud_fill` has not replied natively, the cause naming that holder; over
+  the world it is also the left-drag camera's gesture, `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
-  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
+  them real (below); without one they fall back to DOM events and say `"input": "synthetic"`: the
+  world still gets a `synthetic` drag's press, path, motion and release, also when it ends over
+  the HUD, but the browser grants it no pointer lock.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map
@@ -385,8 +405,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Scene pointer: `/hover_entity <entity>` and `/click_entity <entity>` hover and click a scene
   entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
   input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
-  answer with the hit, the hover entries, the scene's pointer events and a diagnosis
-  (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  answer with the hit, the hover entries, the scene's pointer events and a diagnosis; a press
+  that brings no `PetDown` is released once the scene has ticked (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
@@ -408,8 +428,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Raycasts: `/raycast_stats` (the capped tier's `budgetMs`, `ran`, `deferred`, `spentMs` and the
   uncapped tier's `uncappedRan`, `uncappedSpentMs`) and `/raycast_budget [ms|auto]` (override the
   capped budget, a tenth of the target frame, from 0 to 10 ms). On the web, these and the two pointer commands go
-  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`
-  and `/click_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
+  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`,
+  `/click_at` and `/drag_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
   has the options, replies and diagnoses.
 - Scene animations: `/scene_animations` (the `models` that animate and how many are
   `withAnimator`; the clips `playing`, `stopped` by their scene and `finished`; `finishReports`,
@@ -417,12 +437,19 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
 - Movement: `/movement_state` reads the locomotion settings, the last movement step, the
-  height over the ground and whether walking is toggled on.
+  height over the ground, whether walking is toggled on, and how many of the last frames a
+  scene's reply moved the player applied a reply received on an earlier frame, with their
+  longest run.
   `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
   [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
   `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
   replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
+  `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]` walks there through the
+  movement scene, which applies a scene's `InputModifier`: one that disables movement fails the
+  walk, unless `--ignore-input-modifiers` (preview only, refused elsewhere), which sends the
+  scenes no active input modifier while that walk runs. A scene's own `walkPlayerTo` cannot ask
+  for it.
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
 - How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays
@@ -436,11 +463,12 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   out of its range is refused, changing nothing. The debug panel's
   "Multiplayer snapshot interpolation" section sets the same keys.
 - What other players see of the player (preview only, as `/noclip`): `/self_replica start
-  [--offset <m>] [--seed <n>]` shows a ghost of the player, drawn `--offset`
+  [--offset <m>] [--seed <n>] [--tier near|mid|far]` shows a ghost of the player, drawn `--offset`
   metres east of where it plays (0 by default: on the player). It plays what this client sends
   other players, sent back through a model of the network between two clients (the Pulse
-  server's ticks and teleports included) and the receive path of remote avatars, on a clock of
-  its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  server's ticks and teleports included, at the distance tier `--tier` names: `near` every 50 ms,
+  the default, `mid` every 100 ms, `far` every 200 ms) and the receive path of remote avatars, on
+  a clock of its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
   `self_replica start` as the holder. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
   most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one

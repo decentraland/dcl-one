@@ -2,6 +2,7 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
+import { ERROR_COPY, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -22,6 +23,7 @@ import {
   ProgressBar,
   ShopCreditsCardArt,
   ShopNameCardArt,
+  Spinner,
 } from "@dcl/one-ui";
 import type { UnityCreditPack } from "@catalyst-api/credits/UnityCreditPack";
 import { isShopApiError } from "@shop/api/client";
@@ -34,28 +36,36 @@ import { outageText, optionStateText } from "@shop/payment/copy";
 import { presentPayment } from "@shop/payment/present";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landNetwork } from "@shop/land/contracts";
-import { erc20Abi, readContract, rpcReader, txHref, TxPendingError, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { erc20Abi, readContract, rpcReader, txHref, TxPendingError, TxRevertedError, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useLandWallet } from "../land/useLandWallet";
 import { useResource } from "../land/useResource";
 import { metaTxProviderShim } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { useTxWatch } from "../market/components/useTxWatch";
+import { nonceKnown } from "@shop/market/lib/sent";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
   walletUseCreditsSubmitter,
   creditsChainFor,
   InsufficientManaError,
+  NameApprovalPendingError,
   NameCreditsClosedError,
   NameNotRegisteredError,
   NameRouteCostTooHighError,
   NameSettlementUnknownError,
   NameTakenError,
+  pollAcrossNameStatus,
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
-  type NameRegistrationStage,
+  settlePendingRegistration,
+  type NameBuyStage,
   type UseCreditsSubmitter,
 } from "./names";
+import { lookAtName, type NameWait } from "./lookAtName";
 import { clearNameResume, stashNameResume } from "./resume";
 import { useCardSwitch } from "../credits/cardSwitch";
 import { grantedPackArt } from "../credits/packArt";
@@ -67,8 +77,10 @@ import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
- *  (`added`); the purchase (`completing`) and how it ended. */
-type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "error";
+ *  (`added`); the purchase (`completing`) and how it ended, or what it still waits for: `pending`, paid and being
+ *  registered; `unconfirmed`, sent with no receipt yet, so it can still fail; `approval-pending`, only its MANA approval
+ *  was sent. Those three keep checking (`useTxWatch`) and move on by themselves. */
+type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "unconfirmed" | "approval-pending" | "error";
 
 const POLYGON_MANA: Record<number, string> = { 137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", 80002: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" };
 
@@ -79,8 +91,9 @@ const MY_NAMES = "/shop/my-items?section=names";
 const NAMES_PATH = "/shop/names";
 
 /** How far the registration has got, on the Completing step's bar. The bar never fills before the step ends. */
-const STAGE_PROGRESS: Record<NameRegistrationStage | "approving", number> = {
+const STAGE_PROGRESS: Record<NameBuyStage, number> = {
   preparing: 1,
+  clearing: 1,
   "awaiting-confirmation": 2,
   approving: 2,
   confirming: 3,
@@ -89,6 +102,15 @@ const STAGE_PROGRESS: Record<NameRegistrationStage | "approving", number> = {
 
 /** Completing (Credits)'s bar: the order is being created, and the browser leaves for the checkout once it is. */
 const ORDER_PROGRESS = 4;
+
+/** The Confirm step's line once what the wallet was asked first confirmed while the dialog waited for it. */
+const STEP_CONFIRMED = {
+  approve: APPROVAL_CONFIRMED,
+  clear: ALLOWANCE_CLEARED,
+};
+
+/** How often the crossing to Ethereum is asked about: it takes minutes, and the bridge's own service answers. */
+const CROSSING_POLL_MS = 10_000;
 
 /** A pack's price, as the packs and the Total show it. */
 const usd = (amount: number) => `$${amount.toFixed(2)}`;
@@ -108,8 +130,17 @@ export type NameBuyModalProps = {
   creditsAdded?: number;
   /** DONE on Credits added: the Credits were seen, so the page doesn't open on them again. */
   onAddedSeen?(): void;
-  timing?: { wait?: { pollMs?: number; timeoutMs?: number }; acrossPoll?: { intervalMs?: number; maxAttempts?: number; fetchImpl?: typeof fetch } };
+  timing?: { wait?: { pollMs?: number; timeoutMs?: number }; acrossPoll?: { intervalMs?: number; maxAttempts?: number; fetchImpl?: typeof fetch }; watchMs?: number };
 };
+
+/** Nothing here signs the purchase. `first`: what the buyer does before another try. */
+class NoSignerError extends Error {
+  readonly first: "signIn" | "connect";
+  constructor(first: "signIn" | "connect", text: string) {
+    super(text);
+    this.first = first;
+  }
+}
 
 function escapeName(name: string): string {
   return name.replace(/[^A-Za-z0-9]/g, "");
@@ -123,6 +154,8 @@ function plainClick(event: MouseEvent<HTMLElement>): boolean {
 export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, creditsAdded, onAddedSeen, timing }: NameBuyModalProps) {
   const client = givenClient ?? shopClient();
   const wallet = useLandWallet();
+  // One nobody knows how it signed in may be an email account: it signs in again, and reads nothing of a wallet.
+  const noSigner = (connect: string) => (wallet.signInUnknown ? new NoSignerError("signIn", "Sign in again to continue.") : new NoSignerError("connect", connect));
   const navigate = useNavigate();
   const ethChain = landChainId();
   const polygonChain = creditsChainFor(ethChain);
@@ -202,13 +235,18 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [chosen, setChosen] = useState<Rail | null>(null);
   const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
-  const [stage, setStage] = useState<NameRegistrationStage | "approving">("preparing");
-  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
+  const [stage, setStage] = useState<NameBuyStage>("preparing");
+  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean; /** What it takes before another try: a new sign-in, or a wallet. */ first?: "signIn" | "connect" } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   // The rail the purchase used, kept from BUY on: the balances reload after it, which can change `rail`, and every
   // step after Confirm (the price on the error step, the transaction link) is about the purchase that ran.
   const [paidWith, setPaidWith] = useState<Rail | null>(null);
+  // Who it is for, kept with it: the wallet may move to another account while the dialog waits.
+  const [buyer, setBuyer] = useState<string | null>(null);
+  // What the wallet was asked before the purchase, while that is what the dialog waits for; then, back on Confirm, done.
+  const [firstStep, setFirstStep] = useState<"clear" | "approve">("approve");
+  const [stepDone, setStepDone] = useState(false);
   const started = useRef(false);
   // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
   const attempts = useReviewAttempts();
@@ -238,14 +276,18 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const rowsRef = useRef<HTMLFieldSetElement>(null);
   const creditsBlocked = !canPay("credits");
   const manaBlocked = !canPay("mana");
-  const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
+  // One nobody knows how it signed in, whose wallet here isn't known to be its own: it signs in again, and that wallet is
+  // asked for nothing, not even another network. Buy waits while the wallet hasn't said.
+  const signsInAgain = wallet.signInUnknown && wallet.accountMismatch;
+  const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.walletUnread && !signsInAgain && !wallet.onChain(ethChain);
 
   const chosenReady =
-    rail === "credits"
+    !wallet.walletUnread &&
+    (rail === "credits"
       ? creditsState?.kind === "ready"
       : rail === "mana"
         ? manaOpt?.state.kind === "ready" && !wrongNetwork
-        : !!mixed && !!wallet.provider && !!wallet.signer;
+        : !!mixed && !!wallet.provider && (!!wallet.signer || signsInAgain));
 
   // Buy Credits: the node's packs in its order, read while the step or its order is up, and the first that covers the
   // shortfall picked until the buyer picks another (none when none covers it).
@@ -384,13 +426,18 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
     setPaidWith(rail);
+    setBuyer(rail === "mana" ? wallet.signer : wallet.account);
+    setStepDone(false);
     const review = attempts.begin();
     setPhase("completing");
     setError(null);
     setStage("preparing");
     try {
+      if (signsInAgain) throw new NoSignerError("signIn", "Sign in again to continue.");
       if (rail === "mana") {
-        if (!wallet.provider || !wallet.signer) throw new Error("Connect your wallet to register with MANA.");
+        if (!wallet.provider) throw noSigner("Connect your wallet to register with MANA.");
+        // It is here, on another account: moving it back is what it takes, and then another try.
+        if (!wallet.signer) throw new Error(ERROR_COPY.otherAccount);
         const out = await registerNameWithEthereumMana({
           name,
           review,
@@ -402,12 +449,13 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase("success");
+        setPhase(out.status === "registered" ? "success" : out.status);
       } else {
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
         const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;
-        // The NAME's useCredits is signed only as confirmed here: its price credited, and no more MANA than this rail shows.
+        // The NAME's useCredits is signed only as confirmed here: its price credited, no more MANA than this rail shows, and
+        // a route for this NAME and this account.
         const confirmed =
           manager &&
           confirmIntent({
@@ -417,6 +465,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             manager,
             priceWei: NAME_PRICE_WEI,
             manaWei: rail === "mixed" && mixed ? mixed.manaWei : 0n,
+            name,
           });
         const unbound = wallet.provider ?? wallet.host?.provider?.() ?? null;
         const signerProvider = unbound && confirmed ? intentProvider(unbound, confirmed, () => review.live()) : unbound;
@@ -424,7 +473,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         const submit =
           submitUseCredits ?? (signerProvider ? (managed ? relayedUseCreditsSubmitter(signerProvider) : walletUseCreditsSubmitter(signerProvider)) : null);
         if (!provider || !submit) {
-          throw new Error(managed ? "Your sign-in can't confirm purchases right now. Sign in again to continue." : "This purchase needs a wallet to confirm it. Connect your wallet and try again.");
+          throw managed
+            ? new NoSignerError("signIn", "Your sign-in can't confirm purchases right now. Sign in again to continue.")
+            : noSigner("This purchase needs a wallet to confirm it. Connect your wallet and try again.");
         }
         const quoted = creditsQuote?.method === "credits" ? creditsQuote.quoted : null;
         if (quoted === null) throw new Error("The Credits price is unavailable right now.");
@@ -443,47 +494,101 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase(out.status === "registered" ? "success" : "pending");
+        setPhase(out.status === "registered" ? "success" : out.status);
         readBalanceAgain();
       }
     } catch (e) {
+      // A purchase that was sent is answered as `unconfirmed`: what is thrown as still confirming is the MANA approval.
       if (e instanceof TxPendingError) {
         setTxHash(e.txHash);
-        setPhase("pending");
-      } else {
-        const closed = e instanceof NameCreditsClosedError;
-        if (closed) setClosedCredits(true);
-        // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
-        // so it offers what can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
-        const creditsShort = isShopApiError(e) && e.status === 402;
-        if (creditsShort) {
-          readBalanceAgain();
-        }
-        const text =
-          e instanceof NameRouteCostTooHighError
-            ? "Registering a NAME with Credits is temporarily unavailable due to high network costs. Please try again later."
-            : closed
-              ? "Registering a NAME with Credits is not available right now. Nothing was charged."
-              : e instanceof NameNotRegisteredError
-                ? "The NAME could not be registered on Ethereum. The payment was recovered by Decentraland; contact support if it does not show in your history."
-                : e instanceof NameSettlementUnknownError
-                  ? "We couldn't confirm whether the purchase went through. Check your purchase history before trying again."
-                  : e instanceof NameTakenError
-                    ? "This NAME has just been registered by someone else. Nothing was charged."
-                    : e instanceof InsufficientManaError
-                      ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
-                      : (e as { code?: number } | null)?.code === 4001
-                        ? "You declined the request in your wallet. Nothing was charged."
-                        : creditsShort
-                          ? "Your Credits balance does not cover this NAME. Top up to continue."
-                          : (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
-        setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
-        setPhase("error");
-      }
+        setFirstStep(e instanceof NameApprovalPendingError ? e.step : "approve");
+        setPhase("approval-pending");
+      } else failed(e);
     } finally {
       started.current = false;
     }
   }
+
+  function failed(e: unknown) {
+    const closed = e instanceof NameCreditsClosedError;
+    if (closed) setClosedCredits(true);
+    // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
+    // so it offers what can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
+    const creditsShort = isShopApiError(e) && e.status === 402;
+    if (creditsShort) {
+      readBalanceAgain();
+    }
+    const text =
+      e instanceof NameRouteCostTooHighError
+        ? "Registering a NAME with Credits is temporarily unavailable due to high network costs. Please try again later."
+        : closed
+          ? "Registering a NAME with Credits is not available right now. Nothing was charged."
+          : e instanceof NameNotRegisteredError
+            ? "The NAME could not be registered on Ethereum. The payment was recovered by Decentraland; contact support if it does not show in your history."
+            : e instanceof NameSettlementUnknownError
+              ? ["We couldn't confirm whether the purchase went through. Check your purchase history before trying again.", relayWaitText(e.cause)].filter(Boolean).join(" ")
+              : e instanceof NameTakenError
+                ? "This NAME has just been registered by someone else. Nothing was charged."
+                : e instanceof InsufficientManaError
+                  ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
+                  : (e as { code?: number } | null)?.code === 4001
+                    ? "The request was declined. Nothing was charged."
+                    : creditsShort
+                      ? "Your Credits balance does not cover this NAME. Top up to continue."
+                      : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
+    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed, first: e instanceof NoSignerError ? e.first : undefined });
+    setPhase("error");
+  }
+
+  const withMana = paidWith === "mana";
+  const waits: NameWait | null =
+    phase === "approval-pending"
+      ? withMana
+        ? firstStep === "clear"
+          ? "clearing"
+          : "approval"
+        : "payment-approval"
+      : phase === "unconfirmed"
+        ? withMana
+          ? "registration"
+          : "payment"
+        : phase === "pending"
+          ? "crossing"
+          : null;
+  useTxWatch(
+    waits && txHash && buyer ? `${waits}:${txHash}:${buyer}:${wallet.account}` : null,
+    () =>
+      lookAtName({
+        waits: waits!,
+        hash: txHash!,
+        name,
+        buyer: buyer!,
+        ethChain,
+        creditsChain: polygonChain,
+        across: () => pollAcrossNameStatus(txHash!, { ...timing?.acrossPoll, maxAttempts: 1, originChainId: polygonChain }),
+      }),
+    (end) => {
+      if (phase === "approval-pending") {
+        if (end !== "confirmed") return failed(new Error(end === "reverted" ? APPROVAL_REVERTED : APPROVAL_DROPPED));
+        // The purchase itself is the buyer's to confirm again, with what pays it and its price in front of them.
+        setStepDone(true);
+        return setPhase("confirm");
+      }
+      if (withMana) settlePendingRegistration(buyer!, name);
+      else readBalanceAgain();
+      if (end === "confirmed") return setPhase(waits === "payment" ? "pending" : "success");
+      if (waits === "crossing") return failed(new NameNotRegisteredError());
+      if (end === "reverted") return failed(new TxRevertedError(txHash!));
+      // Another transaction took the place of a Credits payment: it may be the same payment, sent again, and its NAME is
+      // minutes away. Nothing read here tells that from a cancelled one.
+      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError());
+    },
+    timing?.watchMs ?? (waits === "crossing" ? CROSSING_POLL_MS : undefined),
+  );
+
+  // With no nonce to go by, one cancelled in the wallet looks as if it were still confirming. What holds the next try back
+  // is this page's memory for an approval, and this tab's storage for a registration.
+  const cancelHint = !!txHash && !nonceKnown(txHash);
 
   const titleText =
     phase === "packs" || phase === "ordering"
@@ -492,9 +597,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         ? "Purchase complete!"
         : phase === "pending"
           ? "Your NAME is being registered"
-          : phase === "error"
-            ? "Something went wrong"
-            : "Buy NAME";
+          : phase === "unconfirmed"
+            ? "Waiting for confirmation"
+            : phase === "error"
+              ? "Something went wrong"
+              : "Buy NAME";
 
   // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase or a 402
   // included), so the dialog never shows a stale one.
@@ -536,7 +643,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             ? optionStateText("credits", creditsState)
             : null;
   const manaRowNote = manaOpt?.state.kind === "insufficientMana" ? "Not enough MANA" : manaOpt ? optionStateText("mana", manaOpt.state) : null;
-  const rate = manaQuote !== null && priceCredits ? formatMana((manaQuote / BigInt(priceCredits)) as ManaWei, { group: true, decimals: 2 }) : null;
 
   // Why the chosen rail can't pay yet, or what changed, when its row doesn't say it all (one rail, or a step to take).
   const notes = [
@@ -599,6 +705,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             if (!noFunds) void buy();
           }}
         >
+          {stepDone ? <Alert tone="info">{STEP_CONFIRMED[firstStep]}</Alert> : null}
           {noFunds ? (
             <Alert tone="warning">
               Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
@@ -651,7 +758,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                   balanceLabel="MANA Balance:"
                   balance={ethMana.status === "ready" && ethMana.data != null ? formatMana(ethMana.data as ManaWei, { group: true, decimals: 2 }) : "—"}
                   price={manaQuote !== null ? formatMana(manaQuote, { group: true }) : "—"}
-                  rate={rate !== null ? `1 Credit = ${rate} MANA` : undefined}
                 />
               ) : null}
             </fieldset>
@@ -731,8 +837,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             <p ref={statusRef} className={styles.statusLine} role="status" tabIndex={-1}>
               {phase === "ordering"
                 ? "Completing transaction..."
+                : stage === "clearing"
+                ? CLEARING_FIRST
                 : stage === "awaiting-confirmation"
-                ? "Confirm in your wallet to continue."
+                ? withMana || wallet.session.kind === "web3"
+                  ? "Confirm in your wallet to continue."
+                  : "Confirming your purchase…"
                 : stage === "approving"
                   ? "Approving MANA…"
                   : stage === "registering"
@@ -747,19 +857,36 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         </div>
       ) : null}
 
-      {phase === "success" || phase === "pending" ? (
+      {phase === "success" || waits ? (
         <div className={styles.done}>
-          <div className={styles.doneArt}>
-            <ShopNameCardArt name={name} size="regular" />
-          </div>
+          {waits ? (
+            <Spinner variant="light" size={64} label="Checking with the network" />
+          ) : (
+            <div className={styles.doneArt}>
+              <ShopNameCardArt name={name} size="regular" />
+            </div>
+          )}
           {phase === "success" ? (
-            <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+            // A NAME lands on Ethereum, whose index shows it in My Items only minutes later.
+            <p className={styles.doneText}>Your purchase was successful! {name} shows in My Items in a few minutes.</p>
+          ) : phase === "approval-pending" ? (
+            <p className={styles.doneText} role="status">
+              {APPROVAL_STILL_PENDING} You can also close this and buy it later.
+              {cancelHint && RELOAD_IF_CANCELLED}
+            </p>
+          ) : phase === "unconfirmed" ? (
+            <p className={styles.doneText} role="status">
+              Your purchase was sent, and the network hasn&apos;t confirmed it yet. We&apos;ll keep checking here. You can also close this: if it goes through, your NAME will appear in My items, so check there before
+              you buy it again.
+              {cancelHint && withMana && " If you cancelled it in your wallet, close this tab and open the Shop again to try again."}
+            </p>
           ) : (
             <p className={styles.doneText} role="status">
-              <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
+              <b>Your payment went through.</b> The NAME is still being registered on Ethereum, which can take a few minutes. We&apos;ll keep checking here. You can also close this: it will appear in My items when it
+              lands.
             </p>
           )}
-          {/* A wallet's own transaction, on both outcomes; a web2 account, whose purchase is relayed for it, gets no link. */}
+          {/* A wallet's own transaction, on every outcome; a web2 account, whose purchase is relayed for it, gets no link. */}
           {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction{" "}
@@ -850,12 +977,25 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           }}
         />
       </div>
-    ) : phase === "pending" ? (
+    ) : phase === "pending" || phase === "unconfirmed" ? (
       myItems
+    ) : phase === "approval-pending" ? (
+      // No Try again: the dialog goes back to Confirm by itself once the approval confirms.
+      <Button size="lg" viewport="responsive" onClick={onClose}>
+        Close
+      </Button>
     ) : phase === "error" && error ? (
       error.retryUnsafe ? (
         <Button size="lg" viewport="responsive" onClick={onClose}>
           Close
+        </Button>
+      ) : error.first === "signIn" && wallet.host?.onSignIn ? (
+        <Button size="lg" viewport="responsive" onClick={() => wallet.host?.onSignIn?.()}>
+          Sign in
+        </Button>
+      ) : error.first === "connect" && wallet.host?.onConnectWallet ? (
+        <Button size="lg" viewport="responsive" onClick={() => wallet.host?.onConnectWallet?.()}>
+          Connect a wallet
         </Button>
       ) : (
         // After a 402 it waits (busy) for the balance read again. It can't be left waiting without an account: the page

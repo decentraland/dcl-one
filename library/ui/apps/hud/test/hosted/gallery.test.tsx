@@ -14,6 +14,15 @@ describe('gallery domain', () => {
     dateTime
   })
 
+  it('show opens the gallery and never closes it', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().gallery.show())
+    expect(h.session().gallery.open).toBe(true)
+    act(() => h.session().gallery.show())
+    expect(h.session().gallery.open).toBe(true)
+  })
+
   it('opening the gallery sends nothing by itself: the page asks for its pages', async () => {
     const h = renderSession()
     await enterAsGuest(h)

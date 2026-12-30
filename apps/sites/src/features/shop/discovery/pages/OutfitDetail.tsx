@@ -1,7 +1,7 @@
 // from: shop@2d3bf62:app/src/pages/OutfitDetail.tsx, app/src/pages/OutfitDetail.styles.ts,
 //       app/src/hooks/useOutfits.ts (useOutfitItems, useOutfitCart), app/src/lib/outfits.ts (classifyOutfitItem)
 
-import { ShopIndexNotice as IndexNotice, ShopOutfitDetail, ShopGlyph as Icon, useShopQuery, ChromeLink } from "@dcl/one-ui";
+import { Alert, Button, ShopIndexNotice as IndexNotice, ShopOutfitDetail, ShopGlyph as Icon, useShopQuery, ChromeLink } from "@dcl/one-ui";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 
@@ -13,7 +13,6 @@ import { fetchEmoteBase64 } from "../../detail/lib/emoteBase64";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { assetKey, sameAsset } from "@shop/model/asset";
 import { SHOP_BASE } from "@shop/route-aliases";
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { fetchCatalogRowsByIds, fetchShopItems } from "@shop/discovery/api";
 import { cardEligibility, cardPrice } from "@shop/discovery/cardPrice";
 import { assetOf, cartInputFor } from "../components/AssetCard";
@@ -30,7 +29,6 @@ import { rarityColor, rarityDescription, rarityLabel } from "@shop/discovery/lib
 import { detailRouteFor } from "@shop/discovery/lib/routes";
 import { classifyOutfitItem, fetchOutfit, isListingUnavailable, outfitItemKey, outfitRadialGradient, outfitRefKey, resolveOutfitItem, thumbnailUrl, type Outfit, type OutfitItemState } from "./outfits";
 import "./outfitdetail.css";
-import { listingTypeFor } from "@shop/market/access-rule";
 import { shopReads } from "@/data/lib/shop/reads";
 
 export { fetchOutfit, type Outfit } from "./outfits";
@@ -116,13 +114,9 @@ export default function OutfitDetail() {
   if (outfitQ.error) {
     return (
       <div className="shop-page shop-outfit shop-outfit__empty" data-testid="outfit-detail-error">
-        <p className="shop-outfit__notice" role="alert">
-          <Icon name="warning-fill" size={16} />
+        <Alert tone="error" actions={<Button variant="secondary" size="sm" onClick={outfitQ.refetch}>{COPY.retry}</Button>}>
           {COPY.generic}
-        </p>
-        <button type="button" className="shop-outfit__btn" onClick={outfitQ.refetch}>
-          {COPY.retry}
-        </button>
+        </Alert>
       </div>
     );
   }
@@ -237,8 +231,6 @@ function OutfitRow({ row, loading }: { row: ItemRow; loading: boolean }) {
 
 function OutfitContent({ outfit }: { outfit: Outfit }) {
   const { session, account } = useShopWallet();
-  // A resale is the Marketplace's (market/access.tsx): without it the outfit adds creators' primary sales only.
-  const marketplace = useMarketplace("mana");
   const lines = useCart((s) => s.lines);
   const keys = useMemo(() => [...new Set(outfit.items.map(outfitItemKey))].sort(), [outfit]);
   // Every network's row: a reference names its own, or, saved without a network, the only one (lib resolveOutfitItem).
@@ -294,7 +286,7 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   }, [rows]);
   const inCartCount = rows.filter((r) => r.state === "in_cart").length;
   const ownCount = rows.filter((r) => r.state === "own_listing").length;
-  const allCredits = resolved.length > 0 && resolved.every((i) => cardEligibility(i, session)?.allowed.includes("credits") && i.priceCredits > 0);
+  const inCredits = (items: CatalogItem[]) => items.length > 0 && items.every((i) => cardEligibility(i, session)?.allowed.includes("credits") && i.priceCredits > 0);
   const outfitCredits = resolved.reduce((n, i) => n + i.priceCredits, 0);
   const ctaCredits = purchasable.reduce((n, i) => n + i.priceCredits, 0);
 
@@ -326,7 +318,8 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
           // Read again by the shown item's own asset: at an address Ethereum and Polygon share, the item's rows include the
           // other network's. A shown item that is gone is declined, never replaced by another row.
           const shown = assetOf(item);
-          const page = await fetchShopItems({ contractAddress: item.contractAddress, itemId: item.itemId ?? "", first: 5, listingType: listingTypeFor(marketplace) }, shopReads());
+          // Creators' primary sales only: the cart takes no resale.
+          const page = await fetchShopItems({ contractAddress: item.contractAddress, itemId: item.itemId ?? "", first: 5, listingType: "primary" }, shopReads());
           const fresh = shown ? page.items.find((row) => {
             const asset = assetOf(row);
             return !!asset && sameAsset(asset, shown);
@@ -379,7 +372,7 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
       rows={rows.map((row) => <OutfitRow key={row.key} row={row} loading={loading} />)}
       loading={loading} failed={!!itemsQ.error} onRetry={itemsQ.refetch}
       hasOwnListing={ownCount > 0} showTotal={resolved.length > 0}
-      totalCredits={allCredits ? outfitCredits : undefined} addCredits={allCredits ? ctaCredits : undefined}
+      totalCredits={inCredits(resolved) ? outfitCredits : undefined} addCredits={inCredits(purchasable) ? ctaCredits : undefined}
       available={purchasable.length} inCart={inCartCount > 0} adding={adding} onAdd={() => void addOutfit()} status={status}
     />
   );

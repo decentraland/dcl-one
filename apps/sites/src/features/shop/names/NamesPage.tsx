@@ -20,7 +20,7 @@ import { readBannedNames } from "./reads";
 import NameBuyModal, { type NameBuyModalProps } from "./NameBuyModal";
 import NamesLiveAvatar from "./NamesLiveAvatar";
 import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, sanitizeNameInput, validateName } from "./names";
-import { NAME_TAKEN_TEXT, nameClaimLine } from "./claimLine";
+import { NAME_UNCHECKED_TEXT, nameClaimLine } from "./claimLine";
 import { useOfferSource } from "../detail/offers";
 import { interimNameOffer, NameAlreadyRegisteredError, nameLabel, seamNameOffer, type NameOfferSource } from "./offer";
 import { takeNameResume } from "./resume";
@@ -63,8 +63,8 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
   const wallet = useLandWallet();
   const location = useLocation();
   const navigate = useNavigate();
-  // The resale link only for a visitor who can buy one: NAME resales settle on Ethereum, web3 only.
-  const marketplace = useMarketplace("web3");
+  // The resale link only for a visitor who sees NAME resales (market/access.tsx).
+  const marketplace = useMarketplace("ethereumResales");
   const navResume = (location.state as NamesNavState | null)?.resumeName;
   const navAdded = (location.state as NamesNavState | null)?.creditsAdded;
   const navAddedFor = (location.state as NamesNavState | null)?.creditsFor;
@@ -214,12 +214,12 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
         onClaim={claim}
         claimLabel={claimLabel}
         {...line}
-        reserve={NAME_TAKEN_TEXT}
+        reserve={NAME_UNCHECKED_TEXT}
         announcement={
           status.kind === "available" ? (
             <>
               <span>{value} is available!</span>
-              {bothMethods ? <span> Pay with Credits, or with MANA from your wallet.</span> : null}
+              {bothMethods ? <span> Pay with Credits, or with MANA.</span> : null}
             </>
           ) : null
         }

@@ -49,6 +49,44 @@ describe('when Button owns content layout in a production bundle', () => {
       ['rgb(204, 29, 44)', 'rgba(0, 0, 0, 0)']
     ])
   })
+  it('should draw an outline button as tall as the filled one beside it', async () => {
+    await ready()
+    // Its line starts at its edge, on its border, and an inset shadow draws the rest inside.
+    const [filled, outline, hovered, round] = await b.evaluate<
+      { height: number; border: string; width: string; shadow: string }[]
+    >(
+      `Array.from(document.querySelectorAll('[data-case="pair"] button'), (button) => {
+        const s = getComputedStyle(button)
+        return { height: button.getBoundingClientRect().height, border: s.borderTopColor, width: s.borderTopWidth, shadow: s.boxShadow }
+      })`
+    )
+    for (const line of [outline!, hovered!]) {
+      expect(line.height).toBe(filled!.height)
+      expect(line.width).toBe('1px')
+      expect(line.border).not.toBe('rgba(0, 0, 0, 0)')
+      expect(line.shadow).toBe(`${line.border} 0px 0px 0px 0.5px inset`)
+    }
+    expect(hovered!.border).not.toBe(outline!.border)
+    // The round one has a border of its own, which stays as it is under the pointer.
+    expect(round).toMatchObject({ width: '1px', shadow: 'none' })
+    expect(round!.border).not.toBe(hovered!.border)
+  })
+  it('should keep an outline button its line where colours are forced', async () => {
+    await b.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }]
+    })
+    try {
+      await ready()
+      const outline = await b.evaluate<{ width: string; line: string; color: string }>(`(() => {
+        const s = getComputedStyle(document.querySelector('[data-case="pair"] [data-variant="outline"]'))
+        return { width: s.borderTopWidth, line: s.borderTopStyle, color: s.borderTopColor }
+      })()`)
+      expect(outline).toMatchObject({ width: '1px', line: 'solid' })
+      expect(outline.color).not.toBe('rgba(0, 0, 0, 0)')
+    } finally {
+      await b.session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
   it('should size the secondary-light icon and loading indicator for each button size', async () => {
     await ready()
     const metrics = await b.evaluate(
@@ -153,6 +191,24 @@ describe('when Button owns content layout in a production bundle', () => {
     expect(data.overflow).toBe('ellipsis')
     expect([data.left, data.right]).toEqual([20, 20])
     expect(data.text).toContain('covering either icon')
+  })
+  it('should keep centered content in the middle and cut a long label without hiding its icons', async () => {
+    await ready()
+    const data = await b.evaluate<{
+      before: number
+      after: number
+      label: number
+      scroll: number
+      overflow: string
+      icons: number[]
+    }>(
+      `(()=>{const n=document.querySelector('[data-case="center"]'),r=n.getBoundingClientRect(),i=n.querySelector('[data-marker="leading"]').getBoundingClientRect(),l=n.querySelector('[data-button-label]').getBoundingClientRect(),m=document.querySelector('[data-case="center-long"]'),ml=m.querySelector('[data-button-label]');return{before:Math.round(i.left-r.left),after:Math.round(r.right-l.right),label:ml.clientWidth,scroll:ml.scrollWidth,overflow:getComputedStyle(ml).textOverflow,icons:[m.querySelector('[data-marker="leading"]').getBoundingClientRect().width,m.querySelector('[data-marker="trailing"]').getBoundingClientRect().width]}})()`
+    )
+    expect(Math.abs(data.before - data.after)).toBeLessThanOrEqual(1)
+    expect(data.before).toBeGreaterThan(40)
+    expect(data.scroll).toBeGreaterThan(data.label)
+    expect(data.overflow).toBe('ellipsis')
+    expect(data.icons).toEqual([20, 20])
   })
   describe('and fill is requested on a compact button', () => {
     it('should preserve the existing compact 48px geometry and intrinsic centering', async () => {

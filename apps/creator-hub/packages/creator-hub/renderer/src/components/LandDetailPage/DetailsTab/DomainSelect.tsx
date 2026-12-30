@@ -5,7 +5,7 @@ import { cx } from '/@/lib/cx';
 import { Select } from '/@/atoms/Select';
 
 import { ChevronDownIcon } from '../../Icons';
-import viewBar from '../../ManagePage/ViewBar/ViewBar.module.css';
+import viewBar from '../../FiltersBar/controls.module.css';
 
 import styles from './DetailsTab.module.css';
 

@@ -14,9 +14,9 @@ import {
   type PublicClient
 } from 'viem'
 import { estimateGas, getTransaction } from 'viem/actions'
+import { noteMined } from '@web-core/shop-rpc'
 import { catalystUrl } from '../../catalyst/bases'
 import { config } from '../config'
-import { isDecentralandHost } from '../config/env'
 import { encodeContractCall, type ContractCall, type ContractData } from '../chain/contracts'
 import { RelayRefusedError, sendMetaTransaction, type MetaTransactionWallet } from '../chain/metaTransaction'
 import { WrongAccountError, WrongChainError, isWalletRejection } from '../walletErrors'
@@ -48,7 +48,14 @@ async function getReadClient(chainId: number): Promise<PublicClient> {
   const network = RPC_NETWORKS[chainId]
   const url = network && `${config.get('RPC_URL')}/${network}`
   if (!url) throw new Error(`No RPC url configured for chain ${chainId}`)
-  const client = createPublicClient({ transport: http(url) })
+  // The block a receipt names is kept, for the site header's MANA balances, read again after a publish.
+  const client = createPublicClient({ transport: http(url) }).extend(base => ({
+    getTransactionReceipt: async (args: { hash: Hash }) => {
+      const receipt = await base.getTransactionReceipt(args)
+      noteMined(chainId, receipt.blockNumber)
+      return receipt
+    }
+  }))
   readClients.set(chainId, client)
   return client
 }
@@ -65,31 +72,22 @@ export async function readContract<T>(contract: ContractData, method: string, ar
   return result as T
 }
 
-const currentHost = () => (typeof window === 'undefined' ? '' : window.location.host)
-
-/** The meta-transaction relay: the environment's on a Decentraland host, else that of the node serving the page. */
-export const relayUrl = (host = currentHost()) =>
-  isDecentralandHost(host) ? config.get('TRANSACTIONS_API_URL') : `${catalystUrl()}/transactions-api/v1`
+export const relayUrl = () => `${catalystUrl()}/transactions-api/v1`
 
 /**
- * Sends the call by the path its host offers.
+ * Sends the call through the meta-transaction relay of the node serving the page.
  * @returns the transaction hash, not the receipt.
- * @remarks On a Decentraland host, whose relay answers no refusal it sent nothing for, a web3 wallet already on
- *   the contract's chain sends the call itself and every other call is relayed. On a node host it is relayed, and
- *   only an answer proving the relay signed nothing (`RelayRefusedError`) offers the wallet the contract's chain;
- *   a creator who declines that, and a wallet whose estimate says the call would revert, get the relay's refusal.
- *   An email or social account only signs typed data, so it is offered nothing.
+ * @remarks Only an answer proving the relay signed nothing (`RelayRefusedError`) offers a web3 wallet the
+ *   contract's chain; a creator who declines that, and a wallet whose estimate says the call would revert, get the
+ *   relay's refusal. An email or social account only signs typed data, so it is offered nothing.
  */
-export async function sendContractTransaction(session: Session, call: ContractCall): Promise<string> {
-  if (isDecentralandHost(currentHost())) {
-    if (session.kind !== 'managed') {
-      const chainId = await readWalletChainId(session)
-      if (chainId === Number(call.contract.chainId)) return sendFromWallet(session, chainId, call)
-    }
-    return relayContractTransaction(session, call)
-  }
+export async function sendContractTransaction(
+  session: Session,
+  call: ContractCall,
+  { live }: { live?: () => boolean } = {}
+): Promise<string> {
   try {
-    return await relayContractTransaction(session, call)
+    return await relayContractTransaction(session, call, live)
   } catch (refusal) {
     if (session.kind === 'managed' || !(refusal instanceof RelayRefusedError)) throw refusal
     try {
@@ -103,7 +101,7 @@ export async function sendContractTransaction(session: Session, call: ContractCa
   }
 }
 
-async function relayContractTransaction(session: Session, call: ContractCall): Promise<string> {
+async function relayContractTransaction(session: Session, call: ContractCall, live?: () => boolean): Promise<string> {
   const wallet = metaTransactionWallet(session, call.contract.chainId)
   const [active = ''] = await wallet.accounts()
   if (active.toLowerCase() !== session.address.toLowerCase()) {
@@ -118,7 +116,8 @@ async function relayContractTransaction(session: Session, call: ContractCall): P
     callContract,
     encodeContractCall(call),
     call.contract,
-    relayUrl()
+    relayUrl(),
+    { live }
   )
 }
 

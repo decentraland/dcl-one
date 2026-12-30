@@ -29,6 +29,7 @@ import * as ai from './ai';
 import * as aiSharing from './ai-sharing';
 import * as aiCli from './ai-cli';
 import * as aiWindow from './ai-window';
+import { openProjectFile } from './ai-open-file';
 import * as consoleWindow from './console-window';
 import * as mcpDiscovery from './mcp-discovery';
 import {
@@ -96,7 +97,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   );
 
   // bevy realm (headless sdk-commands server feeding the embedded Bevy editor engine)
-  handle('bevyRealm.start', (_event, path) => bevyRealm.start(path));
+  handle('bevyRealm.start', (_event, path, options) => bevyRealm.start(path, options));
   handle('bevyRealm.kill', (_event, path) => bevyRealm.kill(path));
   handle('bevyRealm.ensure', (_event, path) => bevyRealm.ensure(path));
 
@@ -228,6 +229,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('ai.revertTurn', (_event, count) => revertTurn(count));
   // The details an agent outside the Hub connects with; null while outside access is off.
   handle('ai.getMcpServerInfo', () => getExternalMcpInfo());
+  handle('ai.openProjectFile', (_event, link) => openProjectFile(link));
   // The editor window reports which scene it has open, so the MCP server targets it and,
   // while outside access is on, Claude Code in that folder finds it (mcp-discovery).
   handle('ai.sceneOpened', (_event, path) => mcpDiscovery.sceneOpened(path));
@@ -247,12 +249,15 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('console.closeWindow', async () => consoleWindow.closeConsoleWindow());
   handle('console.isWindowOpen', async () => consoleWindow.isConsoleWindowOpen());
   handle('console.mirrorPush', (_event, state) => consoleWindow.pushMirrorState(state));
+  handle('console.pushSceneLogs', (_event, output) => consoleWindow.pushSceneLogs(output));
+  handle('console.getSceneLogs', async () => consoleWindow.getSceneLogs());
   // optimizer (model/texture optimization)
   handle('optimizer.scan', (_event, path) => optimizer.scan(path));
   handle('optimizer.run', (_event, path, options) => optimizer.run(path, options));
   handle('optimizer.revert', (_event, path) => optimizer.revert(path));
   handle('optimizer.tools', () => optimizer.tools());
   handle('optimizer.installTools', (_event, path) => optimizer.installTools(path));
+  handle('optimizer.resizeTextures', (_event, textures) => optimizer.resizeTextures(textures));
   // session recorder (Record button: speech + editor actions for the AI assistant)
   handle('recording.start', (event, path, title, language) =>
     recording.start(event.sender, path, title, language),

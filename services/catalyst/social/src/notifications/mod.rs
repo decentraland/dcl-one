@@ -1,7 +1,7 @@
 //! Notifications: the signed-fetch reader/marker surface of
 //! notifications.decentraland.org (`GET /notifications`, `PUT
 //! /notifications/read`, the subscription, email confirmation and opt-out
-//! routes), the bearer-gated broadcast, the producers' ingest (`ingest`), the `email` outbox worker
+//! routes), the bearer-gated broadcast, the producers' ingest (`ingest`), the `email` outbox handler
 //! (`delivery`), the `friend_first_wear` producer (`first_wear`), the
 //! `land_transfer_received` producer over the land_authz index
 //! (`land_transfers`) and the community events' rows (`community`), all
@@ -22,6 +22,7 @@ pub(crate) mod assets;
 pub mod common_email;
 pub mod community;
 pub mod delivery;
+mod disposable;
 pub mod email;
 pub mod errors;
 mod event_ended;
@@ -48,11 +49,12 @@ use sqlx::PgPool;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::notifications::KEY_REFUSED;
 
 pub use email::EmailConfig;
 pub use errors::ApiError;
 pub use first_wear::FirstWearSettings;
-pub use store::{NewNotification, NotificationsStore, insert_notifications};
+pub use store::{NewNotification, NotificationsStore, insert_notifications_without_wake};
 
 pub const ADMIN_TOKEN_ENV: &str = "CATALYRST_NOTIFICATIONS_ADMIN_TOKEN";
 
@@ -60,7 +62,7 @@ pub use crate::shared::notifications::{DEFAULT_CDN_URL, cdn_asset};
 
 /// The settings `serve` resolves from `Config`; env names are the old
 /// binary's where they map 1:1 (`main.rs` of catalyrst-notifications).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `CATALYRST_NOTIFICATIONS_ADMIN_TOKEN`: bearer of `POST /notifications/broadcast`; unset refuses it.
     pub admin_token: Option<String>,
@@ -107,6 +109,12 @@ pub struct Settings {
     /// queues the old `:runner:` upcoming-event notice through it, one per
     /// occurrence; off, it queues none.
     pub event_slack_notices: bool,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Default for Settings {
@@ -164,8 +172,10 @@ impl State {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
-            store: NotificationsStore::new(pool).with_broadcast_horizon(settings.broadcast_horizon),
+            store: NotificationsStore::new(pool.clone())
+                .with_broadcast_horizon(settings.broadcast_horizon),
             email: email::EmailSender::new(settings.email.clone(), http.clone())
+                .with_domain_cache(pool)
                 .with_unsubscribe(settings.signing_key.as_deref(), &settings.service_base_url),
             settings,
             http,
@@ -195,8 +205,10 @@ impl State {
         }
     }
 
-    /// The outbox worker and broadcast retention always; the first-wear producer when enabled.
+    /// Register the inbox email handler even without credentials so that the
+    /// dispatcher can expire stale rows and prune completed deliveries.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        self.email.watch_domains(jobs);
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
         let configured = self.email.notifications_configured();
@@ -216,9 +228,14 @@ impl State {
                 "SIGNING_KEY unset: notification emails stay pending (no unsubscribe link can be signed) until it is set"
             );
         }
-        jobs.spawn_periodic_leased(
+        let mut delivery =
+            PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)));
+        if configured && can_sign {
+            delivery = delivery.with_wake(crate::shared::notifications::wake::DELIVERY);
+        }
+        jobs.register_delivery(
             "notification-deliveries",
-            PeriodicCfg::every(self.settings.delivery_interval.max(Duration::from_secs(1)))
+            delivery
                 .with_jitter(Duration::from_secs(5))
                 .with_error_backoff(Duration::from_secs(300)),
             move |ctx| {
@@ -239,7 +256,7 @@ impl State {
                         delivery::run_pass(pool, &state.email, configured, max_age).await?;
                     let previous =
                         last_held.swap(summary.held, std::sync::atomic::Ordering::Relaxed);
-                    if summary.held != previous && summary.held > 0 {
+                    if summary.held != previous && summary.held > 0 && !summary.key_refused {
                         tracing::warn!(
                             held = summary.held,
                             sendgrid_configured = configured,
@@ -251,30 +268,32 @@ impl State {
                         tracing::info!(?summary, "notification deliveries pass");
                         ctx.progress(format!("{summary:?}"));
                     }
+                    if summary.retried > 0 && summary.sent + summary.failed == 0 {
+                        tracing::warn!(
+                            waiting = summary.retried,
+                            "the email provider took no notification email of this pass; they wait for a retry"
+                        );
+                    }
                     let pruned = delivery::prune(pool, crate::shared::now_utc()).await?;
                     if pruned > 0 {
                         tracing::info!(pruned, "notification deliveries pruned");
                     }
+                    anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                     Ok(())
                 }
             },
         );
-        if !self.email.spawn_disposable_refresh(jobs) {
-            tracing::info!(
-                "DISPOSABLE_EMAIL_DOMAINS_URL empty: no disposable-domain list is fetched"
-            );
-        }
         let store = self.store.clone();
         if self.settings.broadcast_horizon.is_some() {
-            jobs.spawn_periodic_leased(
+            jobs.register_delivery(
                 "notification-broadcast-retention",
                 PeriodicCfg::every(Duration::from_secs(3600)).with_jitter(Duration::from_secs(60)),
-                move |_ctx| {
+                move |ctx| {
                     let store = store.clone();
                     async move {
-                        let pruned = store
-                            .prune_broadcasts(crate::shared::now_utc(), 100)
-                            .await?;
+                        let pruned = ctx
+                            .interruptible(store.prune_broadcasts(crate::shared::now_utc(), 100))
+                            .await??;
                         if pruned > 0 {
                             tracing::info!(pruned, "expired broadcasts pruned");
                         }
@@ -356,6 +375,61 @@ pub fn router(state: SharedState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(state)
+}
+
+#[cfg(test)]
+mod delivery_registration_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn broadcast_retention_is_a_timed_handler_only_with_a_horizon() {
+        for broadcast_horizon in [None, Some(Duration::from_secs(86400))] {
+            let state = Arc::new(State::new(
+                PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+                Settings {
+                    broadcast_horizon,
+                    ..Default::default()
+                },
+                Outbound::for_tests(),
+                None,
+            ));
+            let jobs = Jobs::new();
+            state.spawn_jobs(&jobs);
+            let name = "notification-broadcast-retention";
+            assert_eq!(
+                jobs.delivery_names().iter().any(|n| n == name),
+                broadcast_horizon.is_some()
+            );
+            jobs.start_notification_dispatcher();
+            let tasks = jobs.report();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].name, "notification-dispatch");
+            jobs.shutdown(Duration::from_secs(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {
+        let state = Arc::new(State::new(
+            PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+            Settings::default(),
+            Outbound::for_tests(),
+            None,
+        ));
+        let jobs = Jobs::new();
+        state.spawn_jobs(&jobs);
+        assert!(
+            jobs.delivery_names()
+                .iter()
+                .any(|name| name == "notification-deliveries")
+        );
+        assert!(
+            jobs.report()
+                .iter()
+                .all(|job| job.name != "notification-deliveries")
+        );
+        jobs.shutdown(Duration::from_secs(1)).await;
+    }
 }
 
 #[cfg(test)]

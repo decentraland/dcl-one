@@ -1,4 +1,4 @@
-// from: atlas-server@b20adc5dbeb7555e80bacb0b2a84ecf599247c33:src/modules/district/data/{districts,contributions}.json (districts.json, contributions.json, byte for byte)
+// from: atlas-server@ef787df3a099a660238ff424df3653fada6bcd71:src/modules/district/data/{districts,contributions}.json (districts.json, contributions.json, byte for byte)
 //! The atlas API's JSON routes: the OpenSea-shaped LAND and Estate metadata
 //! (`/v2/parcels/{x}/{y}`, `/v2/estates/{id}`, `/v2/contracts/{address}/
 //! tokens/{id}`), the district documents (`/v2/districts[/{id}]`,
@@ -11,17 +11,13 @@
 //! named and described by its own LAND data document, read per request
 //! through Shop's reader (`LandMarket::parcel_data`); while that read has no
 //! answer, it takes the tile's name and an empty description, uncached. A
-//! live estate's name comes from its tiles and its description from the grid's
-//! estate descriptions (empty without one). An estate the
-//! grid does not hold answers from the LAND index when that index proves it
+//! live estate's name and description come from its own document in the
+//! grid. For an estate outside the grid, the LAND index must prove it was
 //! minted and holding no LAND (a dissolved estate, size 0), named by its
 //! latest Estate data document; that answer, and the 404 of an estate
 //! neither source holds, is not validated on the grid stamp. The district
-//! and contribution documents are upstream's vendored data at the revision
-//! production still serves (42 districts, 1,695 contributing addresses; the
-//! old crate and atlas-server `8b2c3620`, #142, ship them as `[]`/`{}` while
-//! `api.decentraland.org` kept answering the earlier data, which the
-//! conformance fixtures `explore/api/district*` captured).
+//! and contribution routes keep their response shapes with empty datasets.
+//! Tile types and proximity attributes are independent of these documents.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -348,9 +344,10 @@ fn uncacheable(mut resp: Response) -> Response {
 }
 
 /// Owned parcels first, then every parcel carrying the estate id (the
-/// `map.png` estate selection's rule); the estate's name is the name its
-/// tiles carry and its description comes from the grid's estate descriptions.
-pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMetadata> {
+/// `map.png` estate selection's rule). A tile may carry a parcel's name,
+/// so only the estate document supplies the estate's name.
+/// As for a parcel, the boolean tells callers whether the answer can be cached.
+pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<(NftMetadata, bool)> {
     let coords: Vec<(i32, i32)> = grid
         .estates_owned
         .get(id)
@@ -361,18 +358,23 @@ pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMet
     if coords.is_empty() {
         return None;
     }
-    let name = coords
-        .iter()
-        .filter_map(|&(x, y)| grid.tiles.get_at(x, y))
-        .filter_map(|t| t.name.clone())
-        .find(|n| !n.is_empty())
-        .unwrap_or_default();
+    let name = grid.estate_documents.names.get(id);
     let description = grid
-        .estate_descriptions
+        .estate_documents
+        .descriptions
         .get(id)
         .cloned()
         .unwrap_or_default();
-    Some(estate_document(state, id, name, description, &coords))
+    Some((
+        estate_document(
+            state,
+            id,
+            name.cloned().unwrap_or_default(),
+            description,
+            &coords,
+        ),
+        name.is_some(),
+    ))
 }
 
 /// An estate the LAND index proves minted and empty (the atlas's
@@ -452,8 +454,12 @@ async fn estate_response(
     grid: &Grid,
     id: &str,
 ) -> Response {
-    if let Some(nft) = estate_nft(state, grid, id) {
-        return validated(headers, last, || ok_nft(nft));
+    if let Some((nft, resolved)) = estate_nft(state, grid, id) {
+        return if resolved {
+            validated(headers, last, || ok_nft(nft))
+        } else {
+            uncacheable(ok_nft(nft))
+        };
     }
     let dissolved = match state.land_authz.get() {
         Some(land) => land.dissolved_estate(id).await,
@@ -734,37 +740,10 @@ mod tests {
         );
     }
 
-    /// The embedded district data is upstream's, not the empty files the old
-    /// crate shipped: the SciArt Lab document of the conformance capture
-    /// (`tests/fixtures/conformance/explore/api/district-by-id.json`).
     #[test]
-    fn the_district_documents_are_upstreams_vendored_data() {
-        let all = districts();
-        assert_eq!(all.len(), 42);
-        let plaza = district("55327350-d9f0-4cae-b0f3-8745a0431099").expect("Genesis Plaza");
-        assert_eq!(
-            (
-                plaza["totalParcels"].clone(),
-                plaza["parcels"].as_array().unwrap().len()
-            ),
-            (Value::Null, 3588),
-            "served as upstream vendored it, null and all"
-        );
-        let sciart = district("ea2c3a3e-bbd6-49d9-814c-3b64b37b057a").expect("SciArt Lab");
-        assert_eq!(sciart["name"], "SciArt Lab");
-        assert_eq!(sciart["totalParcels"], 208);
-        assert_eq!(sciart["parcels"][0], "12,61");
-        assert!(district("no-such-district").is_none());
-        let rows = contributions_for("0x004398361D0FAD60D7FCF5533D94398EE9FC8DDC");
-        assert_eq!(
-            rows,
-            json!([{"address": "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc", "districtId": "219ac351-e6ce-4e17-8b84-eb008afddf69", "totalParcels": 6}])
-        );
-        assert_eq!(
-            contributions_for("0x8d6f63e382d73cf53858864f673f39e9ff915a1e"),
-            json!([]),
-            "the contributions capture's address has no rows"
-        );
+    fn the_district_and_contribution_catalogues_are_empty() {
+        assert!(districts().is_empty());
+        assert!(contributions().is_empty());
     }
 
     fn grid_with_estate(id: &str) -> Grid {
@@ -773,8 +752,12 @@ mod tests {
             "topLeft": false, "updatedAt": 0, "estateId": id, "name": "Kept"
         }))
         .unwrap();
-        Grid::from_tiles(
+        Grid::from_tiles_with_estates(
             [("1,1".to_string(), tile)].into(),
+            super::super::build::EstateDocuments {
+                names: [(id.to_owned(), "Kept".to_string())].into(),
+                ..Default::default()
+            },
             1,
             chrono::Utc::now().naive_utc(),
         )
@@ -1245,17 +1228,21 @@ mod tests {
         }))
         .unwrap();
         let tiles: HashMap<String, super::super::tiles::Tile> = [("1,1".to_string(), tile)].into();
-        let empty_body = super::super::build::canonical_body_with_estates(&tiles, &HashMap::new());
+        let empty_body =
+            super::super::build::canonical_body_with_estates(&tiles, &Default::default());
         let empty_json: Value = serde_json::from_slice(&empty_body).unwrap();
         assert!(empty_json.get("estateDescriptions").is_none());
         assert_eq!(empty_body, super::super::build::canonical_body(&tiles));
 
-        let descriptions: HashMap<String, String> = [(
-            "500".to_string(),
-            "The first estate to be ever created".to_string(),
-        )]
-        .into();
-        let body = super::super::build::canonical_body_with_estates(&tiles, &descriptions);
+        let docs = super::super::build::EstateDocuments {
+            names: [("500".to_string(), "Estate name".to_string())].into(),
+            descriptions: [(
+                "500".to_string(),
+                "The first estate to be ever created".to_string(),
+            )]
+            .into(),
+        };
+        let body = super::super::build::canonical_body_with_estates(&tiles, &docs);
         let loaded = Grid::from_json(
             &body,
             1_700_000_000_000,
@@ -1268,7 +1255,7 @@ mod tests {
         state.map.set(loaded);
         for (status, body) in estate_and_token(&state, "500").await {
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(body["name"], "Kept");
+            assert_eq!(body["name"], "Estate name");
             assert_eq!(body["description"], "The first estate to be ever created");
         }
         for resp in estate_and_token_responses(&state, "500", &revalidating()).await {
@@ -1276,7 +1263,28 @@ mod tests {
             assert!(resp.headers().contains_key(header::LAST_MODIFIED));
         }
 
-        // Without an entry in estate_descriptions, description falls back to "".
+        // Old grids carry descriptions but cannot distinguish parcel names from estate names.
+        let mut legacy = empty_json;
+        assert!(legacy.get("estateNames").is_none());
+        legacy["estateDescriptions"] = json!({"500":"Original description"});
+        let loaded = Grid::from_json(
+            &serde_json::to_vec(&legacy).unwrap(),
+            1,
+            chrono::Utc::now().naive_utc(),
+            None,
+        )
+        .unwrap();
+        state.map.set(loaded);
+        for (status, body) in estate_and_token(&state, "500").await {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["name"], "");
+            assert_eq!(body["description"], "Original description");
+        }
+        for resp in estate_and_token_responses(&state, "500", &revalidating()).await {
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!resp.headers().contains_key(header::LAST_MODIFIED));
+        }
         state.map.set(grid_with_estate("500"));
         for (status, body) in estate_and_token(&state, "500").await {
             assert_eq!(status, StatusCode::OK);

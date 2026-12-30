@@ -35,6 +35,10 @@ type Props<T> = {
   isOpen: (value: T) => boolean;
   isSelected: (value: T) => boolean;
   isHidden: (value: T) => boolean;
+  /** Shown faded, still usable (Local Assets: files a publish leaves out). */
+  isDimmed?: (value: T) => boolean;
+  /** Draws a line beside the contents of each open item, so what sits at the top level reads apart. */
+  showGuides?: boolean;
   canRename?: (value: T) => boolean;
   canAddChild?: (value: T) => boolean;
   canRemove?: (value: T) => boolean;
@@ -80,6 +84,7 @@ export function Tree<T>() {
         getExtraContextMenu,
         className,
         contextMenuId,
+        hasOpenedContextMenu,
         value,
         level = getDefaultLevel(),
         getId,
@@ -120,13 +125,13 @@ export function Tree<T>() {
       const open = isOpen(value);
       const selected = isSelected(value);
       const hidden = isHidden(value);
+      const dimmed = props.isDimmed?.(value) ?? false;
       const enableRename = canRename ? canRename(value) : true;
       const enableAddChild = canAddChild ? canAddChild(value) : true;
       const enableRemove = canRemove ? canRemove(value) : true;
       const enableOpen = getChildren(value).length > 0;
       const enableDuplicate = canDuplicate ? canDuplicate(value) : true;
       const enableDrag = canDrag ? canDrag(value) : true;
-      const extraContextMenu = getExtraContextMenu ? getExtraContextMenu(value) : null;
       const [editMode, setEditMode] = useState(false);
       const [insertMode, setInsertMode] = useState(false);
       const [dropType, setDropType] = useState<DropType | EmptyString>('');
@@ -338,7 +343,6 @@ export function Tree<T>() {
         onEdit: handleToggleEdit,
         onRemove: handleRemove,
         onDuplicate: handleDuplicate,
-        extra: extraContextMenu,
       };
 
       const children = getChildren(value);
@@ -355,9 +359,14 @@ export function Tree<T>() {
         >
           <div
             style={getLevelStyles(level)}
-            className={cx({ selected, item: true, hidden })}
+            className={cx({ selected, item: true, hidden, dimmed })}
           >
-            <ContextMenu {...controlsProps} />
+            {hasOpenedContextMenu && (
+              <RowMenu
+                {...controlsProps}
+                getExtra={() => getExtraContextMenu?.(value)}
+              />
+            )}
             <div
               ref={ref}
               style={getEditModeStyles(editMode)}
@@ -409,6 +418,21 @@ export function Tree<T>() {
   );
 }
 
+/** What `getExtra` uses, hooks included, is only used for a menu that is there. */
+function RowMenu({
+  getExtra,
+  ...props
+}: Omit<React.ComponentProps<typeof ContextMenu>, 'extra'> & {
+  getExtra: () => JSX.Element | null | undefined;
+}) {
+  return (
+    <ContextMenu
+      {...props}
+      extra={getExtra()}
+    />
+  );
+}
+
 interface DisclosureWidgetProps {
   enabled: boolean;
   isOpen: boolean;
@@ -418,10 +442,15 @@ interface DisclosureWidgetProps {
 // fun naming? https://en.wikipedia.org/wiki/Disclosure_widget
 function DisclosureWidget({ enabled, isOpen, onOpen }: DisclosureWidgetProps) {
   if (!enabled) {
-    return <span style={{ marginLeft: '12px' }}></span>;
+    return <span className="Tree-disclosure-spacer"></span>;
   }
   const Arrow = isOpen ? IoIosArrowDown : IoIosArrowForward;
-  return <Arrow onClick={onOpen} />;
+  return (
+    <Arrow
+      className="Tree-disclosure"
+      onClick={onOpen}
+    />
+  );
 }
 
 function TreeChildren<T>(props: Props<T>) {
@@ -436,8 +465,16 @@ function TreeChildren<T>(props: Props<T>) {
 
   if (!children.length || !open) return null;
 
+  // The guide runs under the parent's disclosure arrow; a hidden root has none.
+  const guided = props.showGuides && !hidden;
   return (
-    <div style={getExpandStyles(open)}>
+    <div
+      className={guided ? 'tree-children guided' : undefined}
+      style={{
+        ...getExpandStyles(open),
+        ...(guided && ({ '--guide-left': `${level * 10 + 6}px` } as React.CSSProperties)),
+      }}
+    >
       {children.map($ => (
         <CompTree
           {...props}

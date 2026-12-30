@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use bevy::math::Vec3;
 
-use super::Sample;
+use super::{Sample, SampleKind};
 
 /// How far behind the server's clock a remote avatar plays when its delay is set instead of
 /// measured, seconds: the 100 ms between a sender's regular states plus the 100 ms a state waits
@@ -180,27 +180,6 @@ impl Pace {
 /// walked, so it slows down instead, or without dilation plays on.
 const HARD_RESET_SECS: f64 = 0.250;
 
-/// The server's interest tier for this avatar, by the observer's distance: it sends the
-/// avatar's deltas every 100, 100 or 200 ms, on a 50, 100 or 200 ms tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tier {
-    /// The near tier too: playback tells the tiers apart by their cadence, which the near and
-    /// middle tiers share.
-    Mid,
-    Far,
-}
-
-impl Tier {
-    /// Longest server-time gap between two deltas that is still the regular stream. A longer
-    /// pair is a pause or a loss, not a measure of the network.
-    pub(crate) fn interval_cap(self) -> f64 {
-        match self {
-            Tier::Mid => 0.25,
-            Tier::Far => 0.45,
-        }
-    }
-}
-
 /// One frame's advance of the playhead.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlayheadStep {
@@ -253,18 +232,23 @@ impl DelayController {
     /// was due to change once the body had crossed one step of its grid at that velocity, and the
     /// need is how long after that, on the server's clock as this client reads it, the delta
     /// arrived. A delta that arrived before its position was due measures a need of zero: the
-    /// margin alone covers it. One after a state that stood still or carried no velocity (the far
-    /// tier) measures nothing.
+    /// margin alone covers it. One after a state that stood still or carried no velocity measures
+    /// nothing.
     ///
     /// A state that stands in for a lost part of the stream (a resync's reply, a full state)
     /// measures a need as a delta does: a stop that was lost is measured when the reply to the
     /// silence probe brings it, not by the pause that follows it. A join or a teleport measures
     /// nothing, since the player was not on its way there, and the next need is measured from it.
     /// So is a state that comes before its clock has an offset: there is nothing to tell how late
-    /// it is by.
+    /// it is by. A state a later message brought ([`SampleKind::Change`]) measures nothing and
+    /// nothing is measured from it: it arrived with that message, however long before it is
+    /// stamped.
     ///
     /// [`ClockFloor`]: super::clock::ClockFloor
     pub(crate) fn observe(&mut self, sample: &Sample, theta: Option<f64>, frame_dt_real: f64) {
+        if sample.kind == SampleKind::Change {
+            return;
+        }
         let anchor = Anchor {
             server_secs: sample.server_secs,
             clock_epoch: sample.clock_epoch,

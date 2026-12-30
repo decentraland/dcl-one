@@ -235,8 +235,8 @@ escalation.
 **What a pod can be.** An admission policy lets only the controller create or
 change pods in the scenes namespace, requires images pinned by digest, refuses
 ephemeral containers and freezes a pod's images and multiplayer annotations after
-creation. The two stamps the controller sets later are the exception: when the
-room emptied and, once, when the pod failed. A pod built from any other image, or relabelled as another scene,
+creation. The controller can record when the room emptied, the first failure time
+and the restart counts claimed for lifecycle logging. A pod built from any other image, or relabelled as another scene,
 cannot exist, so it cannot obtain an identity the credentials endpoint accepts.
 
 **What a pod can reach.** Network policy lets scene pods reach the credentials
@@ -247,6 +247,20 @@ exception: DNS on port 53 is allowed to any address, until the rule is narrowed
 to the cluster's resolver. Scene pods run
 on their own tainted node pool; the controller and the node's services never run
 there.
+
+**Node drains.** The controller sets `karpenter.sh/do-not-disrupt: "true"` on
+new scene pods. This blocks consolidation while any scene pod remains. The
+controller still deletes a pod after its room has been empty for 60 seconds
+by default, on the next reconciliation.
+
+To bound node lifetime, verify that the scene NodePool's NodeClaims have
+finite `expireAfter` and `terminationGracePeriod` values. Expiry starts a drain
+even with players connected. Without a termination grace period, a protected
+pod can block drift, including AMI updates, and hold a drain indefinitely.
+With one, [Karpenter can start a drift replacement](https://karpenter.sh/docs/concepts/disruption/#pod-level-controls)
+before expiry. A busy room can keep the old node provisioned during the drain.
+Karpenter can terminate the pod in time to meet the node deadline, interrupting
+players and losing any state held only in memory.
 
 **Pulse.** A scene's engine listens to player positions through a grant the
 controller signs: realm, parcels, the engine's session address and an expiry.
@@ -300,6 +314,7 @@ own pipeline for them instead of reusing an external store:
 flowchart LR
   ENG["Engine"] -- "logs, stats" --> SUP["Supervisor"]
   SUP -- "OTLP" --> COL["Collector"]
+  CTL["Controller"] -- "Pod lifecycle logs" --> COL
   COL -- "insert" --> CH[("ClickHouse<br/>7-day retention")]
   INS["Scene insights server"] -- "read only" --> CH
   CLI["Creator CLI"] -- "signed requests" --> INS
@@ -311,8 +326,12 @@ a ClickHouse instance in the cluster with 7-day retention. Creators read it
 through the scene insights server, a service in this repository that checks the
 caller's rights over the scene and holds reader credentials only; its design is
 recorded in
-[Scene insights server](2026-11-29-scene-insights-server.md). A per-scene daily
-quota is not built yet.
+[Scene insights server](2026-11-29-scene-insights-server.md). Deploy the collector with a persistent daily log quota by scene key.
+The controller can report starts, stops, failures and restarts even when the engine
+cannot log its own exit. It authenticates as a controller pod on a separate listener.
+When enabled, these messages share the scene's quota. Delivery is best effort.
+Drains, manual deletes and evictions can remove the pod before the controller
+observes a failure. Only controller-initiated stops produce stop records.
 
 The controller and the supervisor also expose Prometheus metrics for operators:
 starts, stops and their reasons, failed reads, credential requests and export

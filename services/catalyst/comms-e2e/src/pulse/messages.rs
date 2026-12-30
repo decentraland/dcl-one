@@ -48,12 +48,18 @@ pub fn world_of(grid: &Grid, state: &PlayerState) -> [f32; 3] {
 }
 
 pub fn input(state: PlayerState) -> ClientMessage {
-    wrap(Message::Input(PlayerStateInput { state: Some(state) }))
+    wrap(Message::Input(PlayerStateInput {
+        state: Some(state),
+        sample_ms: None,
+    }))
 }
 
 /// An input with no state at all.
 pub fn input_without_state() -> ClientMessage {
-    wrap(Message::Input(PlayerStateInput { state: None }))
+    wrap(Message::Input(PlayerStateInput {
+        state: None,
+        sample_ms: None,
+    }))
 }
 
 pub fn input_at(grid: &Grid, world: [f32; 3]) -> Option<ClientMessage> {

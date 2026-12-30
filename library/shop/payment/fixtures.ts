@@ -83,6 +83,8 @@ type Spec = {
   venues: Venues;
   call: SettlementCall;
   available?: number | null;
+  /** The price is below the relay's minimum: the server says so of the MANA it still offers (`ManaExecution`). */
+  belowMinimum?: boolean;
 };
 
 function creditsQuote(spec: Spec): UsdCents | null {
@@ -105,7 +107,7 @@ function manaQuote(spec: Spec): ManaWei | null {
 export function serverOffer(spec: Spec, session: Session): PurchaseOffer {
   const bundle = spec.bundle ?? false;
   const manaChain = spec.venues.mana?.chainId ?? spec.asset.chainId;
-  const eligibility = present(restrictions(spec.kind, spec.sale, spec.asset.chainId, bundle), session, manaChain);
+  const eligibility = present(restrictions(spec.kind, spec.sale, spec.asset.chainId, bundle), session, manaChain, !spec.belowMinimum);
   const quotes: Quote[] = [];
   const settlement: { method: PaymentMethod; key: SettlementGroupKey }[] = [];
   for (const method of eligibility.allowed) {
@@ -143,6 +145,7 @@ export function serverOffer(spec: Spec, session: Session): PurchaseOffer {
     eligibility.allowed.includes("mana")
       ? { splittable: true }
       : {}),
+    ...(spec.belowMinimum && eligibility.allowed.includes("mana") ? { mana: { nativeGasRequired: true } } : {}),
   };
 }
 
@@ -163,6 +166,23 @@ export function storeMint(session: Session, kind: "wearable" | "emote" = "wearab
       venues: { credits: BOOK.store, mana: BOOK.store },
       call: { kind: "storeBuy" },
       available: 10,
+    },
+    session,
+  );
+}
+
+/** A store mint at 0.6 MANA ($0.30 at RATE), below the relay's minimum. */
+export function cheapMint(session: Session): PurchaseOffer {
+  return serverOffer(
+    {
+      asset: itemAsset(CHAIN.POLYGON, BOOK.collection, ITEM),
+      kind: "wearable",
+      sale: "primaryMint",
+      price: { manaWei: manaWei(6n * 10n ** 17n) },
+      venues: { credits: BOOK.store, mana: BOOK.store },
+      call: { kind: "storeBuy" },
+      available: 10,
+      belowMinimum: true,
     },
     session,
   );
@@ -198,6 +218,22 @@ export function wearableResale(session: Session, kind: "wearable" | "emote" = "w
       price: ONE_USD,
       venues: { credits: BOOK.marketplace, mana: BOOK.marketplace },
       call: { kind: "accept" },
+    },
+    session,
+  );
+}
+
+/** The same resale at $0.40, 0.8 MANA at RATE: below the relay's minimum. */
+export function cheapResale(session: Session): PurchaseOffer {
+  return serverOffer(
+    {
+      asset: tokenAsset(CHAIN.POLYGON, BOOK.collection, TOKEN),
+      kind: "wearable",
+      sale: "secondary",
+      price: { usdWei: 4n * 10n ** 17n },
+      venues: { credits: BOOK.marketplace, mana: BOOK.marketplace },
+      call: { kind: "accept" },
+      belowMinimum: true,
     },
     session,
   );

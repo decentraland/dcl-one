@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import type { IconProps } from './icons/types'
 
 // The general/paste glyph as the design system draws it now. The pinned capture's GeneralPaste
@@ -114,4 +115,210 @@ export const GeneralGameplay = ({ size, ...props }: IconProps) => (
       d="M16.6411 9.18715C16.6411 9.62077 16.2947 9.97228 15.8675 9.97228C15.4403 9.97228 15.0939 9.62077 15.0939 9.18715C15.0939 8.75354 15.4403 8.40202 15.8675 8.40202C16.2947 8.40202 16.6411 8.75354 16.6411 9.18715ZM15.8675 13.1917C16.2947 13.1917 16.6411 12.8402 16.6411 12.4066C16.6411 11.973 16.2947 11.6214 15.8675 11.6214C15.4403 11.6214 15.0939 11.973 15.0939 12.4066C15.0939 12.8402 15.4403 13.1917 15.8675 13.1917ZM15.068 10.8099C15.068 11.2435 14.7216 11.595 14.2944 11.595C13.8672 11.595 13.5208 11.2435 13.5208 10.8099C13.5208 10.3763 13.8672 10.0248 14.2944 10.0248C14.7216 10.0248 15.068 10.3763 15.068 10.8099ZM17.4662 11.595C17.8935 11.595 18.2398 11.2435 18.2398 10.8099C18.2398 10.3763 17.8935 10.0248 17.4662 10.0248C17.039 10.0248 16.6927 10.3763 16.6927 10.8099C16.6927 11.2435 17.039 11.595 17.4662 11.595ZM8.07737 13.482H7.22264C7.09601 13.482 6.96938 13.3856 6.96938 13.225V11.9076H5.67143C5.54481 11.9076 5.44983 11.8112 5.44983 11.6506V10.7831C5.44983 10.6546 5.54481 10.5261 5.70309 10.5261H6.96938V9.20882C6.96938 9.0803 7.06435 8.95178 7.22264 8.95178H8.07737C8.204 8.95178 8.33063 9.04817 8.33063 9.20882V10.5261H9.66021C9.78684 10.5261 9.91346 10.6225 9.91346 10.7831V11.6506C9.91346 11.7791 9.81849 11.9076 9.66021 11.9076H8.33063V13.225C8.33063 13.3535 8.23566 13.482 8.07737 13.482Z"
     />
   </svg>
+)
+
+// The general/user glyph (design system node 3741:474, "User / signed out"): a head over shoulders. The pinned capture
+// predates it, so there is no generated icon of this name: index.ts exports this one. It draws in currentColor like
+// the other monochrome icons.
+export const GeneralUser = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M12 11.4118C14.5988 11.4118 16.7059 9.30471 16.7059 6.70588C16.7059 4.10706 14.5988 2 12 2C9.40117 2 7.29411 4.10706 7.29411 6.70588C7.29411 9.30471 9.40117 11.4118 12 11.4118Z"
+    />
+    <path
+      fill="currentColor"
+      d="M2.58823 20.2353C2.58823 16.6612 6.80234 13.7647 12 13.7647C17.1976 13.7647 21.4118 16.6612 21.4118 20.2353C21.4118 21.2094 20.6212 22 19.6471 22H4.35293C3.37881 22 2.58823 21.2094 2.58823 20.2353Z"
+    />
+  </svg>
+)
+
+// The general/share-outline glyph: three outlined nodes joined by two links, the share control of the
+// events detail. The pinned capture predates it, so there is no generated icon of this name; menus/share is a
+// different glyph. It draws in currentColor like the other monochrome icons.
+export const GeneralShareOutline = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 28}
+    height={size ?? 28}
+    viewBox="0 0 28 28"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M19.348 2.6512C21.6567 2.65146 23.528 4.5238 23.5282 6.83252C23.5279 9.14117 21.6566 11.0124 19.348 11.0127C18.1568 11.0127 17.0824 10.5143 16.3208 9.71501L11.8786 12.626C12.1394 13.1715 12.2864 13.7823 12.2865 14.4272C12.2864 15.0795 12.1359 15.6967 11.8695 16.2467L15.9767 19.0483C16.7379 18.0131 17.9647 17.3416 19.348 17.3416C21.6568 17.3419 23.5282 19.2141 23.5282 21.523C23.5277 23.8315 21.6565 25.7029 19.348 25.7031C17.0392 25.7031 15.1671 23.8316 15.1667 21.523C15.1667 21.0171 15.2561 20.5317 15.4207 20.0828L11.2178 17.2152C10.4526 18.0688 9.34294 18.6071 8.10628 18.6074C5.79742 18.6074 3.92408 16.7361 3.92383 14.4272C3.92393 12.1183 5.79733 10.2459 8.10628 10.2459C9.35056 10.2462 10.467 10.7911 11.2326 11.6541L15.6406 8.76595C15.3383 8.18777 15.1667 7.53013 15.1667 6.83252C15.1668 4.52364 17.0391 2.6512 19.348 2.6512ZM19.348 19.675C18.3276 19.675 17.5 20.5026 17.5 21.523C17.5004 22.543 18.3279 23.3698 19.348 23.3698C20.3679 23.3695 21.1944 22.5428 21.1948 21.523C21.1948 20.5028 20.3681 19.6752 19.348 19.675ZM8.10628 12.5793C7.08599 12.5793 6.25841 13.407 6.2583 14.4272C6.25855 15.4474 7.08608 16.2741 8.10628 16.2741C9.12601 16.2735 9.95287 15.447 9.95313 14.4272C9.95302 13.4073 9.1261 12.5798 8.10628 12.5793ZM19.348 4.98454C18.3277 4.98454 17.5002 5.8123 17.5 6.83252C17.5003 7.85266 18.3278 8.67936 19.348 8.67936C20.368 8.67911 21.1946 7.85251 21.1948 6.83252C21.1947 5.81246 20.368 4.98479 19.348 4.98454Z"
+    />
+  </svg>
+)
+
+// The general/locked glyph: an outlined padlock, a place one cannot enter freely. The pinned capture predates it, so
+// there is no generated icon of this name: index.ts exports this one. It draws in currentColor like the other
+// monochrome icons.
+export const GeneralLocked = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M17.8333 8.66667H16.881V6.7619C16.881 4.13333 14.7476 2 12.119 2C9.49048 2 7.35714 4.13333 7.35714 6.7619V8.66667H6.40476C5.35714 8.66667 4.5 9.52381 4.5 10.5714V20.0952C4.5 21.1429 5.35714 22 6.40476 22H17.8333C18.881 22 19.7381 21.1429 19.7381 20.0952V10.5714C19.7381 9.52381 18.881 8.66667 17.8333 8.66667ZM9.2619 6.7619C9.2619 5.18095 10.5381 3.90476 12.119 3.90476C13.7 3.90476 14.9762 5.18095 14.9762 6.7619V8.66667H9.2619V6.7619ZM16.881 20.0952H7.35714C6.83333 20.0952 6.40476 19.6667 6.40476 19.1429V11.5238C6.40476 11 6.83333 10.5714 7.35714 10.5714H16.881C17.4048 10.5714 17.8333 11 17.8333 11.5238V19.1429C17.8333 19.6667 17.4048 20.0952 16.881 20.0952Z"
+    />
+    <path
+      fill="currentColor"
+      d="M13.6667 15.3333C13.6667 16.2538 12.9205 17 12 17C11.0795 17 10.3333 16.2538 10.3333 15.3333C10.3333 14.4129 11.0795 13.6667 12 13.6667C12.9205 13.6667 13.6667 14.4129 13.6667 15.3333Z"
+    />
+  </svg>
+)
+
+// The general/private-allowed-unlocked glyph: an open padlock with a tick, a private place the player is invited to.
+// The pinned capture predates it, so there is no generated icon of this name: index.ts exports this one. It draws in
+// currentColor like the other monochrome icons.
+export const GeneralPrivateAllowedUnlocked = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M17.8333 8.66667H16.881V6.7619C16.881 4.13333 14.7476 2 12.119 2C9.94762 2 8.05238 3.46667 7.50952 5.57143C7.37619 6.08571 7.68095 6.6 8.19524 6.73333C8.7 6.86667 9.22381 6.5619 9.35714 6.04762C9.68095 4.79048 10.8143 3.90476 12.119 3.90476C13.6905 3.90476 14.9762 5.19048 14.9762 6.7619V8.66667H6.40476C5.35714 8.66667 4.5 9.52381 4.5 10.5714V20.0952C4.5 21.1429 5.35714 22 6.40476 22H17.8333C18.881 22 19.7381 21.1429 19.7381 20.0952V10.5714C19.7381 9.52381 18.881 8.66667 17.8333 8.66667ZM17.8333 19.1429C17.8333 19.6667 17.4048 20.0952 16.881 20.0952H7.35714C6.83333 20.0952 6.40476 19.6667 6.40476 19.1429V11.5238C6.40476 11 6.83333 10.5714 7.35714 10.5714H16.881C17.4048 10.5714 17.8333 11 17.8333 11.5238V19.1429Z"
+    />
+    <path
+      fill="currentColor"
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M16.3287 12.8191L10.6611 18.7135L7.91016 15.9626L8.79679 15.076L10.6435 16.9227L15.4249 11.95L16.3287 12.8191Z"
+    />
+  </svg>
+)
+
+// general/stream, the 24px master: the generator skips the name because two masters share it
+// (iconMeta.ts, skippedIcons).
+export const GeneralStream = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      d="M6 19.7885C4.15875 18.1059 3 15.6607 3 12.9392C3 7.86414 7.02944 3.75 12 3.75C16.9706 3.75 21 7.86414 21 12.9392C21 15.6607 19.8412 18.1059 18 19.7885"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+    />
+    <path
+      d="M9.23517 16.75C7.88792 15.8705 7 14.3666 7 12.6591C7 9.94787 9.23858 7.75 12 7.75C14.7614 7.75 17 9.94787 17 12.6591C17 14.3666 16.1121 15.8705 14.7648 16.75"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    />
+    <circle cx="12" cy="13" r="2" fill="currentColor" />
+  </svg>
+)
+
+// The general/polygon-mana-color glyph: Polygon's MANA in the design's orange to red. The pinned capture predates it, so
+// there is no generated icon of this name; GeneralPolygonMana2 is the same shape in another gradient.
+export const GeneralPolygonManaColor = ({ size, ...props }: IconProps) => {
+  const svgId = `GeneralPolygonManaColor-${useId().replace(/[^\w-]/g, '')}`
+  return (
+    <svg
+      width={size ?? 24}
+      height={size ?? 24}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      {...props}
+    >
+      <g filter={`url(#${svgId}-a)`}>
+        <path
+          fill={`url(#${svgId}-b)`}
+          d="M12.0001 8.81064C13.7609 8.81064 15.1895 10.2392 15.1895 12C15.1895 13.7608 13.7609 15.1894 12.0001 15.1894C10.2394 15.1894 8.81078 13.7608 8.81078 12C8.81078 10.2392 10.2394 8.81064 12.0001 8.81064Z"
+        />
+      </g>
+      <g filter={`url(#${svgId}-c)`}>
+        <path
+          fill={`url(#${svgId}-d)`}
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M13.133 4.36939C12.5073 3.74372 11.4929 3.74372 10.8672 4.36939L4.36946 10.8671C3.74379 11.4928 3.74379 12.5072 4.36946 13.1329L10.8672 19.6306C11.4929 20.2563 12.5073 20.2563 13.133 19.6306L19.6307 13.1329C20.2564 12.5072 20.2564 11.4928 19.6307 10.8671L13.133 4.36939ZM1.95316 10.8671C1.32748 11.4928 1.32748 12.5072 1.95315 13.1329L10.8672 22.0469C11.4929 22.6726 12.5073 22.6726 13.133 22.0469L22.047 13.1329C22.6727 12.5072 22.6727 11.4928 22.047 10.8671L13.133 1.95308C12.5073 1.32741 11.4929 1.32741 10.8672 1.95308L1.95316 10.8671Z"
+        />
+      </g>
+      <defs>
+        <InnerLight id={`${svgId}-a`} x="8.31531" y="8.81064" side="6.87419" />
+        <InnerLight id={`${svgId}-c`} x="0.988431" y="1.48383" side="21.5278" />
+        <linearGradient
+          id={`${svgId}-b`}
+          x1="12.0001"
+          y1="8.81064"
+          x2="12.0001"
+          y2="15.1894"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#FF7439" />
+          <stop offset="1" stopColor="#FF2D55" />
+        </linearGradient>
+        <linearGradient
+          id={`${svgId}-d`}
+          x1="6.41017"
+          y1="6.4101"
+          x2="17.59"
+          y2="17.5899"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#FF7439" />
+          <stop offset="1" stopColor="#FF2D55" />
+        </linearGradient>
+      </defs>
+    </svg>
+  )
+}
+
+/** The warm light inside the edges of a coloured MANA mark, over a square of `side`. */
+const InnerLight = ({ id, x, y, side }: { id: string; x: string; y: string; side: string }) => (
+  <filter
+    id={id}
+    x={x}
+    y={y}
+    width={side}
+    height={side}
+    filterUnits="userSpaceOnUse"
+    colorInterpolationFilters="sRGB"
+  >
+    <feFlood floodOpacity="0" result="BackgroundImageFix" />
+    <feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape" />
+    <feColorMatrix
+      in="SourceAlpha"
+      type="matrix"
+      values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"
+      result="hardAlpha"
+    />
+    <feOffset dx="-0.495467" dy="0.495467" />
+    <feGaussianBlur stdDeviation="0.400536" />
+    <feComposite in2="hardAlpha" operator="arithmetic" k2="-1" k3="1" />
+    <feColorMatrix
+      type="matrix"
+      values="0 0 0 0 1 0 0 0 0 0.892667 0 0 0 0 0.616667 0 0 0 1 0"
+    />
+    <feBlend in2="shape" result="effect1_innerShadow" />
+  </filter>
 )

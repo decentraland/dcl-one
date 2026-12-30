@@ -20,8 +20,11 @@ use crate::policy::{AccessType, PersonalWorldsPolicy, Policy};
 use crate::scene_state::crdt::{CrdtMessage, decode_batch, encode_batch};
 use crate::scene_state::delegation::{Wallet, create_simple_auth_chain};
 use crate::scene_state::protocol::{MessageType, encode_message};
+use crate::scene_state::runtime::RelayRuntime;
+use crate::scene_state::scene::{Scene, SceneIdentity};
 use crate::scene_state::{
-    RawSettings, SceneHostState, SceneKey, Settings, SweepSummary, loader, router,
+    AUTHORITY_IDLE_WAIT, LOCAL_SCENE_NAME, RawSettings, SceneHostState, SceneKey, Settings,
+    SweepSummary, loader, router,
 };
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::build_payload_v6;
@@ -84,6 +87,205 @@ async fn host_on(
     let settings = Settings::resolve(raw, &crate::http::Outbound::for_tests()).unwrap();
     let state = Arc::new(SceneHostState::new(pool, storage, policy, settings, None).unwrap());
     Host { state, _tmp: tmp }
+}
+
+async fn local_host() -> Host {
+    let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+    host_on(pool, false, None, |raw| raw.sweep_interval_secs = 0).await
+}
+
+fn insert_local_scene(state: &SceneHostState) {
+    let runtime = Arc::new(RelayRuntime::new("local", Default::default()));
+    let scene = Arc::new(Scene::new(LOCAL_SCENE_NAME, runtime));
+    assert!(state.scenes.insert(LOCAL_SCENE_NAME, scene).is_none());
+}
+
+async fn join_local(state: &SceneHostState) -> u64 {
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let (_, (client, _)) = state
+        .join(&SceneIdentity::local(), |scene| {
+            scene.add_client("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), tx)
+        })
+        .await
+        .unwrap();
+    client.id
+}
+
+#[tokio::test(start_paused = true)]
+async fn authority_observes_joins_on_both_sides_of_the_idle_check() {
+    let h = local_host().await;
+    let state = &h.state;
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    interval.tick().await;
+    insert_local_scene(state);
+
+    // The previous snapshot was empty, but a client joined before the wait.
+    state.recheck_authority().await;
+    join_local(state).await;
+    tokio::time::timeout(
+        Duration::from_millis(1100),
+        state.arm_authority_wait(&mut interval),
+    )
+    .await
+    .expect("current membership must keep the one-second tick");
+    assert_eq!(state.unload(&SceneKey::Local), 1);
+    insert_local_scene(state);
+
+    // A replacement and join between the empty check and the first poll.
+    let wait = state.arm_authority_wait(&mut interval);
+    assert_eq!(state.unload(&SceneKey::Local), 0);
+    insert_local_scene(state);
+    let id = join_local(state).await;
+    tokio::pin!(wait);
+    assert!(futures::poll!(&mut wait).is_ready());
+    state.recheck_authority().await;
+    assert_eq!(
+        *state.authority_cursor.lock(),
+        Some((LOCAL_SCENE_NAME.into(), id))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_world_hints_do_not_wake_idle_or_busy_hosts() {
+    let h = local_host().await;
+    insert_local_scene(&h.state);
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    h.state.spawn_jobs(&jobs);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let passes = || jobs.report()[0].passes;
+    for index in 0..50 {
+        h.state
+            .authority_changed(&format!("world:other-{index}.dcl.eth"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(passes(), 1, "only the startup pass while idle");
+    join_local(&h.state).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 2, "the first join still wakes the host");
+    h.state.authority_changed("world:other.dcl.eth");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 2, "no extra pass while active");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(passes(), 3, "the one-second recovery tick is unchanged");
+    assert!(jobs.shutdown(Duration::from_millis(100)).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn authority_idles_only_without_clients_and_keeps_hints_and_shutdown_prompt() {
+    use tokio::time::sleep;
+
+    let h = local_host().await;
+    insert_local_scene(&h.state);
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    h.state.spawn_jobs(&jobs);
+    let passes = || jobs.report()[0].passes;
+    sleep(AUTHORITY_IDLE_WAIT - Duration::from_secs(1)).await;
+    assert_eq!(passes(), 1, "only the startup pass on a quiet host");
+    sleep(Duration::from_millis(1100)).await;
+    assert_eq!(passes(), 2, "idle fallback at {AUTHORITY_IDLE_WAIT:?}");
+
+    h.state.authority_changed("new_deployment");
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(passes(), 2, "the 250 ms minimum spacing still applies");
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(passes(), 3, "a hint wakes an idle host");
+
+    let first = join_local(&h.state).await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(passes(), 3, "a join also respects minimum spacing");
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(passes(), 4, "the first client interrupts the idle wait");
+    assert_eq!(
+        *h.state.authority_cursor.lock(),
+        Some((LOCAL_SCENE_NAME.into(), first))
+    );
+    join_local(&h.state).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 4, "busy joins do not add passes");
+    h.state.authority_changed("new_deployment");
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(passes(), 5, "a hint still wakes an active host");
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(passes(), 6, "the hint did not postpone the periodic tick");
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(passes(), 7, "lost hints still have one-second recovery");
+
+    assert_eq!(h.state.unload(&SceneKey::Local), 2);
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        passes(),
+        8,
+        "after observing the last departure the host idles again"
+    );
+    assert!(jobs.shutdown(Duration::from_millis(100)).await.is_empty());
+}
+
+#[tokio::test]
+async fn startup_loads_the_development_scene_without_registering_a_job() {
+    let path = std::env::temp_dir().join(format!("scene-{}.js", Uuid::new_v4()));
+    let Some(h) = host_tuned(false, None, |raw| {
+        raw.local_scene_path = Some(path.display().to_string());
+        raw.sweep_interval_secs = 0;
+    })
+    .await
+    else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    h.state.spawn_jobs(&jobs);
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["scene-host-authority"]);
+    let joining = h.state.wait_local_startup();
+    tokio::pin!(joining);
+    assert!(futures::poll!(&mut joining).is_pending());
+    // A missing optional file leaves the host usable.
+    h.state.preload_local().await;
+    tokio::time::timeout(Duration::from_secs(1), joining)
+        .await
+        .unwrap();
+    assert_eq!(*h.state.local_startup.borrow(), Some("failed"));
+    assert!(h.state.hosted(&SceneKey::Local).await.is_none());
+    tokio::fs::write(&path, "// local scene").await.unwrap();
+    h.state.preload_local().await;
+    assert_eq!(*h.state.local_startup.borrow(), Some("loaded"));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !jobs.report()[0]
+            .progress
+            .as_deref()
+            .is_some_and(|status| status.contains("local startup loaded"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("local startup must be reported even when the host is idle");
+    tokio::fs::remove_file(path).await.unwrap();
+    assert!(h.state.hosted(&SceneKey::Local).await.is_some());
+    h.state.unload(&SceneKey::Local);
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn local_preload_yields_to_shutdown_while_waiting_for_the_scene_lock() {
+    let Some(h) = host_tuned(false, None, |raw| {
+        raw.local_scene_path = Some("unused.js".into());
+    })
+    .await
+    else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    h.state.spawn_jobs(&jobs);
+    let lock = h.state.load_lock(&SceneKey::Local);
+    let _held = lock.lock().await;
+    let load = h.state.preload_local();
+    tokio::pin!(load);
+    assert!(futures::poll!(&mut load).is_pending());
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    tokio::time::timeout(Duration::from_secs(1), load)
+        .await
+        .unwrap();
+    assert!(h.state.hosted(&SceneKey::Local).await.is_none());
 }
 
 fn world_name() -> WorldName {
@@ -1164,6 +1366,248 @@ async fn only_an_admitted_client_loads_a_scene_and_only_one_that_opts_in() {
     assert!(h.state.scenes.get(other.key()).is_none());
 }
 
+/// The close frame the host ends the socket with within 5 s (`Some(None)`
+/// for a close without one, or a socket that just ended), draining relayed
+/// frames on the way; `None` when the socket stays open.
+async fn close_of(ws: &mut Ws) -> Option<Option<(u16, String)>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Ok(Some(Ok(WsMessage::Close(frame)))) => {
+                return Some(frame.map(|f| (u16::from(f.code), f.reason.to_string())));
+            }
+            Ok(None) | Ok(Some(Err(_))) => return Some(None),
+            Ok(Some(Ok(_))) => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+fn replaced() -> Option<Option<(u16, String)>> {
+    let (code, reason) = crate::scene_state::ws::REPLACED;
+    Some(Some((code, reason.to_string())))
+}
+
+/// Relayed frames may arrive within 300 ms; a close must not.
+async fn stays_open(ws: &mut Ws) {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    while let Ok(frame) = tokio::time::timeout_at(deadline, ws.next()).await {
+        assert!(
+            matches!(frame, Some(Ok(WsMessage::Binary(_)))),
+            "the socket stays open: {frame:?}"
+        );
+    }
+}
+
+/// Joins as soon as the host has a range to give: a departed client's is
+/// free once its socket stopped and, under the JS runtime, the scene thread
+/// reclaimed it.
+async fn join_when_room(addr: std::net::SocketAddr, world: &WorldName, key: &str) -> (Ws, Vec<u8>) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(joined) = join(addr, world, key, "{}").await {
+            return joined;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no room within 5 s");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The entity range an Init frame grants: `(start, size)`.
+fn init_range(init: &[u8]) -> (u32, u32) {
+    let word = |at: usize| u32::from_be_bytes(*init[at..].first_chunk::<4>().unwrap());
+    (word(1), word(5))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wallet_opening_more_sockets_keeps_its_newest_ones() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyReconnect",
+        "",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+
+    let (mut first, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (mut other, _) = join(addr, &world, STRANGER_KEY, "{}").await.unwrap();
+    let mut kept = Vec::new();
+    for _ in 0..crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS {
+        kept.push(join(addr, &world, VISITOR_KEY, "{}").await.unwrap());
+    }
+    assert_eq!(
+        close_of(&mut first).await,
+        replaced(),
+        "its oldest socket is closed, and told why"
+    );
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    assert!(
+        crate::shared::test_wait::until(async || {
+            scene.client_count() == 1 + crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS
+        })
+        .await
+    );
+    for (ws, _) in &mut kept {
+        stays_open(ws).await;
+    }
+
+    // Any other host close carries no code.
+    assert_eq!(scene.kick_all(), 3);
+    assert_eq!(close_of(&mut other).await, Some(None));
+}
+
+/// A socket that is replaced while a write to it is stalled, with frames of
+/// its own not yet read by the host: the host reads none of them, and they
+/// never reach the range's next holder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_socket_writes_nothing_once_its_range_is_reissued() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyPending",
+        "",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+    let crdt = |msg: CrdtMessage| {
+        WsMessage::Binary(encode_message(MessageType::Crdt, &encode_batch(&[msg])).into())
+    };
+
+    let (mut first, init) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (start, _) = init_range(&init);
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    let first_client = scene.client(0).expect("the first client");
+    assert_eq!(first_client.start, start);
+
+    // `first` reads nothing while a neighbour's writes are relayed to it:
+    // more than the connection buffers, so the host's write to it stalls.
+    let (mut writer, init) = join(addr, &world, STRANGER_KEY, "{}").await.unwrap();
+    let (writer_start, _) = init_range(&init);
+    const FRAMES: u32 = 120;
+    for timestamp in 1..=FRAMES {
+        let frame = crdt(CrdtMessage::Put {
+            entity: writer_start,
+            component_id: 7,
+            timestamp,
+            data: vec![0; 200 * 1024],
+        });
+        writer.send(frame).await.unwrap();
+    }
+    let relayed = async || {
+        decode_batch(&scene.snapshot()).iter().any(
+            |m| matches!(m, CrdtMessage::Put { entity, timestamp, .. } if *entity == writer_start && *timestamp == FRAMES),
+        )
+    };
+    assert!(crate::shared::test_wait::until(relayed).await);
+    let queued = || first_client.tx.max_capacity() - first_client.tx.capacity();
+    // The last relayed frame is queued just after it shows in the snapshot.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stalled = queued();
+    assert!(stalled > 0, "frames wait behind the stalled write");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(queued(), stalled, "the write to `first` is stalled");
+
+    // Frames of its own the host has not read yet.
+    for offset in 1..=8 {
+        let frame = crdt(put(start + offset, &[9]));
+        first.send(frame).await.unwrap();
+    }
+    let mut newer = Vec::new();
+    for _ in 0..crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS {
+        newer.push(join(addr, &world, VISITOR_KEY, "{}").await.unwrap());
+    }
+    assert!(first_client.cancel.is_cancelled(), "replaced");
+    assert!(
+        crate::shared::test_wait::until(async || Arc::strong_count(&first_client) == 1).await,
+        "its socket's task stops without finishing the write"
+    );
+
+    let (key, _) = fresh_key();
+    let (_next, init) = join(addr, &world, &key, "{}").await.unwrap();
+    assert_eq!(init_range(&init).0, start, "the range is reissued");
+    // `first` reads again, which would let a write still stalled go on. What
+    // was on its way arrives; the host may have dropped the connection with
+    // the rest unsent, so this reads until nothing more comes. The close
+    // code is checked where nothing stalls.
+    let quiet = Duration::from_millis(500);
+    while let Ok(Some(Ok(_))) = tokio::time::timeout(quiet, first.next()).await {}
+    let in_range = |m: &CrdtMessage| matches!(m, CrdtMessage::Put { entity, .. } if (start..writer_start).contains(entity));
+    assert!(
+        !decode_batch(&scene.snapshot()).iter().any(in_range),
+        "nothing `first` had pending was written"
+    );
+}
+
+/// On a full scene under the JS runtime, a wallet at its cap that opens one
+/// more socket is refused and keeps the two it has; once there is room, the
+/// new socket replaces its oldest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_scene_refuses_one_more_socket_without_closing_the_wallets_others() {
+    let Some(h) = host(true).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyFull",
+        "module.exports.onUpdate = function (dt) {};",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+    let slots = crate::scene_state::runtime::ServerTransportConfig::default().max_client_slots();
+    let slots = usize::try_from(slots).unwrap();
+
+    let (mut first, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (mut second, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let mut others = Vec::new();
+    for _ in 2..slots {
+        let (key, _) = fresh_key();
+        others.push(join(addr, &world, &key, "{}").await.expect("a free range"));
+    }
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    assert_eq!(scene.client_count(), slots);
+
+    assert!(
+        join(addr, &world, VISITOR_KEY, "{}").await.is_none(),
+        "no range is left for a third socket"
+    );
+    stays_open(&mut first).await;
+    stays_open(&mut second).await;
+    assert!(crate::shared::test_wait::until(async || scene.client_count() == slots).await);
+
+    drop(others.pop());
+    let (mut third, _) = join_when_room(addr, &world, VISITOR_KEY).await;
+    assert_eq!(close_of(&mut first).await, replaced());
+    stays_open(&mut second).await;
+    stays_open(&mut third).await;
+    assert!(crate::shared::test_wait::until(async || scene.client_count() == slots - 1).await);
+
+    // The replaced socket's range comes back once the scene reclaimed it.
+    let (key, _) = fresh_key();
+    let (_late, init) = join_when_room(addr, &world, &key).await;
+    assert!(init_range(&init).1 > 0);
+    assert_eq!(scene.client_count(), slots);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sweep_unloads_scenes_left_without_clients() {
     let Some(h) = host_tuned(false, None, |raw| raw.idle_unload_secs = 1).await else {
@@ -1749,9 +2193,21 @@ async fn mandatory_host_authority_recovers_a_remote_allowlist_removal() {
     )
     .await;
     let addr = serve(h.state.clone()).await;
-    let (mut client, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
     h.state.spawn_jobs(&jobs);
+    let wait_for_pass = async |pass| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.report()[0].passes < pass {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("an idle wait cannot delay a joined client");
+    };
+    wait_for_pass(1).await;
+    let (mut client, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    wait_for_pass(2).await;
+    // The wake from the join is spent. No hint accompanies this remote edit.
     sqlx::query("DELETE FROM worlds.world_permissions WHERE world_name=$1 AND permission='access'")
         .bind(world.key())
         .execute(&writer)

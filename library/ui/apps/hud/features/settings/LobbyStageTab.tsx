@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Tooltip } from '@dcl/one-ui'
 import checkmark from '../../assets/lobby/checkmark-green.png'
 import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
 import { STAGE_BACKDROPS } from '../lobby/stageBackdrops'
@@ -54,24 +55,25 @@ export function LobbyStageTab({ preset, offered, onPick }: { preset: string | nu
             if (next != null && looks[next] != null) onPick(looks[next].id)
           }}
         >
+          {/* the design's Background Entry: the look's name shows above it while the pointer is on it */}
           {looks.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              role="radio"
-              aria-checked={p.id === chosen}
-              tabIndex={p.id === chosen ? 0 : -1}
-              title={p.name}
-              className={`${styles.option} ${p.id === chosen ? styles.selected : ''}`.trim()}
-              onClick={() => onPick(p.id)}
-              onMouseEnter={() => setHovered(p.id)}
-              onMouseLeave={() => setHovered(null)}
-              onFocus={() => setHovered(p.id)}
-              onBlur={() => setHovered(null)}
-            >
-              <img className={styles.thumb} src={STAGE_BACKDROPS[p.id]} alt={p.name} />
-              {p.id === chosen && <img className={styles.check} src={checkmark} alt="" width={20} height={20} />}
-            </button>
+            <Tooltip key={p.id} appearance="hud" side="top" label={p.name} className={styles.entry}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={p.id === chosen}
+                tabIndex={p.id === chosen ? 0 : -1}
+                className={`${styles.option} ${p.id === chosen ? styles.selected : ''}`.trim()}
+                onClick={() => onPick(p.id)}
+                onMouseEnter={() => setHovered(p.id)}
+                onMouseLeave={() => setHovered(null)}
+                onFocus={() => setHovered(p.id)}
+                onBlur={() => setHovered(null)}
+              >
+                <img className={styles.thumb} src={STAGE_BACKDROPS[p.id]} alt={p.name} />
+                {p.id === chosen && <img className={styles.check} src={checkmark} alt="" width={25} height={25} />}
+              </button>
+            </Tooltip>
           ))}
         </div>
       )}

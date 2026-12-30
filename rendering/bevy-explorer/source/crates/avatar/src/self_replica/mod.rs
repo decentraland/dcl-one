@@ -44,17 +44,18 @@ use common::{
     dynamics::landed,
     sets::PostUpdateSets,
     structs::{
-        AvatarDynamicState, Clips, ForeignAvatar, GroundCarry, HeadSync, LocomotionSpeeds,
-        MoveKind, PlayerTeleported, PointAtSync, PreviewMode, PrimaryUser, SceneDrivenAnim,
+        AvatarDynamicState, Clips, ForeignAvatar, GroundCarry, HeadSync, LocalFilePathsClip,
+        LocomotionSpeeds, MoveKind, PlayerTeleported, PointAtSync, PreviewMode, PrimaryUser,
+        SceneDrivenAnim,
     },
 };
 use comms::{
     broadcast_position::{Outgoing, PlayerFrame, PositionSender},
     global_crdt::{
         movement_sync, position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
-        RemoteAnimState,
+        PulseCarriesSceneAnimation, RemoteAnimState,
     },
-    pulse::{from_movement, PulseParcelGrid, PulseReceipt},
+    pulse::{input_state, PulseParcelGrid, PulseReceipt, SceneContentIndices},
 };
 use console::{
     reply::refusal, AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand,
@@ -76,7 +77,7 @@ use crate::{
 use impair::{from_now, impairment_json, Changes, Impairment};
 use loopback::{Arrival, Loopback};
 use record::{FrameIo, PlayingClip, Selection, Side};
-use server::TICK_SECS;
+use server::{Tier, TICK_SECS};
 
 /// Lines kept for `drain` at most, about ten minutes of frames at 60 per second; past it the
 /// oldest go. The header is kept apart and never goes.
@@ -549,6 +550,8 @@ struct Run {
     start_real: f64,
     next_tick_ms: f64,
     offset_east: f32,
+    /// How often the server model sends the ghost the player.
+    tier: Tier,
     seed: u64,
     anim_state: RemoteAnimState,
     io: FrameIo,
@@ -574,6 +577,10 @@ struct Run {
     /// This client's sender, run beside `broadcast_position` on the same frames: it builds what
     /// that sends, so the replica reads nothing from the transports.
     sender: PositionSender,
+    /// What the Pulse transport keeps of its connection: the scene files registered and the last
+    /// input built.
+    scene_content: SceneContentIndices,
+    last_state: Option<pulse::PlayerState>,
     /// What this client sent this frame, until the loopback takes it.
     outbox: Vec<SentFrame>,
 }
@@ -684,6 +691,8 @@ pub(crate) struct SelfReplica {
 struct StartOptions {
     offset_east: f32,
     seed: u64,
+    /// How often the server model sends the ghost the player.
+    tier: Tier,
 }
 
 /// Hide the player's avatar (`hide-avatar`) or draw the ghost's trajectory (`gizmos`), or stop.
@@ -715,6 +724,7 @@ fn set_view(
 /// settings as they stand.
 fn header_json(
     seed: u64,
+    tier: Tier,
     offset_east: f32,
     settings: &GhostSettings,
     impairment: &Impairment,
@@ -726,6 +736,7 @@ fn header_json(
         "clock": "real seconds since the start",
         "tickMs": TICK_SECS * 1000.0,
         "seed": seed,
+        "tier": tier.name(),
         "offsetEast": offset_east,
         "tuning": settings.json(),
         "playback": playback.json(),
@@ -786,6 +797,7 @@ fn start(
     let wallet = wallet.unwrap_or(Address::ZERO);
     let header = header_json(
         options.seed,
+        options.tier,
         options.offset_east,
         &settings,
         impairment,
@@ -797,6 +809,7 @@ fn start(
         "ghost": format!("{ghost:?}"),
         "net": impairment_json(impairment),
         "seed": options.seed,
+        "tier": options.tier.name(),
         "offsetEast": options.offset_east,
         "tuning": settings.json(),
         "playback": playback.json(),
@@ -805,12 +818,13 @@ fn start(
     let net = from_now(&impairment.net, 0.0);
     replica.run = Some(Run {
         ghost,
-        loopback: Loopback::new(&net, options.seed, wallet, clock),
+        loopback: Loopback::new(&net, options.tier, options.seed, wallet, clock),
         start_real,
         // the server's first tick comes a tick after the start
         next_tick_ms: TICK_SECS * 1000.0,
         offset_east: options.offset_east,
         seed: options.seed,
+        tier: options.tier,
         anim_state: RemoteAnimState::default(),
         io: FrameIo::default(),
         clip_names: HashMap::default(),
@@ -823,6 +837,8 @@ fn start(
         trace: gizmos::Trace::default(),
         playback: *playback,
         sender: PositionSender::default(),
+        scene_content: SceneContentIndices::default(),
+        last_state: None,
         outbox: Vec::new(),
     });
     Ok(reply)
@@ -920,6 +936,10 @@ struct SelfReplicaCommand {
     /// start: the seed of the network model's draws (1 by default)
     #[arg(long)]
     seed: Option<u64>,
+    /// start: how often the server model sends the ghost the player, as the Pulse server picks by
+    /// distance: `near` every 50 ms (the default), `mid` every 100 ms, `far` every 200 ms
+    #[arg(long, value_enum)]
+    tier: Option<Tier>,
     /// drain: the most lines one reply carries (500 by default, 5000 at most)
     #[arg(long)]
     max_lines: Option<usize>,
@@ -954,6 +974,7 @@ fn self_replica_command(
                 Ok(StartOptions {
                     offset_east,
                     seed: command.seed.unwrap_or(1),
+                    tier: command.tier.unwrap_or_default(),
                 })
             })();
             let result = options.and_then(|options| {
@@ -1045,6 +1066,7 @@ fn status(
     let point =
         |point: Option<Point>| point.map(|point| record::point_json(&point, run.offset_east));
     report["seed"] = json!(run.seed);
+    report["tier"] = json!(run.tier.name());
     report["offsetEast"] = json!(run.offset_east);
     report["ghost"] = json!({
         "entity": format!("{:?}", run.ghost),
@@ -1078,9 +1100,9 @@ fn status(
     for (side, point) in [("past", past), ("next", next)] {
         if point.is_some() {
             report["unavailable"][format!("ghost.{side}.vel")] =
-                json!("The far tier sends no velocity");
+                json!("The state carries no velocity");
             report["unavailable"][format!("ghost.{side}.kind")] =
-                json!("The far tier sends no gait");
+                json!("The state carries no gait");
         }
     }
     report
@@ -1413,6 +1435,7 @@ type SendingPlayer<'w, 's> = Query<
         &'static GlobalTransform,
         &'static AvatarDynamicState,
         Option<&'static SceneDrivenAnim>,
+        Option<&'static LocalFilePathsClip>,
         Option<&'static HeadSync>,
         Option<&'static PointAtSync>,
         Option<&'static LocomotionSpeeds>,
@@ -1439,6 +1462,7 @@ fn send_to_loopback(
     mut teleports: EventReader<PlayerTeleported>,
     keys: Res<ButtonInput<KeyCode>>,
     player: SendingPlayer,
+    over_pulse: Res<PulseCarriesSceneAnimation>,
 ) {
     // the latest teleport of the frame, as the client coalesces them
     let teleport = teleports.read().last().map(|teleport| teleport.position);
@@ -1452,7 +1476,9 @@ fn send_to_loopback(
         return;
     };
     let player = player.single().ok();
-    if let Some((transform, dynamics, scene_anim, head_sync, point_at, speeds, carry)) = player {
+    if let Some((transform, dynamics, scene_anim, local_clip, head_sync, point_at, speeds, carry)) =
+        player
+    {
         let (_, rotation, translation) = transform.to_scale_rotation_translation();
         let frame = PlayerFrame {
             time: time.elapsed_secs_f64(),
@@ -1460,10 +1486,13 @@ fn send_to_loopback(
             rotation,
             dynamics,
             scene_anim: scene_anim.and_then(|anim| anim.active.as_ref()),
+            local_clip,
             head_sync: head_sync.copied().unwrap_or_default(),
             point_at: point_at.copied().unwrap_or_default(),
             speeds: speeds.copied().unwrap_or_default(),
             ground_carry: carry.map_or(Vec3::ZERO, |carry| carry.velocity),
+            // as this client's own connection carries the scene-driven animation
+            over_pulse: over_pulse.0,
         };
         if let Some(Outgoing {
             movement,
@@ -1521,7 +1550,17 @@ fn send_to_loopback(
     for frame in run.weak.pass(now_ms, sent) {
         run.io.sent += 1;
         run.io.sent_anims += u32::from(frame.scene_driven_animation.is_some());
-        let state = from_movement(&frame.movement, &PulseParcelGrid::default());
+        let state = input_state(
+            &frame.movement,
+            &PulseParcelGrid::default(),
+            &mut run.scene_content,
+            &mut run.last_state,
+            now_ms / 1000.0,
+        );
+        // reliable: a frame lost on the sender's hop does not take them with it
+        for registration in run.scene_content.take_unsent() {
+            run.loopback.register(now_ms, registration);
+        }
         if lost {
             let anim = frame.scene_driven_animation.is_some();
             run.counts.shift_lost += u64::from(state.is_some()) + u64::from(anim);
@@ -1797,6 +1836,7 @@ mod tests {
         StartOptions {
             offset_east,
             seed: 1,
+            tier: Tier::Near,
         }
     }
 
@@ -2270,6 +2310,56 @@ mod tests {
         }
     }
 
+    /// `/self_replica start --tier` takes each tier by the name the run reports, refuses any
+    /// other and leaves the tier unset without it (the near one); the run is served at it, so a
+    /// far ghost is sent the walking player at most every fourth tick, well under what a near one
+    /// is sent, and the reply and the header name it
+    #[test]
+    fn a_run_is_served_at_the_tier_its_start_names() {
+        let parse = |args: &[&str]| {
+            SelfReplicaCommand::try_parse_from(
+                ["/self_replica", "start"].iter().chain(args).copied(),
+            )
+            .map(|command| command.tier)
+        };
+        for tier in [Tier::Near, Tier::Mid, Tier::Far] {
+            assert_eq!(
+                parse(&["--tier", tier.name().as_str()]).unwrap(),
+                Some(tier)
+            );
+        }
+        assert!(parse(&["--tier", "farther"]).is_err());
+        assert_eq!(parse(&[]).unwrap(), None);
+        assert_eq!(Tier::default(), Tier::Near);
+
+        const WALKED_TICKS: f64 = 80.0;
+        let sent_down = |tier: Tier| {
+            let (mut app, player) = app();
+            let reply = try_start(
+                &mut app,
+                Net::N0,
+                StartOptions {
+                    tier,
+                    ..options(1.0)
+                },
+            )
+            .unwrap();
+            assert_eq!(reply["tier"], tier.name());
+            assert_eq!(status_now(&mut app)["tier"], tier.name());
+            walk(&mut app, player, WALKED_TICKS * TICK_SECS);
+            stop_run(&mut app);
+            let lines = drain_all(&mut app);
+            assert_eq!(lines[0]["tier"], tier.name());
+            let footer = lines.last().unwrap();
+            footer["links"]["pulseDown"]["sent"].as_u64().unwrap() as f64
+        };
+        let near = sent_down(Tier::Near);
+        let far = sent_down(Tier::Far);
+        // the join, then a state at most every fourth tick
+        assert!(far <= WALKED_TICKS / 4.0 + 2.0, "near {near}, far {far}");
+        assert!(near > 1.5 * far, "near {near}, far {far}");
+    }
+
     /// the recording holds the header, then one frame a frame with the player and, once a state
     /// reached it, the ghost and its playback, on one clock; stopping removes the ghost and ends
     /// the recording with its footer
@@ -2428,7 +2518,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     struct Drawn {
         pos: Vec3,
-        /// The path's own velocity, which the animation reads.
+        /// The velocity the animation reads: the one drawn on the ground, the path's own in the air.
         vel: Vec3,
         probe: PlaybackProbe,
         snaps: u64,
@@ -2656,7 +2746,11 @@ mod tests {
                 "{} frames past the newest state",
                 held.len()
             );
-            assert!(held.iter().all(|drawn| drawn.vel == Vec3::ZERO), "{held:?}");
+            // the last millimetres of a correction may still close under it
+            assert!(
+                held.iter().all(|drawn| drawn.vel.length() < 0.1),
+                "{held:?}"
+            );
         }
     }
 

@@ -1,11 +1,13 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { skipToken, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 
+import { useRefreshFailed } from "@/core/lib/query/useRefreshFailed";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import {
   browsePlacesQuery,
   browsePageRows,
+  distinctPageRows,
   favouritePlacesQuery,
   liveFeedQuery,
   myPlacesQuery,
@@ -18,6 +20,12 @@ import {
 } from "@/data/lib/catalyst/places/discover";
 
 import { creatorBatches, type CreatorProfiles } from "./cards";
+
+const subscribeHydration = () => () => {};
+
+export function usePlacesHydrated(): boolean {
+  return useSyncExternalStore(subscribeHydration, () => true, () => false);
+}
 
 /** The Explore all grid, page by page. */
 export function useBrowsePlaces(filters: BrowseFilters, enabled: boolean) {
@@ -34,17 +42,21 @@ export function useLiveRail(enabled: boolean, minUsers: number) {
   return { ...query, rail };
 }
 
-/** Favourites or My places for the signed-in member; nothing is read without an identity or on Explore all. */
+/** Favourites or My places for the signed-in member, page by page; nothing is read without an identity or on Explore all. */
 export function useMemberPlaces(section: ExploreSection, identity: AuthIdentity | null) {
   const options =
     identity && section === "favourites" ? favouritePlacesQuery(identity) : identity && section === "my" ? myPlacesQuery(identity) : null;
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: options?.queryKey ?? placesKeys.memberIdle(),
     queryFn: options?.queryFn ?? skipToken,
+    initialPageParam: 0,
+    getNextPageParam: options?.getNextPageParam ?? (() => undefined),
     staleTime: PLACES_STALE_MS,
   });
-  const rows = useMemo(() => query.data?.data ?? [], [query.data]);
-  return { ...query, rows };
+  const refreshFailed = useRefreshFailed(query);
+  const pageRows = useMemo(() => distinctPageRows(query.data?.pages ?? []), [query.data]);
+  const rows = useMemo(() => pageRows.flat(), [pageRows]);
+  return { ...query, rows, pageRows, refreshFailed };
 }
 
 /**

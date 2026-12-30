@@ -12,6 +12,7 @@ import {
 import type { Entity } from '@dcl/ecs';
 import type { EcsEntity } from '../EcsEntity';
 import { LEFT_BUTTON } from '../mouse-utils';
+import { groundHeightAt } from '../../../logic/ground';
 import { snapVector } from '../snap-manager';
 import type { IGizmoTransformer } from './types';
 import { GizmoType } from './types';
@@ -30,6 +31,8 @@ export class FreeGizmo implements IGizmoTransformer {
   private pivotPosition: Vector3 | null = null;
   private lastSnappedPivotPosition: Vector3 | null = null;
   private entityOffsets = new Map<Entity, Vector3>();
+  /** Each dragged item's height above a tool's ground at drag start: a raised or stacked one keeps it. */
+  private groundClearance = new Map<Entity, number>();
   private dragPlanePosition: Vector3 | null = null; // Cache initial ground plane position
 
   private gizmoIndicator: AbstractMesh | null = null;
@@ -214,6 +217,12 @@ export class FreeGizmo implements IGizmoTransformer {
       if (!offset) continue;
 
       const newWorldPosition = finalPivotPosition.add(offset);
+      // On ground an editor tool provides, such as a terrain, the item follows it, as high
+      // above it as it stood when the drag started.
+      const ground = groundHeightAt(newWorldPosition.x, newWorldPosition.z);
+      if (ground !== null) {
+        newWorldPosition.y = ground + (this.groundClearance.get(entity.entityId) ?? 0);
+      }
       this.applyWorldPositionToEntity(entity, newWorldPosition);
     }
 
@@ -240,9 +249,14 @@ export class FreeGizmo implements IGizmoTransformer {
 
   private initializeEntityOffsets(): void {
     this.entityOffsets.clear();
+    this.groundClearance.clear();
     for (const entity of this.selectedEntities) {
-      const offset = entity.getAbsolutePosition().subtract(this.pivotPosition!);
-      this.entityOffsets.set(entity.entityId, offset);
+      const position = entity.getAbsolutePosition();
+      this.entityOffsets.set(entity.entityId, position.subtract(this.pivotPosition!));
+      const ground = groundHeightAt(position.x, position.z);
+      if (ground !== null) {
+        this.groundClearance.set(entity.entityId, Math.max(0, position.y - ground));
+      }
     }
   }
 

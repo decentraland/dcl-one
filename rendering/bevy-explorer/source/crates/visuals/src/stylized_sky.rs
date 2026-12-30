@@ -671,11 +671,30 @@ pub fn load_cloud_strips(asset_server: &AssetServer) -> CloudStrips {
     }))
 }
 
+// The embedded PNGs have matching layouts. Extraction must not take any layer's
+// pixels before the stack is complete.
+fn cloud_strip_bytes(layers: &[&Image]) -> Option<Vec<u8>> {
+    let first = layers.first()?;
+    let bytes = first.width() as usize
+        * first.height() as usize
+        * first.texture_descriptor.format.block_copy_size(None)? as usize;
+    let mut data = Vec::with_capacity(bytes * layers.len());
+    for layer in layers {
+        let pixels = layer
+            .data
+            .as_deref()
+            .filter(|pixels| pixels.len() == bytes)?;
+        data.extend_from_slice(pixels);
+    }
+    Some(data)
+}
+
 /// Once the three strips have loaded, gives the sky one texture with a layer for each:
 /// repeating around the sky, held at the top and bottom rows, which are clear.
 pub fn stack_cloud_strips(
     mut commands: Commands,
     strips: Res<CloudStrips>,
+    server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
     mut sky: AtmosphereMut<StylizedSky>,
 ) {
@@ -685,6 +704,19 @@ pub fn stack_cloud_strips(
         .map(|strip| images.get(strip))
         .collect::<Option<Vec<_>>>()
     else {
+        // A later strip may have failed while an earlier one is still loading.
+        for (strip, path) in strips.0.iter().zip(CLOUD_STRIP_PATHS) {
+            if let bevy::asset::LoadState::Failed(error) = server.load_state(strip) {
+                error!("Failed to load cloud strip {path}: {error}. Disabling clouds.");
+                commands.remove_resource::<CloudStrips>();
+                break;
+            }
+        }
+        return;
+    };
+    let Some(data) = cloud_strip_bytes(&layers) else {
+        error!("Missing or incomplete embedded cloud strip pixels. Disabling clouds.");
+        commands.remove_resource::<CloudStrips>();
         return;
     };
     let mut stacked = Image::new(
@@ -694,10 +726,7 @@ pub fn stack_cloud_strips(
             depth_or_array_layers: layers.len() as u32,
         },
         TextureDimension::D2,
-        layers
-            .iter()
-            .flat_map(|layer| layer.data.iter().flatten().copied())
-            .collect(),
+        data,
         layers[0].texture_descriptor.format,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -882,6 +911,97 @@ mod tests {
     const UP: usize = 2;
     const NORTH: usize = 4;
     const CENTRE: usize = SIZE / 2;
+
+    fn strip() -> Image {
+        Image::new_fill(
+            Extent3d {
+                width: 4,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[1],
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+    }
+
+    #[test]
+    fn cloud_strips_stack_complete_pixels_in_order() {
+        let first = strip();
+        let stack = |other: &Image| cloud_strip_bytes(&[&first, other, &first]);
+        let mut second = strip();
+        second.data = Some(vec![2; 8]);
+        assert_eq!(stack(&second).unwrap(), [[1; 8], [2; 8], [1; 8]].concat());
+
+        second.data = Some(vec![2; 7]);
+        assert!(stack(&second).is_none());
+    }
+
+    #[test]
+    fn a_failed_cloud_strip_stops_setup_even_when_another_is_pending() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let missing = app
+            .world()
+            .resource::<AssetServer>()
+            .load("missing-cloud-strip.png");
+        let pending = app.world().resource::<Assets<Image>>().reserve_handle();
+        app.insert_resource(CloudStrips([pending.clone(), missing, pending]))
+            .insert_resource(AtmosphereModel::new(StylizedSky::default()))
+            .add_systems(
+                Update,
+                stack_cloud_strips.run_if(resource_exists::<CloudStrips>),
+            );
+        let deadline = bevy::platform::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.world().contains_resource::<CloudStrips>() {
+            assert!(
+                bevy::platform::time::Instant::now() < deadline,
+                "still waiting for a failed strip"
+            );
+            app.update();
+            std::thread::yield_now();
+        }
+        let sky = app
+            .world()
+            .resource::<AtmosphereModel>()
+            .to_ref::<StylizedSky>()
+            .unwrap();
+        assert_eq!(sky.clouds, Handle::default());
+    }
+
+    #[test]
+    fn cloud_setup_waits_for_loading_but_stops_on_invalid_pixels() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let pending = images.reserve_handle();
+        let strips = CloudStrips([images.add(strip()), pending.clone(), images.add(strip())]);
+        app.insert_resource(strips)
+            .insert_resource(AtmosphereModel::new(StylizedSky::default()))
+            .add_systems(
+                Update,
+                stack_cloud_strips.run_if(resource_exists::<CloudStrips>),
+            );
+        app.update();
+        assert!(app.world().contains_resource::<CloudStrips>());
+
+        let mut invalid = strip();
+        invalid.data = None;
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(pending.id(), invalid);
+        app.update();
+        assert!(!app.world().contains_resource::<CloudStrips>());
+        let sky = app
+            .world()
+            .resource::<AtmosphereModel>()
+            .to_ref::<StylizedSky>()
+            .unwrap();
+        assert_eq!(sky.clouds, Handle::default());
+    }
 
     #[test]
     fn colour_conversions() {

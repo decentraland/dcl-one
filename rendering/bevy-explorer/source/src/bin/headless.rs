@@ -33,7 +33,7 @@ use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
 use restricted_actions::process_startup_scenes;
 use scene_runner::{
-    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoading},
+    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoadRetry, SceneLoading},
     renderer_context::RendererSceneContext,
 };
 use system_api_types::{
@@ -629,6 +629,9 @@ fn main() -> AppExit {
     if args.orchestrated {
         app.insert_resource(ControlChannel(std::sync::Mutex::new(spawn_stdin_reader())))
             .init_resource::<OrchestratedScenes>()
+            // the orchestrator removes and re-adds a scene that failed to load, within its
+            // restart budget (`emit_failed_scene_status`): the lifecycle does not load it again
+            .insert_resource(SceneLoadRetry::off())
             // only an orchestrated server holds Credits delegations, so only it can pay Credits
             .init_resource::<CreditsDelegations>()
             // structural gate: the engine must never sign gatekeeper handshakes in
@@ -1083,17 +1086,18 @@ fn drain_control_commands(
     config: Res<AppConfig>,
     mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>,
 ) {
-    let report_credits =
-        |scene_id: &str, result: Result<(), CreditsRefusal>, stored: bool| match result {
-            Ok(()) if stored => {
-                ctl_emit(&serde_json::json!({"type": "credits-delegation-set", "scene": scene_id}))
-            }
-            Ok(()) => {}
-            Err(refusal) => ctl_emit(&serde_json::json!({
-                "type": "error", "scene": scene_id,
-                "error": format!("credits delegation not stored: {refusal}")
-            })),
-        };
+    // `Ok(false)`: nothing stored and nothing wrong (no delegation came yet, or a renewal was
+    // overtaken by a later one), so nothing to report
+    let report_credits = |scene_id: &str, result: Result<bool, CreditsRefusal>| match result {
+        Ok(true) => {
+            ctl_emit(&serde_json::json!({"type": "credits-delegation-set", "scene": scene_id}))
+        }
+        Ok(false) => {}
+        Err(refusal) => ctl_emit(&serde_json::json!({
+            "type": "error", "scene": scene_id,
+            "error": format!("credits delegation not stored: {refusal}")
+        })),
+    };
     let store_delegation = |scene_id: &str, encoded: &str, delegations: &mut StorageDelegations| {
         match StorageDelegation::parse(encoded, &map_realm_name(&config.home_realm())) {
             Ok(delegation) => {
@@ -1183,10 +1187,18 @@ fn drain_control_commands(
                 };
                 // only an accepted add-scene opens a Credits assignment; without one the scene
                 // cannot ask for Credits payments
-                if let Some(assignment) = credits_assignment {
-                    let result =
-                        credits.assign(&scene_id, assignment, credits_delegation.as_deref());
-                    report_credits(&scene_id, result, credits_delegation.is_some());
+                match credits_assignment {
+                    Some(assignment) => report_credits(
+                        &scene_id,
+                        credits.assign(&scene_id, assignment, credits_delegation.as_deref()),
+                    ),
+                    // the orchestrator always sends the two together: this is its bug, and
+                    // the scene answers GCE_NOT_AVAILABLE until it is fixed
+                    None if credits_delegation.is_some() => ctl_emit(&serde_json::json!({
+                        "type": "error", "scene": scene_id,
+                        "error": "credits delegation not stored: no credits assignment"
+                    })),
+                    None => {}
                 }
                 orch.wanted
                     .insert(scene_id, WantedScene { urn, credential });
@@ -1238,7 +1250,7 @@ fn drain_control_commands(
                 if let (Some(scene_id), Some(assignment), Some(encoded)) =
                     (&scene_id, &assignment, &delegation)
                 {
-                    report_credits(scene_id, credits.renew(scene_id, assignment, encoded), true);
+                    report_credits(scene_id, credits.renew(scene_id, assignment, encoded));
                 }
             }
         }

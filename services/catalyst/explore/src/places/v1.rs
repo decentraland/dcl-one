@@ -71,22 +71,22 @@ pub async fn find_destination_for(
     id: &str,
     viewer: Option<&str>,
 ) -> Result<Option<PlaceRow>, ApiError> {
-    if let Some(scene) = state.places.find_world_scene_place(id, viewer).await? {
-        return Ok(scene);
-    }
-    if is_place_id(id) {
-        Ok(state
+    let row = if let Some(scene) = state.places.find_world_scene_place(id, viewer).await? {
+        scene
+    } else if is_place_id(id) {
+        state
             .places
             .find_by_id_for(&id.to_lowercase(), viewer)
             .await?
-            .filter(|p| !p.disabled && !p.world))
+            .filter(|p| !p.disabled && !p.world)
     } else {
-        Ok(state
+        state
             .places
             .find_world_by_id_for(id, viewer)
             .await?
-            .filter(|w| !w.disabled && w.world && w.show_in_places))
-    }
+            .filter(|w| !w.disabled && w.world && w.show_in_places)
+    };
+    state.places.unless_refused(row).await
 }
 
 pub async fn get_v1_destination(
@@ -103,7 +103,7 @@ pub async fn get_v1_destination(
         return Err(ApiError::not_found(format!("Destination not found: {id}")));
     };
     let mut rows = vec![row];
-    enrich(&state, &mut rows, &flags).await;
+    enrich(&state, &mut rows, &flags, Surface::V1).await;
     let mut out: Vec<Destination> = rows.into_iter().map(Destination::from).collect();
     decorate_next_event(&state, &mut out, &flags).await;
     let destination = out

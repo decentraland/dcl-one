@@ -533,7 +533,7 @@ async fn walk_names(
 ) -> Result<Arc<Vec<OwnedName>>, String> {
     let owner = owner.to_lowercase();
     cache
-        .get_or_fetch(owner.clone(), || async move {
+        .get_or_fetch_shared(owner.clone(), || async move {
             let Some(url) = state.settings.marketplace_subgraph_url.as_deref() else {
                 return Ok(Arc::new(Vec::new()));
             };
@@ -616,7 +616,7 @@ pub async fn name_owner(state: &ChainIndex, name: &str) -> Result<Option<String>
     state
         .graph
         .name_owner
-        .get_or_fetch(name.clone(), || async move {
+        .get_or_fetch_shared(name.clone(), || async move {
             let data = graph_query(state, url, QUERY_NAME_OWNER, json!({ "name": name })).await?;
             Ok::<_, String>(Arc::new(parse_name_owner(&data)))
         })
@@ -770,7 +770,7 @@ pub async fn owned_lands(state: &ChainIndex, owner: &str) -> Result<Arc<Vec<Owne
     state
         .graph
         .lands
-        .get_or_fetch(owner.clone(), || async move {
+        .get_or_fetch_shared(owner.clone(), || async move {
             let Some(url) = state.settings.marketplace_subgraph_url.as_deref() else {
                 return Ok(Arc::new(Vec::new()));
             };
@@ -846,6 +846,46 @@ mod tests {
             index,
             format!("http://{addr}/api/{KEY}/subgraphs/id/collections"),
         )
+    }
+
+    #[tokio::test]
+    async fn concurrent_name_lookups_share_a_failure_but_the_next_read_retries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new().route(
+            &format!("/api/{KEY}/subgraphs/id/collections"),
+            axum::routing::post({
+                let calls = calls.clone();
+                move || {
+                    let attempt = calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        if attempt == 0 {
+                            Err(axum::http::StatusCode::BAD_REQUEST)
+                        } else {
+                            Ok(axum::Json(
+                                json!({"data":{"nfts":[{"owner":{"id":"0xabc"}}]}}),
+                            ))
+                        }
+                    }
+                }
+            }),
+        );
+        let (mut index, url) = index_over(app).await;
+        index.settings.marketplace_subgraph_url = Some(url);
+
+        // The loopback server cannot reply until both reads have been polled.
+        let (first, second) =
+            tokio::join!(name_owner(&index, "Alice"), name_owner(&index, "alice"));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(first.unwrap_err(), second.unwrap_err());
+        for _ in 0..2 {
+            assert_eq!(
+                name_owner(&index, "alice").await.unwrap().as_deref(),
+                Some("0xabc")
+            );
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]

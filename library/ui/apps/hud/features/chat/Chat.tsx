@@ -4,16 +4,17 @@
 //   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
 // Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
 import { EmojiPicker, useCloseEmojiPanelOnOutsidePress } from './EmojiPicker'
+import { CharRing } from './CharRing'
 import { EmojiButton } from './EmojiButton'
 import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
-import { ConversationMenu, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
-import { HeartIcon } from './ChatIcons'
+import { ConversationMenu, HoldChat, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
+import { HeartIcon, MessageDots } from './ChatIcons'
 import { MessageMenu } from './MessageMenu'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
@@ -161,29 +162,6 @@ function formatDay(ts: number): string {
   const month = d.toLocaleDateString('en-US', { month: 'short' })
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `, ${d.getFullYear()}`
   return `${weekday}, ${d.getDate()} ${month}${year}`
-}
-
-function CharRing({ len }: { len: number }): React.JSX.Element {
-  const pct = Math.min(1, len / MAX_LEN)
-  const r = 9
-  const circ = 2 * Math.PI * r
-  const color = pct >= 0.8 ? 'var(--brand)' : pct >= 0.5 ? 'var(--counter-half)' : 'var(--green)'
-  return (
-    <svg className={styles.ring} width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-      <circle cx="11" cy="11" r={r} fill="none" stroke="var(--ink-65)" strokeWidth="2" />
-      <circle
-        cx="11"
-        cy="11"
-        r={r}
-        fill="none"
-        stroke={color}
-        strokeWidth="2"
-        strokeDasharray={circ}
-        strokeDashoffset={circ * (1 - pct)}
-        transform="rotate(-90 11 11)"
-      />
-    </svg>
-  )
 }
 
 export function DaySeparator({ ts }: { ts: number }): React.JSX.Element {
@@ -369,7 +347,7 @@ export const ChatBubble = memo(function ChatBubble({
             </span>
           )}
           <span className={styles.text}>
-            <MessageText text={text} members={members} styles={MSG_STYLES} onMention={onMention} onLocation={(x, y) => onLocation?.(x, y)} onWorld={onVisitWorld} onUrl={onOpenUrl} />
+            <MessageText text={text} sender={line.sender} members={members} styles={MSG_STYLES} onMention={onMention} onLocation={(x, y) => onLocation?.(x, y)} onWorld={onVisitWorld} onUrl={onOpenUrl} />
           </span>
           <span className={styles.time}>
             {formatTime(line.ts)}
@@ -510,9 +488,11 @@ export function MemberRow({
   /** Shown instead of the status: a community member's role ("Owner", "Moderator"). */
   role?: string
   speaking?: boolean
-  /** Open this person's profile card at the click. */
-  onOpen?: (user: ChatUser, x: number, y: number) => void
+  /** Open this person's profile card at the click; `onClosed` runs when that card closes. */
+  onOpen?: (user: ChatUser, x: number, y: number, onClosed?: () => void) => void
 }): React.JSX.Element {
+  // the dots stay while the card they opened is up, though the pointer has left the row
+  const [optionsOpen, setOptionsOpen] = useState(false)
   const { base } = splitName(memberLabel(member))
   const color = senderColor(member.address, memberLabel(member))
   const user: ChatUser = { address: member.address, name: memberLabel(member), picture: member.picture }
@@ -527,21 +507,31 @@ export function MemberRow({
     const r = e.currentTarget.getBoundingClientRect()
     onOpen?.(user, r.right, r.top)
   }
+  const openOptions = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    const r = e.currentTarget.getBoundingClientRect()
+    setOptionsOpen(true)
+    onOpen?.(user, r.right, r.top, () => setOptionsOpen(false))
+  }
   return (
-    <div className={styles.memberRow} role="button" tabIndex={0} aria-label={`View ${base}`} onClick={open} onContextMenu={open} onKeyDown={openFromKey}>
-      <Avatar src={member.picture} name={base} color={color} size={40} framed status="online" dotPosition="top" />
-      <div className={styles.memberInfo}>
-        <MemberName member={member} />
-        <span className={styles.memberStatus}>
-          {speaking ? (
-            <>
-              <VoiceBars /> Speaking
-            </>
-          ) : (
-            roleLabel(role) ?? 'Online'
-          )}
-        </span>
+    <div className={styles.memberRow} onContextMenu={open}>
+      <div className={styles.memberOpen} role="button" tabIndex={0} aria-label={`View ${base}`} onClick={open} onKeyDown={openFromKey}>
+        <Avatar src={member.picture} name={base} color={color} size={40} framed status="online" dotPosition="top" />
+        <div className={styles.memberInfo}>
+          <MemberName member={member} />
+          <span className={styles.memberStatus}>
+            {speaking ? (
+              <>
+                <VoiceBars /> Speaking
+              </>
+            ) : (
+              roleLabel(role) ?? 'Online'
+            )}
+          </span>
+        </div>
       </div>
+      <button type="button" className={styles.memberOptions} aria-label={`Options for ${base}`} aria-haspopup="dialog" aria-expanded={optionsOpen} onClick={openOptions}>
+        <MessageDots />
+      </button>
     </div>
   )
 }
@@ -562,7 +552,7 @@ function MembersOverlay({
   empty?: string
   members: MemberEntry[]
   speaking: ReadonlySet<string>
-  onOpen: (user: ChatUser, x: number, y: number) => void
+  onOpen: (user: ChatUser, x: number, y: number, onClosed?: () => void) => void
   onBack: () => void
   onClose: () => void
 }): React.JSX.Element {
@@ -713,8 +703,25 @@ export function Chat({
   // when the pointer opened it: how many are open, since the keyboard can open both at once.
   const [menusOpen, setMenusOpen] = useState(0)
   const setMenuOpen = useCallback((opened: boolean) => setMenusOpen((n) => Math.max(0, n + (opened ? 1 : -1))), [])
+  // Cancel closed a menu the pointer opened while the pointer was away from the chat: the chat stays active until the
+  // next Cancel, another action, a press outside it or the pointer leaving it. Over the chat, the hover keeps it.
+  const [held, setHeld] = useState(false)
+  const hoveredRef = useRef(hovered)
+  hoveredRef.current = hovered
+  const holdChat = useCallback(() => {
+    if (!hoveredRef.current) setHeld(true)
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // Membership loss can move a focused composer to Nearby without a click.
+  // Clear it before the new audience can see another keystroke.
+  useLayoutEffect(() => {
+    // Blur may commit one final input event. Clear its text too.
+    if (chat.channel === 'Nearby') inputRef.current?.blur()
+    setDraft('')
+    setSug(null)
+    setPicker(false)
+  }, [chat.channel])
   const pickerRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback((el: HTMLDivElement | null) => {
@@ -740,7 +747,7 @@ export function Chat({
   // A profile card opened from the chat keeps it active, so the view under the card stays put.
   const [cardOpen, setCardOpen] = useState(false)
   const cardSeq = useRef(0)
-  const active = open && (hovered || focused || within || menusOpen > 0 || picker || cardOpen || reacting != null)
+  const active = open && (hovered || focused || within || menusOpen > 0 || held || picker || cardOpen || reacting != null)
   const bare = !active // collapsed or idle-open → borderless translucent input only
   // `within` is where the focus is, read from the document, not kept from focus and blur events: a
   // focused control that unmounts (the members list's Back, a menu entry that closes its menu, a
@@ -771,6 +778,23 @@ export function Chat({
   }, [syncWithin])
   useEffect(syncWithin, [syncWithin, open, hidden, chat.channel, showMembers, picker, cardOpen, reacting])
   useEffect(() => chat.setActive(active), [active, chat.setActive])
+  // Another action (a hotkey or gamepad button opening a panel) or a press outside the chat ends the hold, so the next
+  // Cancel goes to what opened since; the next Cancel itself ends it otherwise.
+  useEffect(() => {
+    if (!held) return
+    const onDown = (e: PointerEvent): void => {
+      const t = e.target
+      if (t instanceof Element && (rootRef.current?.contains(t) || t.closest(`[${MENU_LAYER}]`) != null)) return
+      setHeld(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    const off = registerCancelLayer(() => setHeld(false), () => setHeld(false))
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      off()
+    }
+  }, [held])
+  useEffect(() => setHeld(false), [open, hidden, chat.channel])
   // The DM or community shown, if the channel is one; the rail appears once any tab exists.
   const conversation = chat.channel === 'Nearby' ? null : (chat.conversations.find((c) => c.address === chat.channel) ?? null)
   const community = chat.channel === 'Nearby' ? null : (chat.communities.find((c) => c.key === chat.channel) ?? null)
@@ -916,18 +940,21 @@ export function Chat({
   }
 
   // Profile viewer: clicking a name/avatar/@mention opens the shared profile card at the click.
-  const openProfile = useCallback((user: ChatUser, x: number, y: number): void => {
+  const openProfile = useCallback((user: ChatUser, x: number, y: number, onClosed?: () => void): void => {
     const card = ++cardSeq.current
     setCardOpen(true)
     // The card closes before its layer unmounts and hands the focus back to the opener (a members
     // row): read the focus after that handover, or the chat goes idle for one render and the members
     // view resets, so one Cancel would close two layers. A card opened meanwhile keeps the chat active.
     openProfileCard(user.address, x, y, {
-      onClose: () => setTimeout(() => {
-        if (card !== cardSeq.current) return
-        syncWithin()
-        setCardOpen(false)
-      }, 0)
+      onClose: () => {
+        onClosed?.()
+        setTimeout(() => {
+          if (card !== cardSeq.current) return
+          syncWithin()
+          setCardOpen(false)
+        }, 0)
+      }
     })
   }, [syncWithin])
   // The HUD passes fresh arrows each render; read them through refs so bubbles stay memoized.
@@ -1105,7 +1132,8 @@ export function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.pendingMention])
 
-  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people.
+  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people
+  // other than the local user.
   const suggestAt = (value: string, caret: number): void => {
     const word = tokenAtCaret(value, caret)
     if (word == null) return setSug(null)
@@ -1116,7 +1144,8 @@ export function Chat({
     const q = word.query.toLowerCase()
     const nearby = new Set(chat.members.map((m) => m.address.toLowerCase()))
     const people = community == null ? chat.members : [...chat.members, ...communityPeople.filter((m) => !nearby.has(m.address.toLowerCase()))]
-    const items = people.filter((m) => memberLabel(m).toLowerCase().includes(q))
+    const mine = me?.address?.toLowerCase()
+    const items = people.filter((m) => m.address.toLowerCase() !== mine && memberLabel(m).toLowerCase().includes(q))
     setSug(items.length > 0 ? { kind: 'mention', items, start: word.start, end: caret, sel: 0 } : null)
   }
   const updateDraft = (value: string, caret: number): void => {
@@ -1131,7 +1160,7 @@ export function Chat({
     setSug(null)
     requestAnimationFrame(() => {
       const el = inputRef.current
-      if (!el) return
+      if (!el || el.value !== next) return
       el.focus()
       el.setSelectionRange(caret, caret)
     })
@@ -1208,12 +1237,16 @@ export function Chat({
 
   return (
     <SetChatMenuOpen.Provider value={setMenuOpen}>
+    <HoldChat.Provider value={holdChat}>
     <div
       ref={setRoot}
       className={`${styles.root} ${open ? styles.open : ''} ${active ? styles.active : ''} ${focused ? styles.focused : ''} ${active && showMembers ? styles.membersOpen : ''} ${hasRail ? styles.withRail : ''}`.trim()}
       onClick={focusFromPanel}
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setHeld(false)
+      }}
       onFocus={syncWithin}
       onBlur={(e) => {
         const to = e.relatedTarget as Element | null
@@ -1415,7 +1448,7 @@ export function Chat({
           onKeyDown={onKeyDown}
         />
         )}
-        {focused && draft.length > 0 && <CharRing len={draft.length} />}
+        {focused && draft.length > 0 && <CharRing className={styles.ring} len={draft.length} max={MAX_LEN} />}
         {!bare && blockedState == null && (
           <EmojiButton ref={emojiRef} className={styles.emojiBtn} open={picker} onToggle={toggleEmoji} />
         )}
@@ -1494,6 +1527,7 @@ export function Chat({
     {/* beside the panel, not in it: the panel clips what it paints, and reactions rise out of it.
         Next after it, so a panel opened over the chat is over its reactions too. */}
     <ReactionLane subscribe={chat.onReaction} anchor={heartRef} />
+    </HoldChat.Provider>
     </SetChatMenuOpen.Provider>
   )
 }

@@ -20,9 +20,12 @@ import type {
   RendererInteraction,
   RendererMetrics,
   RendererSceneRun,
+  RendererToolSurface,
   RendererViewport,
   SpawnPointController,
   SpawnPointTarget,
+  PointerRay,
+  PreviewTransform,
   Unsubscribe,
 } from '../types';
 import type { GizmoType } from '../../utils/gizmo';
@@ -30,12 +33,20 @@ import type { SceneSpawnPointCoord } from '../../sdk/components';
 import { VERSIONS_REGISTRY } from '../../sdk/components/versioning/registry';
 import { BevySceneContext } from './BevySceneContext';
 import { consoleCommand } from './console';
+import { createPreview } from './preview-bridge';
 import type { EngineWindow } from './console';
 import { createGltfAnimationsLookup } from './gltf-animations';
 import { createSpawnPointController } from './spawn-point-controller';
 import type { BevySpawnPointController } from './spawn-point-controller';
 
 export type PlayerOnRestart = 'spawn' | 'kept';
+
+/** What the scene resetter restarts with: `player` is where the player lands (the
+ * spawn point on Stop, kept on a hot reload); `paused`: the scene lands paused. */
+export interface SceneRestartOptions {
+  player: PlayerOnRestart;
+  paused?: boolean;
+}
 
 /** A spawn-point coordinate resolves to a single value, or a range's midpoint. */
 function spawnCoordValue(coord: DeepReadonlyObject<SceneSpawnPointCoord>): number {
@@ -83,6 +94,10 @@ export class BevyRenderer implements IRenderer {
   readonly interaction: RendererInteraction;
   readonly audio: RendererAudio;
   readonly activity: RendererActivityTracking;
+  // Editor tools' viewport pieces, attached by `register` once the engine is mounted
+  // (absent in the conformance path, which has no engine).
+  tools?: RendererToolSurface;
+  readonly areaSelect = true;
 
   // In-memory camera pose. No wasm camera yet; this exists so the pose getters
   // are coherent (setPose → getPose) as the contract requires.
@@ -99,6 +114,7 @@ export class BevyRenderer implements IRenderer {
   // `register` wires this to the drop-point bridge. Null until wired (and in the
   // conformance path) → getPointerWorldPoint falls back to null like the stub.
   #resolveDropPoint: ((ndc?: { x: number; y: number }) => Promise<Vector3 | null>) | null = null;
+  #resolveDropRay: ((ndc?: { x: number; y: number }) => Promise<PointerRay | null>) | null = null;
   // GLTF animation clip names, parsed from the model file via the mount
   // context's asset loader (see gltf-animations.ts for why not the engine).
   // Without a loader (conformance path) it resolves none.
@@ -161,7 +177,7 @@ export class BevyRenderer implements IRenderer {
   #pendingRunHandlers = new Set<() => void>();
   // Resets the scene to its initial state (reboot the engine + re-freeze).
   // Injected by `register`; null in the conformance path (reset is then a no-op).
-  #sceneResetter: ((player: PlayerOnRestart) => Promise<void>) | null = null;
+  #sceneResetter: ((options: SceneRestartOptions) => Promise<void>) | null = null;
   // Posts a focus-on-entity to the agent (framing a world position). Injected by
   // `register`; null in the conformance path (focusOnEntity is then a no-op).
   #postFocus: ((position: Vector3) => void) | null = null;
@@ -171,6 +187,7 @@ export class BevyRenderer implements IRenderer {
   // Posts a camera dolly (zoom in/out) to the agent. Injected by `register`; null
   // in the conformance path (zoom is then a no-op).
   #postZoom: ((delta: number) => void) | null = null;
+  #postFly: ((position: Vector3, target: Vector3, seconds: number) => void) | null = null;
   // Gizmo world-alignment (the toolbar's "align to world" checkbox). The gizmo
   // itself is drawn/dragged by the editor-agent scene; this renderer owns the
   // SETTING so the toolbar can bind to it, and the selection bridge forwards it
@@ -298,6 +315,12 @@ export class BevyRenderer implements IRenderer {
         this.#cameraPosition = DclVector3.create(position.x, position.y, position.z);
         this.#cameraTarget = DclVector3.create(target.x, target.y, target.z);
       },
+      flyTo: (position, target, ms) => {
+        // As for a pose that is set: until the agent reports the next one.
+        this.#cameraPosition = DclVector3.create(position.x, position.y, position.z);
+        this.#cameraTarget = DclVector3.create(target.x, target.y, target.z);
+        this.#postFly?.(position, target, ms / 1000);
+      },
       setControlEnabled: () => {},
     };
   }
@@ -367,8 +390,12 @@ export class BevyRenderer implements IRenderer {
    * `register` calls this after mounting the engine; without it (conformance
    * path) getPointerWorldPoint stays a null stub.
    */
-  setDropPointResolver(resolve: (ndc?: { x: number; y: number }) => Promise<Vector3 | null>): void {
+  setDropPointResolver(
+    resolve: (ndc?: { x: number; y: number }) => Promise<Vector3 | null>,
+    resolveRay?: (ndc?: { x: number; y: number }) => Promise<PointerRay | null>,
+  ): void {
     this.#resolveDropPoint = resolve;
+    this.#resolveDropRay = resolveRay ?? null;
   }
 
   /**
@@ -402,7 +429,7 @@ export class BevyRenderer implements IRenderer {
 
   /** Wire the scene resetter (Stop = reboot the engine to the scene's initial
    * state + re-freeze). Injected by `register`. */
-  setSceneResetter(reset: (player: PlayerOnRestart) => Promise<void>): void {
+  setSceneResetter(reset: (options: SceneRestartOptions) => Promise<void>): void {
     this.#sceneResetter = reset;
   }
 
@@ -419,6 +446,11 @@ export class BevyRenderer implements IRenderer {
   /** Wire camera zoom (dolly in/out) to the agent over the bus. */
   setZoomPoster(post: (delta: number) => void): void {
     this.#postZoom = post;
+  }
+
+  /** Wire moving the camera to a pose, in seconds, to the agent over the bus. */
+  setFlyPoster(post: (position: Vector3, target: Vector3, seconds: number) => void): void {
+    this.#postFly = post;
   }
 
   /** Wire the spawn-point handle poster (shows/hides the handle over the bus). */
@@ -471,7 +503,32 @@ export class BevyRenderer implements IRenderer {
   }
 
   #createSceneRun(): RendererSceneRun {
-    const sceneRun = {
+    // Stop (`reset`, the player back at the spawn point) and a hot reload (`reload`,
+    // the player kept where it stands) restart the scene the same way.
+    const restart = async (
+      player: PlayerOnRestart,
+      { paused }: { paused?: boolean } = {},
+    ): Promise<void> => {
+      // Reboot the engine to the scene's authored initial state, then land on
+      // frozen (static) — the editor's default — regardless of the prior
+      // run/freeze state. Block Play until the agent confirms the reloaded scene
+      // is re-pinned (`notifyResetComplete`), so a fast Stop→Play doesn't target
+      // an unpinned scene (#1420).
+      if (!this.#sceneResetter) return;
+      // A Stop during a hot reload drops the Play that reload was waiting on.
+      this.#updatePendingRun(() => {
+        this.#resetting = true;
+        this.#pendingRun = false;
+      });
+      // Land on frozen locally + reflect it in the toolbar right away (the button
+      // should read Play immediately on Stop, even while the reload settles).
+      if (this.#sceneRunning) {
+        this.#sceneRunning = false;
+        for (const cb of this.#sceneRunHandlers) cb(false);
+      }
+      await this.#sceneResetter({ player, paused });
+    };
+    return {
       isRunning: () => this.#sceneRunning,
       setRunning: (running: boolean) => {
         // While a reset is in flight the reloaded scene isn't pinned yet, so an
@@ -492,29 +549,9 @@ export class BevyRenderer implements IRenderer {
         this.#sceneRunHandlers.add(cb);
         return () => this.#sceneRunHandlers.delete(cb);
       },
-      reset: async (player: PlayerOnRestart = 'spawn'): Promise<void> => {
-        // Reboot the engine to the scene's authored initial state, then land on
-        // frozen (static) — the editor's default — regardless of the prior
-        // run/freeze state. Block Play until the agent confirms the reloaded scene
-        // is re-pinned (`notifyResetComplete`), so a fast Stop→Play doesn't target
-        // an unpinned scene (#1420).
-        if (!this.#sceneResetter) return;
-        // A Stop during a hot reload drops the Play that reload was waiting on.
-        this.#updatePendingRun(() => {
-          this.#resetting = true;
-          this.#pendingRun = false;
-        });
-        // Land on frozen locally + reflect it in the toolbar right away (the button
-        // should read Play immediately on Stop, even while the reload settles).
-        if (this.#sceneRunning) {
-          this.#sceneRunning = false;
-          for (const cb of this.#sceneRunHandlers) cb(false);
-        }
-        await this.#sceneResetter(player);
-      },
-      reload: () => sceneRun.reset('kept'),
+      reset: options => restart('spawn', options),
+      reload: options => restart('kept', options),
     };
-    return sceneRun;
   }
 
   #createInteraction(): RendererInteraction {
@@ -581,6 +618,10 @@ export class BevyRenderer implements IRenderer {
     if (run) this.sceneRun.setRunning(true);
   }
 
+  async getPointerRay(ndc?: { x: number; y: number }): Promise<PointerRay | null> {
+    return this.#resolveDropRay ? this.#resolveDropRay(ndc) : null;
+  }
+
   async getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null> {
     // The ground raycast lives in the editor-agent scene (the wasm can't be
     // reached in-process); delegate to the bus-backed resolver when wired. The
@@ -601,6 +642,13 @@ export class BevyRenderer implements IRenderer {
     const names = await this.#animations.query(entity);
     return names.map(name => ({ name }));
   }
+
+  /** Set when it is mounted, as they need the bridges to the engine. */
+  showStage?: IRenderer['showStage'];
+  getBounds?: IRenderer['getBounds'];
+  whenDrawn?: IRenderer['whenDrawn'];
+  setOutlined?: IRenderer['setOutlined'];
+  setSelectionVisible?: IRenderer['setSelectionVisible'];
 
   setGridVisible(visible: boolean): void {
     this.#gridVisible = visible;
@@ -636,6 +684,16 @@ export class BevyRenderer implements IRenderer {
       throw new Error('bevy screenshot unavailable (engine returned no PNG)');
     }
     return `data:image/png;base64,${reply}`;
+  }
+
+  getCanvas(): HTMLCanvasElement | null {
+    const { document } = (this.#engineWindow ?? {}) as { document?: Document };
+    return document?.querySelector('canvas') ?? null;
+  }
+
+  preview(transforms: PreviewTransform[]): void {
+    if (!this.#engineWindow) return;
+    createPreview({ engineWindow: this.#engineWindow })({ transforms });
   }
 
   dispose(): void {

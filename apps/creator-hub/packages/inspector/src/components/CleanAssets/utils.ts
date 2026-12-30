@@ -1,9 +1,16 @@
 import { getPayload, type Action, type Actions } from '@dcl/asset-packs';
 import type { ActionType } from '@dcl/asset-packs';
 import type { SdkContextValue } from '../../lib/sdk/context';
+import { isBlueprintPath } from '../../lib/sdk/blueprints';
 import { DIRECTORY, EXTENSIONS } from '../../lib/data-layer/host/fs-utils';
 import type { IDataLayer } from '../../redux/data-layer';
 import type { DataLayerRpcClient } from '../../lib/data-layer/types';
+import {
+  SETTINGS_PATH,
+  TERRAIN_DIR,
+  isBakedPath,
+  isEditingFile,
+} from '../../lib/tools/terrain/codec';
 import { determineAssetType, getGltf } from '../ImportAsset/utils';
 import type { Gltf } from '../ImportAsset/types';
 import type { AssetFile, FileSize, ScanResult } from './types';
@@ -197,7 +204,7 @@ async function processCompositeAssets(
 ): Promise<void> {
   const unusedCompositePaths = allFiles
     .filter(file => !usedAssets.has(file.path.toLowerCase()) && isCompositeAsset(file.path))
-    .map(file => file.path.toLowerCase());
+    .map(file => file.path);
 
   if (unusedCompositePaths.length === 0) return;
 
@@ -226,12 +233,70 @@ async function processCompositeAssets(
   );
 }
 
+/**
+ * Marks as used the files the terrain tool needs to edit the terrain, while the scene shows one:
+ * its settings, its parcels' sources and every file the settings name. The settings are read as
+ * plain JSON because `decodeSettings` replaces what it can't read with defaults, which would hide
+ * the files a damaged entry names. When they can't be read, the terrain's whole folder is kept.
+ */
+async function processTerrainAssets(
+  usedAssets: Set<string>,
+  allFiles: FileSize[],
+  dataLayer: DataLayerRpcClient,
+): Promise<void> {
+  if (!Array.from(usedAssets).some(isBakedPath)) return;
+
+  const named = new Set<string>();
+  let isNeeded = (path: string) => path.startsWith(`${TERRAIN_DIR}/`);
+  try {
+    const { files } = await dataLayer.getFilesList({ paths: [SETTINGS_PATH] });
+    const file = files.find(file => file.success);
+    if (file) {
+      const settings = JSON.parse(new TextDecoder().decode(file.content));
+      scanObjectForAssets(settings, text => named.add(text.toLowerCase()));
+      isNeeded = path => isEditingFile(path) || named.has(path.toLowerCase());
+    }
+  } catch (error) {
+    console.error('[CleanAssets] Error reading the terrain settings', error);
+  }
+
+  for (const { path } of allFiles) {
+    if (isNeeded(path)) usedAssets.add(path.toLowerCase());
+  }
+}
+
+/**
+ * Marks as used the blueprints and the files they name, also when nothing is placed from them.
+ * One that can't be read fails the scan: its files would be offered for deletion.
+ */
+async function processBlueprints(
+  usedAssets: Set<string>,
+  allFiles: FileSize[],
+  dataLayer: DataLayerRpcClient,
+): Promise<void> {
+  const paths = allFiles.map(({ path }) => path).filter(isBlueprintPath);
+  if (paths.length === 0) return;
+  const { files } = await dataLayer.getFilesList({ paths });
+  const unread = files.find(file => !file.success);
+  if (unread) throw new Error(`Could not read the blueprint ${unread.path}`);
+  const texts = files.map(({ content }) => new TextDecoder().decode(content));
+  const named = findAssetsNamedInCode(
+    texts,
+    allFiles.map(({ path }) => path),
+  );
+  for (const path of [...paths, ...named]) usedAssets.add(path.toLowerCase());
+}
+
 /** Processes model assets to find and mark their referenced external resources as used */
 async function processModelAssets(
   usedAssets: Set<string>,
+  allFiles: FileSize[],
   dataLayer: DataLayerRpcClient,
 ): Promise<void> {
-  const filePaths = Array.from(usedAssets.values()).filter(path => isModelAsset(path));
+  // Read by the path on disk: the lowercased one is not found where case matters, as on Linux.
+  const filePaths = allFiles
+    .map(file => file.path)
+    .filter(path => isModelAsset(path) && usedAssets.has(path.toLowerCase()));
   if (filePaths.length === 0) return;
 
   const { files } = await dataLayer.getFilesList({ paths: filePaths });
@@ -366,8 +431,11 @@ export async function scanForUnusedAssets(
     } catch (error) {
       console.error('[CleanAssets] Error scanning the scene code for asset names', error);
     }
+    await processBlueprints(usedAssets, allFiles, dataLayer);
+    // So does a model the terrain scatters.
+    await processTerrainAssets(usedAssets, allFiles, dataLayer);
     await Promise.all([
-      processModelAssets(usedAssets, dataLayer),
+      processModelAssets(usedAssets, allFiles, dataLayer),
       processCompositeAssets(usedAssets, allFiles, dataLayer),
     ]);
   }

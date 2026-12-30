@@ -40,10 +40,12 @@ describe('map coordinates', () => {
     expect(playerMarkerPosition(40, 56)).toEqual({ x: 30, y: 50 })
   })
 
-  it('takes parcels inside the city and its two extra strips, and nothing outside', () => {
+  it('takes parcels inside the city and its extra blocks, and nothing outside', () => {
     expect(parcelWithinBounds(parcelCenter({ x: 150, y: 150 }))).toEqual({ x: 150, y: 150 })
     expect(parcelWithinBounds(parcelCenter({ x: 100, y: 155 }))).toEqual({ x: 100, y: 155 })
     expect(parcelWithinBounds(parcelCenter({ x: 160, y: 100 }))).toEqual({ x: 160, y: 100 })
+    expect(parcelWithinBounds(parcelCenter({ x: 163, y: 143 }))).toEqual({ x: 163, y: 143 })
+    expect(parcelWithinBounds(parcelCenter({ x: 163, y: 144 }))).toBeNull()
     expect(parcelWithinBounds(parcelCenter({ x: 20, y: 155 }))).toBeNull()
     expect(parcelWithinBounds(parcelCenter({ x: -151, y: 0 }))).toBeNull()
   })

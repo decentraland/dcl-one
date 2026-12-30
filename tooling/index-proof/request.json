@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../services/catalyst/land-authz/src",
+    "crate_root": "publication.rs",
+    "crate_name": "land_publication",
+    "source_files": ["publication.rs"]
+  },
+  "scope": { "kind": "selected_unit", "roots": ["may_read"] },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

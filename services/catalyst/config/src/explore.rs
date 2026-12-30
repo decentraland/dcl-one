@@ -5,25 +5,21 @@ use std::path::PathBuf;
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ExploreConfig {
-    // explore: the places, world-catalogue and events mirrors (the old
-    // catalyrst-places / catalyrst-events names).
-    /// Mirror the place catalogue from `PLACES_UPSTREAM_URL`.
+    /// Legacy option. Scheduled place imports are disabled.
     #[arg(long, env = "PLACES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_mirror_upstream: bool,
 
-    /// Explicit upstream places API (the mirror posture's: Decentraland's);
-    /// refused if private, loopback or this node, and empty with the mirror on.
+    /// Explicit upstream places API. An enabled mirror requires a public URL
+    /// on another node.
     #[arg(long, env = "PLACES_UPSTREAM_URL", default_value = "")]
     pub places_upstream_url: String,
 
     #[arg(long, env = "PLACES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub places_mirror_interval_secs: u64,
 
-    /// Derive the whole place catalogue from this node's active scene
-    /// deployments (the old production mode); without `PLACES_MIRROR_UPSTREAM`
-    /// only. Every node derives its own local scenes either way.
+    /// Derive places from all active scenes instead of only locally published scenes.
     #[arg(long, env = "PLACES_DERIVE_FROM_CONTENT", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_derive_from_content: bool,
 
@@ -31,18 +27,18 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_DERIVE_INTERVAL_SECS", default_value_t = 300)]
     pub places_derive_interval_secs: u64,
 
-    /// Mirror the world catalogue (the places API's `/api/worlds` list) from `WORLDS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled world listing imports are disabled.
     #[arg(long, env = "WORLDS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_mirror_upstream: bool,
 
-    /// The places API the world list mirrors from (the mirror posture's).
+    /// Explicit places API the world list mirrors from.
     #[arg(long, env = "WORLDS_UPSTREAM_URL", default_value = "")]
     pub worlds_upstream_url: String,
 
     #[arg(long, env = "WORLDS_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub worlds_mirror_interval_secs: u64,
 
-    /// Mirror the event catalogue from `EVENTS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled event imports are disabled.
     #[arg(long, env = "EVENTS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_upstream: bool,
 
@@ -67,7 +63,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "EVENTS_MIRROR_ADOPT", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_adopt: bool,
 
-    /// Legacy website origin for sitemap URLs, world-event default posters and Slack links.
+    /// Website base for sitemap URLs and Slack links. A custom base also supplies the world-event default poster.
     #[arg(
         long,
         env = "EVENTS_BASE_URL",
@@ -75,24 +71,14 @@ pub struct ExploreConfig {
     )]
     pub events_base_url: String,
 
-    /// Public Sites origin for event notification page links.
-    #[arg(
-        long,
-        env = "EVENTS_SITE_URL",
-        default_value = "https://decentraland.org"
-    )]
-    pub events_site_url: String,
+    /// Sites base for event notification pages. Island and journey use their public gateway when unset.
+    #[arg(long, env = "EVENTS_SITE_URL")]
+    pub events_site_url: Option<String>,
 
-    /// The jump-in site the event notifications link to
-    /// (`JUMP_IN_SITE_URL/events?id=&position=&realm=`, the old service's
-    /// `Notifications/index.ts:18,30-39`); also the prefix the Slack
-    /// submission notice recognises as a generated event link.
-    #[arg(
-        long,
-        env = "JUMP_IN_SITE_URL",
-        default_value = "https://decentraland.org/jump"
-    )]
-    pub jump_in_site_url: String,
+    /// Travel link base for event notifications and authored events.
+    /// Island and journey derive it from their public gateway when unset.
+    #[arg(long, env = "JUMP_IN_SITE_URL")]
+    pub jump_in_site_url: Option<String>,
 
     /// Bearer for `GET /api/events/moderation` and the admin-only event
     /// filters; unset refuses them.
@@ -133,8 +119,9 @@ pub struct ExploreConfig {
     )]
     pub places_base_url: String,
 
-    /// The Snapshot score API the favorite and like writes ask for the
-    /// signer's voting power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
+    /// The Snapshot score API the like writes, and the place-vote-power job
+    /// after a failed request, ask for the voter's voting power (upstream's
+    /// `fetchScore`, `Snapshot/utils.ts:90`);
     /// a vote under 100 VP does not weigh in `like_rate`/`like_score`.
     /// Only a node with `DATA_WRITES_ENABLED` records local votes and asks
     /// this API; the mirror posture leaves those writes off by default.
@@ -156,7 +143,7 @@ pub struct ExploreConfig {
     /// the `places-derive` job (a new place, an updated place, places
     /// overwritten by a deployment, a scene whose metadata cannot be read,
     /// repeated failed passes). Unset, the default, queues and posts none;
-    /// set, it also runs the `moderation-hook` delivery job without
+    /// set, it also runs the `moderation-hook` delivery handler without
     /// OPS_WRITES_ENABLED. Also accepts PLACES_INGESTION_WEBHOOK_FILE.
     #[arg(long, env = "PLACES_INGESTION_WEBHOOK", hide_env_values = true)]
     pub places_ingestion_webhook: Option<String>,
@@ -171,10 +158,9 @@ pub struct ExploreConfig {
 
     // explore/api: the explorer boot surface (realm provider,
     // local Registry gateway, dcl-lists, denylist, feature flags, atlas map).
-    /// Run the four explorer mirrors (lists, denylist, feature flags, tile
-    /// grid) against the `EXPLORER_*_SOURCE_URL` sources; off, the routes
-    /// serve what the database holds. The local Registry gateway remains available
-    /// independently when its backend is configured.
+    /// Refresh banned names, the denylist and Explorer feature flags from
+    /// configured sources. When off, routes serve the last stored values.
+    /// The local map grid and Genesis City manifest publish independently.
     #[arg(long, env = "EXPLORER_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub explorer_mirrors_enabled: bool,
 
@@ -230,13 +216,13 @@ pub struct ExploreConfig {
 
     /// Whether an `/ab-cdn` request stores what it fetched. Off, requests
     /// serve from the sources and the stored copies but write neither the
-    /// mount nor manifest rows: for when the conversion job is the only
+    /// mount nor manifest rows, and the job that stores active entities'
+    /// manifests does not run: for when the conversion job is the only
     /// publisher.
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
 
-    /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
-    /// an empty one runs no mirror of it.
+    /// Base URL of the banned-name policy. Empty disables its mirror.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
     pub explorer_lists_source_url: String,
 
@@ -246,28 +232,20 @@ pub struct ExploreConfig {
     #[arg(long, env = "EXPLORER_FEATURE_FLAGS_SOURCE_URL", default_value = "")]
     pub explorer_feature_flags_source_url: String,
 
-    /// The Registry `/asset-bundle-registry/entities/*`, `/worlds/*/manifest`,
-    /// `/denylist` and `/queues/status` reads go to, without a cache: a loopback
-    /// URL is the local abgen runtime with native Registry state, any other a
-    /// public Registry. Empty answers the entity reads `[]`. Profiles are
-    /// always served from this node's own entities.
+    /// Base URL for entities, queue status and world layouts that cannot be
+    /// served locally. An explicit blank answers them all from this node's own rows.
+    #[arg(long, env = "EXPLORER_REGISTRY_METADATA_SOURCE_URL")]
+    pub explorer_registry_metadata_source_url: Option<String>,
+
+    /// Registry base URL for GET /denylist. An explicit blank publishes only
+    /// local moderator rows. Only use it when this node owns the whole list.
+    #[arg(long, env = "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL")]
+    pub explorer_registry_denylist_source_url: Option<String>,
+
+    /// Shared Registry base URL for metadata and moderation. Each override
+    /// inherits this value when omitted. Profiles are always served locally.
     #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
     pub explorer_registry_source_url: String,
-
-    /// The render directory `/satellite/{z}/{x}/{y}` is painted from
-    /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
-    /// the blob store with the explorer mirrors (the old satelliteMirror);
-    /// unset or blank, the satellite mirror does not run.
-    #[arg(long, env = "SATELLITE_MIRROR_UPSTREAM_URL")]
-    pub satellite_mirror_upstream_url: Option<String>,
-
-    #[arg(long, env = "SATELLITE_MIRROR_INTERVAL_SECS", default_value_t = 21_600)]
-    pub satellite_mirror_interval_secs: u64,
-
-    /// The render rig may be a private (tailnet) address: the satellite pass reads that one configured upstream past the SSRF
-    /// guard (the relay's CATALYRST_RPC_ALLOW_PRIVATE_UPSTREAM rule).
-    #[arg(long, env = "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
-    pub satellite_mirror_allow_private_upstream: bool,
 
     /// Decoded region renders held in memory, in MiB (the old map service's budget).
     #[arg(long, env = "SATELLITE_SOURCE_BUDGET_MB", default_value_t = 256)]
@@ -277,24 +255,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
 
-    /// The genesis manifest served at `/world-manifest.json`, mirrored with
-    /// the explorer mirrors (the old worldManifestMirror; the mirror
-    /// posture's); empty runs no manifest mirror, and the node serves the
-    /// manifest it computes from its own active scenes instead. Read through
-    /// [`ExploreConfig::world_manifest_upstream`].
-    #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
-    pub world_manifest_upstream_url: String,
-
-    #[arg(
-        long,
-        env = "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
-        default_value_t = 86_400
-    )]
-    pub world_manifest_mirror_interval_secs: u64,
-
-    /// The event poster bucket `/poster[-vertical]/{file}` reads through
-    /// while `EVENTS_MIRROR_UPSTREAM` is on (the old `@upstream-poster`; the
-    /// mirror posture's); empty reads none.
+    /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
 
@@ -315,16 +276,21 @@ pub struct ExploreConfig {
     #[arg(long, env = "OPENSEA_IPFS_GATEWAYS", default_value = "")]
     pub opensea_ipfs_gateways: String,
 
-    /// The realm document's `comms.adapter` (the deploy tree sets
-    /// `fixed-adapter:archipelago:<ws>://<domain>/ws` while Pulse and NATS run).
-    #[arg(long, env = "COMMS_ADAPTER", default_value = "offline:offline")]
-    pub comms_adapter: String,
+    /// The realm document's `comms.adapter`. Supply a connection address here
+    /// or in `COMMS_FIXED_ADAPTER` to enable multiplayer. A public URL alone
+    /// leaves the adapter offline. With this setting alone, entry depends
+    /// on content health and discovery reports zero users. Set `offline:offline`
+    /// to disable Genesis multiplayer even when a fixed address is configured.
+    /// Worlds keep their own Comms settings.
+    #[arg(long, env = "COMMS_ADAPTER")]
+    comms_adapter: Option<String>,
 
-    /// The adapter both `comms` blocks advertise: the realm document's
-    /// (`offline:offline` when unset) and `/about`'s (`content::about_comms`,
-    /// left out when unset). The deploy tree sets `archipelago:<ws>://<domain>/ws`.
+    /// The realm document's optional `fixedAdapter`. A nonblank value enables
+    /// the content server's `/about` comms block and attaches the local Comms
+    /// probe for realm health and user counts unless Genesis is offline.
+    /// A probeable fixed address also supplies the SFU health check for Worlds.
     #[arg(long, env = "COMMS_FIXED_ADAPTER")]
-    pub comms_fixed_adapter: Option<String>,
+    comms_fixed_adapter: Option<String>,
 
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
@@ -332,13 +298,31 @@ pub struct ExploreConfig {
 }
 
 impl ExploreConfig {
-    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
-    /// so a blank or a bare `/` names no copy. The route's copy mode and the
-    /// startup warning both read this one value, so they cannot disagree.
-    pub fn world_manifest_upstream(&self) -> &str {
-        self.world_manifest_upstream_url
-            .trim()
-            .trim_end_matches('/')
+    /// Worlds can still need the SFU health check while Genesis is offline.
+    /// Use `realm_adapters` for the addresses clients can discover.
+    pub fn configured_fixed_adapter(&self) -> Option<&str> {
+        self.comms_fixed_adapter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Primary and fixed addresses shared by realm discovery and content `/about`.
+    /// An explicit offline choice hides the fixed address from both readers.
+    pub fn realm_adapters(&self) -> (Option<&str>, Option<&str>) {
+        let primary = self
+            .comms_adapter
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty());
+        let fixed = self.configured_fixed_adapter();
+        if let Some(adapter) = primary.or(fixed) {
+            let adapter = adapter.strip_prefix("v3:").unwrap_or(adapter);
+            if matches!(adapter, "offline:offline" | "fixed-adapter:offline:offline") {
+                return (primary, None);
+            }
+        }
+        (primary, fixed)
     }
 }
 
@@ -530,6 +514,20 @@ pub struct AbCdnConfig {
     #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
     pub satellite_maps_upstream_url: String,
 
+    /// Where `/satellite-maps/base/...` reads the map's base chunks until the tile source names a set of its own
+    /// (`"base"` in its manifest): a URL with `{version}`, `{col}` and `{row}` in it, the chunk at that cell and
+    /// version. Needs `SATELLITE_MAPS_BASE_SOURCE_VERSION`, and takes effect where tiles are served
+    /// (`SATELLITE_MAPS_UPSTREAM_URL`). Empty reads none. The mirror posture names the community repository's chunks
+    /// (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_URL", default_value = "")]
+    pub satellite_maps_base_source_url: String,
+
+    /// The version of the chunk set that `SATELLITE_MAPS_BASE_SOURCE_URL` names, and what the manifest then advertises
+    /// as `"base"`: a commit of the repository, so a change upstream reaches no client until this is changed. 1 to 64
+    /// letters, digits, `.`, `_` or `-`. Empty reads none.
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_VERSION", default_value = "")]
+    pub satellite_maps_base_source_version: String,
+
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]
     pub map_image_base_url: Option<String>,
@@ -581,6 +579,35 @@ fn absolute_dir(value: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_offline_hides_the_fixed_address_for_both_about_documents() {
+        let fixed = "signed-login:https://node.example/login";
+        let primary = "archipelago:archipelago:wss://external.example/ws";
+        for (configured, expected) in [
+            (None, (None, Some(fixed))),
+            (Some(" "), (None, Some(fixed))),
+            (Some(" offline:offline "), (Some("offline:offline"), None)),
+            (Some(primary), (Some(primary), Some(fixed))),
+        ] {
+            let mut vars = vec![
+                ("DATABASE_URL", "postgres://x/y"),
+                ("COMMS_FIXED_ADAPTER", fixed),
+            ];
+            if let Some(value) = configured {
+                vars.push(("COMMS_ADAPTER", value));
+            }
+            let config = crate::config::Config::parse_env_for_tests(vars).unwrap();
+            assert_eq!(config.explore.realm_adapters(), expected);
+            assert_eq!(config.explore.configured_fixed_adapter(), Some(fixed));
+        }
+        let offline = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres://x/y"),
+            ("COMMS_FIXED_ADAPTER", "offline:offline"),
+        ])
+        .unwrap();
+        assert_eq!(offline.explore.realm_adapters(), (None, None));
+    }
+
     #[test]
     fn publication_directories_are_opt_in_and_absolute() {
         let unset =

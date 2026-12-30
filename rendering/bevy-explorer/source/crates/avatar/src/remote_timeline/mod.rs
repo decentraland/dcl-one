@@ -21,6 +21,7 @@
 //! call in.
 
 use bevy::math::Vec3;
+use comms::global_crdt::SentFall;
 
 pub(crate) mod buffer;
 pub(crate) mod clock;
@@ -43,14 +44,16 @@ pub(crate) enum SampleKind {
     Join,
     /// A held delta applied once a full state supplied its baseline.
     Replay,
+    /// A state stamped before the message that brought it, a later delta or the key its clip
+    /// waited for: a point of the path that says nothing of when the stream's states arrive.
+    Change,
 }
 
 /// The body pose of one received avatar state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Pose {
     pub(crate) position: Vec3,
-    /// The sender's velocity, m/s. `None` where the server sends none (the far tier) or the one
-    /// it holds is stale.
+    /// The sender's velocity, m/s. `None` where the state carries none.
     pub(crate) velocity: Option<Vec3>,
     /// Heading about +Y, radians.
     pub(crate) yaw: f32,
@@ -58,8 +61,11 @@ pub(crate) struct Pose {
     /// The sender's jump count as sent: a change is a jump impulse, an edge of the path.
     pub(crate) jump_count: u32,
     pub(crate) announced: legacy_animation::Announced,
+    pub(crate) fall: SentFall,
+    /// The sender's glider is opening and does not carry it yet.
+    pub(crate) glide_opening: bool,
     /// The sender's `movement_blend`, 0 to 3 over idle, walk, jog and run. `None` where the
-    /// server sends none (the far tier).
+    /// state carries none.
     pub(crate) movement_blend: Option<f32>,
     /// The sender plays a movement animation, so its velocity is how the body moves, the ground
     /// it stands on included, and no gait is read from it.

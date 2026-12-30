@@ -11,7 +11,6 @@ import {
   priceToSliderPos,
   sliderPosToPrice
 } from '../../../shop/discovery/lib/price-slider'
-import { RARITIES, rarityLabel } from '../../../shop/discovery/lib/rarity'
 
 import {
   BackpackBody,
@@ -28,6 +27,7 @@ import { FilterSwitchRow, ShopFilters } from '../../components/ShopFilters/ShopF
 import { EditorSmartOutline } from '../../foundations/icons/editor'
 import { PriceRange } from '../../components/PriceRange/PriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
+import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopCatalogueFilters.module.css'
 
 type Option<T extends string = string> = readonly [value: T, label: string, icon?: ComponentType<IconProps>]
@@ -88,11 +88,6 @@ export function ShopStatusFilter({
   )
 }
 
-/** A section's summary: the picked option, nothing while it shows everything. */
-function optionLabel(options: readonly Option[], value: string | undefined): string {
-  return value && value !== 'all' ? (options.find(([v]) => v === value)?.[1] ?? '') : ''
-}
-
 export type ShopCatalogueFiltersProps = {
   category: string
   subCategory: string | null
@@ -106,12 +101,14 @@ export type ShopCatalogueFiltersProps = {
   onToggleRarity: (r: string) => void
   bodyShape?: string
   onBodyShape?: (v: string) => void
-  listingType?: string
-  onListingType?: (v: string) => void
+  /** `all`, `ethereum` or `polygon`: the design's Advanced filters, shown with `onNetwork`. */
+  network?: string
+  onNetwork?: (v: string) => void
   status: FilterStatus
   onStatus: (s: FilterStatus) => void
   smart: boolean
-  onSmart: (v: boolean) => void
+  /** Absent while browsing emotes: only a wearable is smart. */
+  onSmart?: (v: boolean) => void
   deals?: boolean
   onDeals?: (v: boolean) => void
   /** The emote attributes, offered while browsing emotes (the handlers' presence shows them). */
@@ -125,6 +122,8 @@ export type ShopCatalogueFiltersProps = {
   hideStatus?: boolean
   /** Hides the price range, for a status whose items have no price (Not for sale). */
   hidePrice?: boolean
+  /** What the price range is in: Credits, or Ethereum's MANA where the items are its resales. */
+  priceUnit?: 'credits' | 'mana'
   collections?: boolean
   onCollections?: () => void
   collectionsTestId?: string
@@ -141,22 +140,21 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const [openBodyShape, setOpenBodyShape] = useState(
     () => !!props.bodyShape && props.bodyShape !== 'all'
   )
-  const [openSaleType, setOpenSaleType] = useState(
-    () => !!props.listingType && props.listingType !== 'all'
-  )
   const [openPlayMode, setOpenPlayMode] = useState(
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
+  const network = props.network ?? 'all'
+  const [openAdvanced, setOpenAdvanced] = useState(() => network !== 'all')
   const bodyShapeOptions: Option[] = [
     ['all', t('filter.statusAll'), BackpackBody],
     ['male', t('itemDetail.genderMale'), BackpackGenderMale],
     ['female', t('itemDetail.genderFemale'), BackpackGenderFemale],
     ['unisex', t('itemDetail.genderUnisex'), BackpackGenderUnisex]
   ]
-  const saleTypeOptions: Option[] = [
-    ['all', t('filter.statusAll')],
-    ['primary', t('filter.primary')],
-    ['secondary', t('filter.secondary')]
+  const networkOptions: Option[] = [
+    ['all', t('filter.networkAll')],
+    ['ethereum', t('filter.ethereum')],
+    ['polygon', t('filter.polygon')]
   ]
   const playModeOptions: Option[] = [
     ['all', t('filter.statusAll')],
@@ -207,6 +205,8 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
       setSettled(true)
     }
   }
+  const inMana = props.priceUnit === 'mana'
+  const unitMark = inMana ? <ShopManaMark network="ethereum" size={16} /> : <Icon name="credits" size={16} />
   const minShown = drag.min !== undefined ? minText(drag.min) : priceMin
   const maxShown = drag.max !== undefined ? maxText(drag.max) : priceMax
   const amount = (text: string) => (text && !Number.isNaN(Number(text)) ? Number(text) : undefined)
@@ -220,16 +220,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     if (event.key === 'Enter') setSettled(true)
   }
 
-  const priceSummary = min != null || max != null ? `${priceMin || '0'}-${priceMax || '∞'}` : ''
-  const raritySummary = RARITIES.filter((r) => rarities.includes(r))
-    .map(rarityLabel)
-    .join(', ')
-  const statusSummary =
-    status === 'on_sale'
-      ? t('filter.onSale')
-      : status === 'not_for_sale'
-        ? t('filter.notForSale')
-        : ''
   // The design's shop-filters: each section a filter-section closed by its divider; the on/off filters close the
   // panel as menu items with a switch (On Sale and SMART in the design; Deals and the emote attributes here too).
   return (
@@ -267,13 +257,12 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.price')}
               open={openPrice}
               onToggle={() => setOpenPrice((o) => !o)}
-              summary={priceSummary}
             >
               <div className={styles.filter_price} onBlur={settleOnLeave}>
                 <PriceRange
                   min={{
                     label: t('assets.min'),
-                    'aria-label': t('assets.minPriceAria'),
+                    'aria-label': t(inMana ? 'assets.minPriceManaAria' : 'assets.minPriceAria'),
                     value: minShown,
                     onChange: (value) => {
                       setSettled(false)
@@ -284,7 +273,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                   }}
                   max={{
                     label: t('assets.max'),
-                    'aria-label': t('assets.maxPriceAria'),
+                    'aria-label': t(inMana ? 'assets.maxPriceManaAria' : 'assets.maxPriceAria'),
                     value: maxShown,
                     onChange: (value) => {
                       setSettled(false)
@@ -320,11 +309,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                   }}
                   ends={[
                     <>
-                      <Icon name="credits" size={16} />
+                      {unitMark}
                       {sliderMin.toLocaleString('en-US')}
                     </>,
                     <>
-                      <Icon name="credits" size={16} />
+                      {unitMark}
                       {sliderMax.toLocaleString('en-US')}
                     </>
                   ]}
@@ -339,7 +328,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           title={t('assets.rarity')}
           open={openRarity}
           onToggle={() => setOpenRarity((o) => !o)}
-          summary={raritySummary}
           testId="sidebar-section-toggle"
         >
           <ShopRarityFilter rarities={rarities} onToggle={props.onToggleRarity} />
@@ -354,7 +342,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.status')}
               open={openStatus}
               onToggle={() => setOpenStatus((o) => !o)}
-              summary={statusSummary}
             >
               <ShopStatusFilter status={status} onChange={props.onStatus} />
             </ShopFilterSection>
@@ -368,32 +355,12 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('itemDetail.bodyShape')}
               open={openBodyShape}
               onToggle={() => setOpenBodyShape((o) => !o)}
-              summary={optionLabel(bodyShapeOptions, props.bodyShape)}
             >
               <RadioGroup
                 label={t('itemDetail.bodyShape')}
                 value={props.bodyShape ?? 'all'}
                 options={bodyShapeOptions}
                 onChange={props.onBodyShape}
-              />
-            </ShopFilterSection>
-          )
-        : null}
-      {props.onListingType
-        ? (
-            <ShopFilterSection
-              variant="filterSection"
-              divider
-              title={t('filter.saleType')}
-              open={openSaleType}
-              onToggle={() => setOpenSaleType((o) => !o)}
-              summary={optionLabel(saleTypeOptions, props.listingType)}
-            >
-              <RadioGroup
-                label={t('filter.saleType')}
-                value={props.listingType ?? 'all'}
-                options={saleTypeOptions}
-                onChange={props.onListingType}
               />
             </ShopFilterSection>
           )
@@ -406,7 +373,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               title={t('filter.emotePlayMode')}
               open={openPlayMode}
               onToggle={() => setOpenPlayMode((o) => !o)}
-              summary={optionLabel(playModeOptions, props.emotePlayMode)}
             >
               <RadioGroup
                 label={t('filter.emotePlayMode')}
@@ -417,18 +383,39 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             </ShopFilterSection>
           )
         : null}
+      {props.onNetwork
+        ? (
+            <ShopFilterSection
+              variant="filterSection"
+              divider
+              title={t('filter.advanced')}
+              open={openAdvanced}
+              onToggle={() => setOpenAdvanced((o) => !o)}
+              selected={network !== 'all'}
+            >
+              <RadioGroup
+                label={t('filter.network')}
+                value={network}
+                options={networkOptions}
+                onChange={props.onNetwork}
+              />
+            </ShopFilterSection>
+          )
+        : null}
 
         {props.onDeals ? (
           <FilterSwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
         ) : null}
-        <FilterSwitchRow
-          icon={<EditorSmartOutline size={20} aria-hidden="true" />}
-          label={t('filter.smart')}
-          upper
-          checked={smart}
-          onChange={props.onSmart}
-          testId="smart-toggle"
-        />
+        {props.onSmart ? (
+          <FilterSwitchRow
+            icon={<EditorSmartOutline size={20} aria-hidden="true" />}
+            label={t('filter.smart')}
+            upper
+            checked={smart}
+            onChange={props.onSmart}
+            testId="smart-toggle"
+          />
+        ) : null}
         {props.onEmoteSound ? (
           <FilterSwitchRow
             label={t('filter.emoteWithSound')}

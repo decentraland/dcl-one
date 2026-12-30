@@ -66,6 +66,14 @@ export function eventStart(event: Pick<EventData, 'next_start_at'>): Date | null
   return Number.isNaN(at) ? null : new Date(at)
 }
 
+/** The event as it is on the date that starts at `start`: itself on its next one, and live on a later one only
+ *  while that one is on. */
+export function eventOn(event: EventData, start: Date, now: Date = new Date()): EventData {
+  if (start.getTime() === eventStart(event)?.getTime()) return event
+  const finish = new Date(start.getTime() + (event.duration ?? 0))
+  return { ...event, next_start_at: start.toISOString(), next_finish_at: finish.toISOString(), live: start <= now && now < finish }
+}
+
 /** A live event's "Started 3 hour ago"; else its start, as "4:00PM" or "TUE, SEP 08 @ 4:00PM". */
 export function eventTimeText(event: EventData, onlyHours: boolean, now: Date = new Date()): string {
   const start = eventStart(event)
@@ -94,28 +102,30 @@ export function scheduleText(start: Date, durationMs: number): string {
   return `${WEEKDAYS[start.getDay()]}, ${MONTHS[start.getMonth()]} ${two(start.getDate())} from ${paddedClock(start)} to ${paddedClock(end)} (${zone})`
 }
 
+/** The dates of a list that reads more than the next ten are not all listed in the detail. */
+const SCHEDULE_DATES = 10
+
 export function scheduleDates(event: EventData): Date[] {
   const next = eventStart(event)
   if (next == null) return []
   return event.recurrent_dates
     .map((d) => new Date(d))
     .filter((d) => !Number.isNaN(d.getTime()) && d.getTime() >= next.getTime())
+    .slice(0, SCHEDULE_DATES)
 }
 
-/** A date as the events service takes it in `from` and `to`: UTC, to the second. */
+/** A date as the events service takes it in `to`: UTC, to the second. */
 export function rangeParam(date: Date): string {
   return `${date.toISOString().slice(0, 19)}Z`
 }
 
-/** The range a calendar of `days` days from `startDay` reads. It starts a day early; the page
- *  drops what falls before `startDay`. */
-export function calendarRange(startDay: Date, days: number): { from: string; to: string } {
-  return { from: rangeParam(addDays(startDay, -1)), to: rangeParam(new Date(addDays(startDay, days).getTime() - 1000)) }
+/** What a calendar of `days` days from `startDay` reads. The service compares an event's next start alone, so the
+ *  read has no first day: an event that repeats in these days can start before them. */
+export function calendarRange(startDay: Date, days: number): { to: string } {
+  return { to: rangeParam(new Date(addDays(startDay, days).getTime() - 1000)) }
 }
 
-export function dayRange(day: Date): { from: string; to: string } {
-  return { from: rangeParam(day), to: rangeParam(new Date(addDays(day, 1).getTime() - 1000)) }
-}
+export const dayRange = (day: Date): { to: string } => calendarRange(day, 1)
 
 export type EventCardSize = 'big' | 'small'
 

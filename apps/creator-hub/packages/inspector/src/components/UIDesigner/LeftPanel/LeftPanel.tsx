@@ -1,8 +1,8 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
-import { IoAddOutline } from 'react-icons/io5';
 import { VscClose as ClearIcon } from 'react-icons/vsc';
+import { GeneralAdd } from '@dcl/one-ui';
 
 import { analytics, Event } from '../../../lib/logic/analytics';
 import { useAppSelector } from '../../../redux/hooks';
@@ -44,13 +44,16 @@ const LeftPanel: React.FC = () => {
 
   const parent = useAppSelector(getSelectedNode);
   const mobileHudSelected = useAppSelector(getMobileHudSelected);
-  const { roots, filename, emptyRoot } = useCodeState();
+  const { roots, uiFiles, filename, emptyRoot } = useCodeState();
   const tree = useUINodeTree();
 
   const term = search.trim().toLowerCase();
   const showGuis = useMemo(
-    () => !term || roots.some(root => root.name.toLowerCase().includes(term)),
-    [term, roots],
+    () =>
+      !term ||
+      roots.some(root => root.name.toLowerCase().includes(term)) ||
+      uiFiles.some(file => file.label.toLowerCase().includes(term)),
+    [term, roots, uiFiles],
   );
   const showNodes =
     !mobileHudSelected && !!filename && (!term || (!!tree && matchesFilter(tree, term)));
@@ -113,7 +116,7 @@ const LeftPanel: React.FC = () => {
                     title="New GUI"
                   >
                     {guiRipple}
-                    <IoAddOutline aria-hidden="true" />
+                    <GeneralAdd aria-hidden="true" />
                   </button>
                 </div>
                 <CodeRootsList filter={search} />
@@ -144,7 +147,7 @@ const LeftPanel: React.FC = () => {
                     title="Add widget"
                   >
                     {nodeRipple}
-                    <IoAddOutline aria-hidden="true" />
+                    <GeneralAdd aria-hidden="true" />
                   </button>
                 </div>
                 <NodeTree filter={search} />

@@ -4,5 +4,6 @@
   "category": "primitives",
   "tags": ["cube", "primitive", "shape"],
   "description": "A primitive cube. You can apply any color or texture to it.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

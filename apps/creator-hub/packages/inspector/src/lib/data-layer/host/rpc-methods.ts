@@ -4,6 +4,7 @@ import type { DataLayerRpcServer, FileSystemInterface } from '../types';
 import { readPreferencesFromFile, serializeInspectorPreferences } from '../../logic/preferences/io';
 import type { AssetData } from '../../logic/catalog';
 import type { InspectorPreferences } from '../../logic/preferences/types';
+import { isBlueprintPath } from '../../sdk/blueprints/format';
 import { EditorComponentNames } from '../../sdk/components/types';
 import {
   getRelativeResourcePath,
@@ -26,6 +27,7 @@ import { StateManager, OperationType } from './state-manager';
 import type { Operation } from './state-manager';
 import { SceneProvider } from './scene-provider';
 import { CompositeProvider, ENTITY_NAMES_PATH } from './composite-provider';
+import type { DocumentProvider } from './document-provider';
 import { UndoRedoProvider } from './undo-redo-provider';
 import { createStream } from './stream';
 
@@ -88,11 +90,32 @@ async function removeEmptyDirectoryRecursive(
   }
 }
 
+/** Tells if the folder of `filePath` lists it: an entry can be there and still not be a file that can be read. */
+async function isListed(fs: FileSystemInterface, filePath: string): Promise<boolean> {
+  try {
+    const name = fs.basename(filePath);
+    return (await fs.readdir(fs.dirname(filePath))).some(entry => entry.name === name);
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Whether the undo in an open blueprint can take the file back. One that it added, such as a model,
+ * can be in the saved blueprint and its copies by then, which that undo doesn't change.
+ */
+const isOwnFile = ({ path, prevValue }: FileOperation) =>
+  prevValue !== null || isBlueprintPath(path);
+
+/** `document`: the engine holds something else than the scene, which this keeps. */
 export async function initRpcMethods(
   fs: FileSystemInterface,
   engine: IEngine,
   addEngineListener: (fn: OnChangeFunction) => void,
-): Promise<DataLayerRpcServer & { engine: IEngine }> {
+  document?: DocumentProvider,
+): Promise<
+  DataLayerRpcServer & { engine: IEngine; settle(): Promise<void>; clearHistory(): void }
+> {
   const currentCompositeResourcePath = getCurrentCompositePath();
   let inspectorPreferences = await readPreferencesFromFile(fs, INSPECTOR_PREFERENCES_PATH);
   const getInspectorPreferences = () => inspectorPreferences;
@@ -111,13 +134,15 @@ export async function initRpcMethods(
 
   addEngineListener(stateManager.createOnChangeHandler()); // register state manager to engine changes
 
-  const sceneProvider = await SceneProvider.create(fs);
-  const compositeProvider = await CompositeProvider.create(
-    fs,
-    engine,
-    getInspectorPreferences,
-    currentCompositeResourcePath,
-  );
+  const sceneProvider = document ? null : await SceneProvider.create(fs);
+  const compositeProvider =
+    document ??
+    (await CompositeProvider.create(
+      fs,
+      engine,
+      getInspectorPreferences,
+      currentCompositeResourcePath,
+    ));
   const undoRedoProvider = await UndoRedoProvider.create(fs, engine, getComposite, {
     enableValidation: true,
     enableStateVerification: true,
@@ -128,19 +153,22 @@ export async function initRpcMethods(
 
   // order here matters!!!!: undo-redo, scene, composite
   stateManager.registerProvider(undoRedoProvider);
-  stateManager.registerProvider(sceneProvider);
+  if (sceneProvider) stateManager.registerProvider(sceneProvider);
   stateManager.registerProvider(compositeProvider);
 
-  await installBin(fs);
+  if (!document) await installBin(fs);
 
   return {
     engine,
+    /** Resolves once the edits so far are in the history. */
+    settle: () => stateManager.executeTransaction('external', async () => {}),
+    clearHistory: () => undoRedoProvider.clearHistory(),
     async redo() {
       const transaction = await stateManager.executeTransaction('redo', async () => {
         return undoRedoProvider.redo();
       });
       await compositeProvider.saveComposite(true);
-      await sceneProvider.syncFromEngine(engine);
+      await sceneProvider?.syncFromEngine(engine);
       return transaction;
     },
 
@@ -149,7 +177,7 @@ export async function initRpcMethods(
         return undoRedoProvider.undo();
       });
       await compositeProvider.saveComposite(true);
-      await sceneProvider.syncFromEngine(engine);
+      await sceneProvider?.syncFromEngine(engine);
       return transaction;
     },
 
@@ -177,6 +205,7 @@ export async function initRpcMethods(
 
     async getFiles({ path, ignore = [] }) {
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignore);
+      // the callers take the list as complete: a listed file that can not be read fails the call
       const files = await Promise.all(
         filesInDir.map(async $ => ({
           path: $,
@@ -191,8 +220,13 @@ export async function initRpcMethods(
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignoredFiles);
       const files = await Promise.all(
         filesInDir.map(async $ => {
-          const stats = await fs.stat($);
-          return { path: $, size: stats.size };
+          // the list stays complete: an entry that can not be read, such as a link to a place
+          // outside the project, has size 0
+          const size = await fs.stat($).then(
+            stats => stats.size,
+            () => 0,
+          );
+          return { path: $, size };
         }),
       );
       return { files };
@@ -243,23 +277,41 @@ export async function initRpcMethods(
       return { basePath, assets: assets.map($ => ({ path: $ })) };
     },
 
-    async importAsset({ assetPackageName, basePath, content }) {
+    async importAsset({ assetPackageName, basePath, content, editFollows }) {
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
+        const read = async (path: string) =>
+          (await fs.existFile(path)) ? await fs.readFile(path) : null;
 
-        for (const [relativePath, fileContent] of content) {
-          const importName = assetPackageName
-            ? `${assetPackageName}/${relativePath}`
-            : relativePath;
-          const filePath = (baseFolder + importName).replaceAll('//', '/');
-          const prevValue = (await fs.existFile(filePath)) ? await fs.readFile(filePath) : null;
-          undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
-          await upsertAsset(fs, filePath, fileContent);
-        }
-
-        if (undoAcc.length > 0) {
-          undoRedoProvider.addUndoFile(undoAcc);
+        undoRedoProvider.holdFileOperations();
+        try {
+          for (const [relativePath, fileContent] of content) {
+            const importName = assetPackageName
+              ? `${assetPackageName}/${relativePath}`
+              : relativePath;
+            const filePath = (baseFolder + importName).replaceAll('//', '/');
+            const prevValue = await read(filePath);
+            undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
+            await upsertAsset(fs, filePath, fileContent);
+          }
+        } catch (error) {
+          // All the files or none. Only one that can't be put back is left to undo.
+          for (const operation of undoAcc.splice(0).reverse()) {
+            const { path, prevValue } = operation;
+            try {
+              const value = await read(path);
+              const isSame =
+                value && prevValue ? Buffer.compare(value, prevValue) === 0 : value === prevValue;
+              if (!isSame) await upsertAsset(fs, path, prevValue);
+            } catch (cause) {
+              console.error(`Failed to put "${path}" back:`, cause);
+              undoAcc.push(operation);
+            }
+          }
+          throw error;
+        } finally {
+          undoRedoProvider.addUndoFile(document ? undoAcc.filter(isOwnFile) : undoAcc, editFollows);
         }
         return {};
       });
@@ -289,6 +341,11 @@ export async function initRpcMethods(
                 const prevValue = await fs.readFile(filePath);
                 await fs.rm(filePath);
                 undoAcc.push({ prevValue, newValue: null, path: filePath });
+              } else if (await isListed(fs, filePath)) {
+                // it is there but can not be read, such as a link to a place outside the
+                // project: it was not removed
+                failed.push(filePath);
+                continue;
               }
             } catch (e) {
               console.error(`Failed to delete ${filePath}:`, e);
@@ -298,7 +355,7 @@ export async function initRpcMethods(
             success.push(filePath);
           }
         } finally {
-          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc);
+          if (undoAcc.length > 0) undoRedoProvider.addUndoFile(undoAcc, req.editFollows);
         }
         return { success, failed };
       });
@@ -313,8 +370,8 @@ export async function initRpcMethods(
       await compositeProvider.saveComposite(true);
       // Picks up Scene-component edits the engine holds but no transaction has merged yet,
       // then guarantees they reached scene.json.
-      await sceneProvider.syncFromEngine(engine);
-      await sceneProvider.flush();
+      await sceneProvider?.syncFromEngine(engine);
+      await sceneProvider?.flush();
       return {};
     },
 

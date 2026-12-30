@@ -4,6 +4,7 @@ import {
   MdKeyboardArrowUp,
   MdOutlineSpeed as OptimizeIcon,
 } from 'react-icons/md';
+import { EditorNodeTypePrefab } from '@dcl/one-ui';
 import { HiOutlinePlus } from 'react-icons/hi';
 import { HiOutlineRefresh as RefreshIcon } from 'react-icons/hi';
 import { IoIosFolderOpen, IoIosUndo } from 'react-icons/io';
@@ -49,11 +50,13 @@ import { AssetsCatalog } from '../AssetsCatalog';
 import { CatalogAssetContextMenu } from '../AssetsCatalog/Asset/ContextMenu/CatalogAssetContextMenu';
 import { ProjectAssetExplorer } from '../ProjectAssetExplorer';
 import ImportAsset from '../ImportAsset';
+import { BlueprintPreview, BlueprintsTab, useBlueprints } from '../Blueprints';
 import { CustomAssets } from '../CustomAssets';
 import { RenameAsset } from '../RenameAsset';
 import { CreateCustomAsset } from '../CreateCustomAsset';
 import { CleanAssets } from '../CleanAssets';
 import { AssetSelectionProvider, PreviewPane, useAssetSelection } from '../AssetBrowserPreview';
+import { UnpublishedAssetModal } from '../UnpublishedAssetModal';
 import { ErrorBoundary } from '../ErrorBoundary';
 import type { InputRef } from '../FileInput/FileInput';
 import { Button } from '../Button';
@@ -81,7 +84,9 @@ type Props = {
 
 function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
   const dispatch = useAppDispatch();
-  const { select } = useAssetSelection();
+  const blueprints = useBlueprints();
+  const { select, selection } = useAssetSelection();
+  const selectionHasPreview = !(selection?.source === 'local' && selection.previewless);
   const [tileSize, setTileSize] = useState(DEFAULT_TILE_SIZE);
   const [showPreview, setShowPreview] = useState(true);
   const tab = useAppSelector(getSelectedAssetsTab);
@@ -102,6 +107,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
     assets: cleanAssets,
     codeScanned,
     isScanning,
+    scanFailed,
     scanAssets,
   } = useScanAssets([
     'main.composite',
@@ -293,6 +299,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
 
   const isBrowsing =
     tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets || tab === AssetsTab.AssetsPack;
+  const hasPreviewPane = isBrowsing || tab === AssetsTab.Blueprints;
 
   return (
     <div className="Assets">
@@ -416,6 +423,22 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               <span>ASSET PACKS</span>
             </div>
           </div>
+          {blueprints && (
+            <div
+              className="tab"
+              onClick={handleTabSelect(AssetsTab.Blueprints)}
+              data-test-id={AssetsTab.Blueprints}
+            >
+              <div className={cx({ underlined: tab === AssetsTab.Blueprints })}>
+                <EditorNodeTypePrefab
+                  className="blueprints-icon"
+                  size={24}
+                  aria-hidden
+                />
+                <span>BLUEPRINTS</span>
+              </div>
+            </div>
+          )}
           {debugConsoleEnabled && (
             <div
               className="tab"
@@ -442,7 +465,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
           )}
         </div>
         <div className="Assets-buttons-right">
-          {isBrowsing && !isAssetsPanelCollapsed && (
+          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <label className="Assets-size">
               <span className="visually-hidden">Thumbnail size</span>
               <input
@@ -457,7 +480,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
               />
             </label>
           )}
-          {isBrowsing && !isAssetsPanelCollapsed && (
+          {hasPreviewPane && !isAssetsPanelCollapsed && (
             <InfoTooltip
               text={showPreview ? 'Hide preview' : 'Show preview'}
               trigger={
@@ -546,6 +569,7 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
                 {tab === AssetsTab.CustomAssets && (
                   <CustomAssets onAddToFilesystem={importCustomAssetToFilesystem} />
                 )}
+                {tab === AssetsTab.Blueprints && <BlueprintsTab />}
                 {tab === AssetsTab.RenameAsset && assetToRename && (
                   <RenameAsset
                     assetId={assetToRename.id}
@@ -557,16 +581,23 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
             </div>
             {/* Collapsing only hides the body, so a mounted pane would keep its render loop and
                 avatar frame running out of sight. The selection lives above, so it comes back. */}
-            {isBrowsing && showPreview && !isAssetsPanelCollapsed && <PreviewPane />}
+            {isBrowsing && showPreview && selectionHasPreview && !isAssetsPanelCollapsed && (
+              <PreviewPane />
+            )}
+            {tab === AssetsTab.Blueprints && showPreview && !isAssetsPanelCollapsed && (
+              <BlueprintPreview />
+            )}
           </div>
         </ImportAsset>
       )}
       <CatalogAssetContextMenu />
+      <UnpublishedAssetModal />
       <CleanAssets
         isOpen={showCleanAssetsModal}
         assets={cleanAssets}
         codeScanned={codeScanned}
         isScanning={isScanning}
+        scanFailed={scanFailed}
         selectedAssets={selectedCleanAssets}
         onClose={handleCloseCleanAssetsModal}
         onScan={handleScanAssets}

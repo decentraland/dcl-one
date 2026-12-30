@@ -4,7 +4,7 @@ import fs from 'fs/promises';
 import log from 'electron-log/main';
 import { app, shell } from 'electron';
 
-import type { PreviewOptions } from '/shared/types/settings';
+import type { PreviewOptions, PreviewStartOptions } from '/shared/types/settings';
 import { PREVIEW_CLIENT } from '/shared/types/settings';
 import {
   ClientError,
@@ -35,6 +35,7 @@ import {
   spawnsMultiplayerServer,
   usesRealmServer,
 } from './realm-server-logs';
+import { restoreBlocksFiles, withoutUnusedBlocksFiles } from './blocks-files';
 import {
   addDependencyOverrides,
   clearTemplateDescription,
@@ -58,6 +59,15 @@ const RAW_GLTF_PARAM = 'lsd-raw-gltf';
 // ready. sdk-commands prints it only with a LAN IP; if none is found it never comes, so
 // the mobile start settles (with no url) shortly after instead of hanging indefinitely.
 const MOBILE_DEEPLINK_GRACE_MS = 5000;
+
+// Where the Bevy web preview opens with the `useDclDevPlay` setting on. It reads the same query
+// as the page sdk-commands opens (`preview`, `realm`, `position`).
+const DCL_DEV_PLAY_URL = 'https://dcl.dev/play/';
+
+/** The page to open for a Bevy web preview, from the URL sdk-commands printed for it. */
+function bevyWebPage(printedUrl: string, { useDclDevPlay }: PreviewStartOptions): string {
+  return useDclDevPlay ? `${DCL_DEV_PLAY_URL}${new URL(printedUrl).search}` : printedUrl;
+}
 
 const previewCache: Map<string, Preview> = new Map();
 export let deployServer: { stop: () => Promise<void> } | null = null;
@@ -321,7 +331,7 @@ function updateDeepLinkWithOpts(params: string, newOpts: PreviewOptions): string
 // port so it can connect an MCP client to it. sdk-commands accepts `--mcp-port` (≥7.25.0)
 // and forwards it to the Explorer as a deeplink param; omitted, the Explorer defaults to
 // 8123. Only honoured on the Unity (`--explorer-alpha`) path alongside `--mcp`.
-type StartOptions = PreviewOptions & { retry?: boolean; mobile?: boolean; mcpPort?: number };
+type StartOptions = PreviewStartOptions & { retry?: boolean; mobile?: boolean; mcpPort?: number };
 
 // Serializes concurrent starts per path: a second Preview press (or a mobile-QR start)
 // while a spawn is still booting must ride that spawn, not race a second one.
@@ -331,7 +341,9 @@ export async function start(path: string, opts: StartOptions): Promise<string> {
   const generation = stopGeneration(path);
 
   // A start is already underway (still booting): ride it instead of racing a
-  // second one — the sdk self-opens the client when it's ready, so there is nothing to fire.
+  // second one — it opens its client when it's ready, so there is nothing to fire.
+  // It opens with its own options and these are dropped, `useDclDevPlay` included: the editor
+  // disables Play while a preview starts, so a changed setting waits for the next press.
   // Riding one that was stopped before this call serves nothing, so start fresh after it.
   for (let pending = inflightStarts.get(path); pending; pending = inflightStarts.get(path)) {
     await pending.promise.catch(() => {});
@@ -375,6 +387,8 @@ async function getServerMode(path: string): Promise<'none' | 'realm' | 'own'> {
 
 async function doStart(path: string, opts: StartOptions, generation: number): Promise<string> {
   const { retry = true } = opts;
+  // A deploy that crashed may have left block files out of what the preview serves.
+  restoreBlocksFiles(path);
   const stopped = () => stopGeneration(path) !== generation;
 
   // The scene-level landscapeTerrain opt-out overrides the preview preference
@@ -416,8 +430,9 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
       // The Bevy web client runs in the browser; sdk-commands opened the tab on
       // launch and there's no deep-link to re-issue. Re-open the stored URL so a
       // second Preview click refocuses/reopens it. (`isPreviewRunning` already
-      // guarantees a non-empty url.)
-      await shell.openExternal(preview.url);
+      // guarantees a non-empty url.) Both web clients read the same server, so a
+      // changed `useDclDevPlay` needs no restart.
+      await shell.openExternal(bevyWebPage(preview.url, opts));
       return path;
     }
 
@@ -443,7 +458,8 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
     // option flips, mobile QR); every preview option (auth screen, terrains,
     // multi-instance, mcp, raw GLTFs, --hub) is a parameter of THAT launch, so only this
     // path takes them. Bevy (`--bevy-web`): it opens the hosted web client in the browser
-    // itself and prints no deeplink, so we wait for the browser URL it prints. Mobile
+    // itself and prints no deeplink, so we wait for the browser URL it prints; with
+    // `useDclDevPlay`, `--no-browser` keeps that page closed and we open dcl.dev/play. Mobile
     // (`--mobile`): it serves the scene and prints the LAN QR deeplink, opening no client
     // at all. Both are bare.
     const serverMode = await getServerMode(path);
@@ -451,7 +467,7 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
     const args = isMobile
       ? ['start', '--mobile', ...serverArgs]
       : isBevyWeb
-        ? ['start', '--bevy-web', ...serverArgs]
+        ? ['start', '--bevy-web', ...(opts.useDclDevPlay ? ['--no-browser'] : []), ...serverArgs]
         : [
             'start',
             '--explorer-alpha',
@@ -502,6 +518,15 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
       const bevyUrl = output.match(bevyUrlPattern)?.[0] ?? '';
       const entry = previewCache.get(path);
       if (entry?.child === process) entry.url = bevyUrl;
+      if (opts.useDclDevPlay) {
+        // A page that doesn't open leaves the preview serving, as in sdk-commands: failing
+        // here would reinstall the scene's dependencies and start it again.
+        try {
+          await shell.openExternal(bevyWebPage(bevyUrl, opts));
+        } catch (error) {
+          log.warn('[CLI] Could not open dcl.dev/play:', error);
+        }
+      }
       return path;
     }
 
@@ -599,22 +624,29 @@ export async function legacyDeploy({
   }
   excludeEditorFiles(path);
   const port = await getAvailablePort();
-  const process = run('@dcl/sdk-commands', 'sdk-commands', {
-    args: [
-      'deploy',
-      '--no-browser',
-      '--port',
-      port.toString(),
-      ...(target ? ['--target', target] : []),
-      ...(targetContent ? ['--target-content', targetContent] : []),
-    ],
-    cwd: path,
-    env: await getEnv(path),
-    workspace: path,
-  });
+  const process = await withoutUnusedBlocksFiles(
+    path,
+    async () => {
+      const deploying = run('@dcl/sdk-commands', 'sdk-commands', {
+        args: [
+          'deploy',
+          '--no-browser',
+          '--port',
+          port.toString(),
+          ...(target ? ['--target', target] : []),
+          ...(targetContent ? ['--target-content', targetContent] : []),
+        ],
+        cwd: path,
+        env: await getEnv(path),
+        workspace: path,
+      });
 
-  // App ready at
-  await process.waitFor(/listening/i, /error:/i, { reject: 'stderr' });
+      // App ready at
+      await deploying.waitFor(/listening/i, /error:/i, { reject: 'stderr' });
+      return deploying;
+    },
+    deploying => deploying.kill(),
+  );
 
   process.waitFor(/close the terminal/gi).then(() => process.kill());
 
@@ -769,22 +801,27 @@ async function startDeploy({
   const port = await getAvailablePort();
   const deployToken = support.deployResource && support.deployToken ? randomUUID() : undefined;
 
-  const { stop } = await runDeployCommand(
+  const { stop } = await withoutUnusedBlocksFiles(
     path,
-    [
-      '--dir',
-      path,
-      '--no-browser',
-      '--port',
-      port.toString(),
-      ...(target ? ['--target', target] : []),
-      ...(targetContent ? ['--target-content', targetContent] : []),
-      '--programmatic',
-      '--yes',
-      ...(support.multiScene ? ['--multi-scene'] : []),
-      ...(language ? ['--language', language] : []),
-    ],
-    deployToken,
+    () =>
+      runDeployCommand(
+        path,
+        [
+          '--dir',
+          path,
+          '--no-browser',
+          '--port',
+          port.toString(),
+          ...(target ? ['--target', target] : []),
+          ...(targetContent ? ['--target-content', targetContent] : []),
+          '--programmatic',
+          '--yes',
+          ...(support.multiScene ? ['--multi-scene'] : []),
+          ...(language ? ['--language', language] : []),
+        ],
+        deployToken,
+      ),
+    ({ stop }) => stop(),
   );
 
   deployServer = { stop };

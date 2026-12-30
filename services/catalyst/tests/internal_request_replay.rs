@@ -823,6 +823,10 @@ async fn independent_shards_progress_while_seen_and_stale_requests_do_not_write(
     )
     .await
     .unwrap();
+    // Let PostgreSQL finish the blocked statement before releasing the row.
+    // A client timeout alone leaves the server free to commit after unlock.
+    let hold = catalyst::shared::test_wait::hold_paused_clock();
+    tokio::time::pause();
     assert_eq!(
         signed_replay::admit(
             &other,
@@ -833,6 +837,8 @@ async fn independent_shards_progress_while_seen_and_stale_requests_do_not_write(
         .await,
         Err(Refusal::Unavailable)
     );
+    tokio::time::resume();
+    drop(hold);
     locked.rollback().await.unwrap();
     let after: String = sqlx::query_scalar(
         "SELECT xmin::text FROM social.internal_request_shard WHERE scope=$1 AND shard=0",
@@ -1073,13 +1079,9 @@ async fn migration_waits_for_old_writers_before_taking_its_seed_snapshot() {
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(2),async {
-        loop {
-            let waiting:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='social.internal_request_authority'::regclass AND mode='ShareRowExclusiveLock' AND NOT granted)").fetch_one(&db.pool).await.unwrap();
-            if waiting { break; }
-            tokio::task::yield_now().await;
-        }
-    }).await.unwrap();
+    assert!(catalyst::shared::test_wait::until(async || {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='social.internal_request_authority'::regclass AND mode='ShareRowExclusiveLock' AND NOT granted)").fetch_one(&db.pool).await.unwrap()
+    }).await);
     assert!(!migration.is_finished());
     old.commit().await.unwrap();
     migration.await.unwrap().unwrap();

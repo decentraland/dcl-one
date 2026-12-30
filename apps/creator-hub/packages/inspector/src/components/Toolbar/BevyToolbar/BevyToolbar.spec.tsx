@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import type * as AnalyticsModule from '../../../lib/logic/analytics';
 import { Event } from '../../../lib/logic/analytics';
+import type { BlueprintsContextValue } from '../../Blueprints/context';
+import { BlueprintsContext } from '../../Blueprints/context';
 import { setSceneRunIntent, stopScenePreview } from '../../../redux/ui';
 import BevyToolbar from './BevyToolbar';
 
@@ -14,6 +16,13 @@ const mocks = vi.hoisted(() => ({
   previewStarted: false,
   autosaveEnabled: true,
   renderer: {} as Record<string, unknown>,
+  deactivateTool: vi.fn(),
+  updateSelectedEntity: vi.fn(),
+}));
+
+vi.mock('../../../lib/tools/active', async importActual => ({
+  ...(await importActual<object>()),
+  deactivateTool: mocks.deactivateTool,
 }));
 
 vi.mock('../../../lib/logic/analytics', async importActual => ({
@@ -34,8 +43,13 @@ vi.mock('../../../redux/hooks', () => ({
     }),
 }));
 
+vi.mock('../../../hooks/sdk/useSelectedEntity', () => ({ useSelectedEntity: () => null }));
 vi.mock('../../../hooks/sdk/useSdk', () => ({
-  useSdk: () => ({ renderer: mocks.renderer, operations: {}, engine: {} }),
+  useSdk: () => ({
+    renderer: mocks.renderer,
+    operations: { updateSelectedEntity: mocks.updateSelectedEntity, dispatch: vi.fn() },
+    engine: { RootEntity: 0 },
+  }),
 }));
 
 vi.mock('../../../hooks/sdk/useInspectorUIState', () => ({
@@ -331,6 +345,21 @@ describe('BevyToolbar viewport menu', () => {
     });
   });
 
+  it('should leave the free camera as it is while a blueprint is open', () => {
+    editorCamera = createEditorCamera('free');
+    mocks.renderer = { editorCamera };
+    render(
+      <BlueprintsContext.Provider
+        value={{ tabs: { document: {} } } as unknown as BlueprintsContextValue}
+      >
+        <BevyToolbar />
+      </BlueprintsContext.Provider>,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    fireEvent.keyDown(document, { key: 'C', code: 'KeyC', keyCode: 67, shiftKey: true });
+    expect(editorCamera.setMode).not.toHaveBeenCalled();
+  });
+
   describe('when Shift+C is pressed with the player camera on', () => {
     beforeEach(() => {
       editorCamera = createEditorCamera('avatar');
@@ -393,6 +422,21 @@ describe('BevyToolbar buttons', () => {
 
     it('should show no save button', () => {
       expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    });
+  });
+
+  describe('when Edit scene settings is clicked with an editor tool open', () => {
+    beforeEach(() => {
+      mocks.autosaveEnabled = true;
+      mocks.renderer = {};
+      mocks.deactivateTool.mockClear();
+      render(<BevyToolbar />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit scene settings' }));
+    });
+
+    it('should close the tool and select the scene, so its settings show', () => {
+      expect(mocks.deactivateTool).toHaveBeenCalled();
+      expect(mocks.updateSelectedEntity).toHaveBeenCalledWith(0, false);
     });
   });
 });

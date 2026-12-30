@@ -56,11 +56,16 @@ pub struct Sample {
     pub yaw: f32,
     /// The clip the avatar plays and the transition it takes into it; `None` while it has none.
     pub selection: Option<(Clip, f32)>,
+    /// The observer's: the speed the clip plays at, as a multiple of its own; 1 for the source.
+    pub clip_speed: f32,
     /// The observer's: the source's time its playhead plays, seconds on the rig's clock
     /// ([`source_time`]); `None` for the source and for a receiver without a playhead.
     pub t_play: Option<f64>,
     /// The observer's: its playback's account of the frame, from a receiver that gives one.
     pub playback: Option<PlaybackProbe>,
+    /// The source's: how far the moving ground under it has moved since the run began; `None` off
+    /// one, and for the observer.
+    pub ground: Option<Vec3>,
 }
 
 /// The source's time a server time stands for, seconds on the rig's clock. The server stamps each
@@ -121,10 +126,14 @@ fn play(
     lose_stops: bool,
 ) -> (Recording, Probes) {
     let mut tick_t = first_tick(seed);
-    let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
+    let mut sender = Sender::new(
+        SOURCE_WALLET,
+        PulseParcelGrid::default(),
+        scenario.clips_over_pulse,
+    );
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
-    let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
+    let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if lose_stops {
         loopback.lose_stops();
     }
@@ -149,6 +158,9 @@ fn play(
             frame.t = source_t;
             if sender_frames.frame(now_ms) {
                 if let Some(sent) = sender.frame(&frame) {
+                    for registration in sent.registrations {
+                        loopback.register(now_ms, registration);
+                    }
                     loopback.send(now_ms, sent.state, sent.anim);
                 }
             }
@@ -157,8 +169,10 @@ fn play(
                 pos: frame.pos,
                 yaw: frame.yaw,
                 selection: Some((frame.clip, frame.transition)),
+                clip_speed: 1.0,
                 t_play: None,
                 playback: None,
+                ground: frame.ground,
             });
             source_i += 1;
         } else if now == tick_t {
@@ -175,11 +189,13 @@ fn play(
                     pos: pose.pos,
                     yaw: pose.yaw,
                     selection: pose.anim,
+                    clip_speed: pose.clip_speed,
                     t_play: pose
                         .playback
                         .and_then(|playback| playback.t_play)
                         .map(|server_secs| source_time(server_secs, net)),
                     playback: pose.playback,
+                    ground: None,
                 });
             }
             for probe in receiver.probes() {
@@ -235,7 +251,7 @@ mod tests {
         use crate::self_replica::server::Server;
         use dcl_component::proto_components::pulse;
 
-        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
+        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);
         let mut server = Server::new(SOURCE_WALLET);
         let frames_a_tick = (TICK / SOURCE_FRAME).round() as usize;
         let (mut inputs, mut messages) = (0, Vec::new());

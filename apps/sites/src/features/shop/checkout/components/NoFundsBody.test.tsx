@@ -47,14 +47,14 @@ function renderPending() {
 describe("the no-funds body while the card switch is still being read", () => {
   it("disables Buy while the switch is pending, so a press creates no order, and takes the packs away once it reads paused", async () => {
     const { demo, land } = renderPending();
-    await waitFor(() => expect(screen.getAllByTestId("credit-pack").length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getAllByRole("radio").length).toBeGreaterThan(0));
     const buy = screen.getByTestId("nofunds-topup");
     expect(buy).toBeDisabled();
     fireEvent.click(buy);
     await act(async () => land("paused"));
     await waitFor(() => expect(screen.queryByTestId("nofunds-topup")).toBeNull());
     expect(screen.getByTestId("nofunds-card-closed")).toHaveAttribute("data-card", "paused");
-    expect(screen.queryAllByTestId("credit-pack")).toHaveLength(0);
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
     expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
   });
 

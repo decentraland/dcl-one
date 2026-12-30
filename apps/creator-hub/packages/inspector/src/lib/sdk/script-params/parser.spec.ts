@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
-import { getScriptParams } from './parser';
+import { getScriptMethods, getScriptParams } from './parser';
 
 function classScript(constructorParams: string, leadingComment = ''): string {
   return `
@@ -489,5 +489,26 @@ describe('when a script tags its params with editor hints', () => {
     expect(params.label).not.toHaveProperty('actionsOf');
     expect(params.label).not.toHaveProperty('format');
     expect(params.label).not.toHaveProperty('enabledIf');
+  });
+});
+
+describe('getScriptMethods', () => {
+  it('should list the methods that an action can call, tagged or not', () => {
+    const source = `export class Door {
+      constructor(public src: string, public entity: Entity) {}
+      /** @action */
+      open() {}
+      public close() {}
+      private reset() {}
+      get isOpen() { return true }
+    }`;
+
+    expect(getScriptMethods(source)).toEqual(['open', 'close']);
+  });
+
+  it('should list nothing for a script that can not be parsed', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect(getScriptMethods('export class {')).toEqual([]);
   });
 });

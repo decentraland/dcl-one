@@ -218,6 +218,28 @@ impl FakeEngine {
     }
 }
 
+// In these in-process tests the bridge thread can outlive the supervisor.
+// Keep stdout open until the bridge tries to deliver a final control event
+// to the closed receiver, so it cannot reopen the FIFOs for the next engine.
+fn hold_stdout(paths: &Paths) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+        .open(&paths.ctl_out)
+        .unwrap()
+}
+
+async fn wait_for_bridge_exit(held_out: &std::fs::File) {
+    eventually("the first supervisor's bridge to end", || {
+        let mut writer = held_out;
+        writer
+            .write_all(b"@bevy-ctl {\"type\":\"stdin-closed\"}\n")
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+    })
+    .await;
+}
+
 struct Pod {
     dir: PathBuf,
     mint: Mint,
@@ -655,10 +677,13 @@ async fn a_restarted_engine_is_a_new_incarnation() {
 
     // a restarted supervisor keeps counting on the shared volume
     let dir = pod.dir.clone();
+    let held_out = hold_stdout(&Paths::in_dir(&dir));
     let (code, _) = pod.stop().await;
     assert_eq!(code, exit::TERMINATED);
     tokio::task::block_in_place(|| engine.stdin_closed());
     drop(engine);
+    wait_for_bridge_exit(&held_out).await;
+    drop(held_out);
     let pod = start(Options {
         dir: Some(dir),
         ..Default::default()
@@ -902,11 +927,7 @@ async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
         .custom_flags(nonblock)
         .open(&paths.ctl_in)
         .unwrap();
-    let held_out = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(nonblock)
-        .open(&paths.ctl_out)
-        .unwrap();
+    let held_out = hold_stdout(&paths);
     // a writer on our stdin: a read finds nothing yet instead of EOF
     let supervised = || {
         let mut buf = [0u8; 64];
@@ -919,14 +940,7 @@ async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
     assert_eq!(pod.stop().await.0, exit::TERMINATED);
     tokio::task::block_in_place(|| engine.stdin_closed());
     drop(engine);
-    // the first supervisor's bridge outlives it in this process, unlike in a pod; a control
-    // line it cannot deliver ends it, and with it the last reader of our stdout
-    eventually("the first supervisor's bridge to end", || {
-        (&held_out)
-            .write_all(b"@bevy-ctl {\"type\":\"stdin-closed\"}\n")
-            .is_err()
-    })
-    .await;
+    wait_for_bridge_exit(&held_out).await;
     assert!(stdin_ended());
 
     let pod = start(Options {

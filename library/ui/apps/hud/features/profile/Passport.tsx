@@ -14,7 +14,7 @@ import { openNameEdit } from './NameEditModal'
 import { ProfilePassport, type PassportTab } from './ProfilePassport'
 import { PassportAvatar, playPassportEmote } from './PassportAvatar'
 import styles from './ProfilePassport.module.css'
-import type { Profile } from '@explorer-core/engine/protocol'
+import type { Friend, Profile } from '@explorer-core/engine/protocol'
 import { splitName, userColor } from '@explorer-core/lib/identity'
 import { hexToColor3 } from '@explorer-core/lib/color'
 import { confirmBlock, confirmUnblock, confirmUnfriend, reportUser } from '../friends/friendDialogs'
@@ -24,19 +24,33 @@ import { openGiftPicker } from '../gifting/GiftPicker'
 import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
 import { travelToPhoto } from '../gallery/reelActions'
+import { openWebShop } from '../shop/whereShopOpens'
+import { confirmOpenLink } from '../chat/chatLinkPrompts'
 
 const AVATAR_WAIT_MS = 5000
+
+/** The dot before the passport's name. Your own passport is online: you are here. A friend's follows their status.
+ *  Nobody else's presence is known, so theirs has no dot. */
+export function passportPresence(friends: { list: readonly Friend[] }, address: string, isSelf: boolean): 'online' | 'away' | undefined {
+  if (isSelf) return 'online'
+  const a = address.toLowerCase()
+  const status = friends.list.find((f) => f.address.toLowerCase() === a)?.status
+  return status === 'online' || status === 'away' ? status : undefined
+}
 
 export function Passport({
   userId,
   onClose,
   onDirtyChange,
   discarded,
-  initialTab
+  initialTab,
+  initialBadge
 }: {
   userId: string
   /** The tab the passport opens on; Overview without it. */
   initialTab?: PassportTab
+  /** The badge the Badges tab opens on; its first badge without it. */
+  initialBadge?: string
   onClose: () => void
   onDirtyChange?: (dirty: boolean) => void
   /** Set when the player closed with "Discard": the name colour is dropped with the form edits. */
@@ -104,6 +118,18 @@ export function Passport({
       if (opening === 'unavailable' && topPopupOrder() === top) shopItem(urn, kind)
     })
   }
+  // EXPLORE THE SHOP, on a Creations tab with nothing to show: the Shop in the passport's place where the session
+  // opens it here, else the web Shop in a new tab, the passport staying.
+  const showShop = useRef(session.shop.show)
+  showShop.current = session.shop.show
+  const exploreShop = (): void => {
+    if (showShop.current == null) return openWebShop()
+    leaveFor(showShop, (show) => show())
+  }
+  // GO TO GALLERY, on your own Photos tab with nothing to show: the Gallery page in the passport's place.
+  const showGallery = useRef<(() => void) | undefined>(session.gallery.show)
+  showGallery.current = session.gallery.show
+  const openGallery = (): void => leaveFor(showGallery, (show) => show())
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -157,10 +183,17 @@ export function Passport({
   const friendUser = { address: userId, name: profile.name, picture: profile.picture }
   const inviteItems = useInviteToCommunityItems(userId, offersInvite(isSelf))
   // Waits for your own profile, so your own passport never asks.
-  const { loadMutuals } = session.friends
+  const { loadMutuals, loadFriendCount } = session.friends
   useEffect(() => {
     if (meKnown && !isSelf) loadMutuals(userId)
   }, [meKnown, isSelf, userId, loadMutuals])
+  // Asked when the passport opens and again when the count may have changed: your friendship with
+  // this player, or on your own passport the length of your friends list.
+  const relationship = relationshipOf(session.friends, userId)
+  const countChanges = isSelf ? session.friends.list.length : relationship
+  useEffect(() => {
+    if (meKnown) loadFriendCount(userId)
+  }, [meKnown, userId, countChanges, loadFriendCount])
 
   // Only your own passport can be edited, so the claimed-name list is only worth fetching there.
   useEffect(() => {
@@ -186,7 +219,10 @@ export function Passport({
       onPlayEmote={look != null ? playPassportEmote : undefined}
       onShopItem={openShopItem != null ? shopItem : undefined}
       onBuyItem={openShopItem != null && buyShopItem != null ? buyItem : undefined}
+      onExploreShop={exploreShop}
+      onOpenGallery={isSelf ? openGallery : undefined}
       initialTab={initialTab}
+      initialBadge={initialBadge}
       onDirtyChange={reportDirty}
       editing={
         isSelf && session.profile.data != null
@@ -200,7 +236,8 @@ export function Passport({
             }
           : undefined
       }
-      relationship={relationshipOf(session.friends, userId)}
+      relationship={relationship}
+      presence={passportPresence(session.friends, userId, isSelf)}
       blockedBy={session.friends.blockedBy.includes(a)}
       onAddFriend={() => openFriendRequest('send', friendUser)}
       onMessage={(a) => {
@@ -217,6 +254,7 @@ export function Passport({
       onUnblock={() => void confirmUnblock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('unblock', userId))}
       onBlock={() => void confirmBlock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('block', userId))}
       onReport={() => void reportUser(session.profile.data?.address, userId, session.openExternalUrl)}
+      onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)}
       onJump={
         !isSelf && canJumpToFriend(session.friends, userId)
           ? (a) => void jumpToFriend(session.map, a, 'passport').then((to) => to != null && onClose())
@@ -233,6 +271,7 @@ export function Passport({
       }
       inviteItems={inviteItems}
       mutuals={isSelf ? undefined : session.friends.mutuals[a]}
+      friendCount={session.friends.friendCounts[a]}
       onClose={onClose}
       photoActions={{
         setPublic: session.gallery.setPublic,
@@ -261,8 +300,8 @@ const confirmDiscardEdits = (): Promise<boolean> =>
     cancelLabel: 'Keep editing'
   })
 
-/** Open a user's full-screen passport as a popup, on `tab` when given. */
-export function openPassport(userId: string, tab?: PassportTab): () => void {
+/** Open a user's full-screen passport as a popup, on `tab` when given, and with Badges at `badge` when given. */
+export function openPassport(userId: string, tab?: PassportTab, badge?: string): () => void {
   // Unsaved edits, kept current by the passport. A stray click on the scrim is refused outright;
   // a deliberate close — the ×, or the Escape/Cancel action, which the popup layer routes through
   // the same guard — asks first.
@@ -274,6 +313,7 @@ export function openPassport(userId: string, tab?: PassportTab): () => void {
       <Passport
         userId={userId}
         initialTab={tab}
+        initialBadge={badge}
         onClose={close}
         discarded={discarded}
         onDirtyChange={(d) => {

@@ -1,8 +1,7 @@
-// from: shop-server@dc1a8be96:src/ports/notify/component.ts (upsertRequest, getRequest, getPendingForItem, markNotified, unsubscribe)
+// from: shop-server@dc1a8be96:src/ports/notify/component.ts (upsertRequest, getRequest, unsubscribe)
 //! The waitlist rows (`shop.item_notify_requests`): the signer's upsert,
-//! the read, the keyset page of an item's pending subscribers and the
-//! opt-out. Marking a row notified happens in the delivery's own statement
-//! (`delivery::record`), together with its outbox row.
+//! the read and the opt-out. The delivery reads an item's pending rows and
+//! marks them notified in its own statements ([`super::delivery`]).
 
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
@@ -195,27 +194,6 @@ impl Subscriptions {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(to_request))
-    }
-
-    /// A page of an item's pending subscribers in `id` order, after `after_id`.
-    pub async fn pending_for_item(
-        &self,
-        contract: &str,
-        item_id: &str,
-        after_id: i64,
-        limit: i64,
-    ) -> sqlx::Result<Vec<NotifyRequest>> {
-        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM shop.item_notify_requests \
-             WHERE contract_address = $1 AND item_id = $2 AND status = 'pending' AND id > $3 ORDER BY id LIMIT $4"
-        )))
-        .bind(contract)
-        .bind(item_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(to_request).collect())
     }
 
     /// Opt-out: one item when `scope` is given, every row of the account

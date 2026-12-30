@@ -6,11 +6,13 @@ import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
 import { useAssetOptions } from '../../../hooks/useAssetOptions';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
+import { useEditorTools } from '../../EditorTools';
 import { FileUploadField, Dropdown, Label, InfoTooltip } from '../../ui';
+import { Button } from '../../Button';
 import { Message, MessageType } from '../../ui/Message';
 import { ACCEPTED_FILE_TYPES } from '../../ui/FileUploadField/types';
 import { useAppSelector } from '../../../redux/hooks';
-import { selectAssetCatalog } from '../../../redux/app';
+import { selectAssetCatalog, selectProjectFiles } from '../../../redux/app';
 import {
   fromGltf,
   toGltf,
@@ -19,6 +21,7 @@ import {
   isModel,
   VISIBLE_COLLIDER_TRIANGLE_LIMIT,
 } from './utils';
+import { activateTool } from '../../../lib/tools/active';
 import { useVisibleTriangles } from './useVisibleTriangles';
 import type { Props } from './types';
 
@@ -26,17 +29,19 @@ import './GltfInspector.css';
 
 export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const files = useAppSelector(selectAssetCatalog);
+  const projectFiles = useAppSelector(selectProjectFiles);
   const modelOptions = useAssetOptions(ACCEPTED_FILE_TYPES['model']);
   const { GltfContainer } = sdk.components;
+  const tools = useEditorTools();
 
   const hasGltf = useHasComponent(entity, GltfContainer);
   const handleInputValidation = useCallback(
-    ({ src }: { src: string }) => !!files && isValidInput(files, src),
-    [files],
+    ({ src }: { src: string }) => !!files && isValidInput(files, src, projectFiles?.paths),
+    [files, projectFiles],
   );
   const { getInputProps, isValid } = useComponentInput(entity, GltfContainer, fromGltf, toGltf, {
     validateInput: handleInputValidation,
-    deps: [files],
+    deps: [files, projectFiles],
   });
 
   const handleRemove = useCallback(async () => {
@@ -71,6 +76,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   if (!hasGltf) return null;
 
+  const { src } = GltfContainer.get(entity);
+  const editor = tools.find(tool => tool.editModel?.applies(src));
+
   return (
     <Container
       label="GLTF"
@@ -97,6 +105,21 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           isValidFile={isModel}
         />
       </Block>
+      {editor?.editModel && (
+        <Block>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              activateTool(editor, sdk, editor.editModel!.action(entity)).catch(e =>
+                console.error(`Could not start ${editor.label}`, e),
+              );
+            }}
+          >
+            {editor.editModel.label}
+          </Button>
+        </Block>
+      )}
       <div className="column">
         <Label
           text="Collisions"

@@ -4,11 +4,13 @@
 
 import { ShopManaMark as ManaMark, useCurrencyName, useCurrencyTipsOn } from "@dcl/one-ui";
 import accessibility from "../ShopAccessibility.module.css";
-import { formatMana, manaWei, type ManaWei } from "@shop/model/money";
+import { formatMana, type ManaWei } from "@shop/model/money";
 import "./land.css";
 
+/** Any amount, even one over what a contract takes: this only prints it, and a listing may carry one. A negative one is none. */
 export function manaText(wei: bigint | string): string {
-  return formatMana(manaWei(typeof wei === "string" ? BigInt(wei) : wei) as ManaWei, { group: true });
+  const amount = typeof wei === "string" ? BigInt(wei) : wei;
+  return amount < 0n ? "\u2014" : formatMana(amount as ManaWei, { group: true });
 }
 
 /**
@@ -34,6 +36,9 @@ export function Mana({ wei, text, network = "ethereum", suffix }: { wei?: bigint
     </span>
   );
 }
+
+/** The MANA a price is in, by the network its row names. */
+export const manaNetwork = (network?: string) => (network === "MATIC" || network === "polygon" ? "polygon" : "ethereum");
 
 /** The MANA a figure beside an (aria-hidden) mark is in, for assistive technology: " MANA on Ethereum". */
 export function ManaName({ network = "ethereum" }: { network?: "ethereum" | "polygon" }) {

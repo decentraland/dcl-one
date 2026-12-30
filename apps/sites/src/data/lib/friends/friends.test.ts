@@ -15,7 +15,6 @@ import {
   fetchFriendsCount,
   fetchFriendsPage,
   fetchFriendship,
-  fetchMutualFriendsCount,
   fetchMutualFriendsPage,
   setBlocked,
 } from "./friends";
@@ -60,15 +59,13 @@ describe("friends reads", () => {
     await expect(fetchFriendship(identity, OTHER)).rejects.toThrow();
   });
 
-  it("counts the member's friends, and the mutual ones, from a one-row page's total", async () => {
+  it("counts the member's friends from a one-row page's total", async () => {
     client.signedGetJSON.mockResolvedValue({ data: { results: [{ address: OTHER }], total: 17, page: 1, pages: 17, limit: 1 } });
 
     await expect(fetchFriendsCount(identity)).resolves.toBe(17);
-    await expect(fetchMutualFriendsCount(identity, OTHER)).resolves.toBe(17);
 
     expect(client.signedGetJSON.mock.calls.map(([path, opts]) => [path, opts.query])).toEqual([
       ["/v2/friends", { limit: 1, offset: 0 }],
-      [`/v2/users/${OTHER}/mutual-friends`, { limit: 1, offset: 0 }],
     ]);
   });
 

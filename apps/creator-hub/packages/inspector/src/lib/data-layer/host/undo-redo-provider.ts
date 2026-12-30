@@ -18,6 +18,9 @@ import {
 } from './state-manager';
 import { ErrorHandler } from './error-handler';
 
+/** How long files wait for an edit that is sure to follow, which can take a large scene a while. */
+const EDIT_WAIT_MS = 10_000;
+
 export type UndoRedoCrdt = { $case: 'crdt'; operations: CrdtOperation[] };
 export type UndoRedoFile = { $case: 'file'; operations: FileOperation[] };
 export type UndoRedoComposite = {
@@ -761,12 +764,21 @@ export class UndoRedoProvider implements StateProvider {
     }
   }
 
-  addUndoFile(operations: FileOperation[]): void {
-    if (operations.length === 0) {
+  /**
+   * Keeps the file operations that wait for what follows them waiting while more files are written,
+   * which can take longer than the window. The `addUndoFile` after the write opens it again.
+   */
+  holdFileOperations(): void {
+    if (this.deferredTimeout) clearTimeout(this.deferredTimeout);
+    this.deferredTimeout = null;
+  }
+
+  addUndoFile(operations: FileOperation[], editFollows = false): void {
+    if (operations.length === 0 && !this.deferredFileOperations) {
       return;
     }
     // start deferred mode to potentially group with subsequent CRDT operations
-    this.startDeferredMode(operations);
+    this.startDeferredMode(operations, editFollows ? EDIT_WAIT_MS : undefined);
   }
 
   addUndoComposite(fileOperations: FileOperation[], crdtOperations: CrdtOperation[]): void {
@@ -778,7 +790,7 @@ export class UndoRedoProvider implements StateProvider {
     this.saveToStorage();
   }
 
-  startDeferredMode(fileOperations: FileOperation[]): void {
+  startDeferredMode(fileOperations: FileOperation[], waitMs = 100): void {
     if (this.deferredTimeout) {
       clearTimeout(this.deferredTimeout);
     }
@@ -798,7 +810,7 @@ export class UndoRedoProvider implements StateProvider {
         this.deferredFileOperations = null;
       }
       this.deferredTimeout = null;
-    }, 100); // 100ms timeout - should be enough for immediate CRDT operations
+    }, waitMs); // the default should be enough for immediate CRDT operations
   }
 
   endDeferredMode(): void {

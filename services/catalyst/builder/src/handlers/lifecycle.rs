@@ -14,8 +14,6 @@ use crate::auth::Signed;
 use crate::collections::approval;
 use crate::collections::lifecycle;
 use crate::collections::publish_third_party;
-use crate::curation::forum_posts;
-use crate::curation::slack::Notice;
 use crate::http::{ApiData, ApiError, iso};
 use crate::terms;
 
@@ -49,7 +47,7 @@ pub async fn owner_sync(
     Signed(signer): Signed,
     Path(id): Path<String>,
 ) -> Result<Json<ApiData<Value>>, ApiError> {
-    let sync = access::sync_collection(&state, &signer, &id).await?;
+    let sync = access::sync_owner(&state, &signer, &id).await?;
     if sync.third_party() {
         return Err(
             ApiError::bad_request("Third party collections have no on-chain owner")
@@ -92,24 +90,7 @@ pub async fn publish(
     let published = match access::publish_third_party(sync) {
         Ok(grant) => {
             let request = publish_third_party::parse(&body)?;
-            let published = publish_third_party::publish(&state, &grant, &request).await?;
-            let name = published.collection["name"].as_str().unwrap_or_default();
-            state.notices.send(
-                &state.guarded,
-                grant.id(),
-                name,
-                grant.signer(),
-                Notice::ThirdPartyPublished {
-                    items: published.items.len(),
-                },
-            );
-            let items: Vec<uuid::Uuid> = published
-                .item_curations
-                .iter()
-                .map(|curation| curation.item_id)
-                .collect();
-            forum_posts::open(&state, grant.id(), Some(items));
-            serde_json::to_value(published)
+            serde_json::to_value(publish_third_party::publish(&state, &grant, &request).await?)
         }
         Err(sync) => {
             let listing = crate::limits::Listing {
@@ -117,12 +98,7 @@ pub async fn publish(
                 headers: &headers,
                 signer: signer.as_str(),
             };
-            let id = sync.id();
-            let published = lifecycle::publish(&state, &sync, &listing).await?;
-            if published.completed {
-                forum_posts::open(&state, id, None);
-            }
-            serde_json::to_value(published)
+            serde_json::to_value(lifecycle::publish(&state, &sync, &listing).await?)
         }
     };
     Ok(Json(ApiData::ok(published.map_err(|e| {

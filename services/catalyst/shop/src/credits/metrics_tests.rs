@@ -7,7 +7,7 @@ use chrono::NaiveDateTime;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::authorize::{LIVE_STATUSES, NewAuthorization};
+use super::authorize::{LIVE_STATUSES, NewGroup};
 use super::metrics::{self, Snapshot};
 use super::packs::PackRow;
 use super::receipts;
@@ -21,7 +21,7 @@ use crate::http::Outbound;
 use crate::shared::notifications::SendFailure;
 
 /// A recorder with the credits families declared, and its exposition.
-fn recorder() -> (
+pub(super) fn recorder() -> (
     dcl_metrics::PrometheusRecorder,
     dcl_metrics::PrometheusHandle,
 ) {
@@ -35,7 +35,7 @@ fn recorder() -> (
 }
 
 /// The value of one rendered series (`name{labels}`), 0 when absent.
-fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
+pub(super) fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
     handle
         .render()
         .lines()
@@ -44,6 +44,16 @@ fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
             rest.starts_with(' ').then(|| rest.trim().parse().unwrap())
         })
         .unwrap_or(0.0)
+}
+
+#[test]
+fn wallet_flags_distinguish_legacy_ingress_from_ignored_messages() {
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    super::wallet_flags::observe_stray();
+    super::wallet_flags::observe_stray();
+    assert_eq!(value(&handle, "credits_wallet_flags_received_total"), 0.0);
+    assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
 }
 
 fn paid_session(session: &str, pi: &str, cents: i64, currency: &str) -> String {
@@ -170,7 +180,7 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     // A dispute after the buyer spent most of the credits: a shortfall.
     state
         .credits
-        .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), &json!({}))
+        .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), None, &json!({}))
         .await
         .unwrap();
     assert_eq!(
@@ -297,10 +307,10 @@ async fn the_receipt_job_counts_terminal_receipts() {
     db.drop().await;
 }
 
-/// Each pledge transition counts once: a reservation and an insert
-/// (`authorized`), a cancel (`retired`), and both expiry sweeps (the
-/// credits' own and the outbox tick's), which turn a retired pledge
-/// `released` and a live one `expired`.
+/// Each pledge transition counts once: a reservation (`authorized`), a
+/// cancel (`retired`), and both expiry sweeps (the credits' own and the
+/// outbox tick's), which turn a retired pledge `released` and a live one
+/// `expired`.
 #[tokio::test]
 async fn every_pledge_transition_is_counted() {
     let Some(db) = OwnDatabase::create("metrics_pledges").await else {
@@ -325,7 +335,7 @@ async fn every_pledge_transition_is_counted() {
     for id in &ids[1..] {
         state
             .credits
-            .insert_authorization(&new_pledge(id, &wallet, later))
+            .reserve_authorization(&new_pledge(id, &wallet, later), &unique("idem"))
             .await
             .unwrap();
     }
@@ -457,9 +467,8 @@ async fn a_use_after_its_hold_ended_is_recovered() {
     db.drop().await;
 }
 
-/// A use the wallet cannot cover (another live pledge holds the rest) is
-/// not settled and not counted; the snapshot reads it as unpaid, the
-/// double-spend gauge.
+/// A use the wallet cannot cover is not settled and not counted; the
+/// snapshot reads it as unpaid, the double-spend gauge.
 #[tokio::test]
 async fn an_uncovered_use_is_unpaid() {
     let Some(db) = OwnDatabase::create("metrics_unpaid").await else {
@@ -469,7 +478,7 @@ async fn an_uncovered_use_is_unpaid() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
     let wallet = scratch_wallet().address;
-    seed_wallet(&pool, &wallet, "0", "100").await;
+    seed_wallet(&pool, &wallet, "0", "50").await;
     let (uncovered, other) = (salt(), salt());
     let later = super::store::now() + chrono::Duration::minutes(10);
     authorization(&pool, &uncovered, &wallet, 600, "authorized", later).await;
@@ -489,22 +498,8 @@ async fn an_uncovered_use_is_unpaid() {
     db.drop().await;
 }
 
-fn new_pledge<'a>(
-    id: &'a str,
-    address: &'a str,
-    expires_at: NaiveDateTime,
-) -> NewAuthorization<'a> {
-    NewAuthorization {
-        id,
-        address,
-        usd_cents: 100,
-        amount_wei: "1",
-        trade_id: None,
-        contract_address: None,
-        item_id: None,
-        source: None,
-        expires_at,
-    }
+fn new_pledge<'a>(id: &'a str, address: &'a str, expires_at: NaiveDateTime) -> NewGroup<'a> {
+    super::fixtures::pledge(id, address, 100, expires_at)
 }
 
 fn state_credits(pool: &PgPool) -> super::store::Credits {
@@ -564,17 +559,26 @@ async fn the_snapshot_reads_live_pledges_and_pending_revocations() {
 fn the_families_register_and_render() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
-    metrics::revocations(1, 2, 3);
+    metrics::revocations(&crate::credits::settlement::RevocationOutcome {
+        sent: 1,
+        confirmed: 2,
+        failed: 3,
+        ..Default::default()
+    });
+    metrics::revocations_expired(4);
     metrics::usage_index(true, Some(12.5));
     metrics::settlement("remainder", false);
+    metrics::settlement(crate::credits::settlement::SPENT_ELSEWHERE, false);
     let rendered = handle.render();
     for line in [
         "credits_revocations_total{status=\"sent\"} 1",
         "credits_revocations_total{status=\"confirmed\"} 2",
         "credits_revocations_total{status=\"failed\"} 3",
+        "credits_revocations_total{status=\"expired\"} 4",
         "credits_usage_index_ready 1",
         "credits_usage_index_lag_seconds 12.5",
         "credits_settlements_total{kind=\"remainder\",recovered=\"false\"} 1",
+        "credits_settlements_total{kind=\"spent_elsewhere\",recovered=\"false\"} 1",
         "# HELP credits_revocations_total",
     ] {
         assert!(rendered.contains(line), "missing {line}:\n{rendered}");
@@ -583,7 +587,7 @@ fn the_families_register_and_render() {
         metrics::SNAPSHOT_SQL
             .matches(&format!("status IN {LIVE_STATUSES}"))
             .count(),
-        2
+        1
     );
 }
 
@@ -596,6 +600,79 @@ async fn wait_for(handle: &dcl_metrics::PrometheusHandle, series: &str, want: f6
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("{series} never read {want}:\n{}", handle.render());
+}
+
+/// A completed pass cancels its own token, but the snapshot must survive until
+/// the report loses its lease. Reacquiring the lease must arm a fresh clear.
+#[tokio::test]
+async fn settlement_gauges_follow_the_report_lease_through_loss_and_shutdown() {
+    use crate::jobs::{Jobs, LeaseSettings, Leases};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(db) = OwnDatabase::create("settlement_lease").await else {
+        return;
+    };
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    authorization(
+        &db.pool,
+        &salt(),
+        &scratch_wallet().address,
+        100,
+        "authorized",
+        super::store::now() + chrono::Duration::minutes(10),
+    )
+    .await;
+    let settings = LeaseSettings {
+        // Drive the first keepalive only after the peer takes the lease.
+        keepalive: Duration::from_secs(60),
+        poll: Duration::from_millis(100),
+        ..Default::default()
+    };
+    let jobs = Jobs::with_leases(db.pool.clone(), settings.clone()).with_first_pass_now(true);
+    super::settlement::register_report(
+        &jobs,
+        state_credits(&db.pool),
+        true,
+        Duration::from_secs(3600),
+    );
+    jobs.start_expiry_dispatcher();
+    let leases = jobs.leases().unwrap();
+    wait_for(&handle, "credits_pledges_live", 1.0).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(leases.held(), ["credits-settlement-report"]);
+    assert_eq!(value(&handle, "credits_pledged_usd_cents"), 100.0);
+
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(leases.backend_pid().await.unwrap())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    let peer = Arc::new(Leases::new(db.pool.clone(), settings));
+    let held = peer
+        .try_acquire("credits-settlement-report")
+        .await
+        .unwrap()
+        .unwrap();
+    leases.keepalive_once().await;
+    wait_for(&handle, "credits_pledges_live", 0.0).await;
+    assert_eq!(value(&handle, "credits_pledged_usd_cents"), 0.0);
+
+    held.release().await;
+    wait_for(&handle, "credits_pledges_live", 1.0).await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    wait_for(&handle, "credits_pledges_live", 0.0).await;
+    assert!(leases.held().is_empty());
+    drop(peer);
+    db.drop().await;
 }
 
 /// A job's gauges read 0 once the lease they were set under ends (here the
@@ -621,14 +698,17 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
     )
     .await;
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-    super::settlement::spawn_settlement_job(
+    super::settlement::register_report(
         &jobs,
         state_credits(&pool),
-        None,
         true,
         std::time::Duration::from_secs(3600),
     );
+    assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
+    jobs.start_expiry_dispatcher();
     wait_for(&handle, "credits_pledges_live", 1.0).await;
+    tokio::task::yield_now().await;
+    assert_eq!(value(&handle, "credits_pledges_live"), 1.0);
     jobs.shutdown(std::time::Duration::from_secs(5)).await;
     wait_for(&handle, "credits_pledges_live", 0.0).await;
 
@@ -648,11 +728,10 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         Outbound::for_tests(),
         settings,
         std::sync::Arc::new(super::tests::FakeMarket::default()),
-        std::sync::Arc::new(super::tests::MockPayments::default()),
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-    state.spawn_jobs(&jobs);
+    state.spawn_jobs(&jobs).await;
     wait_for(&handle, "credits_usage_index_ready", 1.0).await;
     assert!(value(&handle, "credits_usage_index_lag_seconds") >= 60.0);
     jobs.shutdown(std::time::Duration::from_secs(5)).await;

@@ -1,7 +1,8 @@
 use std::f32::consts::TAU;
 
+use avatar::animate::remote_stance::MovementSceneClips;
 use bevy::{
-    diagnostic::FrameCount,
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, FrameCount, RegisterDiagnostic},
     math::{DVec2, DVec3},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -11,12 +12,14 @@ use common::{
     inputs::MOVE_SET,
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, GroundCarry,
-        LocomotionSpeeds, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes, PrimaryUser,
+        avatar_tilt_quat, names_local_file_paths, AppConfig, AvatarDynamicState,
+        EngineMovementControl, GroundCarry, LocalFilePathsClip, LocomotionSpeeds, PermissionState,
+        PermissionType, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes, PrimaryUser,
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest,
         EMOTE_TRANSITION_SECONDS,
     },
 };
+use comms::global_crdt::scene_anim_urn;
 use dcl_component::{
     proto_components::{
         common::Vector3,
@@ -31,11 +34,12 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 use input_manager::{InputManager, InputPriority};
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
-    IpfsAssetServer,
+    IpfsAssetServer, IpfsContext,
 };
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
+    permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
         avatar_modifier_area::InputModifier,
@@ -69,6 +73,7 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<AvatarMovementInfo>();
         app.add_event::<PlayerTeleported>();
         app.init_resource::<LastMovementStep>();
+        app.register_diagnostic(reused_reply_diagnostic());
         app.register_required_components::<PrimaryUser, LocomotionSpeeds>();
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
         app.init_resource::<CollisionPush>();
@@ -95,6 +100,7 @@ impl Plugin for AvatarMovementPlugin {
                     )
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
+                find_movement_scene_clips,
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),
@@ -168,36 +174,76 @@ fn update_priority_scene(
     }
 }
 
+/// The content hash of `file` in the scene `scene_hash`, by the scene's content map.
+fn scene_file_hash(scene_hash: &str, file: &str, ipfs: &IpfsContext) -> Option<String> {
+    let file = IpfsType::new_content_file(scene_hash.to_owned(), file.to_lowercase());
+    IpfsPath::new(file).hash(ipfs)
+}
+
+/// Gives the movement scene's fall, slide and hard landing clips to the remote avatars whose
+/// clients send those states and no clip.
+fn find_movement_scene_clips(
+    mut commands: Commands,
+    started: Query<(Entity, &RendererSceneContext), Added<RendererSceneContext>>,
+    portables: Res<PortableScenes>,
+    ipfas: IpfsAssetServer,
+) {
+    for (entity, scene) in &started {
+        if !is_startup_portable(scene, &portables) {
+            continue;
+        }
+        let ipfs_ctx = ipfas.ipfs().context.blocking_read();
+        let clips = MovementSceneClips::resolve(&scene.hash, |file| {
+            scene_file_hash(&scene.hash, file, &ipfs_ctx)
+        });
+        if let Some(clips) = clips {
+            commands.entity(entity).try_insert(clips);
+        }
+    }
+}
+
 // Resolves the active scene's `MovementAnimation.src` against the scene content map
 // (path -> content hash) and writes a ready-to-play request onto the primary player's
 // `SceneDrivenAnim` component for the avatar animation system to consume.
 //
 // A held physics suppression does not stop it: the engine moves the avatar itself then and reports
 // that velocity (`AvatarMovementInfo::actual_velocity`), and the scene still animates the avatar.
+//
+// A clip from a scene served by a local dev server is withheld from other players until
+// [`PermissionType::SendLocalFilePaths`] allows it, asked for each clip the scene plays
+// ([`LocalFilePathsClip`]), if it is a scene that asks
+// ([`RendererSceneContext::asks_to_send_local_file_paths`]).
 fn update_scene_driven_animation(
     mut commands: Commands,
-    player: Query<(Entity, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
+    player: Query<
+        (
+            Entity,
+            &ActivePlayerComponent<AvatarMovement>,
+            Option<&LocalFilePathsClip>,
+        ),
+        With<PrimaryUser>,
+    >,
     scenes: Query<&RendererSceneContext>,
     portables: Res<PortableScenes>,
     ipfas: IpfsAssetServer,
+    // a clip by its scene and content hash
+    mut permission: Permission<(Entity, String)>,
     mut logged_failures: Local<HashSet<String>>,
 ) {
-    let Ok((primary, active)) = player.single() else {
+    const TY: PermissionType = PermissionType::SendLocalFilePaths;
+    let Ok((primary, active, asked)) = player.single() else {
         return;
     };
+    let scene_ent = active.scene();
+
     let request = (|| {
         let anim = active.component.animation.as_ref()?;
-        let scene_ent = active.scene();
         if scene_ent == Entity::PLACEHOLDER {
             return None;
         }
         let ctx = scenes.get(scene_ent).ok()?;
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-            ctx.hash.to_string(),
-            anim.src.to_lowercase(),
-        ));
         let ipfs_ctx = ipfas.ipfs().context.blocking_read();
-        let Some(content_hash) = ipfs_path.hash(&ipfs_ctx) else {
+        let Some(content_hash) = scene_file_hash(&ctx.hash, &anim.src, &ipfs_ctx) else {
             if logged_failures.insert(anim.src.clone()) {
                 warn!(
                     "scene-driven movement animation path not found in scene content map: {}",
@@ -213,11 +259,7 @@ fn update_scene_driven_animation(
             .sounds
             .iter()
             .filter_map(|sound_src| {
-                let sound_path = IpfsPath::new(IpfsType::new_content_file(
-                    ctx.hash.to_string(),
-                    sound_src.to_lowercase(),
-                ));
-                match sound_path.hash(&ipfs_ctx) {
+                match scene_file_hash(&ctx.hash, sound_src, &ipfs_ctx) {
                     Some(h) => Some(h),
                     None => {
                         if logged_failures.insert(sound_src.clone()) {
@@ -233,10 +275,7 @@ fn update_scene_driven_animation(
 
         // The `-false` suffix is a fixed part of the scene-emote URN format here;
         // loop behavior is carried separately in SceneDrivenAnimationRequest.r#loop.
-        let urn = format!(
-            "urn:decentraland:off-chain:scene-emote:{}-{}-false",
-            ctx.hash, content_hash
-        );
+        let urn = scene_anim_urn(&ctx.hash, &content_hash);
         Some(SceneDrivenAnimationRequest {
             src: anim.src.clone(),
             urn,
@@ -251,6 +290,63 @@ fn update_scene_driven_animation(
             movement_scene: is_startup_portable(ctx, &portables),
         })
     })();
+
+    let clip = request
+        .as_ref()
+        .filter(|request| names_local_file_paths(&request.scene_hash))
+        .map(|request| (scene_ent, request.content_hash.clone()));
+    // a question whose scene has gone is withdrawn: nothing can play its clip again
+    permission.withdraw_gone_scenes(TY);
+    let mut local_clip = asked.cloned();
+    // asked before draining, so that an answer the stored rules give at once applies this frame;
+    // a clip that plays again is asked again
+    match clip {
+        Some((scene, content_hash)) => {
+            if local_clip
+                .as_ref()
+                .is_none_or(|asked| (asked.scene, &asked.content_hash) != (scene, &content_hash))
+            {
+                let answer = if scenes
+                    .get(scene)
+                    .is_ok_and(|ctx| !ctx.asks_to_send_local_file_paths())
+                {
+                    PermissionState::Resolved(true)
+                } else {
+                    permission.check_unique(TY, scene, (scene, content_hash.clone()), None, true);
+                    PermissionState::Pending
+                };
+                local_clip = Some(LocalFilePathsClip {
+                    scene,
+                    content_hash,
+                    answer,
+                });
+            }
+        }
+        None => local_clip = None,
+    }
+    // an answer for a clip no longer playing is dropped
+    let mut answers: Vec<_> = permission
+        .drain_success(TY)
+        .map(|clip| (clip, true))
+        .collect();
+    answers.extend(permission.drain_fail(TY).map(|clip| (clip, false)));
+    for ((scene, content_hash), allowed) in answers {
+        if let Some(asked) = local_clip
+            .as_mut()
+            .filter(|asked| (asked.scene, &asked.content_hash) == (scene, &content_hash))
+        {
+            asked.answer = PermissionState::Resolved(allowed);
+        }
+    }
+    match local_clip {
+        Some(local_clip) if asked != Some(&local_clip) => {
+            commands.entity(primary).try_insert(local_clip);
+        }
+        None if asked.is_some() => {
+            commands.entity(primary).try_remove::<LocalFilePathsClip>();
+        }
+        _ => (),
+    }
 
     commands
         .entity(primary)
@@ -385,6 +481,18 @@ pub struct LastMovementStep {
     pub actual_velocity: Option<Vector3>,
     /// From SDK forces and impulses.
     pub external_velocity: Option<Vector3>,
+}
+
+/// On each frame a scene's reply moves the player: 1 when no reply from the scene arrived this frame, so the engine
+/// applies the one it last received again, else 0. A reply that arrives a frame late counts on the frame it arrives
+/// on, as received then; the frame it missed counts 1. For the Locomotion debug section.
+pub(crate) const REUSED_MOVEMENT_REPLY: DiagnosticPath =
+    DiagnosticPath::const_new("locomotion/reused_movement_reply");
+/// The frames a scene moved the player that `REUSED_MOVEMENT_REPLY` keeps: about 10 s at 60 frames a second.
+pub(crate) const REUSED_REPLY_WINDOW: usize = 600;
+
+pub(crate) fn reused_reply_diagnostic() -> Diagnostic {
+    Diagnostic::new(REUSED_MOVEMENT_REPLY).with_max_history_length(REUSED_REPLY_WINDOW)
 }
 
 impl<C: Component + FromConfig> FromConfig for ActivePlayerComponent<C> {
@@ -618,10 +726,10 @@ pub fn apply_impulses(
         }
 
         add_sent(&mut info.0.legacy_impulse, impulse.0.vector);
-        add_sent(&mut info.0.physics_impulse, impulse.0.physics_vector);
+        add_sent(&mut info.0.physics_impulse, impulse.0.vector_2);
         add(
             &mut info.0.external_velocity,
-            finite_push(impulse.0.vector) + finite_push(impulse.0.physics_vector),
+            finite_push(impulse.0.vector) + finite_push(impulse.0.vector_2),
         );
     }
 
@@ -633,10 +741,10 @@ pub fn apply_impulses(
         }
 
         add_sent(&mut info.0.legacy_force, force.0.vector);
-        add_sent(&mut info.0.physics_force, force.0.physics_vector);
+        add_sent(&mut info.0.physics_force, force.0.vector_2);
         add(
             &mut info.0.external_velocity,
-            (finite_push(force.0.vector) + finite_push(force.0.physics_vector)) * time.delta_secs(),
+            (finite_push(force.0.vector) + finite_push(force.0.vector_2)) * time.delta_secs(),
         );
     }
 }
@@ -716,6 +824,8 @@ pub(crate) fn apply_movement(
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
     penetration_bounds: Res<PenetrationBounds>,
+    frame: Res<FrameCount>,
+    mut diagnostics: Diagnostics,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
     else {
@@ -753,6 +863,11 @@ pub(crate) fn apply_movement(
         };
         return;
     };
+
+    if movement.scene != Entity::PLACEHOLDER {
+        let reused = movement.scene_last_update != frame.0;
+        diagnostics.add_measurement(&REUSED_MOVEMENT_REPLY, || if reused { 1.0 } else { 0.0 });
+    }
 
     let disabled = &central.0;
 
@@ -1225,12 +1340,23 @@ fn broadcast_movement_info(
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
+    mut movement_control: ResMut<EngineMovementControl>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
 
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
-    info.0.active_input_modifier = maybe_modifier.and_then(|l| l.component.0.clone());
+    // a console walk that ignores input modifiers runs: the movement scene, which applies the
+    // modifier, is told there is none in the broadcasts that carry the walk's target. A walk that
+    // ended this frame sends no target, so the modifier goes out with it again
+    let ignore_modifier = std::mem::take(
+        &mut movement_control
+            .bypass_change_detection()
+            .ignore_input_modifier,
+    ) && info.0.walk_target.is_some();
+    info.0.active_input_modifier = maybe_modifier
+        .and_then(|l| l.component.0.clone())
+        .filter(|_| !ignore_modifier);
     info.0.active_animation_state = feedback.state.as_ref().map(|s| AvatarAnimationState {
         src: s.src.clone(),
         r#loop: s.r#loop,
@@ -1363,6 +1489,7 @@ fn accumulate_movement_periods(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::diagnostic::DiagnosticsStore;
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::EngineMovementControl;
     use scene_runner::update_world::mesh_collider::ColliderId;
@@ -1391,6 +1518,8 @@ mod tests {
                 accept_movement_after: -1.0,
                 ..default()
             })
+            .init_resource::<FrameCount>()
+            .register_diagnostic(reused_reply_diagnostic())
             .add_systems(PostUpdate, apply_movement);
         add_scene_resources(&mut app);
         let mut colliders = SceneColliderData::default();
@@ -1580,6 +1709,84 @@ mod tests {
         );
     }
 
+    /// `broadcast_movement_info` alone, with one scene and a player under an input modifier.
+    fn broadcast_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .init_resource::<AvatarMovementInfo>()
+            .init_resource::<SceneDrivenAnimationFeedback>()
+            .init_resource::<EngineMovementControl>()
+            .add_systems(Update, broadcast_movement_info);
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            dcl_types::SceneId(scene),
+            "scene".to_owned(),
+            String::new(),
+            true,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut()
+            .entity_mut(scene)
+            .insert((context, MovementPeriod::default()));
+        let mut modifier = ActivePlayerComponent::<InputModifier>::from_config(&default());
+        modifier.component = InputModifier(Some(default()));
+        app.world_mut().spawn((PrimaryUser::default(), modifier));
+        (app, scene)
+    }
+
+    /// Whether the scene is sent the input modifier by a broadcast with or without a walk target,
+    /// when a walk has or has not asked to ignore it.
+    fn modifier_is_sent(app: &mut App, scene: Entity, target: bool, ignore: bool) -> bool {
+        app.world_mut()
+            .resource_mut::<AvatarMovementInfo>()
+            .0
+            .walk_target = target.then(Vector3::default);
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .ignore_input_modifier = ignore;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<EngineMovementControl>()
+                .ignore_input_modifier,
+            "the broadcast clears what the walk asked for"
+        );
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        let entry = &context.crdt_store.lww[&SceneComponentId::AVATAR_MOVEMENT_INFO].last_write
+            [&SceneEntityId::PLAYER];
+        let info = DclReader::new(&entry.data)
+            .read::<PbAvatarMovementInfo>()
+            .unwrap();
+        assert_eq!(info.walk_target.is_some(), target);
+        info.active_input_modifier.is_some()
+    }
+
+    #[test]
+    fn a_walk_hides_the_input_modifier_only_in_the_broadcasts_that_carry_its_target() {
+        let (mut app, scene) = broadcast_app();
+        assert!(modifier_is_sent(&mut app, scene, false, false));
+        // a scene's walk, or a console walk without the flag
+        assert!(modifier_is_sent(&mut app, scene, true, false));
+        // a console walk that ignores input modifiers, each frame it runs
+        assert!(!modifier_is_sent(&mut app, scene, true, true));
+        assert!(!modifier_is_sent(&mut app, scene, true, true));
+        // the frame it ends: it asked before it ended and cleared its target
+        assert!(modifier_is_sent(&mut app, scene, false, true));
+        assert!(modifier_is_sent(&mut app, scene, false, false));
+    }
+
     fn velocity_of(app: &App, player: Entity) -> Vec3 {
         app.world()
             .get::<AvatarDynamicState>(player)
@@ -1682,6 +1889,48 @@ mod tests {
         assert_eq!(state(&app), (step, Vec3::ZERO));
     }
 
+    #[test]
+    fn a_frame_a_scene_moves_the_player_with_an_earlier_reply_measures_as_reused() {
+        let (mut app, player) = movement_app(Vec3::new(8.0, 0.0, -8.0));
+        let scene = app.world_mut().spawn_empty().id();
+        // (frame, the frame of the reply it applies, its velocity)
+        let step = |app: &mut App, frame: u32, reply: u32, velocity: Vec3| {
+            app.world_mut().resource_mut::<FrameCount>().0 = frame;
+            let mut movement = app
+                .world_mut()
+                .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap();
+            movement.scene = scene;
+            movement.scene_last_update = reply;
+            movement.component.velocity = velocity;
+            app.update();
+        };
+        step(&mut app, 1, 1, Vec3::X);
+        step(&mut app, 2, 1, Vec3::X);
+        // a reply that moves nothing is not measured, reused or not
+        step(&mut app, 3, 3, Vec3::ZERO);
+        step(&mut app, 4, 3, Vec3::ZERO);
+        // nor is one the engine suppresses
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .accept_movement_after = f64::MAX;
+        step(&mut app, 5, 3, Vec3::X);
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .accept_movement_after = -1.0;
+        step(&mut app, 6, 6, Vec3::X);
+        step(&mut app, 7, 6, Vec3::X);
+        let measured: Vec<f64> = app
+            .world()
+            .resource::<DiagnosticsStore>()
+            .get(&REUSED_MOVEMENT_REPLY)
+            .unwrap()
+            .values()
+            .copied()
+            .collect();
+        assert_eq!(measured, [0.0, 1.0, 0.0, 1.0]);
+    }
+
     /// An app that runs `apply_ground_collider_movement` alone, and its player: it stands on a
     /// ground that moved by `moved` in the frame `updated`, and is carried at 1 m/s along X.
     fn player_on_ground(moved: Vec3, updated: u32) -> (App, Entity) {
@@ -1740,11 +1989,17 @@ mod tests {
         assert_eq!(velocity_of(&app, player), Vec3::ZERO);
     }
 
-    /// `update_scene_driven_animation` for a player whose controller scene asks for `Walk.glb`,
-    /// which the scene's content holds.
-    fn scene_animation_app() -> (App, Entity) {
+    /// `update_scene_driven_animation` for a player whose controller scene, named `scene_hash`,
+    /// asks for `Walk.glb`, which the scene's content holds; with the scene's permission to send
+    /// its local file paths decided by the rules of `config`, as the player's client decides it.
+    fn scene_animation_app(scene_hash: &str, config: AppConfig) -> (App, Entity) {
         use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+        use common::structs::{CurrentRealm, PermissionUsed};
         use ipfs::{ContentMap, IpfsIo, IpfsResource};
+        use scene_runner::{
+            initialize_scene::{LiveScenes, ScenePointers},
+            permissions::PermissionManager,
+        };
 
         let mut app = App::new();
         let ipfs = IpfsIo::new(
@@ -1758,8 +2013,27 @@ mod tests {
             tokio::sync::mpsc::unbounded_channel().0,
         );
         ipfs.add_collection(
-            "scene".to_owned(),
-            ContentMap::from_content([("Walk.glb".to_owned(), "bafywalk".to_owned())]),
+            scene_hash.to_owned(),
+            ContentMap::from_content([
+                ("Walk.glb".to_owned(), "bafywalk".to_owned()),
+                ("Run.glb".to_owned(), "bafyrun".to_owned()),
+                (
+                    "assets/animations/Long_Fall_Loop.glb".to_owned(),
+                    "bafylongfall".to_owned(),
+                ),
+                (
+                    "assets/animations/Slide.glb".to_owned(),
+                    "bafyslide".to_owned(),
+                ),
+                (
+                    "assets/animations/Hard_Landing_Enter.glb".to_owned(),
+                    "bafyenter".to_owned(),
+                ),
+                (
+                    "assets/animations/Hard_Landing_Loop.glb".to_owned(),
+                    "bafyloop".to_owned(),
+                ),
+            ]),
             None,
             None,
         );
@@ -1769,12 +2043,18 @@ mod tests {
             })
             .init_resource::<PortableScenes>()
             .init_resource::<EngineMovementControl>()
+            .insert_resource(config)
+            .init_resource::<CurrentRealm>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PermissionManager>()
+            .add_event::<PermissionUsed>()
             .add_systems(Update, update_scene_driven_animation);
 
         let scene = app.world_mut().spawn_empty().id();
         let context = RendererSceneContext::new(
             dcl_types::SceneId(scene),
-            "scene".to_owned(),
+            scene_hash.to_owned(),
             String::new(),
             true,
             0,
@@ -1803,8 +2083,9 @@ mod tests {
         });
         let player = app
             .world_mut()
-            .spawn((PrimaryUser::default(), movement))
+            .spawn((PrimaryUser::default(), movement, GlobalTransform::default()))
             .id();
+        app.insert_resource(PrimaryPlayerRes(player));
         (app, player)
     }
 
@@ -1819,7 +2100,7 @@ mod tests {
 
     #[test]
     fn a_held_physics_suppression_still_requests_the_scene_animation() {
-        let (mut app, player) = scene_animation_app();
+        let (mut app, player) = scene_animation_app("scene", default());
         app.update();
         assert_eq!(
             requested_animation(&app, player).as_deref(),
@@ -1839,6 +2120,213 @@ mod tests {
             requested_animation(&app, player).as_deref(),
             Some("Walk.glb")
         );
+    }
+
+    /// the movement scene's clips are found when it starts, and no other scene's
+    #[test]
+    fn remote_avatars_get_the_movement_scenes_clips() {
+        use scene_runner::initialize_scene::{PortableKind, PortableSource};
+
+        for (kind, found) in [(PortableKind::Startup, true), (PortableKind::Scene, false)] {
+            let (mut app, player) = scene_animation_app("scene", default());
+            app.add_systems(Update, find_movement_scene_clips);
+            app.world_mut().resource_mut::<PortableScenes>().insert(
+                "scene".to_owned(),
+                PortableSource {
+                    pid: "movement".to_owned(),
+                    parent_scene: None,
+                    ens: None,
+                    super_user: false,
+                    kind,
+                    realm_name: None,
+                },
+            );
+            let scene = app
+                .world()
+                .get::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap()
+                .scene;
+            app.world_mut()
+                .get_mut::<RendererSceneContext>(scene)
+                .unwrap()
+                .is_portable = true;
+            app.update();
+            assert_eq!(
+                app.world().get::<MovementSceneClips>(scene).is_some(),
+                found
+            );
+        }
+    }
+
+    use common::structs::PermissionValue;
+
+    /// A scene served by a local dev server: its hash, and so its files' hashes, hold their path
+    /// on this machine.
+    const LOCAL_SCENE: &str = "b64-L2hvbWUvZGV2L3NjZW5lLW1hY2hpbmU=";
+
+    /// Whether the clip the scene asks for is withheld from other players, after `frames` frames.
+    fn withheld_after(app: &mut App, player: Entity, frames: usize) -> Option<bool> {
+        for _ in 0..frames {
+            app.update();
+        }
+        let local_clip = app.world().get::<LocalFilePathsClip>(player);
+        app.world()
+            .get::<SceneDrivenAnim>(player)
+            .unwrap()
+            .active
+            .as_ref()
+            .map(|request| !request.goes_out(local_clip))
+    }
+
+    fn config_for_local_scene(value: PermissionValue) -> AppConfig {
+        let mut config = AppConfig::default();
+        config.scene_permissions.insert(
+            LOCAL_SCENE.to_owned(),
+            [(PermissionType::SendLocalFilePaths, value)].into(),
+        );
+        config
+    }
+
+    /// a deployed scene's clip goes out; a local dev server's follows the rule stored for it
+    #[test]
+    fn a_local_dev_servers_clip_is_withheld_unless_allowed() {
+        let (mut app, player) = scene_animation_app("scene", default());
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+
+        let denied = config_for_local_scene(PermissionValue::Deny);
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, denied);
+        assert_eq!(withheld_after(&mut app, player, 3), Some(true));
+        let manager = app
+            .world()
+            .resource::<scene_runner::permissions::PermissionManager>();
+        assert!(manager.pending.is_empty(), "a stored deny asks nothing");
+
+        let allowed = config_for_local_scene(PermissionValue::Allow);
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, allowed);
+        assert_eq!(
+            withheld_after(&mut app, player, 1),
+            Some(false),
+            "a stored allow applies on the clip's first frame"
+        );
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+    }
+
+    /// the clip of the local realm's own scene goes out with no question: the realm's players have
+    /// that scene from the same server
+    #[test]
+    fn the_local_realms_own_clip_goes_out_unasked() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        let scene = app
+            .world()
+            .get::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .scene;
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .is_portable = false;
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+        let manager = app
+            .world()
+            .resource::<scene_runner::permissions::PermissionManager>();
+        assert!(manager.pending.is_empty());
+    }
+
+    /// with no rule stored the player is asked once, and the clip goes out on a yes
+    #[test]
+    fn a_local_dev_servers_clip_goes_out_once_the_player_says_yes() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        assert_eq!(withheld_after(&mut app, player, 3), Some(true));
+
+        let mut manager = app
+            .world_mut()
+            .resource_mut::<scene_runner::permissions::PermissionManager>();
+        assert_eq!(manager.pending.len(), 1, "asked once");
+        let request = manager.pending.pop_front().unwrap();
+        assert_eq!(request.ty, PermissionType::SendLocalFilePaths);
+        request.sender.send(true);
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+    }
+
+    /// a yes for one clip is for that clip: the scene's next clip is asked again
+    #[test]
+    fn a_one_time_yes_covers_only_the_clip_it_was_given_for() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+        let mut manager = app
+            .world_mut()
+            .resource_mut::<scene_runner::permissions::PermissionManager>();
+        manager.pending.pop_front().unwrap().sender.send(true);
+        assert_eq!(withheld_after(&mut app, player, 1), Some(false));
+
+        app.world_mut()
+            .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .component
+            .animation
+            .as_mut()
+            .unwrap()
+            .src = "Run.glb".to_owned();
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+        let manager = app
+            .world()
+            .resource::<scene_runner::permissions::PermissionManager>();
+        assert_eq!(manager.pending.len(), 1, "asked again");
+    }
+
+    /// Sets the clip the player's scene plays.
+    fn play(app: &mut App, player: Entity, src: &str) {
+        app.world_mut()
+            .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .component
+            .animation
+            .as_mut()
+            .unwrap()
+            .src = src.to_owned();
+    }
+
+    /// a yes that lands after the scene moved on to another clip does not let the new one out
+    #[test]
+    fn a_yes_for_a_clip_the_scene_has_moved_on_from_sends_nothing() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+        play(&mut app, player, "Run.glb");
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+
+        let mut manager = app
+            .world_mut()
+            .resource_mut::<scene_runner::permissions::PermissionManager>();
+        assert_eq!(manager.pending.len(), 2, "one question for each clip");
+        manager.pending.pop_front().unwrap().sender.send(true);
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+    }
+
+    /// the question for a clip is withdrawn when its scene goes, closing its prompt
+    #[test]
+    fn a_question_is_withdrawn_when_its_scene_goes() {
+        let (mut app, player) = scene_animation_app(LOCAL_SCENE, default());
+        assert_eq!(withheld_after(&mut app, player, 1), Some(true));
+        let scene = app
+            .world()
+            .get::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .scene;
+        let prompt = |app: &App| {
+            let manager = app
+                .world()
+                .resource::<scene_runner::permissions::PermissionManager>();
+            let [request] = manager.pending.iter().collect::<Vec<_>>()[..] else {
+                panic!("one question");
+            };
+            request.sender.is_cancelled()
+        };
+        assert!(!prompt(&app), "open while the scene is there");
+
+        app.world_mut().despawn(scene);
+        app.update();
+        assert!(prompt(&app), "withdrawn");
+        assert!(app.world().get::<LocalFilePathsClip>(player).is_none());
     }
 }
 

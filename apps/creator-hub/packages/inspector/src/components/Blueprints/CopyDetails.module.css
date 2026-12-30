@@ -1,0 +1,165 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  margin: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--blueprint) 28%, transparent);
+  border-radius: 8px;
+  background: var(--blueprint-surface);
+  font-size: 12px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+}
+
+.picture {
+  width: 64px;
+  height: 44px;
+  border-radius: 5px;
+}
+
+.about {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.name,
+.role {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  color: var(--white);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.role {
+  color: var(--blueprint-text-soft);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.actions > :global(.btn) {
+  flex: 1;
+}
+
+.actions :global(.MoreOptionsButton.btn) {
+  width: 26px;
+  height: 26px;
+  background-color: var(--white-10);
+}
+
+.create {
+  display: flex;
+  padding: 0 10px;
+}
+
+.create > :global(.btn) {
+  flex: 1;
+}
+
+.warning {
+  padding: 0 8px 8px;
+}
+
+.fix {
+  margin-top: var(--s-2);
+}
+
+.changes {
+  padding: 6px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--blueprint) 20%, transparent);
+}
+
+.changesHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.changesTitle {
+  flex: 1;
+  margin: 0;
+  color: var(--white);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.list {
+  max-height: 196px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+}
+
+.change,
+.link {
+  height: 22px;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.change {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--palette-neutral-gray4);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change:not(:disabled):hover {
+  color: var(--white);
+}
+
+.change:disabled {
+  cursor: default;
+}
+
+.link {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 5px;
+  color: var(--blueprint-text);
+  font-weight: 500;
+}
+
+.link:hover {
+  background-color: var(--blueprint-tint-strong);
+}
+
+.change:focus-visible,
+.link:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: -2px;
+}

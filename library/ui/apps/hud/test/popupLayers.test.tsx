@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useContext, useLayoutEffect } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
-import { PopupHost, openPopup, closeTopPopup, hasOpenPopup, showConfirm, showDialog, resetPopups } from '../design'
+import { PopupHost, openPopup, closeTopPopup, hasOpenPopup, requestCloseAllPopups, showConfirm, showDialog, resetPopups } from '../design'
 import { PopupIdContext } from '../design/popups'
 import { OVER_EVERY_POPUP, setEngineWindow } from '../lib/engineWindow'
 
@@ -135,6 +135,79 @@ describe('focus', () => {
     expect(opener).toHaveFocus()
   })
 
+  it('gives the focus back to the control inside the layer below that opened the top one, and to the first opener at the end', () => {
+    render(
+      <>
+        <button>opener</button>
+        <PopupHost />
+      </>
+    )
+    const opener = screen.getByRole('button', { name: 'opener' })
+    opener.focus()
+    act(() => {
+      openPopup(() => (
+        <div>
+          <button>Explore</button>
+          <button onClick={() => openPopup(() => <button>Share on X</button>)}>Share</button>
+        </div>
+      ), { backdropClickCloses: false })
+    })
+    const share = screen.getByRole('button', { name: 'Share' })
+    share.focus()
+    fireEvent.click(share)
+    expect(topBackdrop()).toHaveFocus()
+
+    cancel()
+    expect(share).toHaveFocus()
+
+    cancel()
+    expect(opener).toHaveFocus()
+  })
+
+  describe('when the popup under the top one has gone by the time the top one closes', () => {
+    // The window's Share opens a menu over it, as a card's Share does inside the Lobby's Places window.
+    const openWindowAndMenu = (): { opener: HTMLElement; closeWindow: () => void } => {
+      render(
+        <>
+          <button>opener</button>
+          <PopupHost />
+        </>
+      )
+      const opener = screen.getByRole('button', { name: 'opener' })
+      opener.focus()
+      let closeWindow!: () => void
+      act(() => {
+        closeWindow = openPopup(() => (
+          <div>
+            <button onClick={() => openPopup(() => <button>Share on X</button>)}>Share</button>
+          </div>
+        ), { backdropClickCloses: false })
+      })
+      const share = screen.getByRole('button', { name: 'Share' })
+      share.focus()
+      fireEvent.click(share)
+      return { opener, closeWindow }
+    }
+
+    it('gives the focus to the first opener when both close at once', async () => {
+      const { opener } = openWindowAndMenu()
+      await act(async () => {
+        await requestCloseAllPopups()
+      })
+      expect(hasOpenPopup()).toBe(false)
+      expect(opener).toHaveFocus()
+    })
+
+    it('gives the focus to the first opener when the window closed first', () => {
+      const { opener, closeWindow } = openWindowAndMenu()
+      act(() => closeWindow())
+      expect(screen.queryByRole('button', { name: 'Share' })).toBeNull()
+      cancel()
+      expect(hasOpenPopup()).toBe(false)
+      expect(opener).toHaveFocus()
+    })
+  })
+
   it('returns to the opener when the dialog closes from its action', () => {
     render(
       <>
@@ -157,17 +230,17 @@ describe('focus', () => {
     act(() => {
       void showConfirm({ title: 'Sure?' })
     })
-    const close = screen.getByRole('button', { name: 'Close' })
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
     const confirm = screen.getByRole('button', { name: 'Confirm' })
     confirm.focus()
     fireEvent.keyDown(document, { key: 'Tab' })
-    expect(close).toHaveFocus()
+    expect(cancelButton).toHaveFocus()
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
     expect(confirm).toHaveFocus()
   })
 
   it.each([
-    ['Tab', false, 'Close'],
+    ['Tab', false, 'Cancel'],
     ['Shift+Tab', true, 'Confirm']
   ])('takes %s back into the top layer when the focus fell to the page and the browser moved it out', async (_, shiftKey, name) => {
     render(<PopupHost />)
@@ -245,13 +318,11 @@ describe("a confirm's answer", () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('is false from Cancel, from the × and from a press on the scrim', async () => {
+  it('is false from Cancel and from a press on the scrim, and has no ×', async () => {
     render(<PopupHost />)
     let { answer } = open()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(await answer).toBe(false)
-    ;({ answer } = open())
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(await answer).toBe(false)
     ;({ answer } = open())
     fireEvent.click(topBackdrop())
@@ -324,7 +395,7 @@ describe('a dialog closed by its owner', () => {
       answer = showDialog({ title: 'Nothing to choose', actions: [] })
     })
     const dialog = screen.getByRole('dialog', { name: 'Nothing to choose' })
-    expect(dialog.querySelectorAll('button')).toHaveLength(1) // the × alone
+    expect(dialog.querySelectorAll('button')).toHaveLength(0) // no close button: Escape closes it
     cancel()
     expect(await answer).toBeNull()
   })

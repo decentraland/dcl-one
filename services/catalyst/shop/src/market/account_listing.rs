@@ -9,6 +9,8 @@ use sqlx::{PgConnection, PgPool, Row as _};
 use std::time::{Duration, Instant};
 
 use super::chain_walk::ChainNet;
+use super::moderation::{Position, shown};
+use super::wire::NftCategory;
 use crate::chain_index::catalogue::{MAX_CLOCK_SKEW, READY_WINDOW, published_sql_on};
 use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
 
@@ -119,13 +121,14 @@ async fn mode_and_shape(
     conn: &mut PgConnection,
     instant: DateTime<Utc>,
 ) -> sqlx::Result<(Mode, Option<i32>)> {
+    // The count below must match NETWORKS. A missing network forces exact reads.
     let row = sqlx::query(
         "SELECT s.built, s.serving, s.held, s.epoch, s.rows_version, s.registrar, s.land_registry, s.estate_registry,
                 s.land_backed, s.eth_chain, s.matic_chain,
                 (SELECT coalesce(array_agg(format('%s|%s|%s|%s|%s', v.network, v.chain_id, v.address, v.requires_digest::text, v.bit)
                                  ORDER BY v.bit), '{}') FROM shop.account_listing_venue v) AS venues,
                 (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before,
-                (SELECT coalesce(bool_or(n.dirty > n.clean), false) FROM shop.account_listing_network n) AS dirty
+                (SELECT count(*) <> 2 OR bool_or(n.dirty > n.clean) FROM shop.account_listing_network n) AS dirty
          FROM shop.account_listing_state s WHERE s.singleton",
     )
     .fetch_optional(&mut *conn)
@@ -150,7 +153,7 @@ async fn mode_and_shape(
     }
     // A source transaction past the commit phase's bounds left a network's
     // rows stale until the recompute job's pass ends. The page merges both
-    // networks, so either one sends it to the exact reader.
+    // networks, so either a dirty or a missing network requires exact reads.
     if row.get::<bool, _>("dirty") {
         return exact("network_recompute");
     }
@@ -191,8 +194,8 @@ fn constants_current(row: &sqlx::postgres::PgRow) -> bool {
 
 /// An on-sale page the projection serves that the exact reader answered:
 /// counted by reason and page in `catalyst_account_listing_exact_reads_total`
-/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1
-/// catalogue page fetch that read the legacy book: once per fetch, not per
+/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1 or
+/// v2 catalogue page fetch that read the legacy book: once per fetch, not per
 /// request, and a page the cache answers counts nothing), logged at debug
 /// only, since every such page takes it while the rows are not served.
 pub(super) struct Fallback(pub &'static str, pub &'static str, pub Instant);
@@ -550,16 +553,17 @@ fn page_sql(wide: bool) -> String {
     let rows = format!(
         "q.seller = {seller} AND q.owner_match AND q.kind_code = ANY ($7::smallint[]){missing}"
     );
+    let tokens = shown(Position::AccountToken);
     bind_scalars(
         &format!(
         "WITH direct AS NOT MATERIALIZED (
            SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.minted
-           FROM shop.account_listing_token q WHERE {rows} AND {direct_sql}),
+           FROM {tokens} q WHERE {rows} AND {direct_sql}),
          custody AS NOT MATERIALIZED (
            SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.minted
            FROM unnest($6::text[]) ck
            -- One primary-key probe per admitted key (OFFSET 0 keeps it per key).
-           CROSS JOIN LATERAL (SELECT r.* FROM shop.account_listing_token r
+           CROSS JOIN LATERAL (SELECT r.* FROM {tokens} r
                WHERE (r.seller, r.network, r.contract, r.token_id, r.kind)
                    = ({venue}, 'ethereum', split_part(ck, '-', 1), split_part(ck, '-', 2)::numeric, 'land')
                OFFSET 0) q
@@ -575,7 +579,7 @@ fn page_sql(wide: bool) -> String {
              SELECT 1 FROM (
                SELECT q.seller, q.chain_id, q.contract_key, q.token_id, {legacy} AS legacy_ok, {v3_base} AS v3_base,
                       {witness} AS witness
-               FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
+               FROM {tokens} q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
              WHERE q.legacy_ok OR (q.v3_base AND (q.witness OR {probe}))
              UNION ALL SELECT 1 FROM custody) u LIMIT {limit}) x)
          SELECT total.n AS total, p.chain_id::bigint AS chain_id,
@@ -600,7 +604,32 @@ fn page_sql(wide: bool) -> String {
     )
 }
 
-/// The on-sale page of every seller and its total capped at `cap`.
+/// The condition that keeps the every-seller page's rows of `category`,
+/// wearable or emote (the two it admits): whether the row's catalogue key is
+/// an emote's now, from one hash of the emotes' keys. Every row it decides
+/// has an item: a key without one is in `missing`. Empty without a category.
+fn listed_category_sql(category: Option<NftCategory>) -> String {
+    let exists = match category {
+        Some(NftCategory::Emote) => "EXISTS",
+        Some(NftCategory::Wearable) => "NOT EXISTS",
+        _ => return String::new(),
+    };
+    // Keys as shop.account_listing_identities writes them: an Ethereum
+    // token's holds its wearable id, the end of its item's URN.
+    format!(
+        " AND {exists} (SELECT FROM (
+                 SELECT 'matic:' || i.contract_address || ':' || i.item_id::text AS item_key
+                 FROM shop.items i WHERE i.network = 'matic' AND i.item_type = 'emote_v1'
+                 UNION ALL
+                 SELECT 'ethereum:' || c.contract_address || ':' || substr(i.urn, length(c.urn) + 2)
+                 FROM shop.collections c JOIN shop.items i ON starts_with(i.urn, c.urn || ':')
+                 WHERE c.network = 'ethereum' AND i.network = 'ethereum' AND i.item_type = 'emote_v1') e
+               WHERE e.item_key = q.item_key)"
+    )
+}
+
+/// The on-sale page of every seller and its total capped at `cap`, of one
+/// `category` when given ([`listed_category_sql`]).
 /// Parameters: $1 page clock (ms), $2 page clock, $3 mirrored-since, $4
 /// admitted kind codes, $5 `first`, $6 `skip`, then [`LISTED_SCALARS`].
 /// Each row is decided as on the Account page, its index bumps those of the
@@ -617,7 +646,8 @@ fn page_sql(wide: bool) -> String {
 ///   bitmap scan of the whole page index look cheaper. The joined shape's
 ///   signers join above it too: joined below it, on the plan test's rows, a
 ///   custom plan at 10,000 signers merged on the seller, reading the table
-///   by its seller index at `random_page_cost` 1.1.
+///   by its seller index at `random_page_cost` 1.1. A category's condition
+///   is above it as well.
 ///
 /// `every_sellers_page_reads_the_table_by_one_sequential_scan` asserts the
 /// plan and catches the first reason (a covering index, `kind_code` for
@@ -636,7 +666,7 @@ fn page_sql(wide: bool) -> String {
 /// increasing ([`listed_statement`] checks).
 /// `every_sellers_joined_page_hashes_each_networks_signers` asserts that no
 /// list is joined by a nested loop, under both plan cache modes.
-fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
+fn listed_page_sql(wide: bool, cap: i64, joined: bool, category: Option<NftCategory>) -> String {
     let bumped = |net: &str| {
         if joined {
             format!("sc.b_{net} | coalesce(j{net}.bits, 0::smallint)")
@@ -680,6 +710,12 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
         ""
     };
     let rows = format!("q.owner_match AND q.kind_code = ANY ($4::smallint[]){missing}");
+    let of_category = listed_category_sql(category);
+    let key = if of_category.is_empty() {
+        ""
+    } else {
+        ", q.item_key"
+    };
     // `q.kind` is selected for the plan, not only for the output: no index
     // covers it, which keeps a full index-only scan of a page index out (see
     // above). Do not swap it for `kind_code`, or cover it in an index.
@@ -687,10 +723,10 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
         &format!(
             "WITH listed AS MATERIALIZED (
                SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted FROM (
-                 SELECT q.seller, q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted,
+                 SELECT q.seller, q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted{key},
                         {legacy} AS legacy_ok, {v3_base} AS v3_base, {below}
-                 FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
-               WHERE q.legacy_ok OR (q.v3_base AND ({above} OR {probe}))),
+                 FROM {tokens} q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
+               WHERE (q.legacy_ok OR (q.v3_base AND ({above} OR {probe}))){of_category}),
              page AS (
                SELECT * FROM listed q
                ORDER BY q.minted DESC NULLS LAST, q.contract_key, q.token_id, q.chain_id, q.kind_code
@@ -705,6 +741,7 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
                           AND s.token_id = p.token_id AND s.kind = 'order_successful') END AS legacy_sold_at
              FROM total LEFT JOIN page p ON true
              ORDER BY p.minted DESC NULLS LAST, p.contract_key, p.token_id, p.chain_id, p.kind_code",
+            tokens = shown(Position::AccountToken),
             legacy = direct.legacy,
             v3_base = direct.v3_base,
             probe = direct.probe,
@@ -877,19 +914,20 @@ pub(super) fn listed_statement(eth: &[Vec<u8>], matic: &[Vec<u8>]) -> Option<boo
 }
 
 /// The window `first`/`skip` of every seller's on-sale page at `instant`,
-/// and its total capped at `cap` (the route's is 100,000): the keys
-/// [`page_keys`] gives for one seller, over all of them. Two statements on
-/// the caller's snapshot: the scalars, then the page. `None`, with no page
-/// statement, where [`listed_statement`] says so.
+/// of one `category` when given, and its total capped at `cap` (the route's
+/// is 100,000): the keys [`page_keys`] gives for one seller, over all of
+/// them. Two statements on the caller's snapshot: the scalars, then the
+/// page. `None`, with no page statement, where [`listed_statement`] says so.
 pub(super) async fn listed_page_keys(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
-    (first, skip): (i64, i64),
+    category: Option<NftCategory>,
+    window: (i64, i64),
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
     cap: i64,
 ) -> sqlx::Result<Option<(Vec<Key>, i64)>> {
-    listed_page_keys_in(conn, sources, (first, skip), instant, since, cap, None).await
+    listed_page_keys_in(conn, sources, category, window, instant, since, cap, None).await
 }
 
 /// [`listed_page_keys`] with the page statement's shape given, whatever the
@@ -898,6 +936,7 @@ pub(super) async fn listed_page_keys(
 pub(super) async fn listed_page_keys_shaped(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
+    category: Option<NftCategory>,
     window: (i64, i64),
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
@@ -906,6 +945,7 @@ pub(super) async fn listed_page_keys_shaped(
     let page = listed_page_keys_in(
         conn,
         sources,
+        category,
         window,
         instant,
         since,
@@ -915,9 +955,14 @@ pub(super) async fn listed_page_keys_shaped(
     Ok(page.await?.expect("a shape given has a page"))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the page's inputs, its cap and, in tests, its shape"
+)]
 async fn listed_page_keys_in(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
+    category: Option<NftCategory>,
     (first, skip): (i64, i64),
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
@@ -942,13 +987,15 @@ async fn listed_page_keys_in(
     let flagged: Vec<String> = sc.get("flagged");
     let missing: Vec<String> = sc.get("missing");
     let wide = !flagged.is_empty() || !missing.is_empty();
-    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(wide, cap, joined)))
-        .bind(instant.timestamp_millis())
-        .bind(now)
-        .bind(since)
-        .bind(kind_codes(sources))
-        .bind(first)
-        .bind(skip);
+    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(
+        wide, cap, joined, category,
+    )))
+    .bind(instant.timestamp_millis())
+    .bind(now)
+    .bind(since)
+    .bind(kind_codes(sources))
+    .bind(first)
+    .bind(skip);
     let rows = bind_scalar_values(page, &sc, &LISTED_SCALARS)
         .fetch_all(&mut *conn)
         .await?;
@@ -986,7 +1033,7 @@ pub(super) async fn trade_orders(
                 (extract(epoch FROM w.expires_at) * 1000)::bigint AS expires_at, upper(w.network) AS network,
                 w.chain_id::bigint AS chain_id, mod(w.token_id, {shift}::numeric)::text AS issued_id
          FROM wanted k CROSS JOIN sc
-         CROSS JOIN LATERAL (SELECT t.* FROM shop.account_listing_token t
+         CROSS JOIN LATERAL (SELECT t.* FROM {tokens} t
              WHERE (t.seller, t.network, t.contract, t.token_id) = (shop.account_listing_address(k.owner), k.net, k.addr, k.tok::numeric)
              ORDER BY t.kind LIMIT 1) q
          -- The owner's index bumps on the row's network, read only while its cursor is not caught up.
@@ -1003,6 +1050,7 @@ pub(super) async fn trade_orders(
                AND {live}
              ORDER BY o.created_at DESC, o.trade_id::text, o.amount, o.beneficiary LIMIT 1) w
          WHERE {backing}",
+        tokens = shown(Position::AccountToken),
         shift = super::catalog::ITEM_ID_SHIFT,
         caught = by_chain("c_eth", "c_matic"),
         t_fold = by_chain("t_eth", "t_matic"),
@@ -1121,15 +1169,67 @@ pub async fn install(pool: &PgPool) -> Result<(usize, usize)> {
 /// writers' identities. Returns the build's epoch. Interrupted, the next
 /// build starts over; this one's pages and finalizer are then refused.
 pub async fn build(pool: &PgPool) -> Result<i64> {
-    // Detach the lock-owning connection so a cancelled build drops its
-    // session lock before another can start.
+    let Some(epoch) = with_build_lock(pool, || build_locked(pool)).await? else {
+        bail!("another Account listing build is already running");
+    };
+    Ok(epoch)
+}
+
+/// How long freeing the build lock may take once its work has ended. Past it,
+/// its connection is dropped, which frees the lock once the server sees the
+/// close.
+const BUILD_LOCK_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `work`, run while this process holds the build lock, which it then frees;
+/// `None`, running nothing, while another holds it. The lock's connection is
+/// detached, so a cancelled run drops it, and the server frees the lock once
+/// it sees the close. Once `work` ends, failed or not, the lock is freed
+/// explicitly, so the next build or reshape doesn't race that close. If the
+/// unlock fails, the close still frees it; if freeing takes longer than
+/// `BUILD_LOCK_RELEASE_TIMEOUT`, the connection is dropped instead.
+async fn with_build_lock<T, F: std::future::Future<Output = Result<T>>>(
+    pool: &PgPool,
+    work: impl FnOnce() -> F,
+) -> Result<Option<T>> {
     let mut lock = pool.acquire().await?.detach();
     let locked: bool = sqlx::query_scalar(
         "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
     )
     .fetch_one(&mut lock)
     .await?;
-    ensure!(locked, "another Account listing build is already running");
+    if !locked {
+        return Ok(None);
+    }
+    let done = work().await;
+    let release = async move {
+        let unlocked: sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))",
+        )
+        .fetch_one(&mut lock)
+        .await;
+        let _ = sqlx::Connection::close(lock).await;
+        unlocked
+    };
+    match tokio::time::timeout(BUILD_LOCK_RELEASE_TIMEOUT, release).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            tracing::warn!(
+                "Account listings: the build lock was no longer held when its work ended"
+            );
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Account listings: freeing the build lock failed; its connection was closed");
+        }
+        Err(_) => tracing::warn!(
+            timeout = ?BUILD_LOCK_RELEASE_TIMEOUT,
+            "Account listings: freeing the build lock timed out; its connection was dropped"
+        ),
+    }
+    done.map(Some)
+}
+
+/// `build`'s work, while it holds the build lock.
+async fn build_locked(pool: &PgPool) -> Result<i64> {
     // Capture must not start while a source lacks its trigger.
     let mut missing = usize::MAX;
     for round in 0..INSTALL_ROUNDS {
@@ -1321,14 +1421,19 @@ where
 /// The recompute job's pass over every dirty network: a settle after its
 /// `dirty`, one enumeration, the pages, then `clean` moves to that `dirty`
 /// unless another pass or overflow came in (the next run starts over).
-/// Nothing runs while capture is off or nothing is built. Exports the
-/// networks' gauges before the passes and after them, failed or not, so a
-/// network whose passes keep failing shows its dirty age rising.
+/// Every tick samples the network gauges once. Only a dirty network with
+/// capture and a build needs work. After an attempted pass, sample again
+/// even on failure so a stalled network keeps showing its rising dirty age.
 pub async fn recompute(pool: &PgPool) -> Result<()> {
-    export_network_gauges(pool).await?;
+    // A clean snapshot may skip this tick. A later commit still forces exact
+    // reads. On a dirty hint, recompute_dirty rechecks the state, and
+    // pass_finish checks whether the work is still current.
+    if !export_network_gauges(pool).await? {
+        return Ok(());
+    }
     let passes = recompute_dirty(pool).await;
     let exported = export_network_gauges(pool).await;
-    passes.and(exported)
+    passes.and(exported.map(drop))
 }
 
 async fn recompute_dirty(pool: &PgPool) -> Result<()> {
@@ -1423,18 +1528,22 @@ pub async fn pass(pool: &PgPool, net: &str) -> Result<bool> {
 /// The networks' gauges: how long each has been dirty (0 when clean), and
 /// its cumulative overflows by reason. Gauges, not counters: the values are
 /// the cluster's, read from the database by whichever replica holds the
-/// recompute job's lease.
-async fn export_network_gauges(pool: &PgPool) -> Result<()> {
-    let rows: Vec<(String, f64, f64, f64)> = sqlx::query_as(
-        "SELECT network::text,
-                CASE WHEN dirty > clean THEN coalesce(extract(epoch FROM clock_timestamp() - dirty_since), 0)::float8
+/// recompute job's lease. Return whether either network needs work.
+async fn export_network_gauges(pool: &PgPool) -> Result<bool> {
+    let rows: Vec<(String, bool, f64, f64, f64)> = sqlx::query_as(
+        "SELECT n.network::text, s.capturing AND s.built AND n.dirty > n.clean,
+                CASE WHEN n.dirty > n.clean THEN coalesce(extract(epoch FROM clock_timestamp() - n.dirty_since), 0)::float8
                      ELSE 0 END,
-                overflow_captures::float8, overflow_collections::float8
-         FROM shop.account_listing_network ORDER BY network",
+                n.overflow_captures::float8, n.overflow_collections::float8
+         FROM shop.account_listing_network n CROSS JOIN shop.account_listing_state s
+         WHERE s.singleton ORDER BY n.network",
     )
     .fetch_all(pool)
     .await?;
-    for (network, age, captures, collections) in rows {
+    let complete = rows.iter().map(|r| r.0.as_str()).eq(NETWORKS);
+    let mut owed = false;
+    for (network, dirty, age, captures, collections) in rows {
+        owed |= dirty;
         dcl_metrics::gauge!("catalyst_account_listing_dirty_age_seconds", "network" => network.clone())
             .set(age);
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network.clone(), "reason" => "captures")
@@ -1442,7 +1551,11 @@ async fn export_network_gauges(pool: &PgPool) -> Result<()> {
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network, "reason" => "collections")
             .set(collections);
     }
-    Ok(())
+    ensure!(
+        complete,
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    Ok(owed)
 }
 
 /// One pass of the index role's job. Under [`Switch::Off`], stop capture and
@@ -1516,8 +1629,9 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
     };
     // While a network is dirty the reader falls back anyway, and the rows may
     // differ from the exact reader until the recompute job's pass ends.
+    // As in mode_and_shape, the count must match NETWORKS before activation.
     let dirty: bool = sqlx::query_scalar(
-        "SELECT coalesce(bool_or(dirty > clean), false) FROM shop.account_listing_network",
+        "SELECT count(*) <> 2 OR bool_or(dirty > clean) FROM shop.account_listing_network",
     )
     .fetch_one(pool)
     .await?;
@@ -1535,7 +1649,9 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             );
         }
         Switch::Serve if rebuild || !serving => {
-            if let Some(difference) = parity(state, epoch).await? {
+            // Every position is compared, those on a flagged asset too.
+            let compared = super::moderation::own(parity(state, epoch));
+            if let Some(difference) = compared.await? {
                 tracing::warn!(epoch, %difference, "the Account listing rows differ from the exact reader; not serving them");
                 bail!(
                     "the Account listing rows of epoch {epoch} differ from the exact reader: {difference}"
@@ -1597,20 +1713,18 @@ async fn reshape(pool: &PgPool, epoch: i64) -> Result<Option<u64>> {
     if shape.is_some_and(|shape| shape >= ROWS_VERSION) {
         return Ok(None);
     }
-    // Detached, as in `build`: a cancelled reshape drops its session lock.
-    let mut lock = pool.acquire().await?.detach();
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
-    )
-    .fetch_one(&mut lock)
-    .await?;
-    if !locked {
+    let Some(reshaped) = with_build_lock(pool, || reshape_locked(pool, epoch, shape)).await? else {
         tracing::info!(
             epoch,
             "Account listings: reshape skipped, a build is running"
         );
         return Ok(None);
-    }
+    };
+    Ok(reshaped)
+}
+
+/// `reshape`'s work, while it holds the build lock.
+async fn reshape_locked(pool: &PgPool, epoch: i64, shape: Option<i32>) -> Result<Option<u64>> {
     settle(pool, "reshape").await?;
     let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
         .bind(epoch)
@@ -1795,9 +1909,9 @@ async fn seller_parity(
 /// The index role's jobs on a mainnet catalogue (the Account page reads the
 /// rows there only): [`ensure`] every [`BUILD_INTERVAL`], and [`recompute`]
 /// every [`RECOMPUTE_INTERVAL`].
-pub(super) fn spawn_build(
+pub(super) fn register_build(
     state: &std::sync::Arc<super::MarketplaceState>,
-    jobs: &crate::jobs::Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
 ) {
     if state.settings.catalogue() != super::nft_index::Catalogue::Mainnet {
         return;
@@ -1805,7 +1919,7 @@ pub(super) fn spawn_build(
     let switch = state.settings.market.indexes.account_listings;
     let pool = state.pool.clone();
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-build",
         crate::jobs::PeriodicCfg::every(BUILD_INTERVAL)
             .with_jitter(Duration::from_secs(60))
@@ -1815,7 +1929,7 @@ pub(super) fn spawn_build(
             async move { ensure(&state, switch).await }
         },
     );
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-recompute",
         crate::jobs::PeriodicCfg::every(RECOMPUTE_INTERVAL)
             .with_error_backoff(Duration::from_secs(60)),
@@ -1886,67 +2000,128 @@ pub async fn stop(pool: &PgPool) -> Result<bool> {
         .await?)
 }
 
-/// The periodic pruner: once capture is on, rows and offers expired
-/// [`PRUNE_MARGIN`] ago go ([`prune`]); unreferenced missing entries are
-/// recomputed every [`MISSING_INTERVAL`] ([`recompute_missing`]).
+/// Separate dispatcher routes run one prune or missing-entry batch per pass.
 pub(super) fn spawn_prune(
     state: &std::sync::Arc<super::MarketplaceState>,
     jobs: &crate::jobs::Jobs,
 ) {
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased(
-        "account-listings-missing",
-        crate::jobs::PeriodicCfg::every(MISSING_INTERVAL)
-            .with_error_backoff(Duration::from_secs(600)),
-        move |_ctx| {
-            let pool = pool.clone();
-            async move { recompute_missing(&pool).await }
-        },
-    );
+    let schedule = crate::jobs::PeriodicCfg::every(Duration::from_secs(5))
+        .with_error_backoff(Duration::from_secs(60));
+    jobs.register_expiry_with_delay("account-listings-missing", schedule.clone(), move |_ctx| {
+        let pool = pool.clone();
+        async move {
+            let pace = crate::jobs::RetentionPace::start(&pool);
+            scheduled_missing(&pool)
+                .await
+                .map(|batch| pace.after(batch))
+        }
+    });
     let pool = state.pool.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry_with_delay(
         "account-listings-prune",
-        crate::jobs::PeriodicCfg::every(PRUNE_INTERVAL)
-            .with_jitter(Duration::from_secs(60))
-            .with_error_backoff(Duration::from_secs(3600)),
+        schedule.with_jitter(Duration::from_secs(60)),
         move |_ctx| {
             let pool = pool.clone();
             async move {
-                let capturing: bool = sqlx::query_scalar(
-                    "SELECT capturing FROM shop.account_listing_state WHERE singleton",
-                )
-                .fetch_one(&pool)
-                .await?;
-                if capturing {
-                    prune(&pool, Utc::now().naive_utc() - PRUNE_MARGIN).await?;
-                }
-                Ok(())
+                let pace = crate::jobs::RetentionPace::start(&pool);
+                scheduled_prune(&pool).await.map(|batch| pace.after(batch))
             }
         },
     );
+}
+
+// Retry a rolled-back batch with a fresh transaction. Bound retries inside
+// one dispatcher deadline so persistent contention reaches normal backoff.
+async fn listing_batch_schedule<F>(
+    batch: impl FnMut() -> F,
+    idle: Duration,
+) -> Result<crate::jobs::RetentionBatch>
+where
+    F: std::future::Future<Output = sqlx::Result<(i32, bool)>>,
+{
+    let (_, more) = retry_listing_batch(batch).await?;
+    Ok(crate::jobs::RetentionBatch::new(more, idle))
+}
+
+async fn retry_listing_batch<F>(mut batch: impl FnMut() -> F) -> Result<(i32, bool)>
+where
+    F: std::future::Future<Output = sqlx::Result<(i32, bool)>>,
+{
+    let mut retries = 0;
+    loop {
+        match batch().await {
+            Ok(result) => return Ok(result),
+            Err(err) if retries < 3 && sql_code(&err).as_deref() == Some("40001") => {
+                retries += 1;
+                tracing::debug!(
+                    retries,
+                    "retrying account listing cleanup after serialization conflict"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+async fn scheduled_missing(pool: &PgPool) -> Result<crate::jobs::RetentionBatch> {
+    listing_batch_schedule(|| missing_batch(pool), MISSING_INTERVAL).await
+}
+
+async fn scheduled_prune(pool: &PgPool) -> Result<crate::jobs::RetentionBatch> {
+    let capturing: bool =
+        sqlx::query_scalar("SELECT capturing FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await?;
+    if !capturing {
+        return Ok(crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL));
+    }
+    let before = Utc::now().naive_utc() - PRUNE_MARGIN;
+    listing_batch_schedule(|| prune_batch(pool, before), PRUNE_INTERVAL).await
 }
 
 /// Raise the watermark to `before` and drop the rows and offers expired by
 /// it, batch by batch, each batch's keys recomputed under their identities.
 /// Also recomputes the catalogue keys of unreferenced missing entries.
 pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
+    let pruned = prune_expired(pool, before).await?;
+    recompute_missing(pool).await?;
+    Ok(pruned)
+}
+
+async fn prune_batch(pool: &PgPool, before: NaiveDateTime) -> sqlx::Result<(i32, bool)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    let (n, more): (i32, bool) =
+        sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, $2)")
+            .bind(before)
+            .bind(PRUNE_BATCH)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok((n, more))
+}
+
+async fn missing_batch(pool: &PgPool) -> sqlx::Result<(i32, bool)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    let (named, more): (i32, bool) =
+        sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok((named, more))
+}
+
+async fn prune_expired(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
     let (mut pruned, mut batches) = (0u64, 0usize);
     loop {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await?;
-        let (n, more): (i32, bool) =
-            sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, $2)")
-                .bind(before)
-                .bind(PRUNE_BATCH)
-                .fetch_one(&mut *tx)
-                .await?;
-        match tx.commit().await {
-            Ok(()) => {}
-            Err(e) if sql_code(&e).as_deref() == Some("40001") => continue,
-            Err(e) => return Err(e.into()),
-        }
+        let (n, more) = retry_listing_batch(|| prune_batch(pool, before)).await?;
         pruned += u64::try_from(n)?;
         batches += 1;
         if !more {
@@ -1961,7 +2136,6 @@ pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
             break;
         }
     }
-    recompute_missing(pool).await?;
     Ok(pruned)
 }
 
@@ -1970,24 +2144,9 @@ pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
 /// collections at a time. Nothing to do is one read of the (normally empty)
 /// missing set.
 pub async fn recompute_missing(pool: &PgPool) -> Result<()> {
-    let (mut batches, mut retries) = (0usize, 0usize);
+    let mut batches = 0usize;
     loop {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await?;
-        let (named, more): (i32, bool) =
-            sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
-                .fetch_one(&mut *tx)
-                .await?;
-        match tx.commit().await {
-            Ok(()) => {}
-            Err(e) if retries < 3 && sql_code(&e).as_deref() == Some("40001") => {
-                retries += 1;
-                continue;
-            }
-            Err(e) => return Err(e.into()),
-        }
+        let (named, more) = retry_listing_batch(|| missing_batch(pool)).await?;
         batches += 1;
         if !more {
             break;

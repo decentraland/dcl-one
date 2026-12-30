@@ -1,11 +1,20 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
-import { VscTrash as RemoveIcon } from 'react-icons/vsc';
-import { GeneralCopy, GeneralPaste, GeneralReset } from '@dcl/one-ui';
+import {
+  EditorNodeTypePrefab,
+  GeneralCopy,
+  GeneralDelete,
+  GeneralPaste,
+  GeneralReset,
+} from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
+import { titleCaseNode } from '../../lib/utils/title-case';
+import { useBlueprints } from '../Blueprints/context';
+import { countOf } from '../Blueprints/labels';
+import { useComponentChanges } from '../Blueprints/useComponentChanges';
 import { Button } from '../Button';
 import { InfoTooltip } from '../ui/InfoTooltip';
+import { ArrowDownIcon } from '../Icons/Design';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { useComponentClipboard } from '../../hooks/sdk/useComponentClipboard';
 
@@ -27,7 +36,7 @@ import './Container.css';
 
 const Container: React.FC<React.PropsWithChildren<Props>> = props => {
   const [open, setOpen] = useState<boolean>(props.initialOpen ?? true);
-  const Icon = open ? <IoIosArrowDown className="icon" /> : <IoIosArrowForward className="icon" />;
+  const Icon = <ArrowDownIcon className={cx('icon', { collapsed: !open })} />;
 
   const { children, rightContentFromChildren } = useMemo(() => {
     const childrenArray = React.Children.toArray(props.children);
@@ -89,6 +98,17 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     canReset,
   } = useComponentClipboard(props.entity, props.component);
 
+  const entities = props.entity === undefined ? [] : [props.entity].flat();
+  const changes = useComponentChanges(
+    entities.length === 1 ? entities[0] : undefined,
+    props.component?.componentName,
+  );
+  const blueprints = useBlueprints();
+  const resetChanges = () =>
+    void blueprints?.run(
+      async () => changes && blueprints.session?.reset(changes.top, changes.overrides),
+    );
+
   const hasMenu = !!props.onRemoveContainer || clipboardEnabled;
 
   const shouldRenderRightContent = useMemo(() => {
@@ -111,7 +131,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Copy values
+                Copy Values
               </Button>
             ) : null}
             {clipboardEnabled ? (
@@ -124,7 +144,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Paste values
+                Paste Values
               </Button>
             ) : null}
             {canReset ? (
@@ -137,7 +157,20 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Reset values
+                Reset Values
+              </Button>
+            ) : null}
+            {changes ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={resetChanges}
+              >
+                <EditorNodeTypePrefab
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Reset to Blueprint
               </Button>
             ) : null}
             {props.onRemoveContainer ? (
@@ -147,7 +180,11 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 className="RemoveButton"
                 onClick={props.onRemoveContainer}
               >
-                <RemoveIcon /> Delete Component
+                <GeneralDelete
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Delete Component
               </Button>
             ) : null}
           </MoreOptionsMenu>
@@ -162,6 +199,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     onPasteValues,
     canReset,
     onResetValues,
+    changes,
     props.onRemoveContainer,
   ]);
 
@@ -183,7 +221,15 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
           }}
         >
           {Icon}
-          <span>{props.label}</span>
+          <span>{props.keepCase ? props.label : titleCaseNode(props.label)}</span>
+          {changes && (
+            <span
+              className="changed-mark"
+              role="img"
+              aria-label={`${countOf(changes.overrides.length, 'change')} on this copy only`}
+              title={`${countOf(changes.overrides.length, 'change')} on this copy only`}
+            />
+          )}
           {renderIndicator()}
           {shouldRenderRightContent && renderRightContent()}
         </div>

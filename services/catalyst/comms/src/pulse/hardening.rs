@@ -72,6 +72,32 @@ impl DisconnectReason {
     pub fn code(self) -> u32 {
         self as u32
     }
+
+    /// The `reason` label of the disconnect series: the variant name in snake case.
+    pub fn label(self) -> &'static str {
+        match self {
+            DisconnectReason::Graceful => "graceful",
+            DisconnectReason::AuthTimeout => "auth_timeout",
+            DisconnectReason::AuthFailed => "auth_failed",
+            DisconnectReason::DuplicateSession => "duplicate_session",
+            DisconnectReason::Banned => "banned",
+            DisconnectReason::ServerFull => "server_full",
+            DisconnectReason::PreAuthIpLimitExhausted => "pre_auth_ip_limit_exhausted",
+            DisconnectReason::PreAuthBudgetExhausted => "pre_auth_budget_exhausted",
+            DisconnectReason::InputRateExceeded => "input_rate_exceeded",
+            DisconnectReason::DiscreteEventRateExceeded => "discrete_event_rate_exceeded",
+            DisconnectReason::InvalidInputField => "invalid_input_field",
+            DisconnectReason::InvalidEmoteField => "invalid_emote_field",
+            DisconnectReason::InvalidTeleportField => "invalid_teleport_field",
+            DisconnectReason::HandshakeReplayRejected => "handshake_replay_rejected",
+            DisconnectReason::InvalidHandshakeField => "invalid_handshake_field",
+            DisconnectReason::PacketCorrupted => "packet_corrupted",
+            DisconnectReason::IpConnectionLimitExceeded => "ip_connection_limit_exceeded",
+            DisconnectReason::SceneListenerIpLimitExceeded => "scene_listener_ip_limit_exceeded",
+            DisconnectReason::InvalidSceneListenerField => "invalid_scene_listener_field",
+            DisconnectReason::SceneListenerGrantRejected => "scene_listener_grant_rejected",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1265,11 +1291,29 @@ pub const DEFAULT_INPUT_MAX_HZ: u32 = 20;
 
 pub const DEFAULT_INPUT_BURST: u32 = 16;
 
+pub const INPUT_OVERFLOW_STREAK_GAP_MS: u32 = 1_000;
+
+pub const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputVerdict {
+    Accept,
+    Drop,
+    Disconnect,
+}
+
 pub const DEFAULT_DISCRETE_RATE_PER_SEC: u32 = 20;
 
 pub const DEFAULT_DISCRETE_BURST: u32 = 16;
 
-#[derive(Clone, Copy, Default)]
+/// Scene file registrations (`SceneContentRegistration`) a peer may send each second, and how
+/// many it may send at once. One over the budget is dropped. An input can name a new clip and 8
+/// new sounds, so the burst covers several such inputs delivered together.
+pub const SCENE_CONTENT_RATE_PER_SEC: u32 = 20;
+
+pub const SCENE_CONTENT_BURST: u32 = 64;
+
+#[derive(Debug, Clone, Copy, Default)]
 struct GameplayBucket {
     tokens: u8,
     last_refill_ms: u32,
@@ -1296,15 +1340,36 @@ impl BucketParams {
     }
 }
 
+/// A token bucket kept outside [`GameplayRateLimiter`], refilled like its buckets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenBucket(GameplayBucket);
+
+impl TokenBucket {
+    /// Take a token at `now_ms` from a bucket that refills `rate_per_sec` tokens a second up to
+    /// `burst`, and starts full; `false` when none is left.
+    pub fn try_take(&mut self, rate_per_sec: u32, burst: u32, now_ms: u32) -> bool {
+        GameplayRateLimiter::charge(&mut self.0, &BucketParams::new(rate_per_sec, burst), now_ms)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OverflowStreak {
+    since_ms: u32,
+    last_ms: u32,
+}
+
 #[derive(Clone, Copy, Default)]
 struct PeerBuckets {
     input: GameplayBucket,
+    input_overflow: Option<OverflowStreak>,
     discrete: GameplayBucket,
+    registration: GameplayBucket,
 }
 
 pub struct GameplayRateLimiter {
     input: BucketParams,
     discrete: BucketParams,
+    registration: BucketParams,
     peers: std::collections::HashMap<u32, PeerBuckets>,
 }
 
@@ -1318,16 +1383,38 @@ impl GameplayRateLimiter {
         Self {
             input: BucketParams::new(input_max_hz, input_burst),
             discrete: BucketParams::new(discrete_rate_per_sec, discrete_burst),
+            registration: BucketParams::new(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST),
             peers: std::collections::HashMap::new(),
         }
     }
 
-    pub fn try_accept_input(&mut self, peer: u32, now_ms: u32) -> bool {
+    /// An input over the bucket is dropped, not refused: each input carries the whole player
+    /// state, and an uplink stall delivers seconds of inputs at once. The peer is disconnected only
+    /// when drops keep coming, each within [`INPUT_OVERFLOW_STREAK_GAP_MS`] of the one before, for
+    /// [`INPUT_SUSTAINED_OVERFLOW_MS`].
+    pub fn admit_input(&mut self, peer: u32, now_ms: u32) -> InputVerdict {
         if !self.input.is_enabled() {
-            return true;
+            return InputVerdict::Accept;
         }
-        let bucket = &mut self.peers.entry(peer).or_default().input;
-        Self::charge(bucket, &self.input, now_ms)
+        let buckets = self.peers.entry(peer).or_default();
+        if Self::charge(&mut buckets.input, &self.input, now_ms) {
+            return InputVerdict::Accept;
+        }
+        let since_ms = match buckets.input_overflow {
+            Some(streak) if now_ms.wrapping_sub(streak.last_ms) <= INPUT_OVERFLOW_STREAK_GAP_MS => {
+                streak.since_ms
+            }
+            _ => now_ms,
+        };
+        buckets.input_overflow = Some(OverflowStreak {
+            since_ms,
+            last_ms: now_ms,
+        });
+        if now_ms.wrapping_sub(since_ms) >= INPUT_SUSTAINED_OVERFLOW_MS {
+            InputVerdict::Disconnect
+        } else {
+            InputVerdict::Drop
+        }
     }
 
     pub fn try_accept_discrete(&mut self, peer: u32, now_ms: u32) -> bool {
@@ -1336,6 +1423,11 @@ impl GameplayRateLimiter {
         }
         let bucket = &mut self.peers.entry(peer).or_default().discrete;
         Self::charge(bucket, &self.discrete, now_ms)
+    }
+
+    pub fn try_accept_registration(&mut self, peer: u32, now_ms: u32) -> bool {
+        let bucket = &mut self.peers.entry(peer).or_default().registration;
+        Self::charge(bucket, &self.registration, now_ms)
     }
 
     pub fn release(&mut self, peer: u32) {
@@ -1371,6 +1463,7 @@ mod limiter_tests {
     use super::{
         CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
         DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, GameplayRateLimiter,
+        INPUT_OVERFLOW_STREAK_GAP_MS, INPUT_SUSTAINED_OVERFLOW_MS, InputVerdict,
     };
 
     #[test]
@@ -1432,18 +1525,18 @@ mod limiter_tests {
     fn gameplay_release_resets_buckets() {
         let mut l = GameplayRateLimiter::new(20, 16, 5, 10);
         for _ in 0..16 {
-            assert!(l.try_accept_input(1, 1000));
+            assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
         }
-        assert!(!l.try_accept_input(1, 1000));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Drop);
         l.release(1);
-        assert!(l.try_accept_input(1, 1000));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
     }
 
     #[test]
     fn gameplay_disabled_passes_everything() {
         let mut l = GameplayRateLimiter::new(0, 16, 0, 10);
         for _ in 0..100 {
-            assert!(l.try_accept_input(1, 0));
+            assert_eq!(l.admit_input(1, 0), InputVerdict::Accept);
             assert!(l.try_accept_discrete(1, 0));
         }
     }
@@ -1452,10 +1545,68 @@ mod limiter_tests {
     fn gameplay_refills_over_time() {
         let mut l = GameplayRateLimiter::new(20, 16, 5, 10);
         for _ in 0..16 {
-            assert!(l.try_accept_input(1, 1000));
+            assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
         }
-        assert!(!l.try_accept_input(1, 1000));
-        assert!(l.try_accept_input(1, 1050));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Drop);
+        assert_eq!(l.admit_input(1, 1050), InputVerdict::Accept);
+    }
+
+    #[test]
+    fn a_stall_delivered_at_once_drops_the_surplus_and_keeps_the_peer() {
+        for stall_ms in [2_000u32, 5_000, 30_000] {
+            let mut l = GameplayRateLimiter::new(DEFAULT_INPUT_MAX_HZ, DEFAULT_INPUT_BURST, 5, 10);
+            let mut now = 1_000;
+            for _ in 0..40 {
+                now += 50;
+                assert_eq!(l.admit_input(1, now), InputVerdict::Accept);
+            }
+            now += stall_ms;
+            let burst: Vec<_> = (0..stall_ms / 50).map(|_| l.admit_input(1, now)).collect();
+            assert!(!burst.contains(&InputVerdict::Disconnect), "{stall_ms} ms");
+            assert_eq!(
+                burst.iter().filter(|v| **v == InputVerdict::Accept).count(),
+                DEFAULT_INPUT_BURST as usize,
+                "{stall_ms} ms"
+            );
+            for _ in 0..200 {
+                now += 100;
+                assert_eq!(l.admit_input(1, now), InputVerdict::Accept, "{stall_ms} ms");
+            }
+            // stalls that are further apart than the gap do not add up to a disconnect
+            for _ in 0..10 {
+                now += INPUT_OVERFLOW_STREAK_GAP_MS + 1_000;
+                for _ in 0..60 {
+                    assert_ne!(l.admit_input(1, now), InputVerdict::Disconnect);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sustained_flood_is_disconnected_after_the_window() {
+        let mut l = GameplayRateLimiter::new(DEFAULT_INPUT_MAX_HZ, DEFAULT_INPUT_BURST, 5, 10);
+        let start = 1_000;
+        let mut now = start;
+        let mut first_drop = None;
+        let disconnected_at = loop {
+            now += 25;
+            match l.admit_input(1, now) {
+                InputVerdict::Disconnect => break now,
+                InputVerdict::Drop => {
+                    first_drop.get_or_insert(now);
+                }
+                InputVerdict::Accept => {}
+            }
+            assert!(
+                now - start < 4 * INPUT_SUSTAINED_OVERFLOW_MS,
+                "never disconnected"
+            );
+        };
+        let streak = disconnected_at - first_drop.expect("inputs were dropped first");
+        assert!(
+            (INPUT_SUSTAINED_OVERFLOW_MS..INPUT_SUSTAINED_OVERFLOW_MS + 100).contains(&streak),
+            "disconnected {streak} ms after the first drop"
+        );
     }
 }
 
@@ -1818,7 +1969,13 @@ mod tests {
         // A refused journal is left as found, its unfinished last line included.
         let torn = b"not a replay record\nS\t17000";
         std::fs::write(&path.0, torn).unwrap();
-        assert!(HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).is_err());
+        // The first open took the lock; a sibling test's forked child can still hold a copy.
+        assert_eq!(
+            HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED)
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::InvalidData)
+        );
         assert_eq!(std::fs::read(&path.0).unwrap(), torn);
     }
 
@@ -1985,8 +2142,9 @@ mod tests {
         for contents in ["", "S\t1700000000000\t0xabc\t1700000000000\n"] {
             std::fs::write(dir.journal(), contents).unwrap();
             for initialize in [false, true] {
-                let unverified =
-                    HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, initialize, SIGNED);
+                let unverified = HandshakeReplayPolicy::retained_after_restart(
+                    SKEW, 4, &dir.0, initialize, SIGNED,
+                );
                 assert_eq!(
                     unverified.err().map(|error| error.kind()),
                     Some(std::io::ErrorKind::InvalidData),
@@ -2068,9 +2226,15 @@ mod tests {
             Some(std::io::ErrorKind::NotFound)
         );
         {
-            let mut first =
-                HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, true, SIGNED - 3 * SKEW)
-                    .unwrap();
+            // The refused open above took the lock; a forked child can still hold a copy.
+            let mut first = HandshakeReplayPolicy::retained_after_restart(
+                SKEW,
+                4,
+                &dir.0,
+                true,
+                SIGNED - 3 * SKEW,
+            )
+            .unwrap();
             assert_eq!(
                 first.try_admit(SIGNED, None, "0xabc", &SIGNED.to_string()),
                 Ok(())

@@ -2,7 +2,7 @@ name: APIs + Sites / Images
 on:
   workflow_call:
   workflow_run:
-    workflows: ['Bevy Explorer / CI']
+    workflows: ['APIs + Sites / Main']
     types: [completed]
   push:
     tags: ['v*']
@@ -59,13 +59,15 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
               'flake.*' 'rust-toolchain*' .cargo infra/packages infra/containers/images.nix \
               'services/catalyst/rust-toolchain*' 'services/catalyst/Cargo.*' 'services/catalyst/**/Cargo.toml' \
+              services/catalyst/cast-relay/go.mod services/catalyst/cast-relay/go.sum \
               services/catalyst/cast-bot/Cargo.lock rendering/bevy-explorer/patches/client-sdk-rust \
               tooling/patched-sources.py \
               'library/**/Cargo.toml' apps/dcl-scene-cli/Cargo.toml \
               apps/sites/package.json apps/sites/pnpm-lock.yaml apps/sites/pnpm-workspace.yaml \
+              library/wearable-validator/package.json \
               apps/bevy-explorer/src/play/package.json apps/bevy-explorer/src/play/pnpm-lock.yaml \
               'tooling/image-*' .github/workflows/apis-sites-images.yml \
-              .github/workflows/apis-sites-compile.yml; then
+              .github/workflows/apis-sites-compile.yml .github/workflows/apis-sites-main.yml; then
             matrix='[{"arch":"amd64","runner":"ubuntu-26.04"}]'
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -85,7 +87,7 @@ jobs:
       || matrix.runner }}
     # Main/tag restores are exact-only; fully cold ARM64 builds are unmeasured.
     # A timeout prevents cache saves and can leave subsequent runs cold.
-    timeout-minutes: 100
+    timeout-minutes: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 175 || 100 }}
     steps:
       - name: Preserve disk headroom on small runners
         run: |
@@ -99,7 +101,7 @@ jobs:
           df -h /
           free -m
       - name: Fetch Sites media and shared fonts from Git LFS
-        run: git config --global lfs.fetchinclude 'apps/sites/content/**,library/ui/apps/sites/assets/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**'
+        run: git config --global lfs.fetchinclude 'apps/sites/content/**,apps/sites/public/whitepaper*.pdf,library/ui/apps/sites/assets/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
@@ -238,7 +240,11 @@ jobs:
           mkdir -p .cache/images
           flags=()
           if [ "$REQUIRE_PRODUCTION" = 1 ]; then flags+=(--prepare-production .cache/images/play-producer.json); fi
-          python3 tooling/fetch-play.py --wait 0 "${flags[@]}"
+          # A finished build of these inputs is taken at once, also behind a run still under way.
+          # Only a new web build is waited for: its producer can still be queued.
+          wait=0
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then wait=4500; fi
+          python3 tooling/fetch-play.py --wait "$wait" "${flags[@]}"
           echo "PLAY_WEB_DIR=$(python3 tooling/fetch-play.py --print-directory)" >> "$GITHUB_ENV"
       - name: Build the APIs and Sites images with our Bevy artifact
         env:
@@ -282,7 +288,7 @@ jobs:
       # Nothing is published with UI gallery bytes no key scan read: a successful scan of the head, or of the nearest
       # scanned ancestor that changed a gallery input, holding the same bytes (tooling/ui-gallery-receipt.py).
       - name: Require a key scan of the UI gallery the Sites image ships
-        # Every build that can publish: main pushes (through Bevy CI), tags, and manual runs on main asked to publish.
+        # Every build that can publish: main pushes (through APIs + Sites / Main), tags, and manual runs on main asked to publish.
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
         timeout-minutes: 65
         env:
@@ -347,8 +353,8 @@ jobs:
       - name: Export the tested APIs package
         if: steps.cache-writer.outputs.allowed == 'true' && steps.cache-saves.outputs.apis == 'true'
         run: |
-          # The node, the cast-bot it starts (CAST_BOT_BIN) and the message router, all in the APIs image.
-          for package in catalyst cast-bot message-router; do
+          # The node, its Cast presenter and relay and the message router, all in the APIs image.
+          for package in catalyst cast-bot cast-relay message-router; do
             cache_drv=$(nix eval --raw ".#$package.drvPath")
             image_drv=$(nix eval --raw --impure "git+file:.?lfs=1#$package.drvPath")
             if [ "$cache_drv" != "$image_drv" ]; then
@@ -358,7 +364,7 @@ jobs:
           done
           mkdir -p .cache/apis-nix
           # Runtime closures only: no extra Cargo target tree or dependency build cache.
-          nix copy --to "file://$PWD/.cache/apis-nix?compression=zstd&compression-level=3" .#catalyst .#cast-bot .#message-router
+          nix copy --to "file://$PWD/.cache/apis-nix?compression=zstd&compression-level=3" .#catalyst .#cast-bot .#cast-relay .#message-router
           du -sh .cache/apis-nix
       - name: Save the tested APIs package
         if: steps.cache-writer.outputs.allowed == 'true' && steps.cache-saves.outputs.apis == 'true'
@@ -442,7 +448,7 @@ jobs:
          (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')))) &&
       vars.QUAY_APIS_REPOSITORY != '' && vars.QUAY_SITES_REPOSITORY != ''
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ github.event_name == 'workflow_run' && 105 || 10 }}
     concurrency:
       group: apis-sites-validate-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
       cancel-in-progress: true
@@ -464,11 +470,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Only the independent main build can finish before its web producer.
+          deadline=$SECONDS
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then deadline=$((SECONDS + 5400)); fi
           for arch in amd64 arm64; do
+            remaining=$((deadline - SECONDS))
             python3 tooling/fetch-play.py --verify-production \
-              ".cache/publish/apis-sites-producer-$arch/play-producer.json" --wait 0
+              ".cache/publish/apis-sites-producer-$arch/play-producer.json" --wait "$((remaining > 0 ? remaining : 0))"
           done
   publish:
+    outputs:
+      published: ${{ steps.current.outputs.publish }}
     concurrency:
       group: apis-sites-publish
       queue: max
@@ -505,6 +517,8 @@ jobs:
         if: steps.current.outputs.publish == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.current.outputs.publish == 'true'
+        with:
+          driver: docker
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.current.outputs.publish == 'true'
         with:
@@ -527,3 +541,39 @@ jobs:
           QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
           QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
         run: nix shell .#image-tools --command python3 tooling/image-publish.py .cache/publish --revision "$IMAGE_REVISION" --ref "$IMAGE_REF"
+      # The main planner and the superseded check read this record (images_published in tooling/bevy-ci.py):
+      # a build whose images never reached the registry is no baseline and replaces no older build.
+      - name: Record the published main revision
+        id: record
+        if: steps.current.outputs.publish == 'true' && env.IMAGE_REF == 'refs/heads/main'
+        run: |
+          mkdir -p .cache/published
+          echo "$IMAGE_REVISION" > .cache/published/revision
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.record.outcome == 'success'
+        with:
+          name: apis-sites-published-${{ env.IMAGE_REVISION }}
+          path: .cache/published/revision
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  notify-dev:
+    needs: publish
+    # The build jobs are skipped in this event. Without a status function the job would be skipped with them.
+    if: >-
+      !cancelled() && github.event_name == 'workflow_run' && needs.publish.result == 'success' &&
+      needs.publish.outputs.published == 'true' && vars.DEV_RELEASE_REPOSITORY != ''
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: dev-release-dispatch
+    steps:
+      - name: Request an automatic DEV release check
+        env:
+          GH_TOKEN: ${{ secrets.DEV_RELEASE_DISPATCH_TOKEN }}
+          TARGET: ${{ vars.DEV_RELEASE_REPOSITORY }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]] || ! gh workflow run release-dev.yml --repo "$TARGET" --ref main -f action=published; then
+            echo "::warning::Could not request a DEV release check. The scheduled check will retry."
+          fi

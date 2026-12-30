@@ -15,12 +15,13 @@
 //! than serving cosmetics nobody proved or stripping items their owners
 //! hold: `POST /lambdas/profiles` answers `[]`, `GET /lambdas/profiles/:id`
 //! 404 and `GET /lambdas/profile/:id` an empty profile, each failure counted
-//! in `profiles_lookup_failures_total`. Two exceptions: a linked
-//! third-party item whose chain read failed leaves out only that profile's
-//! linked items, and while the nft walk holds its fold for a collection it
-//! took in late (`nft_index`), that collection's items are left out until
-//! its backfill folds, within `READY_WINDOW`; past it the reads fail as
-//! above.
+//! in `profiles_lookup_failures_total`. Two exceptions: a profile whose linked
+//! third-party items the chain did not answer for keeps those its deployment
+//! was checked for, not cached and counted, since a client that saved it
+//! without them would remove them for good; and while the nft walk holds its
+//! fold for a collection it took in late (`nft_index`), that collection's items
+//! are left out until its backfill folds, within `READY_WINDOW`; past it the
+//! reads fail as above.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.
@@ -81,9 +82,11 @@ fn is_default_pointer(address: &str) -> bool {
 /// one `POST /entities/active` a read-through node sends upstream.
 pub(super) const PROFILE_LOOKUP_CHUNK: usize = 1000;
 
-/// Counts profile answers that left something out because a lookup layer
-/// failed, by `route` and `layer` (`entities`, `ownership`). The Registry
-/// and Lambdas can use their normal response statuses for these failures.
+/// Counts profile answers a failed lookup layer changed, by `route` and
+/// `layer`: `entities` and `ownership` leave profiles out; `linked_items`
+/// (route `profiles`, every reader of processed profiles) serves one
+/// profile's linked items unchecked. The Registry and Lambdas can use their
+/// normal response statuses for these failures.
 pub(super) const PROFILE_LOOKUP_FAILURES: &str = "profiles_lookup_failures_total";
 const LOOKUP_FAILURE_COUNTER: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     PROFILE_LOOKUP_FAILURES,
@@ -258,7 +261,7 @@ fn worn_wearables(metadata: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Appends the owner's confirmed third-party wearables to every avatar's
+/// Appends the owner's confirmed third-party wearables, each once, to every avatar's
 /// validated ones, without repeats (`profiles.ts`: `new Set(validated.concat(thirdParty))`).
 fn append_third_party(avatars: &mut [Value], third_party: &[String]) {
     for avatar in avatars.iter_mut() {
@@ -435,7 +438,8 @@ fn translate_body_shapes(metadata: &mut Value) {
 }
 
 /// The deployed metadata of a profile entity, links and snapshots fixed and
-/// its avatars carrying the pointer's identity; `None` without metadata.
+/// its avatars carrying the pointer's identity; `None` without metadata, as
+/// one past the size a stored profile is read with comes.
 fn prepare_profile(state: &MarketplaceState, entity: &Value) -> Option<(String, Value)> {
     let mut metadata = entity.get("metadata").filter(|m| !m.is_null())?.clone();
     let eid = entity.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -465,17 +469,26 @@ pub async fn process_profiles_positional(
     Ok(process_profiles_observed(state, entities)
         .await?
         .into_iter()
-        .map(|(profile, _)| profile)
+        .map(|processed| processed.profile)
         .collect())
 }
 
-/// [`process_profiles_positional`], each profile with the publications its
-/// chunk's ownership read observed (`None`: the chunk named no on-chain
-/// item, so nothing was read and the profile does not depend on the index).
+struct Processed {
+    profile: Option<Value>,
+    /// The publications the chunk's ownership read observed (`None`: the
+    /// chunk named no on-chain item, so nothing was read and the profile does
+    /// not depend on the index).
+    observed: Option<owned_items::Publications>,
+    /// The check of its linked items failed: they are as deployed, and the
+    /// profile is not to be cached.
+    unchecked: bool,
+}
+
+/// [`process_profiles_positional`], each profile with what its reads observed.
 async fn process_profiles_observed(
     state: &MarketplaceState,
     entities: &[Value],
-) -> Result<Vec<(Option<Value>, Option<owned_items::Publications>)>, String> {
+) -> Result<Vec<Processed>, String> {
     let collections = owned_items::walks_here(state);
     let index_names = names_from_index(state);
     state.warm_faces(
@@ -506,27 +519,26 @@ async fn process_profiles_observed(
         let mut owned: HashMap<String, OwnedTokens> = HashMap::new();
         let mut observed: Option<owned_items::Publications> = None;
         let mut names_by_address: HashMap<String, Vec<String>> = HashMap::new();
-        let mut third_party_by_address: HashMap<String, Vec<String>> = HashMap::new();
+        let mut third_party_by_address: HashMap<String, (Vec<String>, bool)> = HashMap::new();
         if !addresses.is_empty() {
-            // A profile whose linked items could not be checked keeps
-            // its v1 items only; the others in the batch are unaffected.
+            // A profile keeps the linked items the chain did not answer for;
+            // the others in the batch are unaffected.
             let third_party_futs = addresses.iter().zip(&worn).map(|(a, worn)| async move {
-                let kept = if collections {
-                    third_party::sanitize_third_party_urns(state, a, worn)
-                        .await
-                        .unwrap_or_else(|e| {
-                            tracing::warn!(error = %e, address = %a, "profiles: third-party items could not be checked; keeping the v1 items only");
-                            third_party::v1_third_party_urns(worn)
-                        })
-                } else {
-                    Vec::new()
-                };
-                (a.clone(), kept)
+                if !collections {
+                    return Ok::<_, String>((a.clone(), (Vec::new(), false)));
+                }
+                let shown = third_party::Unchecked::Shown;
+                let checked = third_party::sanitize_third_party_urns(state, a, worn, shown).await?;
+                if let Some(error) = &checked.unanswered {
+                    tracing::warn!(%error, address = %a, "profiles: linked items could not be checked; serving them as deployed");
+                    count_lookup_failure("profiles", "linked_items");
+                }
+                Ok((a.clone(), (checked.kept, checked.unanswered.is_some())))
             });
             // Collected first: a stream over the closure itself is not
             // `Send` for every lifetime the router asks of it.
             let third_party_futs: Vec<_> = third_party_futs.collect();
-            use futures::stream::StreamExt;
+            use futures::stream::{StreamExt, TryStreamExt};
             let (owned_res, names, third_party) = tokio::join!(
                 async {
                     if index_names {
@@ -559,7 +571,7 @@ async fn process_profiles_observed(
                 authority_names(state, &addresses),
                 futures::stream::iter(third_party_futs)
                     .buffer_unordered(THIRD_PARTY_CONCURRENCY)
-                    .collect::<HashMap<String, Vec<String>>>()
+                    .try_collect::<HashMap<String, (Vec<String>, bool)>>()
             );
             #[cfg(test)]
             state.test_hold_after_ownership().await;
@@ -580,7 +592,7 @@ async fn process_profiles_observed(
                     }
                 }
             }
-            third_party_by_address = third_party;
+            third_party_by_address = third_party?;
         }
         let nothing = OwnedTokens::new();
         for (address, metadata) in prepared.iter_mut().flatten() {
@@ -599,7 +611,7 @@ async fn process_profiles_observed(
                         avatars,
                         third_party_by_address
                             .get(address.as_str())
-                            .map(Vec::as_slice)
+                            .map(|(kept, _)| kept.as_slice())
                             .unwrap_or(&[]),
                     );
                 }
@@ -613,6 +625,11 @@ async fn process_profiles_observed(
             apply_claimed_name(metadata, names);
         }
         profiles.extend(chunk.iter().zip(prepared).map(|(entity, p)| {
+            let unchecked = p.as_ref().is_some_and(|(address, _)| {
+                third_party_by_address
+                    .get(address.as_str())
+                    .is_some_and(|(_, unchecked)| *unchecked)
+            });
             let profile = p.map(|(_, mut metadata)| {
                 json!({
                     "timestamp": entity.get("timestamp").cloned().unwrap_or(Value::Null),
@@ -623,7 +640,11 @@ async fn process_profiles_observed(
                         .unwrap_or_else(|| json!([])),
                 })
             });
-            (profile, observed)
+            Processed {
+                profile,
+                observed,
+                unchecked,
+            }
         }));
     }
     Ok(profiles)
@@ -687,7 +708,9 @@ pub(super) async fn active_entities(
 /// pointers). A profile whose items were checked is filed under the
 /// publications that check observed; one that named no on-chain item, and
 /// an absent pointer, under `looked_up` (the key read before, which they do
-/// not depend on).
+/// not depend on). An entity that came without its metadata is not filed: a
+/// read of fewer ids may bring it. Nor is a profile whose linked items could
+/// not be checked: the next read checks them again.
 pub(super) async fn process_and_cache_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -714,10 +737,18 @@ async fn process_and_cache_observed(
     let processed = process_profiles_observed(state, entities).await?;
     let mut out = Vec::with_capacity(entities.len());
     let mut filled: HashSet<String> = Default::default();
-    for (entity, (profile, observed)) in entities.iter().zip(processed) {
+    for (entity, processed) in entities.iter().zip(processed) {
+        let Processed {
+            profile,
+            observed,
+            unchecked,
+        } = processed;
         let key = entity_eth_address(entity).unwrap_or_default();
         let profile = profile.unwrap_or(Value::Null);
-        if !key.is_empty() && filled.insert(key.clone()) {
+        let first = !key.is_empty() && filled.insert(key.clone());
+        if entity.get("metadata").is_none() {
+            tracing::warn!(address = %key, asked = pointers.len(), "a stored profile past its share of the read was left out");
+        } else if first && !unchecked {
             state.profile_cache.insert(
                 (key.clone(), observed.unwrap_or(looked_up)),
                 profile.clone(),
@@ -771,6 +802,8 @@ impl Failure {
 /// Reads `pointers`' entities and processes them under `looked_up`
 /// ([`process_and_cache_observed`], which fills the per-id cache): pointer
 /// -> its profile, `Null` (depending on nothing) for a pointer without one.
+/// One whose entity came without its metadata is not there: a read of fewer
+/// pointers may bring it.
 async fn read_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -787,8 +820,15 @@ async fn read_profiles(
     {
         read.entry(key).or_insert((profile, observed));
     }
+    let left_out: HashSet<String> = entities
+        .iter()
+        .filter(|entity| entity.get("metadata").is_none())
+        .filter_map(entity_eth_address)
+        .collect();
     for pointer in pointers {
-        read.entry(pointer.clone()).or_insert((Value::Null, None));
+        if !left_out.contains(pointer) {
+            read.entry(pointer.clone()).or_insert((Value::Null, None));
+        }
     }
     Ok(read)
 }
@@ -800,9 +840,9 @@ async fn read_profiles(
 /// read answered another request, so it is served only as a cache hit would
 /// be: a profile read under the publications this request looked up (or
 /// depending on none). A joined failure (a wallet of the other request's own
-/// may have failed it), a profile read under another publication, and a key
-/// whose read was dropped are read again here, for this request's keys
-/// alone.
+/// may have failed it), a profile read under another publication or left out
+/// for its size, and a key whose read was dropped are read again here, for
+/// this request's keys alone.
 async fn profiles_via_cache(
     state: &MarketplaceState,
     pointers: &[String],
@@ -1442,6 +1482,48 @@ mod tests {
                 .is_ok()
         );
         Some((Arc::new(state), reads, gate, tmp))
+    }
+
+    /// A profile asked for alone while a read of many holds it: that read's share leaves it out, so
+    /// it is read again with the limits of one.
+    #[tokio::test]
+    async fn a_large_profile_joined_to_a_read_of_many_is_read_again() {
+        let Some((state, _, gate, tmp)) = gated_read_through_state().await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let (address, entity_id) = (format!("0x{tag}00000000"), format!("bafyshare{tag}"));
+        let avatar =
+            json!({ "name": "tester", "avatar": {}, "description": "x".repeat(3_500_000) });
+        let metadata = json!({ "avatars": [avatar] });
+        super::super::tests::seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let many: Vec<String> = std::iter::once(address.clone())
+            .chain((1..PROFILE_BATCH_MAX).map(|i| format!("0x{tag}{i:08x}")))
+            .collect();
+        let batch = {
+            let state = state.clone();
+            tokio::spawn(async move {
+                profiles_via_cache(&state, &many)
+                    .await
+                    .map_err(|e| e.layer())
+            })
+        };
+        state.profile_flights.until(|c| c.reads_started() > 0).await;
+        let alone = {
+            let (state, address) = (state.clone(), address.clone());
+            tokio::spawn(async move {
+                fetch_profile_for_id(&state, &address)
+                    .await
+                    .map_err(|e| e.layer())
+            })
+        };
+        state.profile_flights.until(|c| c.joins() >= 1).await;
+        gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+        assert_eq!(batch.await.unwrap(), Ok(Vec::new()));
+        assert!(alone.await.unwrap().unwrap().is_some());
+        super::super::tests::unseed_profile(&state.pool, &address, &entity_id).await;
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     /// Concurrent misses of one profile under one publication share one read

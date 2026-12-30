@@ -30,8 +30,8 @@ use super::db::{PendingPrivateCall, PrivateVoiceChatRow, StartOutcome};
 
 use super::{
     CommunityVoiceChatBody, community_status, community_voice_credentials_for,
-    destroy_community_voice_chat, end_private_call, kick_from_community_room, merge_metadata,
-    patch, pending_private_voice_chat_room_credentials, require_livekit, set_speaker,
+    destroy_community_voice_chat, end_private_call, merge_metadata, patch,
+    pending_private_voice_chat_room_credentials, require_livekit, set_speaker,
 };
 use crate::gatekeeper::CommsState;
 use crate::gatekeeper::errors::ApiError;
@@ -97,7 +97,7 @@ pub trait VoiceRooms: Send + Sync {
         true
     }
 
-    /// Grants for the room `voice-chat-private-<call_id>`, keyed by lowercase
+    /// Grants for the room `voice-chat-private-<call_id>[:<generation>]`, keyed by lowercase
     /// address; the adapter records both participants as `not_connected`.
     async fn private_voice_credentials(
         &self,
@@ -115,7 +115,7 @@ pub trait VoiceRooms: Send + Sync {
         address: &str,
     ) -> Result<Option<PrivateVoiceChatRow>, VoiceUnavailable>;
 
-    /// A grant for `voice-chat-community-<community_id>`; `role` is the stored
+    /// A grant for `voice-chat-community-<community_id>[:<generation>]`; `role` is the stored
     /// community role text, `Create` opens the room, `Join` enters it;
     /// `profile` (`name`, `has_claimed_name`, `profile_picture_url`) reaches
     /// the participant's room metadata.
@@ -320,11 +320,23 @@ async fn require_participant(
     state: &CommsState,
     community_id: Uuid,
     address_raw: &str,
+) -> Result<String, VoiceUnavailable> {
+    let room = state
+        .voice_db
+        .community_room(CommunityId::from_uuid(community_id))
+        .await?;
+    probe_participant(state, &room, address_raw).await?;
+    Ok(room)
+}
+
+async fn probe_participant(
+    state: &CommsState,
+    room: &str,
+    address_raw: &str,
 ) -> Result<(), VoiceUnavailable> {
-    let room = crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(community_id));
     match state
         .room_service()
-        .get_participant(&room, &address_raw.to_lowercase())
+        .get_participant(room, &address_raw.to_lowercase())
         .await
     {
         Ok(Some(_)) => Ok(()),
@@ -471,9 +483,7 @@ impl VoiceRooms for CommsState {
         raising_hand: bool,
     ) -> Result<(), VoiceUnavailable> {
         require_livekit(self).map_err(unavailable)?;
-        require_participant(self, community_id, address_raw).await?;
-        let room =
-            crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(community_id));
+        let room = require_participant(self, community_id, address_raw).await?;
         merge_metadata(
             self,
             &room,
@@ -490,9 +500,7 @@ impl VoiceRooms for CommsState {
         address_raw: &str,
     ) -> Result<(), VoiceUnavailable> {
         require_livekit(self).map_err(unavailable)?;
-        require_participant(self, community_id, address_raw).await?;
-        let room =
-            crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(community_id));
+        let room = require_participant(self, community_id, address_raw).await?;
         merge_metadata(
             self,
             &room,
@@ -510,15 +518,10 @@ impl VoiceRooms for CommsState {
         promote: bool,
     ) -> Result<(), VoiceUnavailable> {
         require_livekit(self).map_err(unavailable)?;
-        require_participant(self, community_id, address_raw).await?;
-        set_speaker(
-            self,
-            CommunityId::from_uuid(community_id),
-            &address_raw.to_lowercase(),
-            promote,
-        )
-        .await
-        .map_err(unavailable)
+        let room = require_participant(self, community_id, address_raw).await?;
+        set_speaker(self, &room, &address_raw.to_lowercase(), promote)
+            .await
+            .map_err(unavailable)
     }
 
     async fn kick_player(
@@ -527,16 +530,15 @@ impl VoiceRooms for CommsState {
         address_raw: &str,
     ) -> Result<(), VoiceUnavailable> {
         require_livekit(self).map_err(unavailable)?;
-        // Probed first, answered last: a presence row LiveKit no longer holds
-        // a participant for is still removed.
-        let present = require_participant(self, community_id, address_raw).await;
-        kick_from_community_room(
-            self,
-            CommunityId::from_uuid(community_id),
-            &address_raw.to_lowercase(),
-        )
-        .await
-        .map_err(unavailable)?;
+        let target = address_raw.to_lowercase();
+        let room = self
+            .voice_db
+            .remove_community_user(CommunityId::from_uuid(community_id), &target)
+            .await?;
+        let present = probe_participant(self, &room, address_raw).await;
+        super::community::kick_room(self, &room, &target)
+            .await
+            .map_err(unavailable)?;
         present
     }
 
@@ -547,9 +549,7 @@ impl VoiceRooms for CommsState {
         muted: bool,
     ) -> Result<(), VoiceUnavailable> {
         require_livekit(self).map_err(unavailable)?;
-        require_participant(self, community_id, address_raw).await?;
-        let room =
-            crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(community_id));
+        let room = require_participant(self, community_id, address_raw).await?;
         merge_metadata(
             self,
             &room,

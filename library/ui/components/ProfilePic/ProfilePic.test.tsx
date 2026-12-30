@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ConnectionStatus } from './ConnectionStatus'
+import { blockiePath } from './blockie'
 import { ProfilePic } from './ProfilePic'
 
 describe('ProfilePic', () => {
@@ -93,6 +96,13 @@ describe('ProfilePic', () => {
         'rgb(1, 2, 3)'
       )
     })
+
+    it('draws dark initials only on a colour too light for white ones', () => {
+      render(<ProfilePic name="Sam" nameColor="#a1ff40" data-testid="light" />)
+      render(<ProfilePic name="Lee" nameColor="#405eff" data-testid="dark" />)
+      expect(screen.getByTestId('light').dataset.initialTone).toBe('dark')
+      expect(screen.getByTestId('dark').dataset.initialTone).toBeUndefined()
+    })
   })
 })
 
@@ -103,6 +113,26 @@ describe('ConnectionStatus', () => {
   ] as const)('names the %s dot', (status, name) => {
     render(<ConnectionStatus status={status} />)
     expect(screen.getByRole('img', { name })).toHaveAttribute('data-status', status)
+  })
+
+  it('marks the dot that leads a name, and no other', () => {
+    render(
+      <>
+        <ConnectionStatus status="online" variant="name" data-testid="name" />
+        <ConnectionStatus status="away" data-testid="picture" />
+      </>
+    )
+    expect(screen.getByTestId('name')).toHaveAttribute('data-variant', 'name')
+    expect(screen.getByTestId('picture')).not.toHaveAttribute('data-variant')
+  })
+
+  it('draws the dot that leads a name 12px across, its 1.5px Snow rim inside that', () => {
+    const css = readFileSync(join(process.cwd(), 'components/ProfilePic/ConnectionStatus.module.css'), 'utf8')
+    const start = css.indexOf(".root[data-variant='name'] {")
+    const rule = start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    expect(rule).toMatch(/--connection-status-size: 12px;/)
+    expect(rule).toMatch(/box-sizing: border-box;/)
+    expect(rule).toMatch(/border: 1\.5px solid var\(--dcl-neutrals-snow\);/)
   })
 
   it('is hidden from assistive technology with an empty label', () => {
@@ -261,6 +291,103 @@ describe('when a default ProfilePic uses the gradient fallback', () => {
     const { container } = render(<ProfilePic name="jane doe" size={56} />)
     expect(container.firstElementChild).not.toHaveAttribute('data-fallback')
     expect(screen.getByRole('img', { name: 'jane doe' })).toHaveTextContent(/^J$/)
+  })
+})
+
+describe('when a default ProfilePic uses the blockie fallback', () => {
+  const ADDRESS = '0xabcdef0123456789abcdef0123456789abcdef01'
+
+  it('should draw the seed\'s blockie under the text alternative, in place of the initial', () => {
+    const { container } = render(<ProfilePic name="Mojito" size={48} fallback="blockie" seed={ADDRESS} />)
+    const fallback = screen.getByRole('img', { name: 'Mojito' })
+    expect(fallback.textContent).toBe('')
+    expect(fallback.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(fallback.querySelector('path')).toHaveAttribute('d', blockiePath(ADDRESS))
+    expect(container.firstElementChild).toHaveAttribute('data-fallback', 'blockie')
+  })
+
+  it('should draw the same blockie for a checksummed address', () => {
+    const { container } = render(
+      <ProfilePic name="Mojito" size={32} fallback="blockie" seed="0xABCDEF0123456789AbCdEf0123456789aBcDeF01" />
+    )
+    expect(container.querySelector('path')).toHaveAttribute('d', blockiePath(ADDRESS))
+  })
+
+  it('should keep it decorative with an empty text alternative', () => {
+    const { container } = render(<ProfilePic name="Mojito" alt="" size={24} fallback="blockie" seed={ADDRESS} />)
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(container.querySelector('svg')).not.toBeNull()
+  })
+
+  it('should show the picture over the blockie, and the blockie after it fails to load', () => {
+    const { container } = render(
+      <ProfilePic name="Mojito" src="/mojito.png" size={40} fallback="blockie" seed={ADDRESS} />
+    )
+    fireEvent.error(screen.getByRole('img', { name: 'Mojito' }))
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('path')).toHaveAttribute('d', blockiePath(ADDRESS))
+  })
+
+  it('should draw the blockie at every size, 20px included', () => {
+    for (const size of [76, 72, 60, 56, 48, 40, 32, 28, 24, 20] as const) {
+      const { container, unmount } = render(<ProfilePic name="Mojito" alt="" size={size} fallback="blockie" seed={ADDRESS} />)
+      expect(container.querySelector('path')).toHaveAttribute('d', blockiePath(ADDRESS))
+      unmount()
+    }
+  })
+
+  it('should draw the background alone for a seed with no foreground cell', () => {
+    const empty = '0x944daf16d1499b7d6054a6b82320bab74b5c58aa'
+    expect(blockiePath(empty)).toBe('')
+    const { container } = render(<ProfilePic name="Mojito" size={48} fallback="blockie" seed={empty} />)
+    const fallback = screen.getByRole('img', { name: 'Mojito' })
+    expect(fallback.textContent).toBe('')
+    expect(fallback.querySelector('rect')).not.toBeNull()
+    expect(fallback.querySelector('path')).toHaveAttribute('d', '')
+    expect(container.firstElementChild).toHaveAttribute('data-fallback', 'blockie')
+  })
+
+  it('should mark the root only while the blockie shows', () => {
+    const { container } = render(
+      <ProfilePic name="Mojito" src="/mojito.png" size={40} fallback="blockie" seed={ADDRESS} />
+    )
+    expect(container.firstElementChild).not.toHaveAttribute('data-fallback')
+    fireEvent.error(screen.getByRole('img', { name: 'Mojito' }))
+    expect(container.firstElementChild).toHaveAttribute('data-fallback', 'blockie')
+  })
+
+  it('should show the initial without a seed, so a caller may pass an address it does not always have', () => {
+    const address: string | undefined = undefined
+    const { container } = render(
+      <ProfilePic name="mojito" size={48} fallback={address ? 'blockie' : 'initial'} seed={address} />
+    )
+    expect(screen.getByRole('img', { name: 'mojito' })).toHaveTextContent(/^M$/)
+    render(<ProfilePic name="nobody" size={48} fallback="blockie" />)
+    expect(screen.getByRole('img', { name: 'nobody' })).toHaveTextContent(/^N$/)
+    expect(container.querySelector('svg')).toBeNull()
+  })
+
+  it('should keep the blockie props off the HUD picture', () => {
+    const opts = { fallback: 'blockie', seed: ADDRESS } as const
+    const refused = [
+      // @ts-expect-error the HUD picture draws only the initial
+      <ProfilePic key="spread" appearance="hud" name="Ada" {...opts} />,
+      // @ts-expect-error the HUD picture takes no seed
+      <ProfilePic key="seed" appearance="hud" name="Ada" seed={ADDRESS} />
+    ]
+    expect(refused).toHaveLength(2)
+  })
+
+  it('should show the initial for a blank seed', () => {
+    const { container } = render(<ProfilePic name="mojito" size={48} fallback="blockie" seed="  " />)
+    expect(screen.getByRole('img', { name: 'mojito' })).toHaveTextContent(/^M$/)
+    expect(container.querySelector('svg')).toBeNull()
+    expect(container.firstElementChild).not.toHaveAttribute('data-fallback')
+  })
+
+  it('should render the same blockie on the server', () => {
+    const html = renderToString(<ProfilePic name="Mojito" size={48} fallback="blockie" seed={ADDRESS} />)
+    expect(html).toContain(`d="${blockiePath(ADDRESS)}"`)
   })
 })
 

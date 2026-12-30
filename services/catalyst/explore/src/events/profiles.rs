@@ -580,6 +580,9 @@ async fn apply_profile_settings(
         notify_permissions(&mut tx, &state.settings, &settings).await?;
     }
     tx.commit().await?;
+    if changed && super::notifications::slack_notices_enabled(&state.settings) {
+        crate::jobs::notify(&state.pool, crate::shared::notifications::wake::MODERATION).await;
+    }
     Ok(settings)
 }
 
@@ -855,6 +858,9 @@ pub async fn update_profile_settings(
             notify_permissions(&mut tx, &state.settings, &settings).await?;
         }
         tx.commit().await?;
+        if changed && super::notifications::slack_notices_enabled(&state.settings) {
+            crate::jobs::notify(&state.pool, crate::shared::notifications::wake::MODERATION).await;
+        }
         return Ok(ok(settings));
     }
     let body = envelope(body)?;
