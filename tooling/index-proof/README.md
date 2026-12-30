@@ -105,7 +105,11 @@ unselected required definitions. [Decisions.lean](Decisions.lean) connects
 the same specification functions to position order, coverage, checkpoint
 membership and LAND readiness. The connection assumes the standard library sorting and deduplication
 contracts, faithful decoding, equality and the callback's argument binding.
-A Rust test compares the callback with a position map on 5,461 histories.
+Strictly increasing positions already satisfy this order and contain no
+duplicates. The RPC reader checks each chunk against the retained prefix
+before skipping the sort and callback. Otherwise it uses a stable sort
+with cached position keys. A Rust test checks both paths against a position
+map on 5,461 histories at every chunk boundary.
 
 [extract.py](extract.py) copies the two production time functions and
 network rates verbatim. Kani checks both against widened formulas for
@@ -343,7 +347,7 @@ databases. The fixtures include same-block transfers, a burn, an orphaned
 mint and a competing bid that reopens when an acceptance disappears.
 
 The takeover test exercises rollback of a stale fold and its trigger.
-Negative controls include an inverted SQL event order and thirteen isolated
+Negative controls include an inverted SQL event order and sixteen isolated
 Rust mutations covering publication, scan arithmetic, order and recovery.
 
 ## Routing, locks and writes
@@ -608,8 +612,14 @@ height function against a disposable fixture with duplicate, legacy, foreign
 network, verified and unfinalized rows, comparing 100 cases to Lean.
 
 A timestamp flight is keyed by endpoint and the ordered list of normalized
-height/hash pins. Sharing assumes exact key lookup and validation by the
-leader before broadcast. Missing pins bypass sharing. Either interior lane
+height/hash pins. A follower takes from each flight only the pins both hold
+and requests the rest at once, then retries the pins a peer failed to send.
+`VerifiedReads.partition` gives every pin exactly one
+source, `isolated` ties each reused height to the same endpoint and hash,
+and `merged` shows that any mix of peer replies and the follower's own
+requests satisfies all its pins, even if some peers never reply. Sharing
+assumes distinct heights, exact pin lookup and validation by the leader
+before broadcast. Missing pins bypass sharing. Either interior lane
 may finish first, and the closing header must follow both. Sequence checks in
 `staged.py` and the chain-index tests cover the Rust implementation of these
 assumptions. The model does not establish that an RPC server tells the truth.
