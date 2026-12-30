@@ -36,7 +36,7 @@ pub fn nearest_boundary(
         .map(|switch| {
             let gap = (distance - switch).abs();
             match margin {
-                Some(margin) => (gap - switch * margin.0).abs(),
+                Some(margin) => (gap - margin.half_width(switch)).abs(),
                 None => gap,
             }
         })
@@ -108,6 +108,11 @@ pub struct LodGroup {
 pub struct LodHysteresis(pub f32);
 
 impl LodHysteresis {
+    /// Half the hold band around a switch distance, in world units.
+    pub fn half_width(self, switch: f32) -> f32 {
+        switch * self.0
+    }
+
     pub fn valid(self) -> bool {
         (0.0..1.0).contains(&self.0)
     }
@@ -181,6 +186,40 @@ impl LodGroup {
         self.measure_with_hysteresis(root, camera, projection, settings, default())
     }
 
+    /// Use the group's fixed reference angle when selection is independent of zoom.
+    pub fn effective_fov(&self, camera_fov: f32) -> f32 {
+        self.reference_fov.unwrap_or(camera_fov)
+    }
+
+    fn scaled_size_and_bias(&self, root: &GlobalTransform, settings: &LodSettings) -> (f32, f32) {
+        let size = self.size * root.scale().abs().max_element();
+        (size, self.bias.unwrap_or(settings.bias))
+    }
+
+    /// Return the camera distance, screen fraction and positive-cutoff boundaries
+    /// used by the selector. Diagnostics can inspect those same boundaries.
+    pub fn perspective_measurement(
+        &self,
+        root: &GlobalTransform,
+        origin: Vec3,
+        effective_fov: f32,
+        settings: &LodSettings,
+    ) -> Option<(f32, f32, impl Iterator<Item = f32> + '_)> {
+        let distance = origin.distance(root.transform_point(self.local_reference_point));
+        let (size, bias) = self.scaled_size_and_bias(root, settings);
+        if !size.is_finite() || !distance.is_finite() {
+            return None;
+        }
+        let projected = projected_size(size, effective_fov, bias);
+        let switches = self
+            .levels
+            .iter()
+            .map(|l| l.screen_relative_transition_height)
+            .filter(|cut| *cut > 0.)
+            .map(move |cut| switch_distance(projected, cut));
+        Some((distance, height_at(projected, distance), switches))
+    }
+
     pub fn measure_with_hysteresis(
         &self,
         root: &GlobalTransform,
@@ -189,32 +228,20 @@ impl LodGroup {
         settings: &LodSettings,
         margin: LodHysteresis,
     ) -> Option<(f32, f32)> {
-        let size = self.size * root.scale().abs().max_element();
-        let bias = self.bias.unwrap_or(settings.bias);
-        if !size.is_finite() {
-            return None;
-        }
         let (height, radius) = match projection {
             Projection::Perspective(p) => {
-                let distance = camera
-                    .translation()
-                    .distance(root.transform_point(self.local_reference_point));
-                if !distance.is_finite() {
-                    return None;
-                }
-                let projected = projected_size(size, self.reference_fov.unwrap_or(p.fov), bias);
-                let height = height_at(projected, distance);
-                let switches = self
-                    .levels
-                    .iter()
-                    .map(|l| l.screen_relative_transition_height)
-                    .filter(|cut| *cut > 0.)
-                    .map(|cut| switch_distance(projected, cut));
+                let (distance, height, switches) = self.perspective_measurement(
+                    root,
+                    camera.translation(),
+                    self.effective_fov(p.fov),
+                    settings,
+                )?;
                 let gap = nearest_boundary(distance, switches, Some(margin));
                 // Allow for rounding at the boundary. At equality any movement matters.
                 (height, (gap - 4. * distance * f32::EPSILON).max(0.))
             }
             Projection::Orthographic(p) if p.area.height() > 0. => {
+                let (size, bias) = self.scaled_size_and_bias(root, settings);
                 (size * bias / p.area.height(), f32::INFINITY)
             }
             _ => return None,

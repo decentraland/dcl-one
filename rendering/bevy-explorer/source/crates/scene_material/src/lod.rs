@@ -5,6 +5,7 @@ use fades::{FadeSlot, Fades};
 
 use crate::{SceneMaterial, LOD_COARSE as COARSE, LOD_FADE_MASK as FADE, LOD_FADE_SHIFT as SHIFT};
 use bevy::{
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, DiagnosticsStore, RegisterDiagnostic},
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
@@ -47,6 +48,10 @@ impl Plugin for LodPlugin {
             .init_resource::<Fades>();
         app.init_resource::<LodSettings>()
             .init_resource::<IsolatedView>()
+            .register_diagnostic(Diagnostic::new(TAG_WRITES))
+            .register_diagnostic(
+                Diagnostic::new(ENDPOINT_WRITES).with_max_history_length(ENDPOINT_HISTORY),
+            )
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
@@ -204,13 +209,26 @@ enum View {
 }
 
 #[derive(Component, Default)]
-struct Selection {
+/// Cached selection shared with the read-only scene diagnostics.
+pub struct Selection {
     view: View,
     margin: LodHysteresis,
     origin: Vec3,
     radius_squared: f32,
     target: usize,
 }
+
+impl Selection {
+    /// Intended destination, including during a reversal.
+    pub fn target(&self) -> usize {
+        self.target
+    }
+}
+
+const TAG_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/tag_writes");
+const ENDPOINT_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/endpoint_writes");
+/// Keep a burst across several one-second HUD polls even at high frame rates.
+const ENDPOINT_HISTORY: usize = 600;
 
 fn select(
     settings: Res<LodSettings>,
@@ -268,7 +286,7 @@ fn select(
                 if transform.translation().is_finite() =>
             {
                 (
-                    View::Perspective(group.reference_fov.unwrap_or(p.fov)),
+                    View::Perspective(group.effective_fov(p.fov)),
                     transform.translation(),
                 )
             }
@@ -358,6 +376,7 @@ impl Member {
 // events. Keep the original visibility separate from our last override.
 fn apply(
     mut commands: Commands,
+    mut diagnostics: Diagnostics,
     changed: Query<(&BoundRenderers, Ref<FadeSlot>), Or<(Changed<LodState>, Changed<FadeSlot>)>>,
     groups: Query<(&LodState, &FadeSlot), With<LodGroup>>,
     mut removed: RemovedComponents<MeshMaterial3d<SceneMaterial>>,
@@ -393,6 +412,7 @@ fn apply(
         }
         dirty.extend(bound.entities.iter().copied());
     }
+    let (mut total, mut endpoints) = (0usize, 0usize);
     let mut draws = draws.p1();
     for entity in dirty.drain() {
         let Ok((mut member, visibility, tag, mut mesh, material)) = draws.get_mut(entity) else {
@@ -429,8 +449,11 @@ fn apply(
             if member.last_bits != bits {
                 member.last_bits = bits;
             }
-            let next = (tag.0 & !(FADE | COARSE)) | bits;
+            let old = tag.0;
+            let next = (old & !(FADE | COARSE)) | bits;
             if tag.set_if_neq(MeshTag(next)) {
+                total += 1;
+                endpoints += usize::from((old & FADE == 0) != (next & FADE == 0));
                 // Mesh extraction tracks Mesh3d changes.
                 if let Some(mesh) = mesh.as_mut() {
                     mesh.set_changed();
@@ -438,6 +461,8 @@ fn apply(
             }
         }
     }
+    diagnostics.add_measurement(&TAG_WRITES, || total as f64);
+    diagnostics.add_measurement(&ENDPOINT_WRITES, || endpoints as f64);
 }
 
 #[cfg(test)]
@@ -489,16 +514,34 @@ mod tests {
         };
         let entry = ticks(&app, &mut meshes);
         assert_eq!(entry.len(), 1000);
+        let endpoints = |app: &App| {
+            let store = app.world().resource::<DiagnosticsStore>();
+            let recent = store.get(&ENDPOINT_WRITES).unwrap();
+            (recent.value(), recent.values().copied().fold(0., f64::max))
+        };
+        assert_eq!(endpoints(&app), (Some(1000.), 1000.));
         assert!(entry.iter().all(|(_, _, tag)| tag & FADE != 0));
         for _ in 0..29 {
             app.update();
             assert_eq!(entry, ticks(&app, &mut meshes));
+            let store = app.world().resource::<DiagnosticsStore>();
+            assert_eq!(store.get(&TAG_WRITES).unwrap().value(), Some(0.));
+            assert_eq!(endpoints(&app), (Some(0.), 1000.));
         }
         app.update();
         app.update();
         assert!(ticks(&app, &mut meshes)
             .iter()
             .all(|(_, _, tag)| tag & FADE == 0));
+        // A panel poll one second later at 240 fps must still see the burst.
+        for _ in 0..240 {
+            app.update();
+        }
+        assert_eq!(endpoints(&app), (Some(0.), 1000.));
+        for _ in 240..ENDPOINT_HISTORY {
+            app.update();
+        }
+        assert_eq!(endpoints(&app), (Some(0.), 0.));
     }
 
     #[test]
@@ -846,6 +889,7 @@ mod tests {
     #[test]
     fn despawn_can_win_the_same_command_flush() {
         let mut world = World::new();
+        world.init_resource::<DiagnosticsStore>();
         world.register_required_components::<LodGroup, BoundRenderers>();
         let old = world
             .spawn((
