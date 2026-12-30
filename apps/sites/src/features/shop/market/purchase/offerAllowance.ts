@@ -52,7 +52,7 @@ export class OfferTermsChangedError extends Error {
 export class OfferUnderWayError extends Error {
   override name = "OfferUnderWayError";
   constructor() {
-    super("Another of your offers is still being sent, so this one wasn't sent. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
+    super("Another of your offers is still being sent, so this one wasn't sent. It may be in another tab, or still waiting for you to confirm it. Finish that one, then send this offer.");
   }
 }
 

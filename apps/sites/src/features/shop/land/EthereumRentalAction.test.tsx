@@ -4,7 +4,7 @@
 import "../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const s = vi.hoisted(() => ({ on: true, view: {} as Record<string, unknown>, seen: [] as unknown[], held: null as unknown, asked: [] as unknown[] }));
 vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => s.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
@@ -23,7 +23,10 @@ vi.mock("../market/ethereum/venue", async (original) => ({
   },
 }));
 
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { RentalListing } from "@shop/land/rentalTerms";
+import { marketplaceOn } from "../market/testing-flags";
 import { estateResult, NET, OWNER, parcelResult, rentalListing, saleOrder, sampleTiles, TENANT } from "./fixtures";
 import EthereumRentalAction from "./EthereumRentalAction";
 import ManageAsset from "./ManageAsset";
@@ -43,12 +46,12 @@ const ended = (over: Partial<RentalListing> = {}) => rentalListing({ status: "ex
 const open = (over: Partial<RentalListing> = {}) => rentalListing({ status: "open", nonces: ["0", "0", "4"], ...over });
 const inContract = (rental: RentalListing) => parcelResult({ owner: NET.rentals, rental });
 
-function manage(result: ReturnType<typeof parcelResult>, { session = "web2" as SessionKind, answers = {} as Record<string, Answer>, retries = 1 } = {}) {
+function manage(result: ReturnType<typeof parcelResult>, { session = "web2" as SessionKind, answers = {} as Record<string, Answer>, retries = 1, host = {} as Partial<ShopWalletHost> } = {}) {
   const client = stubClient({ "GET /shop-api/v1/nfts": { body: { data: [result], total: 1 } }, ...answers });
   const queries = new QueryClient();
   const page = () => (
     <QueryClientProvider client={queries}>
-    <ShopHarness session={session} account={OWNER} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/manage`} route="/shop/token/:contractAddress/:tokenId/manage">
+    <ShopHarness session={session} account={OWNER} host={host} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/manage`} route="/shop/token/:contractAddress/:tokenId/manage">
       <ManageAsset client={client} loadTiles={async () => ({ tiles: sampleTiles(), lastModified: null })} timing={{ poll: { retries, delayMs: 0 } }} />
     </ShopHarness>
     </QueryClientProvider>
@@ -263,12 +266,20 @@ describe("when an email account manages a LAND it rents out", () => {
     expect(screen.queryByTestId("shop-claim-fee")).toBeNull();
   });
 
-  it("should list nothing for rent from here, and say what needs a web3 wallet", async () => {
-    manage(parcelResult());
-    expect(await screen.findByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
+  it("should say what it can do with its rental from here", async () => {
+    manage(inContract(ended()));
+    expect(await screen.findByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
     expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
+  });
+
+  it("should show only what it can do from here: nothing to list for rent or for sale, and no box or notice for it", async () => {
+    manage(parcelResult());
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
+    expect(screen.queryByRole("heading", { name: "Rent" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sell" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
   });
 
@@ -276,6 +287,58 @@ describe("when an email account manages a LAND it rents out", () => {
     s.on = false;
     manage(inContract(ended()));
     expect(await screen.findByRole("button", { name: "Claim Parcel" })).toBeDisabled();
-    expect(screen.getByRole("note")).toHaveTextContent("need a web3 wallet");
+    expect(screen.getByRole("note")).toHaveTextContent("Managing this parcel isn't available from this account right now.");
+  });
+});
+
+describe("when an email account's signer isn't here", () => {
+  const away = (trading = true) => {
+    s.on = false;
+    primeRemoteFlags({ "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": trading });
+    onTestFinished(() => primeRemoteFlags(null));
+    onTestFinished(marketplaceOn());
+    const onSignIn = vi.fn();
+    return { onSignIn, host: { signerAway: () => "managed" as const, onSignIn } };
+  };
+
+  it.each([
+    ["claim its LAND back", () => inContract(ended()), "Claim Parcel"],
+    ["remove its rental listing", () => parcelResult({ rental: open() }), "Remove listing"],
+    ["list its LAND for rent", () => parcelResult(), "List for rent"],
+  ])("should offer to %s, and have it sign in again first, with nothing sent nor a wallet asked for", async (_, land, button) => {
+    const { onSignIn, host } = away();
+    manage(land(), { host });
+    await press(button);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Sign in again to continue.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/wallet|isn't available/i);
+    expect(did.confirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledOnce();
+  });
+
+  it("should offer the action itself once it signed in again", async () => {
+    const { host } = away();
+    const land = inContract(ended());
+    const { again } = manage(land, { host });
+    await press("Claim Parcel");
+    await screen.findByText("Sign in again to continue.");
+    s.on = true;
+    host.signerAway = () => null as never;
+    again();
+    expect(await screen.findByRole("button", { name: "Claim back" })).toBeEnabled();
+    expect(did.confirm).not.toHaveBeenCalled();
+  });
+
+  it("should lead to its transfer and its sale too", async () => {
+    manage(parcelResult(), { host: away().host });
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "List for sale" })).toBeInTheDocument();
+  });
+
+  it("should not offer to list it while the email trading switch is off", async () => {
+    manage(parcelResult(), { host: away(false).host });
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    for (const name of ["List for rent", "List for sale"]) expect(screen.queryByText(name)).toBeNull();
   });
 });

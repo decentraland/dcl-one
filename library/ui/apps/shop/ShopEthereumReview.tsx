@@ -1,12 +1,12 @@
 // The confirmation of a purchase an account pays on Ethereum from its own address: the item, its price, the network fee
 // (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
-// Confirming here is what sends them: there is no wallet pop-up after it. On the web modal with its title bar, in the
+// Confirming here is what sends them: nothing else asks after it. On the web modal with its title bar, in the
 // Buy MANA dialog's look.
 import { useState, type ReactNode, type RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
-import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
+import { ShopEthereumItemArt } from './ShopEthereumItemArt'
 import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import { Modal } from '../../components/Modal/Modal'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
@@ -18,16 +18,17 @@ import styles from './ShopEthereumPay.module.css'
 
 /**
  * A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. `cancel`:
- * an offer of the account's is cancelled.
+ * an offer of the account's is cancelled. `record` and `take-record`: a NAME's ENS record handed over with it, or taken over
+ * from whoever controls it.
  */
-export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer' | 'record' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back' | 'rent'
+export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer' | 'record' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back' | 'rent' | 'take-record'
 
 /** What is being bought, as the confirmation and the purchase complete show it. */
 export type ShopEthereumItem = {
   name: string
   /** What it is, as the line under the name says: "LAND", "Wearable", "NAME". */
   kind: string
-  /** Missing or failing, the picture shows the shared image icon. */
+  /** Missing or failing, the picture shows the shared image icon; a NAME's is its card's art. */
   image?: string | null
   /** A wearable's or emote's rarity: the picture's glow. None is the base gray. */
   rarity?: RarityTagRarity
@@ -82,7 +83,7 @@ export const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }>
   reported: { title: 'This item was reported as stolen', text: "It can't be bought, sold or rented here." }
 }
 
-const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Authorize the marketplace', 'allow-rentals': 'Authorize the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back', rent: 'Rent' } as const
+const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Authorize the marketplace', 'allow-rentals': 'Authorize the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back', rent: 'Rent', 'take-record': 'Take over its ENS record' } as const
 
 function stepText(
   step: ShopEthereumStep,
@@ -108,6 +109,7 @@ function stepText(
       </>
     )
   if (step === 'record') return `Hand over its ENS record: the other account decides where the ${kind} points.`
+  if (step === 'take-record') return `Take over its ENS record: you decide where the ${kind} points.`
   return `Buy: the ${kind} comes to your account.`
 }
 
@@ -151,7 +153,7 @@ export function ShopEthereumReview({
     <Modal layout="titled" title={rent ? 'Confirm your rental' : 'Confirm your purchase'} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-review">
         <div className={styles.item}>
-          <ItemThumb image={item.image} rarity={item.rarity} size={72} />
+          <ShopEthereumItemArt item={item} size={72} />
           <span className={styles.itemText}>
             <span className={styles.itemName}>{item.name}</span>
             <span className={styles.itemKind}>
@@ -176,8 +178,9 @@ export function ShopEthereumReview({
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
+                {/* Two are named beside it; more wouldn't fit on its line, and the list under it names them. */}
                 up to {formatEth(fee.max, 'up')}
-                {several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}
+                {steps.length > 2 ? ' ETH' : several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}
               </span>
             </dd>
           </div>
@@ -224,7 +227,7 @@ export function ShopEthereumReview({
                 {action}
               </Button>
               <p className={dialog.footnote}>
-                No wallet pop-up: confirming here sends {steps.length === 2 ? 'both' : several ? 'them' : 'it'} from your email account.
+                Confirming here sends {steps.length === 2 ? 'both' : several ? 'them' : 'it'} from your email account.
               </p>
             </>
           )}

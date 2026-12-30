@@ -100,7 +100,7 @@ function whyNot(e: unknown, chainId: number, managed: boolean): string {
   // An email account has no wallet to decline in.
   if (isRejection(e)) return managed ? NOT_AUTHORIZED : "You declined the authorization in your wallet.";
   if (stillConfirming(e)) return `Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`;
-  return friendlyError(e, NOT_AUTHORIZED);
+  return friendlyError(e, NOT_AUTHORIZED, { inApp: managed });
 }
 
 /** The step on screen. `busy`: nothing closes the dialog. */

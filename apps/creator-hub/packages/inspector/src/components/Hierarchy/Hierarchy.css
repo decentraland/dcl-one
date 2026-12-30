@@ -34,45 +34,66 @@
   flex: 0 0 auto;
   width: 16px;
   height: 16px;
+  background-image: var(--tree-icon);
   background-size: 16px 16px;
   background-position: center;
   background-repeat: no-repeat;
 }
 
 .Hierarchy .player-icon {
-  background-image: url(./icons/player.svg);
+  --tree-icon: url(./icons/player.svg);
 }
 
 .Hierarchy .camera-icon {
-  background-image: url(./icons/camera.svg);
+  --tree-icon: url(./icons/camera.svg);
   /* The design draws the camera at 14px in the 16px slot. */
   background-size: 14px 14px;
 }
 
 .Hierarchy .custom-icon {
-  background-image: url(./icons/custom.svg);
+  --tree-icon: url(./icons/custom.svg);
 }
 
 .Hierarchy .smart-icon {
-  background-image: url(./icons/smart.svg);
+  --tree-icon: url(./icons/smart.svg);
 }
 
 .Hierarchy .tile-icon {
-  background-image: url(./icons/tile.svg);
+  --tree-icon: url(./icons/tile.svg);
 }
 
 .Hierarchy .entity-icon {
-  background-image: url(./icons/entity.svg);
+  --tree-icon: url(./icons/entity.svg);
 }
 
 .Hierarchy .group-icon {
-  background-image: url(./icons/group.svg);
+  --tree-icon: url(./icons/group.svg);
 }
 
 .Hierarchy .spawn-area-icon {
-  background-image: url(./icons/spawn-area.svg);
+  --tree-icon: url(./icons/spawn-area.svg);
 }
 
 .Hierarchy .camera-target-icon {
-  background-image: url(./icons/camera-target.svg);
+  --tree-icon: url(./icons/camera-target.svg);
+}
+
+/* A copy of a level, and what it is called. */
+.Hierarchy .copy-icon {
+  color: var(--level);
+}
+
+.Hierarchy .selectable-area:has(> .copy-icon) {
+  color: var(--level-text);
+}
+
+/* What is in a copy keeps its text, with a tinted icon. */
+.Hierarchy .tree-icon.part-icon {
+  color: var(--level-muted);
+}
+
+.Hierarchy span.tree-icon.part-icon {
+  background-color: var(--level-muted);
+  background-image: none;
+  mask: var(--tree-icon) center / 16px 16px no-repeat;
 }

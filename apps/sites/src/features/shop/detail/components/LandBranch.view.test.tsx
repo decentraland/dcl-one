@@ -326,22 +326,38 @@ describe("the LAND page", () => {
     expect(within(rows).getByText("Yes (North)")).toBeInTheDocument();
   });
 
-  it("rents for the period chosen in the sale box's Rent tab, and not before one is", async () => {
-    const user = userEvent.setup();
-    const rental = { ...listing("open", RESELLER), periods: [{ minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" }, { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" }] };
+  const PERIODS = [
+    { minDays: 7, maxDays: 7, pricePerDay: "2000000000000000000" },
+    { minDays: 30, maxDays: 30, pricePerDay: "1000000000000000000" },
+  ];
+
+  it("shows a LAND listed only for rent with no tabs: its price per day and periods, Rent to its rent page, and Make an offer", async () => {
+    const rental = { ...listing("open", RESELLER), periods: PERIODS };
     renderLand({ nft: parcel({ rental }), account: BOOK.buyer });
     const box = await screen.findByTestId("land-sale-box");
-    await user.click(within(box).getByRole("tab", { name: "Sale" }));
+    expect(within(box).queryByRole("tab")).toBeNull();
+    expect(textWithoutHidden(within(box).getByTestId("land-rent-price"))).toMatch(/^2 MANA on [A-Za-z ]+\/ day\(7 or 30 days\)$/);
+    // The period is chosen on the rent page.
+    expect(within(box).queryByRole("combobox")).toBeNull();
+    expect(within(box).getByTestId("land-rent")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent`);
+    expect(within(box).getByTestId("land-rent")).not.toHaveAttribute("aria-disabled");
+    expect(within(box).getByTestId("make-offer")).toBeInTheDocument();
+    expect(screen.getByText(/^Rentals are paid in/)).toHaveTextContent("Rentals are paid in MANA on Ethereum.");
+  });
+
+  it("keeps the Sale and Rent tabs for a LAND both on sale and for rent, each with its own note", async () => {
+    const user = userEvent.setup();
+    const order = { id: "order-77", marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId: "77", owner: RESELLER, buyer: null, price: "1500000000000000000000", status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: null };
+    const land = parcel({ rental: { ...listing("open", RESELLER), periods: PERIODS } });
+    renderLand({ nft: { ...land, nft: { ...land.nft, activeOrderId: "order-77" }, order }, account: BOOK.buyer });
+    const box = await screen.findByTestId("land-sale-box");
     expect(within(box).getByRole("tabpanel", { name: "Sale" })).toBeInTheDocument();
     expect(within(box).queryByTestId("land-rent")).toBeNull();
-    await user.keyboard("{ArrowRight}{Enter}");
+    expect(screen.getByText(/^LAND can only be purchased/)).toBeInTheDocument();
+    await user.click(within(box).getByRole("tab", { name: "Rent" }));
     expect(within(box).getByRole("tabpanel", { name: "Rent" })).toBeInTheDocument();
-    const rent = within(box).getByTestId("land-rent");
-    expect(rent).toHaveAttribute("aria-disabled", "true");
-    await user.click(within(box).getByRole("combobox", { name: /Period/ }));
-    await user.click(await screen.findByRole("option", { name: /^30 days .* · 30 MANA$/ }));
-    expect(rent).not.toHaveAttribute("aria-disabled");
-    expect(rent).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent?period=1`);
+    expect(within(box).getByTestId("land-rent")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/rent`);
+    expect(screen.getByText(/^Rentals are paid in/)).toBeInTheDocument();
   });
 
   it("sends its owner to the page that manages it", async () => {
@@ -829,8 +845,7 @@ describe("a LAND page's MANA amounts, for a reader before any hover", () => {
 
   it("reads the rental price per day with its MANA", async () => {
     renderLand({ nft: parcel({ rental: listing("open", EARLIER_OWNER) }), chains: TEST_CHAINS });
-    const price = (await screen.findByText("/day")).parentElement!;
-    expect(textWithoutHidden(price)).toMatch(/^1 MANA on Sepolia\/day/);
+    expect(textWithoutHidden(await screen.findByTestId("land-rent-price"))).toMatch(/^1 MANA on Sepolia\/ day/);
   });
 
   it("reads each sale's price with its own network's MANA", async () => {

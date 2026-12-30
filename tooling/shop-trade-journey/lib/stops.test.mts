@@ -3,8 +3,9 @@ import { describe, it } from "node:test";
 import { encodeFunctionData, parseEther, zeroHash, type Hex } from "viem";
 import { askedToSend, askedToSign, CALLS, type Asked } from "./asked.mts";
 import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, AMOY_MANA } from "./contracts.mts";
+import { cancelCall } from "./direct.mts";
 import { expecting, type Stops } from "./evidence.mts";
-import { either, inAnyOrder, letsSpendMana, MARKETPLACE, opensSales, payment, publishes, sellsNew, STORE } from "./stops.mts";
+import { accepts, cancels, either, inAnyOrder, letsSpendMana, MARKETPLACE, onlyThe, opensSales, payment, publishes, sellsNew, STORE } from "./stops.mts";
 
 const asked = (what: string): Asked => ({ what });
 const only = (what: string): Stops => (a) => {
@@ -111,5 +112,50 @@ describe("what a creator's wallet is asked", () => {
     for (const uses of [0, 101]) assert.throws(() => stops(lists({ more: { uses } })), /no more than 100 times/);
     for (const more of [{ effective: Math.floor(Date.now() / 1000) + 3600 }, { allowedRoot: `0x${"ab".repeat(32)}` }]) assert.throws(() => stops(lists({ more })), /for anyone to take, from now on/);
     assert.throws(() => stops(lists({ at: AMOY_CREDITS_MANAGER })), /on Marketplace V3/);
+  });
+});
+
+describe("a trade that was signed in the run", () => {
+  const [A, B, C, ITEMS] = ["aa", "bb", "dd", "cc"].map((x) => `0x${x.repeat(20)}` as Hex) as [Hex, Hex, Hex, Hex];
+  const token = { contract: ITEMS, tokenId: "7" };
+  const nft = (beneficiary?: Hex) => ({ assetType: "3", contractAddress: ITEMS, value: "7", extra: "0x" as Hex, ...(beneficiary ? { beneficiary } : {}) });
+  const mana = (beneficiary?: Hex, price = "1") => ({ assetType: "1", contractAddress: AMOY_MANA as Hex, value: String(parseEther(price)), extra: "0x" as Hex, ...(beneficiary ? { beneficiary } : {}) });
+  const trade = (byte: string, sent: object[], received: object[]) => ({
+    what: "to sign", contract: MARKETPLACE as Hex, signature: `0x${byte.repeat(65)}` as Hex,
+    message: { checks: { uses: "1", expiration: "2000000", effective: "1000000", salt: `0x${byte.repeat(32)}`, contractSignatureIndex: "0", signerSignatureIndex: "0", allowedRoot: zeroHash, externalChecks: [] }, sent, received },
+  });
+  type Trade = ReturnType<typeof trade>;
+  const cancelsIt = (from: Hex, signer: Hex, t: Trade) => askedToSend({ to: MARKETPLACE, data: cancelCall(signer, t) }, { from, chain: 80002 });
+  /** `from` takes it, so it gets what the maker gives, as the site writes it. */
+  const takes = (from: Hex, signer: Hex, t: Trade) => {
+    const [named] = cancelsIt(from, signer, t).call!.args[0] as [{ checks: object; sent: object[] }];
+    const data = encodeFunctionData({ abi: CALLS, functionName: "accept", args: [[{ ...named, checks: { ...named.checks, allowedProof: [] }, sent: named.sent.map((a) => ({ ...a, beneficiary: from })) }]] } as never);
+    return askedToSend({ to: MARKETPLACE, data }, { from, chain: 80002 });
+  };
+  it("is the only offer that its owner accepts, whatever another one gives", () => {
+    const [ours, theirs] = [trade("11", [mana()], [nft(B)]), trade("22", [mana()], [nft(C)])];
+    const [plain, stops] = [accepts("offer", [{ asset: token, price: "1" }], true), onlyThe(() => ({ signer: B, trade: ours }), accepts("offer", [{ asset: token, price: "1" }], true))];
+    assert.match(stops(takes(A, B, ours)), /accept/);
+    // The same token at the same price, for C.
+    assert.match(plain(takes(A, C, theirs)), /accept/);
+    assert.throws(() => stops(takes(A, C, theirs)), /isn't about the one that was signed in this run/);
+    assert.throws(() => stops(takes(A, B, { ...ours, message: theirs.message })), /isn't about the one/);
+    assert.throws(() => onlyThe(() => undefined, plain)(takes(A, B, ours)), /signed no such trade/);
+  });
+  it("is the only listing that a buyer pays, and it pays its seller", () => {
+    const [ours, diverted] = [trade("11", [nft()], [mana(A)]), trade("11", [nft()], [mana(C)])];
+    const stops = onlyThe(() => ({ signer: A, trade: ours }), accepts("listing", [{ asset: token, price: "1" }], true));
+    assert.match(stops(takes(B, A, ours)), /accept/);
+    assert.throws(() => stops(takes(B, A, diverted)), /isn't about the one/);
+    assert.throws(() => stops(takes(B, C, ours)), /isn't about the one/);
+  });
+  it("is the one that comes down: the first price, and then the new one", () => {
+    const [first, second] = [trade("11", [nft()], [mana(A)]), trade("22", [nft()], [mana(A, "1.5")])];
+    let last = first;
+    const stops = onlyThe(() => ({ signer: A, trade: last }), cancels(token, true));
+    assert.match(stops(cancelsIt(A, A, first)), /cancel/);
+    last = second;
+    assert.throws(() => stops(cancelsIt(A, A, first)), /isn't about the one/);
+    assert.match(stops(cancelsIt(A, A, second)), /cancel/);
   });
 });

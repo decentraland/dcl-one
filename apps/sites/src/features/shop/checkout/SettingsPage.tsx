@@ -281,7 +281,8 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
               })
               .finally(() => setAsking(false));
             signed ||= signs;
-            if (sends) keep(answer as string, true);
+            // Not its own while something signed for the relay may still land: that one does take a place in the relay's order.
+            if (sends) keep(answer as string, !sent.current);
             return answer;
           },
         },

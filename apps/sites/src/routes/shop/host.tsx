@@ -85,8 +85,8 @@ export function useSitesShopHost(): ShopWalletHost {
             ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,
       // The login page sends an account that is signed in straight back. One whose in-app signer isn't here needs a new
-      // sign-in to get it, so the one it has ends first.
-      onSignIn: (opts) => (identity && walletKind === "managed" && !managedSignerFor(identity.signer) ? signInAfresh(opts) : signIn(opts)),
+      // sign-in to get it, so the one it has ends first. The same for one that is only guessed to be a wallet's.
+      onSignIn: (opts) => (identity && (walletKind === "managed" ? !managedSignerFor(identity.signer) : !web3Usable(identity) && !signerAway(identity)) ? signInAfresh(opts) : signIn(opts)),
       // The same for an account whose wallet isn't here: the one it connects is a new sign-in.
       onConnectWallet: () => (identity && signerAway(identity) === "web3" ? signInAfresh() : signIn()),
       onSwitchAccount: () => signInAfresh(),
