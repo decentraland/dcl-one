@@ -99,6 +99,42 @@ describe('ProjectCard', () => {
     });
   });
 
+  describe('when its publish status is not known', () => {
+    it('should show the card without a badge', () => {
+      renderCard();
+
+      expect(screen.queryByTestId('publish-badge')).toBeNull();
+    });
+  });
+
+  describe('when its publish status is known', () => {
+    const status = { place: 'plaza.dcl.eth', publishedAt: Date.UTC(2026, 11, 18) };
+
+    it.each([
+      ['published', 'Published'],
+      ['changed', 'Unpublished changes'],
+      ['replaced', 'Newer version live'],
+      ['different', 'Differs from live'],
+      ['unverified', 'Published'],
+    ] as const)('should name the %s status', (kind, label) => {
+      renderCard({ publishStatus: { kind, ...status } });
+
+      expect(screen.getByTestId('publish-badge').textContent).toBe(label);
+    });
+
+    it('should tell who replaced the scene, where and when, in its tooltip', async () => {
+      const deployer = '0x1234567890abcdef1234567890abcdef12345678';
+      renderCard({ publishStatus: { kind: 'replaced', ...status, title: 'Other', deployer } });
+
+      fireEvent.pointerEnter(screen.getByTestId('publish-badge'));
+      fireEvent.mouseEnter(screen.getByTestId('publish-badge'));
+
+      expect((await screen.findByRole('tooltip')).textContent).toContain(
+        '“Other” was published to plaza.dcl.eth on Dec 18, 2026 by 0x1234…5678',
+      );
+    });
+  });
+
   describe('when the scene is loading', () => {
     it('should cover the card and keep clicks from opening it', () => {
       const { card, onClick } = renderCard({ status: 'loading' });

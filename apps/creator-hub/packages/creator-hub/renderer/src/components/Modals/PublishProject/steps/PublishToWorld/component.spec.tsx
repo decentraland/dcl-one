@@ -58,7 +58,6 @@ const PROJECT = {
   scene: { base: '5,5', parcels: ['5,5', '6,5'] },
   createdAt: 0,
   updatedAt: 0,
-  publishedAt: 0,
   size: 0,
   worldConfiguration: { name: WORLD },
   dependencyAvailableUpdates: {},

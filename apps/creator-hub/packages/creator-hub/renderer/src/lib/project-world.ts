@@ -1,4 +1,12 @@
-import type { Project } from '/shared/types/projects';
+import type { Project, ProjectDeployment } from '/shared/types/projects';
+
+/** The project's last recorded publish. */
+export function getLatestDeployment({ info }: Pick<Project, 'info'>) {
+  return Object.values(info?.deployments ?? {}).reduce<ProjectDeployment | undefined>(
+    (last, record) => (!last || record.publishedAt > last.publishedAt ? record : last),
+    undefined,
+  );
+}
 
 /**
  * The world a project publishes to.
@@ -10,10 +18,5 @@ import type { Project } from '/shared/types/projects';
  */
 export function getProjectWorldName(project: Pick<Project, 'worldConfiguration' | 'info'>) {
   if (project.worldConfiguration?.name) return project.worldConfiguration.name;
-  const records = Object.values(project.info?.deployments ?? {});
-  const latest = records.reduce<(typeof records)[number] | undefined>(
-    (last, record) => (!last || record.publishedAt > last.publishedAt ? record : last),
-    undefined,
-  );
-  return latest?.worldName || undefined;
+  return getLatestDeployment(project)?.worldName || undefined;
 }

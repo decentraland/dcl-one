@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   stat: vi.fn(),
   openExternal: vi.fn(),
   startMobileDebugServer: vi.fn(),
+  takeCodeFingerprint: vi.fn(),
   ensureWorkerPackage: vi.fn(async () => undefined),
   realmProvidesServer: vi.fn(),
   ensureEditorFilesNotDeployed: vi.fn(),
@@ -46,6 +47,9 @@ vi.mock('../src/modules/bevy-realm', () => ({
 vi.mock('../src/modules/network', () => ({ getLanIp: vi.fn(() => '192.168.0.10') }));
 vi.mock('../src/modules/downloaded-tools', () => ({
   ensureWorkerPackage: mocks.ensureWorkerPackage,
+}));
+vi.mock('../src/modules/publish-diff', () => ({
+  takeCodeFingerprint: mocks.takeCodeFingerprint,
 }));
 vi.mock('../src/modules/project-config-files', () => ({
   ensureEditorFilesNotDeployed: mocks.ensureEditorFilesNotDeployed,
@@ -1348,6 +1352,13 @@ describe('deploy', () => {
           pkg: '@dcl-creator-hub/deploy-runner',
           bundle: 'deploy-runner.js',
         }),
+      );
+    });
+
+    it('should keep the fingerprint of the code once the scene is built', () => {
+      expect(mocks.takeCodeFingerprint).toHaveBeenCalledWith(path);
+      expect(mocks.takeCodeFingerprint.mock.invocationCallOrder[0]).toBeGreaterThan(
+        mocks.run.mock.invocationCallOrder[0],
       );
     });
 

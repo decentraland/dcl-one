@@ -4,6 +4,7 @@ import type { Status } from '/shared/types/async';
 
 import type { Outdated } from './npm';
 import type { PACKAGES } from './pkg';
+import type { CodeFingerprint } from './publish-status';
 import { ErrorBase } from './error';
 
 export type Layout = {
@@ -25,6 +26,7 @@ export type ProjectDeployment = {
   deploymentHash: string;
   parcel: string;
   worldName?: string;
+  code?: CodeFingerprint;
 };
 
 export type ProjectInfo = {
@@ -47,7 +49,6 @@ export type Project = {
   scene: SceneParcels;
   createdAt: number;
   updatedAt: number;
-  publishedAt: number;
   size: number;
   worldConfiguration?: WorldConfiguration;
   dependencyAvailableUpdates: DependencyState;

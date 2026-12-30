@@ -1,0 +1,24 @@
+.badge {
+  display: flex;
+  padding: 3px 8px;
+  border-radius: 50px;
+  background-color: var(--success);
+  color: var(--black);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.changed,
+.different {
+  background-color: var(--dcl-brand-yellow);
+}
+
+.replaced {
+  background-color: var(--warning);
+}
+
+.unverified {
+  background-color: var(--dcl-neutrals-silver);
+}

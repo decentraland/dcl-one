@@ -10,6 +10,9 @@ const MAIN_COMPOSITE = 'assets/scene/main.composite';
 /** The edits of levels that were not saved, which the editor brings back. */
 const DRAFTS_DIR = '.editor/levels';
 const BLOCKS_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
+/** Whether a scene file is one the Blocks tool writes, named after its content. */
+export const isBlocksFile = (file: string) =>
+  file.startsWith(`${BLOCKS_DIR}/`) && BLOCKS_FILE.test(file);
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|composite)$/i;
 const COMPOSITE_FILE = /(\.|(^|\/))composite(\.json)?$/i;
 const SECTION_START = '# Creator Hub: unused Blocks files, listed only while it deploys';
@@ -19,7 +22,12 @@ const SECTION_END = '# End of unused Blocks files';
 type SceneFile = { file: string; linked: boolean };
 
 /** Every file of the scene but its packages, its built code and the dot folders. */
-function sceneFiles(dir: string, folder = '', linked = false, above: string[] = []): SceneFile[] {
+export function sceneFiles(
+  dir: string,
+  folder = '',
+  linked = false,
+  above: string[] = [],
+): SceneFile[] {
   const inside = [...above, fs.realpathSync(path.join(dir, folder))];
   return fs.readdirSync(path.join(dir, folder), { withFileTypes: true }).flatMap(entry => {
     const file = folder ? `${folder}/${entry.name}` : entry.name;
@@ -54,9 +62,8 @@ export function unusedBlocksFiles(dir: string, alsoNamedBy: string[] = []): stri
   if (!fs.existsSync(path.join(dir, BLOCKS_DIR))) return [];
   const files = sceneFiles(dir);
   const written = files
-    .filter(({ file, linked }) => !linked && file.startsWith(`${BLOCKS_DIR}/`))
-    .map(({ file }) => file)
-    .filter(file => BLOCKS_FILE.test(file));
+    .filter(({ file, linked }) => !linked && isBlocksFile(file))
+    .map(({ file }) => file);
   if (written.length === 0) return [];
   const texts = files.map(({ file }) => file).filter(file => TEXT_FILE.test(file));
   if (!texts.includes(MAIN_COMPOSITE)) return [];

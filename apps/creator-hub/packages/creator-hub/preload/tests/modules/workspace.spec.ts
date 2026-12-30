@@ -286,9 +286,13 @@ describe('initializeWorkspace', () => {
       } as unknown as Scene);
     });
 
-    it("should drop the source project's id from the copy", async () => {
+    it("should drop the source project's id and publishes from the copy", async () => {
       const copyInfo = {
-        getAll: vi.fn().mockResolvedValue({ id: 'source-id', uiDesignerOpen: true }),
+        getAll: vi.fn().mockResolvedValue({
+          id: 'source-id',
+          uiDesignerOpen: true,
+          deployments: { 'land:0,0': { publishedAt: 1, deploymentHash: 'bafy', parcel: '0,0' } },
+        }),
         setAll: vi.fn().mockResolvedValue(undefined),
       };
       vi.mocked(FileSystemStorage.getOrCreate).mockResolvedValue(copyInfo as any);

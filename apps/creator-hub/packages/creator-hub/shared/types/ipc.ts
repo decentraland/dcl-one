@@ -5,6 +5,7 @@ import type { Events } from '/shared/types/analytics';
 import type { FeedbackDelivery, FeedbackReport } from '/shared/types/feedback';
 import type { DeployOptions, DeployServer } from '/shared/types/deploy';
 import type { SceneExportResult, SceneSource } from '/shared/types/scene-export';
+import type { CodeFingerprint, PublishedVersion } from '/shared/types/publish-status';
 import type { EmptySceneDeploy, EmptySceneDraft } from '/shared/types/land-unpublish';
 
 import type { PreviewStartOptions, ReleaseNotes } from './settings';
@@ -322,6 +323,8 @@ export interface Ipc {
   'cli.init': (path: string, repo: string) => Promise<void>;
   'cli.start': (path: string, opts: PreviewStartOptions, mobile?: boolean) => Promise<string>;
   'cli.deploy': (opts: DeployOptions) => Promise<DeployServer>;
+  'publishDiff.getCodeFingerprint': (path: string) => Promise<CodeFingerprint | undefined>;
+  'publishDiff.differs': (path: string, version: PublishedVersion) => Promise<boolean>;
   'cli.killPreview': (path: string) => Promise<void>;
   'cli.getMobilePreview': (path: string) => Promise<{ url: string; qr: string } | null>;
   'analytics.track': <T extends keyof Events>(event: T, data?: Events[T]) => void;

@@ -88,7 +88,6 @@ describe('editor slice SDK capability flags', () => {
     scene: { base: '0,0', parcels: ['0,0'] },
     createdAt: 0,
     updatedAt: 0,
-    publishedAt: 0,
     size: 0,
     dependencyAvailableUpdates: {},
     info: { id: 'test-project', skipPublishWarning: false },

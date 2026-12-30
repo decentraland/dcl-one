@@ -14,6 +14,7 @@ import * as updater from './updater';
 import * as inspector from './inspector';
 import * as bevyRealm from './bevy-realm';
 import * as projectWatcher from './project-watcher';
+import * as publishDiff from './publish-diff';
 import * as cli from './cli';
 import * as bin from './bin';
 import * as code from './code';
@@ -111,6 +112,14 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('cli.deploy', (_event, opts) => cli.deploy(opts));
   handle('cli.killPreview', (_event, path) => cli.stopPreview(path));
   handle('cli.getMobilePreview', (_event, path) => cli.getMobilePreview(path));
+
+  // what is live of a scene against its folder
+  handle('publishDiff.getCodeFingerprint', async (_event, path) =>
+    publishDiff.getCodeFingerprint(path),
+  );
+  handle('publishDiff.differs', (_event, path, version) =>
+    publishDiff.differsFromPublished(path, version),
+  );
 
   // mobile debug session
   handle('mobileDebug.getSessions', async () => mobileDebug.getMobileDebugSessionInfos());

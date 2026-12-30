@@ -1,6 +1,7 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 
 import type { DeployOptions } from '/shared/types/deploy';
+import type { PublishedVersion } from '/shared/types/publish-status';
 import {
   BEVY_REALM_BUILD_EVENT,
   BEVY_REALM_SUPERVISION_EVENT,
@@ -167,6 +168,15 @@ export async function killPreviewScene(path: string) {
 
 export async function publishScene(opts: DeployOptions) {
   return invoke('cli.deploy', opts);
+}
+
+/** The fingerprint of the code of the last publish started for the scene. */
+export async function getCodeFingerprint(path: string) {
+  return invoke('publishDiff.getCodeFingerprint', path);
+}
+
+export async function differsFromPublished(path: string, version: PublishedVersion) {
+  return invoke('publishDiff.differs', path, version);
 }
 
 export async function openPreview(port: number) {

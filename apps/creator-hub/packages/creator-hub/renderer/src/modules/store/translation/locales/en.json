@@ -304,7 +304,27 @@
     "parcel_count": "{parcels} {parcels, plural, one {parcel} other {parcels}}",
     "loading": "Loading...",
     "badges": {
-      "published": "Published"
+      "untitled": "Untitled scene",
+      "published": {
+        "label": "Published",
+        "details": "Live at {place} since {date}."
+      },
+      "changed": {
+        "label": "Unpublished changes",
+        "details": "This scene has changes that aren't live yet. Last published to {place} on {date}."
+      },
+      "replaced": {
+        "label": "Newer version live",
+        "details": "“{title}” was published to {place} on {date}{by, select, you { by you, from outside this project} address { by {address}} other {}}, after your last publish from here. It's different from this scene."
+      },
+      "different": {
+        "label": "Differs from live",
+        "details": "This scene is different from the one live at {place}, published on {date}."
+      },
+      "unverified": {
+        "label": "Published",
+        "details": "Published to {place} on {date}. Couldn't check what's live now."
+      }
     }
   },
   "optimize": {

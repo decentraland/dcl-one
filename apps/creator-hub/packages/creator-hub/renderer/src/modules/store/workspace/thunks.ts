@@ -9,7 +9,7 @@ import {
   shouldUpdateDependencies,
 } from './utils';
 import { actions } from './index';
-import { fs, npm, pkg, scene, settings, skills, workspace } from '#preload';
+import { editor, fs, npm, pkg, scene, settings, skills, workspace } from '#preload';
 
 import { createAsyncThunk } from '/@/modules/store/thunk';
 import type { Info } from '/@/lib/deploy';
@@ -313,11 +313,14 @@ export const recordDeployment = createAsyncThunk(
     const project = getState().workspace.projects.find($ => $.path === path);
     const worldName = info.isWorld && project ? getProjectWorldName(project) : undefined;
     if (!project || (info.isWorld && !worldName)) return null;
+    // Without it the scene's code is compared by when it was saved, so it can't stop the record.
+    const code = await editor.getCodeFingerprint(path).catch(() => undefined);
     const record: ProjectDeployment = {
       publishedAt: Date.now(),
       deploymentHash: info.rootCID,
       parcel: info.baseParcel,
       ...(worldName && { worldName }),
+      ...(code && { code }),
     };
     const deployments = { ...project.info.deployments, [deploymentKey(record)]: record };
     await dispatch(updateProjectInfo({ path, info: { deployments } })).unwrap();

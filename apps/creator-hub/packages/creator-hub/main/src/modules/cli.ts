@@ -41,6 +41,7 @@ import {
   clearTemplateDescription,
   ensureEditorFilesNotDeployed,
 } from './project-config-files';
+import { takeCodeFingerprint } from './publish-diff';
 
 // `mobile` marks a preview that was started for the mobile-QR flow (`--mobile`): the
 // SDK runs the preview server but does NOT open the desktop client. It is tracked so a
@@ -647,6 +648,7 @@ export async function legacyDeploy({
     },
     deploying => deploying.kill(),
   );
+  await takeCodeFingerprint(path);
 
   process.waitFor(/close the terminal/gi).then(() => process.kill());
 
@@ -825,6 +827,7 @@ async function startDeploy({
   );
 
   deployServer = { stop };
+  await takeCodeFingerprint(path);
 
   return { port, supportsDeployResource: support.deployResource, deployToken };
 }

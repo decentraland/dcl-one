@@ -1,3 +1,4 @@
+import { usePublishStatuses } from '/@/hooks/usePublishStatuses';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import { Container } from '../Container';
@@ -12,6 +13,7 @@ import './styles.css';
 
 export function ScenesPage() {
   const { isLoading, projects, sortBy, setSortBy } = useWorkspace();
+  usePublishStatuses(projects);
 
   return (
     <main

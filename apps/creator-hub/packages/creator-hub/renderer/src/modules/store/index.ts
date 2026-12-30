@@ -26,6 +26,7 @@ import * as featureFlags from './featureFlags';
 import * as management from './management';
 import * as placeAnalytics from './placeAnalytics';
 import * as profiles from './profiles';
+import * as publishStatus from './publishStatus';
 import * as optimizer from './optimizer';
 import * as creatorFund from './creatorFund';
 
@@ -47,6 +48,7 @@ export function createRootReducer() {
     management: management.reducer,
     placeAnalytics: placeAnalytics.reducer,
     profiles: profiles.reducer,
+    publishStatus: publishStatus.reducer,
     optimizer: optimizer.reducer,
     creatorFund: creatorFund.reducer,
   };

@@ -11,7 +11,6 @@ import { type Workspace } from '/shared/types/workspace';
 
 import type { Async } from '/shared/types/async';
 
-import * as deployment from '../deployment/slice';
 import * as thunks from './thunks';
 
 const initialState: Async<Workspace> = {
@@ -227,13 +226,6 @@ export const slice = createSlice({
       .addCase(thunks.updateSceneJson.fulfilled, (state, { meta }) => {
         const project = state.projects.find($ => $.path === meta.arg.path);
         if (project) Object.assign(project, meta.arg.updates);
-      })
-      .addCase(deployment.executeDeployment.fulfilled, (state, payload) => {
-        const path = payload.meta.arg;
-        const projectIdx = state.projects.findIndex($ => $.path === path);
-        if (projectIdx !== -1) {
-          state.projects[projectIdx] = { ...state.projects[projectIdx], publishedAt: Date.now() };
-        }
       })
       .addCase(thunks.recordDeployment.fulfilled, (state, { meta, payload: deployments }) => {
         const project = state.projects.find($ => $.path === meta.arg.path);

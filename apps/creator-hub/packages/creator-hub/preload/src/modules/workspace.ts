@@ -190,7 +190,6 @@ export function initializeWorkspace(services: Services) {
         scene: scene.scene,
         createdAt: Number(stat.birthtime),
         updatedAt: Number(stat.mtime),
-        publishedAt: 0, // TODO: possible to get publishedAt from catalyst?
         size: stat.size,
         worldConfiguration: scene?.worldConfiguration,
         dependencyAvailableUpdates,
@@ -420,7 +419,8 @@ export function initializeWorkspace(services: Services) {
     // The copy took `.editor/project.json` along, id included; without its own id it is the
     // same project to analytics and to everything keyed by project.
     const copyInfo = await getProjectInfoFs(available.path);
-    const { id: _sourceId, ...info } = await copyInfo.getAll();
+    // Its publishes are the source's too: the copy itself is not live anywhere.
+    const { id: _sourceId, deployments: _deployments, ...info } = await copyInfo.getAll();
     await copyInfo.setAll(info as ProjectInfo);
     scene.display = { ...scene.display, title: available.name };
     await fs.writeFile(path.join(available.path, 'scene.json'), JSON.stringify(scene, null, 2));
