@@ -45,12 +45,12 @@ const vite = await createServer({
   logLevel: "silent",
   appType: "custom",
   server: { middlewareMode: true, hmr: false, watch: null },
-  // The @dcl/one-ui and @web-core aliases of vite.config.ts, which NotFoundPage and the copy import through.
+  // Resolve the UI used by the static pages without evaluating unrelated components on every render.
   resolve: {
     dedupe: ["react", "react-dom"],
     alias: [
       { find: /^@web-core\//, replacement: webCore },
-      { find: /^@dcl\/one-ui$/, replacement: join(oneUi, "index.ts") },
+      { find: /^@dcl\/one-ui$/, replacement: join(oneUi, "apps/sites/error-page-ui.ts") },
       { find: /^@dcl\/one-ui\/text-styles\.module\.css$/, replacement: join(oneUi, "foundations/typography/text-styles.module.css") },
       { find: /^@dcl\/one-ui\//, replacement: oneUi },
     ],
@@ -81,7 +81,7 @@ try {
 }
 /**
  * The CSS Modules the entry imports (dependencies first, the order a build emits them) whose classes the
- * markup uses: `@dcl/one-ui`'s index brings every component's module, and only the used ones belong here.
+ * markup uses. Components can import other styles that this page never renders.
  */
 async function usedModuleCss(vite: Awaited<ReturnType<typeof createServer>>, entry: string, markup: string): Promise<string> {
   const used = new Set([...markup.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1]!.split(/\s+/)));
