@@ -8,6 +8,10 @@ It starts everything itself: a Pulse server from this checkout on both transport
 a certificate made for the run, and a fault link in front of each client, all on free loopback
 ports. Every arm meets the same server.
 
+It cannot run from `main` yet: it needs the explorer's `/live_record` and the shared case file
+(`local-harness/replication/cases.json`, with `after_hold_ms` and `tap_ms`). Until both are there,
+the headless benchmark in [REPLICATION_SCENARIOS.md](REPLICATION_SCENARIOS.md) is the one that runs.
+
 ## Run
 
 Build the tool in release, so that the server keeps its tick:

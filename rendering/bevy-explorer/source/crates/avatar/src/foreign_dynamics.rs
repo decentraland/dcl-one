@@ -330,8 +330,9 @@ fn foreign_movement(
 /// drew `position`. Commands run before a frame's poses are written, so that is the frame before
 /// the one that answers.
 ///
-/// The comms end-to-end tool reads `position` (rendered translation in Bevy coordinates) and the
-/// report's `wallet`.
+/// The comms end-to-end tool reads `position` (rendered translation in Bevy coordinates),
+/// `timestamp`, `age`, `timeline.lead_ms` and `timeline.drawn_secs`, along with the report's
+/// `count` and `wallet`.
 fn movement_report(
     report: &mut serde_json::Value,
     pose: Option<&Transform>,
