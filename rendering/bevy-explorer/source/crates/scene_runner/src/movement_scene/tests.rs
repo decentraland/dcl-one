@@ -8,7 +8,7 @@ use bevy_console::PrintConsoleLine;
 use common::{
     rpc::RpcCallEvent,
     sets::SceneLoopSets,
-    structs::{AppConfig, CurrentRealm, PreviewMode},
+    structs::{AppConfig, CurrentRealm, NoRenderApp, PreviewMode},
 };
 use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
 use dcl_types::{RendererResponse, SceneCensus, SceneElapsedTime, SceneWake};
@@ -125,6 +125,7 @@ fn app(answers: Answers) -> App {
     let mut config = AppConfig::default();
     config.graphics.fps_target = 200;
     app.add_plugins((TimePlugin, FrameCountPlugin, LoopPacingPlugin))
+        .insert_resource(NoRenderApp)
         .add_plugins(MovementScenePlugin)
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
         .insert_resource(config)
@@ -276,4 +277,22 @@ fn a_movement_scene_that_always_answers_late_does_not_stop_the_others() {
     let (_, mut ticks) = running_scene(app.world_mut());
     assert_eq!(run(&mut app, 3).sent, [0, 1, 2]);
     assert!(ticks.try_recv().is_ok());
+}
+
+/// What the tests above find without each part, as `/late_reply` switches them.
+#[test]
+fn without_a_part_the_scene_misses_every_other_tick() {
+    use measure::Mode;
+    for (mode, answers, sent) in [
+        (Mode::Off, Answers::BeforeTheLoop, vec![0, 2]),
+        (Mode::Off, Answers::InTheLoop, vec![0, 1, 2, 3]),
+        (Mode::Off, Answers::AfterTheLoop, vec![0, 2]),
+        (Mode::PollEarly, Answers::BeforeTheLoop, vec![0, 2]),
+        (Mode::PollEarly, Answers::AfterTheLoop, vec![0, 1, 2, 3]),
+    ] {
+        let mut app = app(answers);
+        let mut updates = app.world_mut().resource_mut::<SceneUpdates>();
+        updates.movement_scene.measure.next_mode = mode;
+        assert_eq!(run(&mut app, 4).sent, sent, "{mode:?}");
+    }
 }

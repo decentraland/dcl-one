@@ -39,7 +39,10 @@ use ipfs::{
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
-    movement_scene::take_late_reply,
+    movement_scene::{
+        measure::{sends_early, takes_replies, Field},
+        take_late_reply,
+    },
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
@@ -85,7 +88,15 @@ impl Plugin for AvatarMovementPlugin {
 
         app.add_systems(
             PreUpdate,
-            broadcast_movement_info.in_set(MovementSceneSets::Input),
+            broadcast_movement_info
+                .run_if(sends_early)
+                .in_set(MovementSceneSets::Input),
+        );
+        app.add_systems(
+            Update,
+            broadcast_movement_info
+                .run_if(not(sends_early))
+                .in_set(SceneSets::Init),
         );
 
         app.add_systems(
@@ -119,8 +130,9 @@ impl Plugin for AvatarMovementPlugin {
         app.add_systems(
             PostUpdate,
             (
-                take_late_reply,
-                pick_late_reply,
+                (take_late_reply, pick_late_reply)
+                    .chain()
+                    .run_if(takes_replies),
                 apply_rotation,
                 apply_ground_collider_movement,
                 resolve_collisions,
@@ -128,6 +140,7 @@ impl Plugin for AvatarMovementPlugin {
                 apply_movement,
                 record_own_movement,
                 accumulate_movement_periods,
+                trace_movement,
             )
                 .chain()
                 .in_set(PostUpdateSets::PlayerUpdate),
@@ -860,6 +873,22 @@ fn movement_suppressed(
 ) -> bool {
     movement_control.avatar_physics_suppressed()
         || movement.initiated_at <= movement_control.accept_movement_after
+}
+
+/// The frame's movement step, for the reply trace.
+fn trace_movement(
+    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut updates: ResMut<SceneUpdates>,
+) {
+    let Ok(movement) = player.single() else {
+        return;
+    };
+    let velocity = movement.component.requested_velocity();
+    let trace = &mut updates.movement_scene.measure.trace;
+    trace.stamp(Field::Applied);
+    trace.set(Field::AppliedTick, movement.initiated_at);
+    trace.set(Field::VelocityX, velocity.x.into());
+    trace.set(Field::VelocityZ, velocity.z.into());
 }
 
 // Movement pipeline step 1 (see the PBAvatarMovement proto comment): set the avatar

@@ -45,7 +45,6 @@ use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
     inputs::{Action, CommonInputAction, POINTER_SET},
     rpc::RpcStreamSender,
-    sets::MovementSceneSets,
     structs::{CursorLocks, DebugInfo, MonotonicTimestamp, PointerTargetType, PrimaryCamera},
     util::DespawnWith,
 };
@@ -149,20 +148,20 @@ impl Plugin for PointerResultPlugin {
                 .before(UiSystem::Focus),
         );
         app.add_systems(
-            PreUpdate,
+            crate::movement_scene::measure::SceneEvents,
             (
                 resolve_pointer_target,
                 send_hover_events,
                 send_proximity_events,
                 send_action_events,
             )
-                .chain()
-                .in_set(MovementSceneSets::Input),
+                .chain(),
         );
         app.add_systems(
             Update,
             (debug_pointer, handle_hover_stream, handle_proximity_stream)
                 .chain()
+                .after(crate::movement_scene::measure::send_scene_events)
                 .in_set(SceneSets::Input),
         );
         app.add_preview_console_command::<DebugPointerCommand, _>(debug_pointer_command);

@@ -25,6 +25,7 @@ use web_time::Instant;
 
 use crate::{
     initialize_scene::SuperUserScene,
+    movement_scene::measure::{sends_early, Field},
     update_scene::raycast_budget::{
         budget, candidate_order, raycast_budget, raycast_stats, run_within_budget, Candidate,
         RaycastBudgetCommand, RaycastBudgetOverride, RaycastStats, RaycastStatsCommand, TierStats,
@@ -58,7 +59,9 @@ impl Plugin for RaycastResultPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PreUpdate,
-            run_raycasts::<true>.in_set(MovementSceneSets::Input),
+            run_raycasts::<true>
+                .run_if(sends_early)
+                .in_set(MovementSceneSets::Input),
         );
         app.add_systems(Update, run_raycasts::<false>.in_set(SceneSets::Input));
         app.init_resource::<DebugRaycast>();
@@ -704,7 +707,7 @@ fn run_raycasts<const MOVEMENT_SCENE: bool>(
     containing_scene: ContainingScene,
     su_target_res: Res<SuperUserRaycastScene>,
     mut global_ground: GlobalGround,
-    updates: Res<SceneUpdates>,
+    mut updates: ResMut<SceneUpdates>,
     budget_override: Res<RaycastBudgetOverride>,
     mut stats: ResMut<RaycastStats>,
     player: Query<Entity, With<PrimaryUser>>,
@@ -793,6 +796,10 @@ fn run_raycasts<const MOVEMENT_SCENE: bool>(
                 }
             }
         }
+        let movement_scene = updates.movement_scene.entity;
+        let rays = jobs.iter();
+        let rays = rays.filter(|job| Some(job.scene_root) == movement_scene);
+        let rays = rays.count();
         cast_jobs(&mut jobs, &scene_context, &global_ground);
         for job in jobs {
             write_result(
@@ -810,6 +817,12 @@ fn run_raycasts<const MOVEMENT_SCENE: bool>(
         }
         stats.uncapped.ran += ran;
         stats.uncapped.spent += start.elapsed();
+        // with other scenes' raycasts in the pass, their time counts too
+        if rays > 0 {
+            let trace = &mut updates.movement_scene.measure.trace;
+            trace.set(Field::RaysMs, start.elapsed().as_secs_f64() * 1000.0);
+            trace.set(Field::Rays, rays as f64);
+        }
     }
     // the frame target is the previous scene loop's, as raycasts run before the loop
     stats.budget = budget(updates.frame_target, *budget_override);

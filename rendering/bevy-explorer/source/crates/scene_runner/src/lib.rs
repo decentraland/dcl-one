@@ -71,6 +71,7 @@ use self::{
     initialize_scene::{
         LiveScenes, NoParcelScene, SceneLifecyclePlugin, SceneLoading, ScenePointers, PARCEL_SIZE,
     },
+    movement_scene::measure::Field,
     renderer_context::{RendererSceneContext, SceneState, SCENE_FIRST_DISPATCH_TICK},
     update_scene::SceneInputPlugin,
     update_world::{CrdtExtractors, SceneOutputPlugin},
@@ -148,7 +149,9 @@ impl SceneUpdates {
             return None;
         }
         let &(ent, _) = self.scene_queue.front()?;
+        let measure = &self.movement_scene.measure;
         let movement_scene = self.movement_scene.entity;
+        let movement_scene = movement_scene.filter(|_| !measure.takes_a_slot());
         let in_flight = self.jobs_in_flight.iter();
         let slots_taken = in_flight.filter(|&&e| Some(e) != movement_scene).count();
         (slots_taken < scene_threads || self.priority_scenes.values().any(|&e| e == ent))
@@ -589,6 +592,10 @@ fn run_scene_loop(world: &mut World) {
     let mut updates = world.resource_mut::<SceneUpdates>();
     updates.loop_end_time = target_end_time;
     updates.frame_target = frame_target;
+    let trace = &mut updates.movement_scene.measure.trace;
+    trace.stamp(Field::LoopStart);
+    let budget = (target_end_time - start_loop_time).as_secs_f64() * 1000.0;
+    trace.set(Field::Budget, budget);
 
     // run at least once to collect updates even if no scenes are eligible
     let mut run_once = false;
@@ -617,6 +624,8 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
+    let mut updates = world.resource_mut::<SceneUpdates>();
+    updates.movement_scene.measure.trace.stamp(Field::LoopEnd);
     let loop_end_time = Instant::now();
     let eligible_scene_jobs_left_count = world.resource::<SceneUpdates>().eligible_jobs as u32;
 
@@ -2240,6 +2249,12 @@ fn send_scene_updates(
         context.last_sent = now;
         dcl_assert!(!updates.jobs_in_flight.contains(&ent));
         updates.jobs_in_flight.insert(ent);
+        let trace = &mut updates.movement_scene.measure.trace;
+        if updates.priority_scenes.values().any(|&e| e == ent) {
+            trace.stamp(Field::Sent);
+        } else {
+            trace.count(Field::OthersSent);
+        }
     }
 
     updates.eligible_jobs -= 1;
@@ -2481,6 +2496,17 @@ fn receive_scene_updates(
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
+            let updates = &mut *updates;
+            let trace = &mut updates.movement_scene.measure.trace;
+            if updates
+                .priority_scenes
+                .values()
+                .any(|&e| e == completed_job)
+            {
+                trace.stamp(Field::Received);
+            } else {
+                trace.count(Field::OthersReceived);
+            }
         }
 
         if Instant::now() > updates.loop_end_time && !updates.movement_scene.taking_late_reply {

@@ -152,7 +152,9 @@ impl Plugin for RestrictedActionsPlugin {
         );
         app.add_systems(
             PostUpdate,
-            end_walk_by_late_reply.after(PostUpdateSets::PlayerUpdate),
+            end_walk_by_late_reply
+                .run_if(scene_runner::movement_scene::measure::takes_replies)
+                .after(PostUpdateSets::PlayerUpdate),
         );
         app.add_plugins(bounds::BoundsPlugin);
         app.add_plugins(SceneCreditsPlugin);

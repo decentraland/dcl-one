@@ -24,6 +24,8 @@ use crate::{
     send_scene_updates, SceneLoopSchedule, SceneUpdates,
 };
 
+pub mod measure;
+
 /// Part of [`SceneUpdates`].
 #[derive(Default)]
 pub struct MovementScene {
@@ -33,6 +35,7 @@ pub struct MovementScene {
     held: VecDeque<(SceneId, SceneResponse)>,
     /// Set while the loop's schedule receives from that scene alone and sends nothing.
     pub(crate) taking_late_reply: bool,
+    pub measure: measure::Measure,
 }
 
 impl SceneUpdates {
@@ -104,6 +107,7 @@ pub(crate) struct MovementScenePlugin;
 
 impl Plugin for MovementScenePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(measure::MeasurePlugin);
         app.configure_sets(
             PreUpdate,
             (MovementSceneSets::Input, MovementSceneSets::Send)

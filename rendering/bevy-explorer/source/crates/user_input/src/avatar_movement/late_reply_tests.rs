@@ -386,3 +386,15 @@ fn a_key_the_hud_takes_in_its_frame_is_not_in_the_tick() {
     let (_, tick) = sent_before_the_loop(true);
     assert!(pressed(&tick).is_empty());
 }
+
+/// `/late_reply off`: the reply waits for the next loop.
+#[test]
+fn without_the_late_replies_the_player_stays_in_the_frame() {
+    let (mut app, scene, player) = app();
+    let mut updates = app.world_mut().resource_mut::<SceneUpdates>();
+    updates.movement_scene.measure.mode = scene_runner::movement_scene::measure::Mode::Off;
+    reply(&mut app, scene);
+    app.world_mut().run_schedule(PostUpdate);
+    let at = app.world().get::<Transform>(player).unwrap().translation;
+    assert_eq!(at, START);
+}
