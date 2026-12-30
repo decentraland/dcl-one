@@ -209,6 +209,21 @@ impl Book {
         Self::default().with_chain(amoy).with_chain(sepolia)
     }
 
+    /// The chains whose prepared actions and reported purchases are open. A
+    /// Sepolia resale is priced, and its buyer's wallet settles it; the
+    /// server prepares and follows only NAME registrations there.
+    pub(super) fn market_chain(&self, id: ChainId) -> Option<&Chain> {
+        self.chain(id).filter(|_| id != ChainId::SEPOLIA)
+    }
+
+    pub(super) fn execution_chain(&self, id: ChainId, kind: &str) -> Option<&Chain> {
+        if kind == "register_name" {
+            self.chain(id)
+        } else {
+            self.market_chain(id)
+        }
+    }
+
     /// A book of one controlled chain (the anvil tests).
     pub fn with_chain(mut self, chain: Chain) -> Self {
         self.chains.insert(chain.chain_id.0, chain);
@@ -365,6 +380,14 @@ mod tests {
             );
         }
         assert_eq!(chain.land_network(), Some(crate::land_authz::LAND_SEPOLIA));
+        assert!(book.market_chain(ChainId::SEPOLIA).is_none());
+        for kind in crate::mana::executions::KINDS {
+            assert_eq!(
+                book.execution_chain(ChainId::SEPOLIA, kind).is_some(),
+                kind == "register_name",
+                "{kind}"
+            );
+        }
         assert!(chain.legacy_marketplace.is_none() && chain.rentals.is_none());
     }
 

@@ -581,7 +581,7 @@ pub async fn step(
         next_check_at: now
             + ChronoDuration::from_std(backoff(row.attempts)).unwrap_or(ChronoDuration::minutes(1)),
     };
-    let Some(chain) = state.venues.chain(chain_id).cloned() else {
+    let Some(chain) = state.venues.execution_chain(chain_id, &row.kind).cloned() else {
         advance(
             &state.pool,
             row.id,

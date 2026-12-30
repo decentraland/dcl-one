@@ -333,12 +333,51 @@ async fn sepolia_sells_no_new_item_and_rents_nothing() {
     };
     let mut item = mint(1);
     item["asset"]["chainId"] = json!(ChainId::SEPOLIA);
+    let land = crate::land_authz::LAND_REGISTRY_SEPOLIA;
+    sqlx::query("INSERT INTO signatures.rental_assets (contract_address, token_id, nft_id, network, chain_id, category, search_text, nft_created_at, nft_updated_at, fetched_at) VALUES ($1, 7, 'n', 'ETHEREUM', 11155111, 'parcel', 'p', now(), now(), now())")
+        .bind(land)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let rental_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO signatures.rentals (contract_address, token_id, network, chain_id, expiration, nonces, signature, rental_contract_address, status) VALUES ($1, 7, 'ETHEREUM', 11155111, now() + interval '1 day', '{0,0,0}', '0x01', $2, 'open') RETURNING id",
+    )
+    .bind(land)
+    .bind(CREATOR)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    for (sql, by) in [
+        (
+            "INSERT INTO signatures.rental_listings (id, lessor) VALUES ($1, $2)",
+            Some(CREATOR),
+        ),
+        (
+            "INSERT INTO signatures.rental_periods (rental_id, min_days, max_days, price_per_day) VALUES ($1, 1, 30, 5)",
+            None,
+        ),
+    ] {
+        let query = sqlx::query(sql).bind(rental_id);
+        match by {
+            Some(lessor) => query.bind(lessor),
+            None => query,
+        }
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
     let rental = json!({
-        "asset": { "chainId": ChainId::SEPOLIA, "contract": crate::land_authz::LAND_REGISTRY_SEPOLIA,
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": land,
             "token": { "kind": "token", "tokenId": "7" } },
-        "listing": { "rentalId": "unused" }
+        "listing": { "rentalId": rental_id }
     });
-    for offer in offers(&state, vec![item, rental]).await {
+    let refused = offers(&state, vec![item, rental]).await;
+    assert_eq!(
+        refused[1]["message"], "the chain has no rentals contract",
+        "{}",
+        refused[1]
+    );
+    for offer in refused {
         assert!(offer["error"].is_string(), "{offer}");
         assert!(
             offer["mana"].is_null() && offer["quotes"].is_null(),
@@ -348,34 +387,88 @@ async fn sepolia_sells_no_new_item_and_rents_nothing() {
     assert!(endpoint.asked.lock().is_empty());
 }
 
-/// The other writes open on Sepolia with the quotes: here a transfer is
-/// prepared and then followed.
+/// Only prices open on Sepolia: the server prepares no action and follows no
+/// purchase there but a NAME registration.
 #[tokio::test]
-async fn sepolia_prepares_and_follows_a_transfer() {
+async fn sepolia_prepares_and_follows_nothing_but_registrations() {
     use crate::types::ChainId;
     let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
         return;
     };
-    let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
-    let contract = pins["sepolia"]["ExclusiveMasksCollection"]
-        .as_str()
-        .unwrap()
-        .to_lowercase();
     let wallet = scratch_wallet();
-    *endpoint.seller.lock() = Some(wallet.address.parse().unwrap());
-    let asset = json!({ "chainId": ChainId::SEPOLIA, "contract": contract,
+    let asset = json!({ "chainId": ChainId::SEPOLIA, "contract": COLLECTION,
         "token": { "kind": "token", "tokenId": "7" } });
-    let action = json!({ "kind": "transfer", "asset": asset, "to": CREATOR });
-    let (status, prepared) = post_as(&state, &wallet, super::super::actions::ROUTE, &action).await;
-    assert_eq!(status, StatusCode::OK, "{prepared}");
-    assert_eq!(prepared["chainId"], ChainId::SEPOLIA.0);
-    assert_eq!(prepared["call"]["to"], contract);
-    assert_eq!(prepared["checks"][0]["ok"], true, "{prepared}");
+    let mut asked = vec![(
+        super::super::actions::ROUTE,
+        json!({ "kind": "transfer", "asset": asset, "to": CREATOR }),
+    )];
+    for kind in super::super::executions::KINDS {
+        if kind != "register_name" {
+            asked.push((
+                super::super::executions::ROUTE,
+                json!({ "kind": kind, "chainId": ChainId::SEPOLIA, "asset": asset, "to": CREATOR,
+                    "listing": { "tradeId": "00000000-0000-4000-8000-000000000000" },
+                    "txHash": format!("0x{}", "ab".repeat(32)) }),
+            ));
+        }
+    }
+    for (route, body) in asked {
+        let (status, answer) = post_as(&state, &wallet, route, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} {answer}");
+        assert_eq!(
+            answer["message"], "chain 11155111 is not one the Shop settles on",
+            "{body}"
+        );
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.executions")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    assert!(endpoint.asked.lock().is_empty());
+}
 
-    let sent = json!({ "kind": "transfer", "chainId": ChainId::SEPOLIA, "asset": asset,
-        "to": CREATOR, "txHash": format!("0x{}", "ab".repeat(32)) });
-    let (status, followed) = post_as(&state, &wallet, super::super::executions::ROUTE, &sent).await;
-    assert!(status.is_success(), "{status} {followed}");
+/// Sepolia has no older order book here, so an order the index holds has no
+/// price, whichever chain its cursor was walked on.
+#[tokio::test]
+async fn sepolia_prices_no_older_order() {
+    use crate::types::ChainId;
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) VALUES ('ethereum', $1, 7, '0x01', '0xccf0c17da6cd68041b1bf0f7e015767242077d8c', 'open', $2, 1000, 99999999999, 0, 0, 1, 0)")
+        .bind(COLLECTION)
+        .bind(CREATOR)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let line = json!({
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": COLLECTION,
+            "token": { "kind": "token", "tokenId": "7" } },
+        "listing": { "orderId": "0x01" }
+    });
+    for chain_id in [1, 11_155_111] {
+        index_nfts(&state, chain_id).await;
+        let offer = offers(&state, vec![line.clone()]).await.remove(0);
+        assert_eq!(
+            offer["message"], "the chain has no legacy marketplace",
+            "{offer}"
+        );
+        assert!(
+            offer["quotes"].is_null() && offer["mana"].is_null(),
+            "{offer}"
+        );
+    }
+    assert!(endpoint.asked.lock().is_empty());
+}
+
+/// Publishes the Ethereum NFT index as walked on `chain_id`.
+async fn index_nfts(state: &SharedState, chain_id: i64) {
+    sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) VALUES ('nft', 'ethereum', 0, 200, 200, timezone('UTC', now()), true, $1) ON CONFLICT (indexer, network) DO UPDATE SET chain_id = EXCLUDED.chain_id")
+        .bind(chain_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
 }
 
 async fn post_as(
