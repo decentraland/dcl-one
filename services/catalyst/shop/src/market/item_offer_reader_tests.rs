@@ -250,6 +250,13 @@ impl Fx {
         gate: &Gate,
         feed: FeedClock,
     ) -> Vec<Value> {
+        // The parity matrix repeats each statement shape with different binds.
+        // Reuse its plan on this snapshot. The gate and the plan checks run
+        // outside this block and still exercise custom and generic plans.
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         let mut first = Vec::new();
         let (mut all, mut by_network) = (0, 0);
         for query in requests() {
@@ -427,6 +434,10 @@ impl Fx {
             };
             assert_eq!(rows(&got.0), rows(&expected.0), "{what}: the rows");
         }
+        sqlx::raw_sql("SET LOCAL plan_cache_mode = auto")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         if let Gate::Serve { live } = gate {
             let all = items::read_item_winners(
                 &mut *tx,
