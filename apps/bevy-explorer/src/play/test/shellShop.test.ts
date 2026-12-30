@@ -413,7 +413,8 @@ describe('the shell purchase', () => {
     ;(await t.until('confirm')).handlers.onConfirm?.()
     ;(await t.until('success')).handlers.onBackpack?.()
     expect(t.deps.ui.hide).toHaveBeenCalled()
-    expect(t.events[t.events.length - 1]).toMatchObject({ state: 'succeeded', next: 'backpack' })
+    // a wearable: on the Wearables tab
+    expect(t.events[t.events.length - 1]).toMatchObject({ state: 'succeeded', next: 'backpack', backpackTab: 'wearables' })
     // one operation: no parts to name
     expect(t.events[t.events.length - 1]).not.toHaveProperty('parts')
   })
@@ -2384,6 +2385,22 @@ describe('a purchase of several items (the cart)', () => {
     expect(parseOperationEvent({ ...said, type: SHOP_EVENT })).toMatchObject({ operation: bought[1], next: 'backpack', parts: bought })
     // said once: the first part's events never carry the step
     expect(t.events.filter((e) => e.operation === bought[0]).some((e) => 'next' in e || 'parts' in e)).toBe(false)
+  })
+
+  it.each([
+    ['an emote first: Emotes', ['7', '8'], 'emotes'],
+    ['a wearable first: Wearables', ['8', '7'], 'wearables']
+  ] as const)('says on its Go to backpack the Backpack tab of the first item its success shows, %s', async (_name, order, tab) => {
+    const items = { ...ITEMS, '7': listing('7', 'Bow', { category: 'emote', wearableCategory: undefined } as Partial<CatalogItem>) }
+    const t = setup({ items, offers: mints })
+    await t.checkout(...order)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('success')).handlers.onBackpack?.()
+    const said = t.events.at(-1)!
+    expect(said).toMatchObject({ state: 'succeeded', next: 'backpack', backpackTab: tab })
+    expect(parseOperationEvent({ ...said, type: SHOP_EVENT })).toMatchObject({ next: 'backpack', backpackTab: tab })
+    // only on the step: no other event says a tab
+    expect(t.events.slice(0, -1).some((e) => 'backpackTab' in e)).toBe(false)
   })
 
   it('names no parts on the Go to backpack of a checkout of one part, which the HUD still reads', async () => {
