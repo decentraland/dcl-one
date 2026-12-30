@@ -5538,10 +5538,12 @@ and resolves the topic through the configured forum API. Calls hold no
 database connection.
 
 For a standard collection's creator name, builder reads, never writes,
-`content.active_pointers` (`pointer`, `entity_id`) and `content.deployments`
-(`entity_id`, `entity_type`, `entity_metadata`): the active profile's first
-avatar supplies a nonempty claimed name; otherwise the address is shortened.
-The pointer key and deployment entity index serve this bounded lookup.
+`content.active_pointers` (`pointer`, `entity_id`), `content.deployments`
+(`entity_id`, `entity_type`, `entity_metadata`) and `content.denylist`
+(`id`): the active profile's first avatar supplies a nonempty claimed name;
+otherwise, and for a denied profile, the address is shortened. The pointer
+key, the deployment entity index and the denylist key serve this bounded
+lookup.
 
 ## Builder validation requests workload
 
@@ -8410,7 +8412,7 @@ The optional profile lookup seeks the active pointer and deployment for
 the event wallet and, on a single-item sale, the asset recipient. Both
 lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
-match. A missing profile leaves that wallet masked and linked. The payment
+match. A missing or denied profile leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
 lines link valid labels to their registrar tokens without inferring an
 asset recipient. For shared Credits the card apportions the rounded MANA

@@ -214,7 +214,8 @@ async fn claimed_name(state: &State, address: &str) -> Result<Option<String>, Ap
     let avatar: Option<Value> = sqlx::query_scalar(
         "SELECT COALESCE(d.entity_metadata::jsonb -> 'v', d.entity_metadata::jsonb) #> '{avatars,0}' \
          FROM content.active_pointers ap JOIN content.deployments d ON d.entity_id = ap.entity_id \
-         WHERE ap.pointer = $1 AND d.entity_type = 'profile'",
+         WHERE ap.pointer = $1 AND d.entity_type = 'profile' \
+           AND NOT EXISTS (SELECT 1 FROM content.denylist l WHERE l.id = d.entity_id)",
     )
     .bind(address.to_ascii_lowercase())
     .fetch_optional(state.items.pool())

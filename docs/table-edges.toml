@@ -50,6 +50,7 @@ worlds = "worlds"
 builder = [
   "content.active_pointers",
   "content.content_files",
+  "content.denylist",
   "content.deployments",
   "shop.collections",
   "shop.items",
@@ -216,6 +217,7 @@ shared = [
 ]
 shop = [
   "content.active_pointers",
+  "content.denylist",
   "content.deployments",
   "land_authz.authz_event",
   "land_authz.estate_land",

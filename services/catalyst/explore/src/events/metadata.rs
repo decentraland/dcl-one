@@ -189,7 +189,8 @@ pub(super) async fn enrich(
         let name: Option<String> = sqlx::query_scalar(
             "SELECT coalesce(d.entity_metadata::jsonb->'v', d.entity_metadata::jsonb)->'avatars'->0->>'name' \
              FROM content.active_pointers p JOIN content.deployments d ON d.entity_id=p.entity_id \
-             WHERE p.pointer=$1 AND d.entity_type='profile'",
+             WHERE p.pointer=$1 AND d.entity_type='profile' \
+               AND NOT EXISTS (SELECT 1 FROM content.denylist l WHERE l.id = d.entity_id)",
         )
         .bind(user)
         .fetch_optional(&mut *conn)
@@ -259,6 +260,48 @@ mod tests {
     use super::*;
 
     const EVENTS: &str = "https://events.decentraland.org";
+
+    #[tokio::test]
+    async fn a_denied_profile_gives_an_event_no_creator_name() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let user = format!("0x{:040x}", uuid::Uuid::new_v4().as_u128());
+        let entity = format!("bafkrei{}", uuid::Uuid::new_v4().simple());
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+               entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+             VALUES ($1, 'v3', 'profile', $2, $3, now(), ARRAY[$1], now(), '[]'::json)",
+        )
+        .bind(&user)
+        .bind(&entity)
+        .bind(json!({ "v": { "avatars": [{ "name": "Hatter" }] } }))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, 'profile')",
+        )
+        .bind(&user)
+        .bind(&entity)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for (denied, name) in [(false, Some("Hatter")), (true, None)] {
+            if denied {
+                sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+                    .bind(&entity)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            let mut raw = Map::from_iter([("user".to_owned(), json!(user))]);
+            enrich(&mut tx, &mut raw, None, EVENTS, None).await.unwrap();
+            assert_eq!(text(&raw, "user_name"), name, "denied {denied}");
+        }
+        tx.rollback().await.unwrap();
+    }
 
     #[tokio::test]
     async fn native_estate_membership_replaces_stale_scene_facts_but_worlds_stay_unknown() {
