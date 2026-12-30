@@ -4769,6 +4769,108 @@ async fn a_bid_stands_without_its_notification() {
     cleanup_mirror(&pool, &[contract]).await;
 }
 
+#[tokio::test]
+async fn replacing_a_bid_checks_its_own_venue_and_rechecks_after_the_rpc() {
+    use alloy::signers::SignerSync;
+    use alloy_primitives::keccak256;
+    use alloy_sol_types::SolValue;
+    use axum::Json;
+    use tokio::sync::Barrier;
+
+    let Some(db) = super::tests::support::OwnDb::create("replace_bid").await else {
+        return;
+    };
+    let wallet: alloy::signers::local::PrivateKeySigner = sf::KEY.parse().unwrap();
+    let contract = contract_of(&tag(), 7);
+    let bid = |salt: &str, venue| {
+        let raw = item_bid_json(&sf::address(), &contract, "5")
+            .replace(r#""salt": "0x1234""#, &format!(r#""salt": "{salt}""#));
+        let mut trade = listings::test_support::parse(&raw);
+        let hash = listings::signing_hash(&trade, &venue).unwrap();
+        trade.signature = format!(
+            "0x{}",
+            hex::encode(wallet.sign_hash_sync(&hash).unwrap().as_bytes())
+        );
+        let mut body: Value = serde_json::from_str(&raw).unwrap();
+        body["signature"] = json!(trade.signature);
+        (trade, body)
+    };
+    let previous = listings::offchain_marketplace_v2(137).unwrap();
+    let current = listings::offchain_marketplace_v3(137).unwrap();
+    let (old, _) = bid("0x01", previous);
+    listings::insert_trade(&db.pool, &old, "MATIC", previous.address)
+        .await
+        .unwrap();
+    let handle = keccak256(hex::decode(old.signature.trim_start_matches("0x")).unwrap());
+    let slot = keccak256((wallet.address(), handle).abi_encode());
+    let together = Arc::new(Barrier::new(2));
+    let app = Router::new().route(
+        "/",
+        axum::routing::post(move |Json(req): Json<Value>| {
+            let together = together.clone();
+            async move {
+                let result = if req["method"] == "eth_chainId" {
+                    "0x89".to_owned()
+                } else {
+                    assert_eq!(req["params"][0]["to"], previous.address);
+                    assert_eq!(req["params"][0]["data"], format!("0xb74f4404{slot:x}"));
+                    // Both posts must release the asset lock before asking.
+                    together.wait().await;
+                    format!("0x{:064x}", 1)
+                };
+                Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let settings = Settings {
+        data_writes_enabled: true,
+        ..Settings::for_tests()
+    }
+    .with_market(MarketSettings {
+        trade_rpc_urls: listings::RpcEndpoints::from_env(Some(&format!("137=http://{addr}/"))),
+        ..Default::default()
+    });
+    let state = Arc::new(super::MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    ));
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    state.set_marketplace_features(true);
+    let post = |body: Value| {
+        let router = market_router(state.clone());
+        async move {
+            let meta = r#"{"signer":"dcl:marketplace","intent":"dcl:create-trade"}"#;
+            call(
+                router,
+                "POST",
+                "/v1/trades",
+                signed_headers("post", "/v1/trades", meta, true).await,
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (a, b) = tokio::join!(post(bid("0x02", current).1), post(bid("0x03", current).1));
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "{a:?} {b:?}"
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.trades")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+    server.abort();
+    db.drop().await;
+}
+
 /// marketplace-server ae872a4a `validateTradeByType` refuses a second open
 /// order for an item or NFT and a second open bid by the same bidder on the
 /// same asset (409); a closed one no longer counts.
@@ -4887,10 +4989,9 @@ async fn an_open_nft_order_blocks_only_its_signers_second_order() {
     let check = |trade: listings::TradeCreation| {
         let pool = pool.clone();
         async move {
-            let mut tx = pool.begin().await.unwrap();
-            let out = listings::refuse_duplicate_open(&mut tx, &trade, "MATIC", None, now).await;
+            let tx = listings::begin_trade(&pool, None, &trade, "MATIC", None, now).await?;
             tx.rollback().await.unwrap();
-            out
+            Ok::<_, listings::TradeCreationError>(())
         }
     };
     let mine = listings::insert_trade(
