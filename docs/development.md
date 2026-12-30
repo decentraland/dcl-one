@@ -505,7 +505,23 @@ jobs compile through a compiler cache (`sccache` on the GitHub cache) that
 holds what that entry does not: the results of the workspace crates, of
 dependencies the entry lacks and of the separate `rusty_enet` workspace.
 Without a restore, without the tool, or when its server
-does not start, they compile as before. A PR that changes a build or dev-stack input gets a
+does not start, they compile as before.
+
+On GitHub-hosted Linux x64, a successful Rust test shard on the first attempt
+of a push to `main` can save its debug build and tracked source times. The
+key separates shards and four-hour UTC windows. It also covers the checkout
+and compiler paths, Nix flake, Cargo configuration, Catalyst workspace
+manifest and lockfile, schema, shared database and library inputs, and
+timestamp helper. The scheduled cache sweep keeps the newest entry per shard.
+A push looks up the key without downloading the build.
+
+Same-repository PRs outside the ready-for-review event can restore an exact
+match into a temporary directory. Only unchanged tracked files recover
+their recorded times. Cargo still checks freshness, builds changed targets
+and runs the normal test selection. A miss leaves the dependency cache in
+place. This cache is separate from the check for an already tested draft.
+
+A PR that changes a build or dev-stack input gets a
 notice to add the `ci:macos` label: Cargo manifests and lockfiles, build
 scripts, toolchain files, `.cargo`, `library/vendor/rusty_enet`, Nix,
 `infra/dev`, the Makefile, the dev tooling and
