@@ -287,10 +287,6 @@ export class CompositeProvider implements StateProvider {
     if (this.editGeneration === generation) this.dirtyState = DirtyState.Clean;
   }
 
-  getComposite(): CompositeDefinition | null {
-    return this.composite;
-  }
-
   isDirty(): boolean {
     return this.dirtyState !== DirtyState.Clean;
   }

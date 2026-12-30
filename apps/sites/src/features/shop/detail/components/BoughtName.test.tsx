@@ -10,8 +10,12 @@ import type { EthereumWallet } from "../../market/ethereum/capability";
 
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, record: "open", seen: [] as unknown[] }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
+vi.mock("../../market/ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => true }));
 const readProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
+const assignName = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/assign-name", async (original) => ({ ...(await original<object>()), assignName }));
+vi.mock("@/data/lib/auth/session", async (original) => ({ ...(await original<object>()), getIdentity: () => ({}) }));
 const check = vi.hoisted(() => vi.fn());
 const took = vi.hoisted(() => vi.fn());
 vi.mock("../lib/useNameRecord", () => ({ useNameRecord: () => ({ record: s.record, checking: false, check, took }) }));
@@ -73,6 +77,22 @@ describe("when the NAME's record is the account's", () => {
     expect(screen.queryByRole("button", { name: "Continue shopping" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
     expect(await screen.findByText(/will change/)).toHaveTextContent("Your avatar's name will change from Ada#1234 to nacho.");
+  });
+
+  it("should keep saying how that went when the record can't be read meanwhile", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    let end = (_result: string) => {};
+    assignName.mockReturnValueOnce(new Promise((resolve) => (end = resolve)));
+    taken();
+    const { again } = mount();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Assign" }));
+    s.record = "unread";
+    again({ review: null });
+    expect(screen.getAllByText("Changing your avatar's name…")).not.toHaveLength(0);
+    await act(async () => end("assigned"));
+    expect(await screen.findByTestId("assign-name-done")).toHaveTextContent("Your avatar's name is now nacho.");
   });
 
   it("should shop on without an avatar to put it on", async () => {
@@ -185,6 +205,21 @@ describe("when the NAME was just bought", () => {
     expect(did.confirmWith).not.toHaveBeenCalled();
     expect(screenNow()).toHaveTextContent("We couldn't check who decides where it points.");
   });
+
+  it("should read it again when the account asks for it after the looks ran out", async () => {
+    vi.useFakeTimers();
+    const unseen = { review: null, send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } };
+    show(unseen);
+    const { again } = mount();
+    for (let i = 0; i < 5; i++) {
+      await act(async () => void vi.advanceTimersByTime(3_000));
+      again({ ...unseen, busy: true, funds: "checking" });
+      again(unseen);
+    }
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Take over ENS record" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
 });
 
 describe("when the page holds how an earlier purchase of the same NAME ended", () => {
@@ -231,6 +266,23 @@ describe("when taking its record over didn't go through", () => {
     expect(did.refresh).toHaveBeenCalledOnce();
     again({});
     expect(screen.getByText("its own dialog")).toBeInTheDocument();
+  });
+
+  it("should not tell it again when the dialog of the NAME's page opens", async () => {
+    const { TakeRecordByEmail } = await vi.importActual<typeof import("../../market/components/TakeRecordDialog")>("../../market/components/TakeRecordDialog");
+    const send = { ...FAILED };
+    const page = <TakeRecordByEmail token={base.token} item={base.item} account={ACCOUNT} onClose={() => {}} />;
+    show({ review: null, send });
+    // Told by nobody yet: the page's dialog says it first.
+    render(page, { wrapper }).unmount();
+    expect(did.refresh).not.toHaveBeenCalled();
+    const told = { ...FAILED };
+    show({ review: null, send: told });
+    const bought = render(<BoughtName {...base} confirmed={null} />, { wrapper });
+    expect(screenNow()).toHaveTextContent("ENS record not taken over");
+    bought.unmount();
+    render(page, { wrapper });
+    expect(did.refresh).toHaveBeenCalledOnce();
   });
 
   it.each(["fee-moved", "unconfirmed"])("should leave one that ended %s to its own dialog, which closes it all", (kind) => {

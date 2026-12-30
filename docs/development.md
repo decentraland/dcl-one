@@ -186,7 +186,7 @@ Status values:
 | Asset-bundle registry `asset-bundle-registry` (`/entities/{active,versions,status}`, `/worlds/{name}/manifest`, `/queues/status`). `EXPLORER_REGISTRY_METADATA_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Blank: the node answers from its own rows ([registry ADR](adr/2026-12-25-registry-local-reads.md)), with `ASSET_BUNDLES_DIR` set and `ABGEN_UPSTREAM_AB_CDN` or `ABGEN_RESULT_CDN` holding the conversions of its active entities, those synced from other nodes included |
 | Asset-bundle CDN `ab-cdn` (`/{key}`). `ABGEN_UPSTREAM_AB_CDN`. Status: mirror | `explore/src/api/ab_cdn.rs` | `@decentraland/apis` | Empty: every object comes from this node's cache and abgen (`config/src/explore.rs`). `AB_CDN_STORE_ON_REQUEST=false`: requests store nothing, for when the conversion job is the only publisher |
 | Satellite map JPEGs at `/satellite-maps/sections/{sx},{sy}/{version}/{level}/{x},{y}.jpg` and `/satellite-maps/manifest.json`. Status: locally published with upstream fallback | `explore/src/api/satellite_maps.rs` | `@decentraland/apis` | `SATELLITE_MAPS_PUBLISHED_DIR` serves retained Bevy captures and overlays local section versions on the manifest. With `AB_CDN_ENABLED` and `SATELLITE_MAPS_UPSTREAM_URL`, Catalyst also reads the upstream KTX2 tiles at their current section versions and caches converted JPEGs in `<AB_CDN_CACHE_DIR>/satellite-maps` under `SATELLITE_MAPS_CACHE_MAX_BYTES`. The map's base chunks are read at `/satellite-maps/base/{version}/{col},{row}.jpg` from the set the upstream manifest names, or, while it names none, from `SATELLITE_MAPS_BASE_SOURCE_URL` at the commit `SATELLITE_MAPS_BASE_SOURCE_VERSION` (the mirror posture sets both; island and journey set neither). See [publisher setup](../infra/containers/README.md#genesis-city-satellite-images). |
-| Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_UPSTREAM_REALM`, `BVIMPOSTERS_REALMS`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
+| Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/v{version}/{level}/{x},{y}.{key}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_REALMS`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
 | Marketplace trades `marketplace-api` (`/v1/trades`, `/v1/trades/{id}`). `TRADES_SYNC_UPSTREAM_URL`. Status: mirror | `services/catalyst/shop/src/market/trades.rs` | `@decentraland/apis` | The node becomes the system of record for trades and `TRADES_SYNC_UPSTREAM_URL` is blanked ([trades and relay cutover](#trades-and-relay-cutover)) |
 | Creator coupons `marketplace-api` (`/v3/catalog/unified?discounted=true&listingType=primary`: the coupons its discounted listings carry). `COUPONS_SYNC_UPSTREAM_URL`, the API's base (the path is appended), e.g. `https://marketplace-api.decentraland.org`; the import also needs `DATA_WRITES_ENABLED` and a `TRADE_RPC_URLS` entry for the coupon's chain. Each coupon is verified as `POST /v1/coupons` verifies one before it is stored, and only what its signature covers is stored. Status: opt-in, no posture or dev profile sets it | `services/catalyst/shop/src/coupons/sync.rs` | `@decentraland/apis` | Creators sign their coupons on this node and `COUPONS_SYNC_UPSTREAM_URL` is blanked |
 | Meta-transaction relay forward `transactions-api` (`/v1/transactions`), used when the relay has no signer of its own. `TRANSACTIONS_UPSTREAM_URL`; a Polygon mainnet relay (`COLLECTIONS_CHAIN_ID=137`) refuses to start with it. The `testnet` dev profile sets it when `.cache/dev/relayer.key` is absent or empty. Status: testnet only | `services/catalyst/shop/src/evm/` | `@decentraland/apis` | Mainnet relays sign with their own relayer ([trades and relay cutover](#trades-and-relay-cutover)); the testnet profile forwards until the testnet API retires |
@@ -409,7 +409,12 @@ or filter and the paths that selected it without building or running tests.
   looks for changed tests, adjacent tests named after the source and literal
   references from tests. It also knows about several cross-package file readers.
   It runs the selected project directly, including shop-core through Play.
-  Matching tests outside the mapped projects appear as separate checks.
+  Sites and Play resolve `@hud-host` and `@shop-host` to the Play host modules.
+  The UI components project includes component, gallery and review DOM tests.
+  Build contracts, consumer tests and gallery HUD tests need separate checks.
+  A selected file with only skipped cases stays pending. A missing result
+  fails the group. Matching tests outside the mapped projects appear as
+  separate checks.
   Use the package checks separately for generated files, types and other hosts.
 - Catalyst workspace Rust files select a library module or integration target.
   The runner builds and lists the selected target before running matching tests.
@@ -420,7 +425,12 @@ or filter and the paths that selected it without building or running tests.
   A root module, custom module path or test in another crate can require an
   explicit Cargo command. Supply the [test services](../README.md#test) when
   needed. A test may skip its service-dependent assertions without them.
+  The message router's `livekit_e2e` target enables the `livekit` feature and
+  stays pending before compilation when `MESSAGE_ROUTER_LIVEKIT_SERVER_BIN`
+  or `CATALYST_TEST_DATABASE_URL` is missing.
 - Python tooling selects a changed unittest module or its matching test file.
+  Each selected file runs separately and needs at least one passing test.
+  Empty files and files with only skipped cases stay pending.
 
 The selector is a first check. Transitive imports, computed paths, shared
 setup, schema changes and other workspaces need individual review. A path
@@ -428,8 +438,9 @@ without a focused selection is printed for a separate check. The runner reports
 each group as passed, pending or failed. A failure leaves the remaining groups
 free to run. The command returns a nonzero status after the last group if
 anything failed or still needs a separate check.
-Markdown documentation outside Sites content is skipped. A clean checkout
-has nothing to run.
+Markdown under Sites content and `apps/dcl-scene-cli/` needs a separate
+check because it can be a build input. Other Markdown is skipped. A clean
+checkout has nothing to run.
 
 An invocation selects at most 20 files or Rust filters. A Cargo target with
 more than 100 matching cases stops after listing. Narrow a large selection

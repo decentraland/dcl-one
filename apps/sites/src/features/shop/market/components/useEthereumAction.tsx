@@ -14,6 +14,8 @@ import { FeeRow } from "./tokenDialog";
 
 /** Failures the account saw with the dialog open: opening it again reviews the action again. */
 const seenFailures = new WeakSet<object>();
+/** For a failure the account was told outside the dialog. */
+export const markFailureSeen = (send: object): void => void seenFailures.add(send);
 
 type Options<T> = {
   /** What the dialog reviews now, null until it is read. The same object while it is the same review. */
@@ -58,7 +60,7 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     if (readsAgainOnOpen(view, view.send !== null && seenFailures.has(view.send))) void view.refresh();
   }, [action, view]);
   useEffect(() => {
-    if (view.send?.kind === "failed") seenFailures.add(view.send);
+    if (view.send?.kind === "failed") markFailureSeen(view.send);
   }, [view.send]);
   // Done, it isn't read again: an order of ETH that ends then would take away what it says of how it ended.
   const funding = useEthereumFunding({ account, free: !done && (view.send === null || view.send.kind === "fee-moved"), refresh: () => void view.refresh(), stopped });

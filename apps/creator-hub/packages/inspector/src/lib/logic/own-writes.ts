@@ -18,7 +18,8 @@ type Mark = { writtenAt: number; matchedAt: number | null };
 
 const marks = new Map<string, Mark>();
 
-function normalize(path: string): string {
+/** A scene-relative path in one form, whatever slashes the bundler or the editor used. */
+export function normalize(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 

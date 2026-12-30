@@ -9,5 +9,7 @@ export function activeProfileQuery(account: string) {
     queryKey: ["private", normalizeAddress(account), "active-profile"] as const,
     queryFn: ({ signal }) => readProfile(account, signal),
     staleTime: 0,
+    // Coming back to the tab would put a wait in place of the question asked over it. It is read again before anything is sent.
+    refetchOnWindowFocus: false,
   });
 }

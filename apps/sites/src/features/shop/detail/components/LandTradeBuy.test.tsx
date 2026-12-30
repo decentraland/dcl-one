@@ -851,6 +851,35 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(screen.queryByTestId("mana-short")).toBeNull();
   });
 
+  it("keeps My items where it is while the buyer's profile loads, and once there is none", async () => {
+    const NAMES = "0x2a187453064356c898cae034eaed119e1663acb8";
+    const onClose = vi.fn();
+    let read = (_profile: null) => {};
+    readProfile.mockReturnValue(new Promise((resolve) => (read = resolve)));
+    render(
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LandTradeBuy name="Nacho" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={onClose} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: NAMES, tokenId: "77" }) })} land={{ contractAddress: NAMES, tokenId: "77" }} />
+      </DemoShell>,
+    );
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const items = await screen.findByRole("button", { name: "My items" });
+    const row = () => within(items.parentElement!).getAllByRole("button");
+    const main = screen.getByRole("button", { name: "Assign to avatar" });
+    expect(row()).toEqual([items, main]);
+    main.focus();
+    fireEvent.click(main);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("order-complete")).toBeInTheDocument();
+    await act(async () => read(null));
+    expect(await screen.findByRole("button", { name: "Continue shopping" })).toBe(main);
+    expect(main).toHaveFocus();
+    expect(row()).toEqual([items, main]);
+    expect(items).toHaveTextContent("My items");
+    fireEvent.click(main);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("offers a bought NAME to the avatar, and nothing else", async () => {
     readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
     const page = (token: string) => (

@@ -317,8 +317,14 @@ jobs:
              awk '$1 == "MemAvailable:" { ok = $2 >= 10*1024*1024 } END { exit !ok }' /proc/meminfo &&
              mkdir -p .cache/dev && scratch=$(mktemp -d /dev/shm/dcl-postgres.XXXXXXXX); then
             if ln -sT "$scratch" "$data"; then
-              # Two processes with four test threads each share one disposable cluster.
-              printf '%s\n' CATALYST_TEST_BATCHES=1 CATALYST_TEST_JOBS=2 >> "$GITHUB_ENV"
+              # A third process can keep another batch of scratch databases until it exits.
+              jobs=2
+              if [[ "$(nproc)" == 4 && -z "${RUST_TEST_THREADS:-}" ]] &&
+                 df -Pk /dev/shm | awk 'NR == 2 { ok = $4 >= 7*1024*1024 } END { exit !ok }' &&
+                 awk '$1 == "MemAvailable:" { ok = $2 >= 11*1024*1024 } END { exit !ok }' /proc/meminfo; then
+                jobs=3
+              fi
+              printf '%s\n' CATALYST_TEST_BATCHES=1 "CATALYST_TEST_JOBS=$jobs" >> "$GITHUB_ENV"
               echo "Disposable PostgreSQL storage is on tmpfs"
               exit 0
             fi
@@ -432,6 +438,40 @@ jobs:
           shared-key: dev-clippy-${{ hashFiles('flake.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
+      - name: Select a Linux Clippy snapshot
+        id: lint-key
+        if: >-
+          runner.os == 'Linux' && runner.arch == 'X64' && runner.environment == 'github-hosted'
+          && github.run_attempt == '1'
+          && ((github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
+          && github.event.pull_request.head.repo.full_name == github.repository)
+          || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        continue-on-error: true
+        run: python3 tooling/dev-clippy-cache.py >> "$GITHUB_OUTPUT"
+      - name: Look up the Clippy snapshot
+        id: lint-cache
+        if: steps.lint-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/catalyst-clippy
+          key: ${{ steps.lint-key.outputs.key }}
+          lookup-only: ${{ github.event_name == 'push' }}
+      - name: Install the exact Clippy snapshot
+        if: github.event_name == 'pull_request' && steps.lint-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          snapshot="$RUNNER_TEMP/catalyst-clippy"
+          target=services/catalyst/target-clippy
+          test -d "$snapshot/debug/deps" && test -s "$snapshot/cargo-mtimes.json" || exit 0
+          if ! python3 tooling/dev-clippy-cache.py "$snapshot/cargo-mtimes.json" ||
+             ! python3 tooling/cargo-mtimes.py restore "$snapshot"; then
+            echo "::warning::Keeping the dependency cache because source times cannot prove freshness"
+            exit 0
+          fi
+          mkdir -p "$target"
+          if [ -d "$target/debug" ]; then mv "$target/debug" "$RUNNER_TEMP/clippy-dependencies"; fi
+          mv "$snapshot/debug" "$target/debug"
       - name: Clippy over every workspace target
         if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-clippy == ''
         env:
@@ -454,6 +494,25 @@ jobs:
         run: |
           nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete
           .cache/cargo-machete/bin/cargo-machete services/catalyst library/dcl-* apps/dcl-scene-cli
+      - name: Stage successful Clippy output
+        id: lint-stage
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && steps.lint-key.outputs.key != '' && steps.lint-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          snapshot="$RUNNER_TEMP/catalyst-clippy"
+          mkdir "$snapshot"
+          cp -al services/catalyst/target-clippy/debug "$snapshot/debug"
+          python3 tooling/cargo-mtimes.py record "$snapshot"
+      - name: Save the Clippy snapshot
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lint-stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/catalyst-clippy
+          key: ${{ steps.lint-key.outputs.key }}
   smoke:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
