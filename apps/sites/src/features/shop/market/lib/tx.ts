@@ -15,6 +15,7 @@ import type { ChainId } from "@shop/model/chain";
 import { askingFor, isUserRejection, requireChain, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { endedByReport, ReportedTokenError, sellsReported } from "./reported";
 import { rpc } from "./rpc";
 
@@ -52,16 +53,16 @@ export function isTxPending(e: unknown): e is TxPendingError {
 export const SALE_STILL_PENDING = "Your purchase was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also close this: it goes on either way, and it is never sent twice.";
 
 /** A buy dialog's answer when the wait that ran out was the MANA approval's: the sale itself was never sent. */
-export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
+export const APPROVAL_STILL_PENDING = "Your MANA authorization is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
 
 /** What a buy dialog says over its Buy once that approval confirmed. */
-export const APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Buy to finish your purchase.";
+export const APPROVAL_CONFIRMED = "Your MANA authorization confirmed. Press Buy to finish your purchase.";
 
 /** The same once what confirmed was the clearing of an earlier allowance (`@shop/market/lib/allowance`). */
 export const ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Press Buy to finish your purchase: your wallet will ask for the new one first.";
 
 /** A buy dialog's answer when that approval can't confirm any more: the wallet cancelled it, or sent something else in its place. */
-export const APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
+export const APPROVAL_DROPPED = "Your MANA authorization was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
 
 /** A buy dialog's answer when the purchase itself reverted. */
 const SALE_REVERTED = "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought.";
@@ -73,7 +74,7 @@ export const SALE_DROPPED = "Your purchase was cancelled or replaced in your wal
 export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload the page to try again.";
 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
-export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
+export const APPROVAL_REVERTED = "Your MANA authorization failed on-chain, so nothing was bought. Buy again to send a new one.";
 
 /** What someone reads when their wallet is on another account than their sign-in: only one of these two ends it. */
 export const WALLET_ON_ANOTHER_ACCOUNT = ERROR_COPY.otherAccount;
@@ -88,8 +89,53 @@ export class WalletAccountChangedError extends RefusedBeforeWallet {
   constructor(opts: { approvalSent?: boolean } = {}) {
     super(
       opts.approvalSent
-        ? "Your MANA approval went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
+        ? "Your MANA authorization went out, but your wallet then switched accounts, so the purchase stopped before it was sent and nothing was bought. Switch back to the account you started with and buy again."
         : WALLET_ON_ANOTHER_ACCOUNT,
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
+/**
+ * The listing was sold, repriced or taken down, or it ran out: the purchase wasn't signed or sent. `approvalSent` as for
+ * another account.
+ */
+export class ListingEndedError extends RefusedBeforeWallet {
+  override name = "ListingEndedError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings."
+        : "This listing is no longer available, so nothing was bought. Refresh the page to see it as it is now.",
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
+/** The seller holds the token and doesn't let the marketplace take it right now: the purchase wasn't signed or sent. Another try now ends the same. */
+export class SellerPermissionOffError extends RefusedBeforeWallet {
+  override name = "SellerPermissionOffError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA authorization went out, but the seller isn't selling this item right now, so nothing was bought. You can try again later, or turn that authorization off in Settings."
+        : "The seller isn't selling this item right now, so nothing was bought.",
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
+/** The chain didn't say in time whether the listing can be sold: the purchase wasn't signed or sent. It can be tried again. */
+export class SellerPermissionUnreadError extends RefusedBeforeWallet {
+  override name = "SellerPermissionUnreadError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA authorization went out, but we then couldn't check this listing, so nothing was bought. Try again in a moment, or turn that authorization off in Settings."
+        : "We couldn't check this listing, so nothing was bought. Try again in a moment.",
     );
     this.approvalSent = !!opts.approvalSent;
   }
@@ -104,8 +150,12 @@ export class WalletUnreadError extends RefusedBeforeWallet {
   }
 }
 
-/** The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know it. */
+/**
+ * The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know
+ * it, and a refusal's code, so whoever pressed is told to unlock it.
+ */
 class NoWalletAccountError extends Error {
+  readonly code = 4100;
   constructor() {
     super("Connect your wallet to continue.");
   }
@@ -157,7 +207,7 @@ export function walletRefused(e: unknown): boolean {
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
  * so that answer offers none. `clears`: what is still confirming is the clearing before that approval. `allows`: what that approval would allow.
- * `final`: another Buy can't succeed, as the token is reported.
+ * `final`: another Buy can't succeed now, as the token is reported, its listing is over or its seller isn't selling it.
  */
 export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string; final?: true };
 
@@ -171,11 +221,14 @@ export const endedText = (kind: "pending" | "approval-pending", end: "reverted" 
 
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
   if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears, allows: e.allows };
-  if (declined(e)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was bought." };
+  if (declined(e)) return { kind: "error", message: "The request was cancelled. Nothing was bought." };
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
-  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) ? { final: true } : {}) };
+  // It ended right after an earlier allowance was cleared for it: both are said.
+  if (e instanceof AllowanceClearedError && e.cause instanceof ListingEndedError) return { kind: "error", message: `${e.message} ${e.cause.message}`, final: true };
+  if (e instanceof AllowanceClearedError && (e.cause instanceof SellerPermissionOffError || e.cause instanceof SellerPermissionUnreadError)) return { kind: "error", message: `${e.message} ${e.cause.message}`, ...(e.cause instanceof SellerPermissionOffError ? { final: true } : {}) };
+  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError || e instanceof SellerPermissionOffError ? { final: true } : {}) };
 }
 
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {
@@ -203,6 +256,10 @@ export type WriteCall = {
    * before the wallet is asked. Ended, nothing is asked of it (`ReviewEndedError`).
    */
   review: ReviewToken;
+  /** The caller's last look at what it buys, once more than any wait before this call. Throwing asks the wallet for nothing. */
+  check?: () => Promise<void>;
+  /** Every check passed and the wallet is asked next. */
+  onAsk?: () => void;
 };
 
 /** Sends one contract call from the wallet. Throws WrongNetworkError without prompting on another chain. */
@@ -213,13 +270,15 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   };
   const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
   // Asked before the wallet's network and account are read: it can move while the node answers.
-  if (await sellsReported({ chainId: call.chainId, to: call.to, data })) throw new ReportedTokenError();
+  const [reported] = await Promise.all([sellsReported({ chainId: call.chainId, to: call.to, data }), call.check?.()]);
+  if (reported) throw new ReportedTokenError();
   await read(requireChain(provider, call.chainId));
   const from = await read(walletAccount(provider));
   if (call.account && from !== call.account.toLowerCase()) throw new WalletAccountChangedError();
   const tx: Record<string, string> = { from, to: call.to, data };
   if (call.value) tx.value = `0x${call.value.toString(16)}`;
   assertReviewLive(call.review);
+  call.onAsk?.();
   const hash = (await provider.request(askingFor({ method: "eth_sendTransaction", params: [tx] }, call))) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
   noteSent(hash, from);
@@ -227,7 +286,8 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   return hash;
 }
 
-type Receipt = { status?: string; transactionHash?: string; blockNumber?: string } | null;
+export type ReceiptLog = { address: string; topics: `0x${string}`[]; data: `0x${string}` };
+export type Receipt = { status?: string; transactionHash?: string; blockNumber?: string; logs?: ReceiptLog[] } | null;
 
 /** The block a receipt says its transaction mined in, or null when it names none that can be read. */
 export const minedBlock = (receipt: { blockNumber?: unknown }): bigint | null =>
@@ -249,8 +309,8 @@ export async function waitForReceipt(chainId: ChainId, txHash: string, what = "T
   return (await waitForMined(chainId, txHash, what, opts)).hash;
 }
 
-/** `waitForReceipt`, also with the block the receipt says it mined in (null when it says none that can be read). */
-export async function waitForMined(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<{ hash: string; block: bigint | null }> {
+/** `waitForReceipt`, also with the block the receipt says it mined in (null when it says none that can be read), and what it logged. */
+export async function waitForMined(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<{ hash: string; block: bigint | null; logs: ReceiptLog[] }> {
   const timeoutMs = opts.timeoutMs ?? 180_000;
   const pollMs = opts.pollMs ?? 3_000;
   const sleep = opts.sleep ?? realSleep;
@@ -263,7 +323,7 @@ export async function waitForMined(chainId: ChainId, txHash: string, what = "The
     } catch {
       // A failed (or unanswered) read is not a revert: keep waiting until the deadline.
     }
-    if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt) };
+    if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt), logs: receipt.logs ?? [] };
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
     void learnNonce((method, params) => rpc(chainId, method, params), txHash);
     if (now() - started >= timeoutMs) throw new TxPendingError(txHash, what);

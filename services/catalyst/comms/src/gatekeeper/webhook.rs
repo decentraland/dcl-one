@@ -98,6 +98,19 @@ pub(in crate::gatekeeper) struct ParticipantEvent {
         deserialize_with = "deserialize_watcher"
     )]
     pub(in crate::gatekeeper) watcher: Option<crate::Address>,
+    /// Whether the role that a community voice participant joined with moderates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gatekeeper) moderates: Option<bool>,
+}
+
+/// The role in the metadata of the token that a community voice participant joined with.
+fn joined_as_moderator(room: &str, participant: Option<&Value>) -> Option<bool> {
+    crate::rooms::community_room_parts(room)?;
+    let metadata = participant?.get("metadata")?.as_str()?;
+    let metadata: Value = serde_json::from_str(metadata).ok()?;
+    Some(super::voice::claimed_role_grants_speaker_rights(
+        metadata.get("role")?.as_str()?,
+    ))
 }
 
 fn serialize_watcher<S: serde::Serializer>(
@@ -188,6 +201,9 @@ impl ValidatedEvent {
                         })
                         .flatten()
                         .and_then(|wallet| crate::Address::parse(wallet.as_str()?).ok()),
+                    moderates: (name == "participant_joined")
+                        .then(|| joined_as_moderator(&room, event.get("participant")))
+                        .flatten(),
                     sid,
                     current_key: identity_key(&room, &identity),
                     room,
@@ -409,8 +425,12 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
         {
-            super::streaming::cast::refuse_on_join(state, &p.room, &p.identity, p.watcher.as_ref())
-                .await?;
+            // The token of an earlier session says nothing about the role shown now.
+            let joined = ParticipantEvent {
+                moderates: None,
+                ..p.clone()
+            };
+            super::streaming::cast::refuse_on_join(state, &joined).await?;
             durable::finish_effect(&state.pool, &event.id, "cast_guard", attempt).await?;
         }
         return Ok(());
@@ -511,9 +531,7 @@ async fn apply_event(
             {
                 super::streaming::cast::on_publisher_joined(
                     state,
-                    &p.room,
-                    &p.identity,
-                    p.watcher.as_ref(),
+                    p,
                     receipt
                         .session
                         .as_ref()
@@ -1022,6 +1040,24 @@ mod tests {
         );
         assert_eq!(reason, DisconnectReason::ClientInitiated);
         assert_eq!(participant.room, "");
+    }
+
+    #[test]
+    fn only_a_voice_join_keeps_whether_its_token_moderates() {
+        let room = format!("voice-chat-community-{}", uuid::Uuid::new_v4());
+        for (kind, room, expected) in [
+            ("participant_joined", room.as_str(), Some(true)),
+            ("participant_left", room.as_str(), None),
+            ("participant_joined", "world-test.dcl.eth", None),
+        ] {
+            let event = ValidatedEvent::parse(&serde_json::json!({
+                "id": "id", "event": kind, "createdAt": 100, "room": {"name": room},
+                "participant": {"sid": "sid", "identity": "wallet", "metadata": r#"{"role":"owner"}"#},
+            }))
+            .unwrap();
+            let moderates = event.participant().unwrap().moderates;
+            assert_eq!(moderates, expected, "{kind} {room}");
+        }
     }
 
     #[test]

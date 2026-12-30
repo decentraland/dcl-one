@@ -769,12 +769,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // The /about comms block (the old COMMS_WS_CONNECTOR_URL/COMMS_STATS_URL
-    // probes): archipelago's core status as a module call, advertised when
-    // COMMS_FIXED_ADAPTER is set.
+    // Worlds still use the configured SFU probe when Genesis is offline.
+    let (_, genesis_fixed) = config.explore.realm_adapters();
+    let attach_genesis = genesis_fixed.is_some();
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
-        fixed_adapter: config.explore.comms_fixed_adapter.as_deref(),
+        fixed_adapter: config.explore.configured_fixed_adapter(),
         version: config.about_comms.comms_version.as_deref(),
         commit_hash: config.about_comms.comms_commit_hash.as_deref(),
         max_users: config.about_comms.max_users,
@@ -1045,13 +1045,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
@@ -1065,6 +1058,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
+    samples
+        .relay
+        .get_or_init(|| shop::evm::metrics::GasBalances::new(&economy_state));
 
     let price = Arc::new(price::State::new(
         pool.clone(),
@@ -1392,14 +1388,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     samples.comms.get_or_init(|| {
         comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
     });
-    match about_comms {
+    if let Some(about) = &about_comms {
+        about.spawn_jobs(&jobs, http_client.raw().clone());
+    }
+    match about_comms.filter(|_| attach_genesis) {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
-            about.spawn_jobs(&jobs, http_client.raw().clone());
             tracing::info!(adapter = %about.settings.fixed_adapter, sfu_probe = %about.sfu.target(), "/about advertises comms");
             content.attach_about_comms(about);
         }
-        None => tracing::info!("COMMS_FIXED_ADAPTER unset: /about carries no comms block"),
+        None => tracing::info!("no active fixed adapter: /about carries no comms block"),
     }
 
     let outfits = shop::outfits::State::new(
@@ -1431,6 +1429,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                         .max(1),
                 ),
                 collections_chain_id: config.economy.collections_chain_id,
+                relay_minimum: alloy_primitives::U256::from_str_radix(
+                    &config.economy.min_sale_value_in_wei,
+                    10,
+                )
+                .map(shop::types::ManaWei::new)
+                .context("MIN_SALE_VALUE_IN_WEI")?,
             },
             eip1654.clone(),
         )
@@ -1528,6 +1532,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
     );
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
+    shop::market::moderation::follow(&jobs, &market.pool);
     explore
         .live
         .set_population(Arc::new(adapters::CommsPopulation::new(
@@ -1606,6 +1611,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
+    explore
+        .places
+        .set_world_names(Arc::new(adapters::WorldsNames(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -1787,6 +1795,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .with_domains(ops::admin::console::Domains {
             credits: Some(stage5_ops.credits.clone()),
             price: Some(price.clone()),
+            market: Some(market.clone()),
             comms: Some(comms_stage.gatekeeper.clone()),
             social_rpc: Some(social.rpc.clone()),
             communities: Some(social.communities.clone()),
@@ -2448,6 +2457,64 @@ mod registry_mount_tests {
                 assert_eq!(manifest["total"], 5, "{path}");
             }
         }
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Places leaves out the Worlds whose names the worlds core refuses: a
+    /// name of the list, in any case, and a configured one.
+    #[tokio::test]
+    async fn places_shows_only_the_worlds_whose_names_the_worlds_core_allows() {
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!("catalyst-names-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let policy =
+            policy::Policy::new(pool.clone(), policy::PersonalWorldsPolicy::disabled(), None)
+                .with_name_deny_list(Arc::new(core::names::NameDenyList::new(
+                    "configured.dcl.eth",
+                )));
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        let listed = core::names::BANNED_NAMES_LIST;
+        crate::explore::api::lists::set_local(&pool, listed, "harbour", true)
+            .await
+            .unwrap();
+        for name in ["Harbour.dcl.eth", "configured.dcl.eth", "meadow.dcl.eth"] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES (lower($1), '0,0', $2)",
+            )
+            .bind(name)
+            .bind(json!({"world": true, "world_name": name}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let explore = Arc::new(crate::explore::ExploreState::new(
+            pool.clone(),
+            crate::explore::Settings::for_tests(),
+            None,
+        ));
+        explore
+            .places
+            .set_world_names(Arc::new(super::adapters::WorldsNames(core)));
+        let request = Request::get("/api/world_names")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::explore::router(explore)
+            .oneshot(request)
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"], json!(["meadow.dcl.eth"]), "{body}");
         let _ = std::fs::remove_dir_all(&files);
     }
 

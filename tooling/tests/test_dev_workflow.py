@@ -57,18 +57,65 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_disposable_postgres_storage_requires_space_and_preserves_existing_data(self):
+        rust = jobs()['rust']
+        step = rust.split('      - name: Prepare memory storage for disposable PostgreSQL\n')[1].split('      - name:', 1)[0]
+        self.assertIn("github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'", step)
+        self.assertLess(rust.index('Prepare memory storage'), rust.index('bash tooling/dev-test.sh rust'))
+        script = textwrap.dedent(step.split('        run: |\n')[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            link = root / '.cache/dev/postgres'
+            shm = root / 'shm'
+            shm.mkdir()
+            command = script.replace('/dev/shm', str(shm)).replace('/proc/meminfo', str(root / 'meminfo'))
+            command = command.replace('ln -sT ', 'ln -s ')  # BSD ln lacks GNU no-target-directory.
+            def prepare(free, memory, disposable='1', filesystem='tmpfs'):
+                (root / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
+                stubs = 'stat() { echo "$FS"; }\ndf() { echo header; echo "a b c $FREE"; }\n'
+                env = dict(os.environ, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable, FREE=str(free), FS=filesystem,
+                           GITHUB_ENV=str(root / 'exports'))
+                subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + command], env=env, cwd=root, check=True,
+                               capture_output=True)
+            enough = 12 * 1024 ** 2
+            prepare(enough, enough, '0')
+            prepare(enough, enough, filesystem='ext4')
+            prepare(enough, 1)
+            prepare(1, enough)
+            self.assertFalse((root / 'exports').exists())
+            self.assertFalse(link.is_symlink())
+            self.assertFalse(list(shm.iterdir()))
+            prepare(enough, enough)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve().parent, shm.resolve())
+            self.assertEqual(link.stat().st_mode & 0o777, 0o700)
+            (link / 'sentinel').touch()
+            prepare(enough, enough)
+            self.assertTrue((link / 'sentinel').is_file())
+            self.assertEqual(len(list(shm.iterdir())), 1)
+            link.unlink()
+            link.mkdir()
+            (link / 'keep').touch()
+            prepare(enough, enough)
+            self.assertTrue((link / 'keep').is_file())
+            self.assertEqual(len(list(shm.iterdir())), 1)
+            self.assertEqual((root / 'exports').read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2'])
+
+
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
-        for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
+        for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (WORKFLOW, 'gate', 'web'),
+                                      (WORKFLOW, 'gate', 'rust'), (CREATOR_HUB, 'result', 'lint'),
                                       (WORKFLOW.with_name('bevy-explorer-ci.yml'), 'gate', 'clippy')]:
             body = path.read_text().split(f'\n  {job}:\n', 1)[1]
             script = textwrap.dedent(re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', body).group(1))
             for status in ('success', 'skipped', 'failure', 'cancelled'):
-                with self.subTest(workflow=path.name, status=status):
+                with self.subTest(workflow=path.name, dependency=dependency, status=status):
                     env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', ACTION='synchronize', HELD='false',
-                               CHANGES='success', RUST='success', CLIPPY='success', SMOKE=status,
+                               CHANGES='success', RUST='success', CLIPPY='success', SMOKE='success',
                                INDEX_REQUIRED='true', INDEX_RESULT='success',
                                TOOLING='success', WEB='success', RESULTS=json.dumps({dependency: {'result': status}}))
+                    env[dependency.upper()] = status
                     result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0 if status in ('success', 'skipped') else 1,
@@ -120,7 +167,104 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                         self.assertRegex(lines[number - 1], r'^if \[ "\$(\{avail:-0\}|available)" -l[te] \S.* \]; then$')
         self.assertGreaterEqual(seen, 12)
 
-    def test_rust_caches_dependencies_only_and_smoke_keeps_a_snapshot_on_both_platforms(self):
+    def test_rust_test_snapshot_is_scoped_to_main_and_installed_before_cargo(self):
+        rust = jobs()['rust']
+
+        def step(name):
+            return rust.split('      - name: ' + name + '\n')[1].split('      - name:', 1)[0]
+
+        key = step('Select a Linux Rust test snapshot')
+        fetch = step('Look up the Rust test snapshot')
+        use = step('Install the exact Rust test snapshot')
+        stage = step('Stage the successful Rust test build')
+        save = step('Save the Rust test snapshot')
+        for guard in ("runner.os == 'Linux'", "runner.arch == 'X64'", "runner.environment == 'github-hosted'",
+                      "github.event_name == 'pull_request'", "github.event.action != 'ready_for_review'",
+                      "github.event.pull_request.head.repo.full_name == github.repository",
+                      "github.event_name == 'push'", "github.ref == 'refs/heads/main'", "github.run_attempt == '1'"):
+            self.assertIn(guard, key)
+        self.assertIn("if: steps.test-key.outputs.key != ''", fetch)
+        self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
+        self.assertIn("if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'", use)
+        self.assertIn("if: >-\n          github.event_name == 'push' && github.ref == 'refs/heads/main'", stage)
+        self.assertIn("steps.test-key.outputs.key != '' && steps.test-cache.outputs.cache-hit != 'true'", stage)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.test-stage.outcome == 'success'", save)
+        for action, part in [('restore', fetch), ('save', save)]:
+            self.assertIn('actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', part)
+            self.assertIn('key: ${{ steps.test-key.outputs.key }}', part)
+            self.assertIn('path: ${{ runner.temp }}/catalyst-tests', part)
+            self.assertNotIn('restore-keys:', part)
+        self.assertLess(rust.index('Swatinem/rust-cache@'), rust.index('Install the exact Rust test snapshot'))
+        self.assertLess(rust.index('Install the exact Rust test snapshot'), rust.index('bash tooling/dev-test.sh rust'))
+        self.assertLess(rust.index('Run provisioned auth stress'), rust.index('Stage the successful Rust test build'))
+        self.assertLess(rust.index('Stage the successful Rust test build'), rust.index('Save the Rust test snapshot'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / 'services/catalyst'
+            (root / 'tooling').mkdir()
+            (root / 'tooling/cargo-mtimes.py').write_bytes((WORKFLOW.parents[2] / 'tooling/cargo-mtimes.py').read_bytes())
+            source = project / 'builder/src/tests/cells.rs'
+            source.parent.mkdir(parents=True)
+            source.write_text('one')
+            lock = project / 'Cargo.lock'
+            lock.write_text('one')
+            env = dict(os.environ, RUNNER_TEMP=str(root / 'tmp'), GITHUB_OUTPUT=str(root / 'output'),
+                       GITHUB_REPOSITORY='decentraland/dcl-one', SHARD='1', GITHUB_WORKSPACE=tmp)
+            (root / 'tmp').mkdir()
+
+            def run(*command):
+                subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
+
+            def commit():
+                run('git', 'add', 'services/catalyst/builder', 'services/catalyst/Cargo.lock')
+                run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    '-c', 'commit.gpgsign=false', 'commit', '-m', 'input')
+
+            def execute(part, preamble=''):
+                command = textwrap.dedent(part.split('        run: |\n', 1)[1])
+                run('bash', '-euo', 'pipefail', '-c', preamble + command)
+
+            def identity(time=14400):
+                execute(key, f'date() {{ echo {time}; }}\n')
+                return (root / 'output').read_text().splitlines()[-1]
+
+            run('git', 'init', '-q')
+            commit()
+            first = identity()
+            self.assertRegex(first, r'^key=catalyst-tests-v1-decentraland/dcl-one-Linux-X64-1-1-[0-9a-f]{64}$')
+            self.assertEqual(first, identity(28799))
+            self.assertNotEqual(first, identity(28800))
+            for name in ['SHARD', 'GITHUB_WORKSPACE']:
+                with patch.dict(env, {name: env[name] + '2'}):
+                    self.assertNotEqual(first, identity())
+            debug = project / 'target/debug'
+            (debug / 'deps').mkdir(parents=True)
+            (debug / 'deps/tests').write_text('built')
+            execute(stage)
+            source.write_text('two')
+            commit()
+            self.assertEqual(first, identity())
+            (debug / 'deps/cold').touch()
+            changed = source.stat().st_mtime_ns
+            manifest = root / 'tmp/catalyst-tests/cargo-mtimes.json'
+            times = manifest.read_bytes()
+            manifest.write_bytes(b'')
+            execute(use)
+            self.assertTrue((debug / 'deps/cold').exists())
+            manifest.write_bytes(b'incomplete')
+            execute(use)
+            self.assertTrue((debug / 'deps/cold').exists())
+            manifest.write_bytes(times)
+            execute(use)
+            self.assertEqual(source.stat().st_mtime_ns, changed)
+            self.assertEqual((debug / 'deps/tests').read_text(), 'built')
+            self.assertFalse((debug / 'deps/cold').exists())
+            lock.write_text('two')
+            commit()
+            self.assertNotEqual(first, identity())
+
+    def test_rust_keeps_dependency_caching_and_smoke_snapshots_on_both_platforms(self):
         rust, smoke = jobs()['rust'], jobs()['smoke']
         for job in (rust, smoke):
             # Both platforms on main; PRs add macOS with the ci:macos label.
@@ -135,7 +279,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn("      CATALYST_TEST_DOC_SHARD: '2'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_DOC_SHARD:'), 1)
         # The dependency cache: the action prunes workspace output before saving, main writes, PRs read.
-        self.assertNotIn('actions/cache', rust)
+        self.assertEqual(rust.count('actions/cache'), 2)
         cache = re.search(r'(?ms)^      - name: Restore the Rust dependency cache\n(.*?)(?=^      - |\Z)', rust).group(1)
         self.assertIn('uses: Swatinem/rust-cache@', cache)
         self.assertIn('workspaces: services/catalyst', cache)
@@ -183,7 +327,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
+        self.assertIn("run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -191,7 +335,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('timeout-minutes: 4', control)
         self.assertNotIn('continue-on-error', control)
         self.assertNotIn('|', control)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts\n', control)
+        self.assertIn('run: nix develop .#web --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts\n', control)
         self.assertLess(web.index('name: Run Sites unit tests'), web.index('name: Diagnose isolated header geometry startup'))
         expression = re.search(r'^        if: \$\{\{ (.*?) \}\}$', control, re.M).group(1)
         expression = expression.replace('&&', 'and')
@@ -412,6 +556,9 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     installs += 1
                     snapshot, roots = steps[i + 1], steps[i + 2]
                     shell = 'ci' if 'dev-test.sh rust' in job or 'cargo clippy' in job or 'social-voice-release-test.sh' in job else 'default'
+                    if job.startswith('web:\n'):
+                        shell = 'web'
+                    develop = 'nix develop' if shell == 'default' else f'nix develop .#{shell}'
                     key = 'nix-store-${{ runner.os }}-${{ runner.arch }}-' + shell + '-'
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
@@ -422,10 +569,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                                      " && matrix.app == 'sites' }}" if job.startswith('web:\n') else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
-                    self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
+                    self.assertIn(develop + ' --profile .cache/nix-roots/env --command true', roots)
                     self.assertIn('nix flake archive --json', roots)
                     for command in re.findall(r'nix develop(?: \.#\w+)?', job):
-                        self.assertEqual(command, 'nix develop .#ci' if shell == 'ci' else 'nix develop', name)
+                        self.assertEqual(command, develop, name)
         self.assertEqual(installs, 7)
 
     def test_nix_installs_go_through_the_retrying_action(self):
@@ -555,6 +702,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
              'created_at': '2026-01-04T00:00:00Z'},
             {'id': 37, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-v2-' + 'e' * 64,
              'created_at': '2026-01-03T00:00:00Z'},
+            *[
+                {'id': i, 'ref': 'refs/heads/main',
+                 'key': f'catalyst-tests-v1-decentraland/dcl-one-Linux-X64-{shard}-{i}-' + 'a' * 64}
+                for i, shard in [(38, 1), (39, 2), (40, 3), (41, 1)]
+            ],
         ]
         with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule', 'PR_NUMBER': '',
                                      'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
@@ -577,6 +729,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             'repos/decentraland/dcl-one/actions/caches/30',
             'repos/decentraland/dcl-one/actions/caches/33',
             'repos/decentraland/dcl-one/actions/caches/37',
+            'repos/decentraland/dcl-one/actions/caches/38',
         ])
         self.assertEqual(sum('graphql' in call.args[0] for call in cli.call_args_list), 1)
 
@@ -744,6 +897,40 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         local = runpy.run_path(str(WORKFLOW.parents[2] / 'tooling/ci-local.py'))['WORKFLOW_TESTS'].command
         self.assertEqual(local, command, msg="ci-local must run the Changes job's workflow tests")
 
+    def test_web_split_uses_the_current_attempt_queue_before_checkout(self):
+        changes = jobs()['changes']
+        step = next(s for s in re.split(r'^      - ', changes, flags=re.M) if 'id: web-queue' in s)
+        self.assertLess(changes.index(step), changes.index('uses: actions/checkout@'))
+        self.assertIn("if: github.event_name == 'pull_request'", step)
+        self.assertIn("split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}", changes)
+        source = textwrap.dedent(step.split("python3 - <<'PY'\n")[1].rsplit('\n          PY', 1)[0])
+        base = dict(name='Changes', created_at='2026-01-01T00:00:00Z')
+
+        def timed(second):
+            return dict(base, started_at=f'2026-01-01T00:00:{second:02}Z')
+
+        for data, quick in [
+            ([timed(0)], True), ([timed(30), dict(name='Smoke')], True), ([timed(31)], False),
+            ([dict(base, started_at='2025-12-31T23:59:59Z')], False),
+            ([dict(base, started_at=None)], False), ([timed(1), timed(5)], False),
+            ([], False), (None, False), ('unavailable', False), ('timeout', False),
+        ]:
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / 'output'
+                env = dict(GITHUB_REPOSITORY='org/project', GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2',
+                           GITHUB_OUTPUT=str(output))
+                with patch.dict(os.environ, env, clear=True), patch('subprocess.check_output') as api:
+                    if data == 'timeout':
+                        api.side_effect = subprocess.TimeoutExpired('gh', 5)
+                    elif data == 'unavailable':
+                        api.side_effect = subprocess.CalledProcessError(1, 'gh')
+                    else:
+                        api.return_value = json.dumps(dict(jobs=data)).encode()
+                    exec(source, {})
+                    api.assert_called_once_with(['gh', 'api', 'repos/org/project/actions/runs/123/attempts/2/jobs'],
+                                                timeout=5, stderr=subprocess.DEVNULL)
+                    self.assertEqual(output.read_text().strip(), f'quick={str(quick).lower()}')
+
     def test_web_selection_combines_contracts_only_when_tests_are_disabled(self):
         web = jobs()['web']
         changes = jobs()['changes']
@@ -751,23 +938,28 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}""", web)
+        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","play","play-unit"]' || '["sites","play"]') }}""", web)
         self.assertIn("    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}", web.splitlines())
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
-        for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', 'sites test'),
+        for app, command in [('play-unit', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
+                             ('sites', "sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}"),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
-            self.assertIn(f"if: matrix.app == '{app}'\n", step)
+            if app == 'play-unit':
+                self.assertIn("if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')\n", step)
+            elif app == 'sites':
+                self.assertIn("if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'\n", step)
+            else:
+                self.assertIn(f"if: matrix.app == '{app}'\n", step)
         play = next(step for step in steps if 'pnpm --dir apps/bevy-explorer/src/play typecheck\n' in step)
         self.assertIn('id: play-types', play)
         self.assertIn("if: matrix.app == 'play' || matrix.app == 'contracts'\n", play)
         contracts = next(step for step in steps if 'pnpm --dir apps/sites typecheck\n' in step)
         self.assertLess(steps.index(play), steps.index(contracts))
-        self.assertIn("!cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure')", contracts)
+        self.assertIn("!cancelled() && (matrix.app == 'contracts' || matrix.app == 'play-unit' || (matrix.app == 'sites' && needs.changes.outputs.split-web != 'true')) && (success() || steps.play-types.outcome == 'failure')", contracts)
         self.assertIn('typecheck:scripts', contracts)
         self.assertIn('gen:schemas:check', contracts)
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))

@@ -1,7 +1,7 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
 //! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
-//! route and Shop's catalogue Social's first-wear notices read: those crates
+//! route, the World names it refuses for Explore's Places and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
 
 use std::sync::Arc;
@@ -106,6 +106,19 @@ impl WorldLayouts for WorldsLayouts {
             worlds::core::manifest::registry_scenes(&self.0, world)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error:?}"))
+        })
+    }
+}
+
+/// The worlds core's rule for a World's name, for Explore's Places.
+pub(super) struct WorldsNames(pub(super) worlds::core::SharedState);
+
+impl explore::places::world_names::WorldNames for WorldsNames {
+    fn refused(&self, mut names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            let banned = self.0.names.snapshot(&self.0.pool).await;
+            names.retain(|name| !banned.allows(name));
+            names
         })
     }
 }
@@ -267,11 +280,13 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             let held = held.map(|g| {
                 let build::MarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 } = g;
                 land_map::LandMarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 }
@@ -293,6 +308,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             .map_err(land_market_error)?;
             let land_map::LandMarketGeneration {
                 rewrites,
+                flags,
                 orders,
                 data,
             } = generation;
@@ -302,6 +318,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
                 rows: market_snapshot(rows),
                 generation: Some(build::MarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 }),

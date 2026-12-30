@@ -24,4 +24,12 @@ describe('Generic', () => {
 
     expect(screen.getByTestId('snackbar-generic-loading').dataset.tone).toBe('neutral');
   });
+
+  it('shows its note under the message', () => {
+    const note = 'SDK 7.34.0 → 7.35.1';
+    render(<Generic {...createGenericNotification('success', 'Updated', { note })} />);
+
+    expect(screen.getByText('Updated')).toBeTruthy();
+    expect(screen.getByText(note)).toBeTruthy();
+  });
 });

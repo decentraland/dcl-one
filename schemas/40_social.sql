@@ -2418,7 +2418,7 @@ CREATE TABLE social.livekit_webhook_events (
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     retain_until bigint NOT NULL,
-    -- Initial JSON text bytes plus reserved space for every deferred checkpoint.
+    -- Initial JSON text bytes plus reserved space for every deferred checkpoint; once completed, what is stored.
     storage_bytes bigint NOT NULL,
     CONSTRAINT livekit_webhook_payload_bound CHECK (pg_column_size(payload) <= 524288)
 );

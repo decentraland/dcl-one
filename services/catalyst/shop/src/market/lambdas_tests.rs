@@ -14,6 +14,7 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy_primitives::{Address, Bytes, U256};
 use alloy_sol_types::{SolCall, SolValue};
@@ -293,18 +294,26 @@ fn answer_call(to: &str, data: &str) -> String {
 }
 
 async fn serve_rpc() -> String {
+    serve_rpc_unless(Default::default()).await
+}
+
+/// [`serve_rpc`], answering 429 while `down`.
+async fn serve_rpc_unless(down: Arc<AtomicBool>) -> String {
     use axum::routing::post;
     serve(Router::new().route(
         "/",
-        post(|axum::Json(body): axum::Json<Value>| async move {
+        post(move |axum::Json(body): axum::Json<Value>| async move {
+            if down.load(Ordering::Relaxed) {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
             let one = |req: &Value| -> Value {
                 let p = &req["params"][0];
                 json!({ "jsonrpc": "2.0", "id": req["id"], "result": answer_call(p["to"].as_str().unwrap_or(""), p["data"].as_str().unwrap_or("0x00000000")) })
             };
-            axum::Json(match &body {
+            Ok(axum::Json(match &body {
                 Value::Array(reqs) => Value::Array(reqs.iter().map(one).collect()),
                 req => one(req),
-            })
+            }))
         }),
     ))
     .await
@@ -1408,9 +1417,11 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["avatars"][0]["avatar"]["wearables"],
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
-            format!("{hat}:11")
+            format!("{hat}:11"),
+            linked(2),
+            linked(3)
         ]),
-        "the profile omits third-party wearables when the ownership check fails: {body}"
+        "a failed check keeps the linked wearables its item maps: {body}"
     );
 
     let (status, body) = get(&state, &format!("/lambdas/users/{OWNER}/lands")).await;
@@ -1492,6 +1503,180 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     let (_, body) = get(&state, "/lambdas/contracts/denylisted-names").await;
     assert_eq!(body, json!(["badname"]));
 
+    db.drop().await;
+}
+
+/// A failed read of the base wearables is an error of the backpack and of the
+/// catalogue, and is not kept: the next request lists them again.
+#[tokio::test]
+async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "basewearables-failed",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let metadata = json!({ "id": eyes, "name": "Eyes", "data": { "category": "eyes", "representations": [] } });
+    deploy(&db.pool, "bafyeyes", "wearable", eyes, metadata, &[]).await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let backpack = format!("/explorer/{OWNER}/wearables?collectionType=base-wearable");
+    let catalogue = "/lambdas/collections/wearables?collectionType=base-wearable";
+    let rename = async |sql: &'static str| sqlx::query(sql).execute(&db.pool).await.unwrap();
+
+    rename("ALTER TABLE content.active_pointers RENAME TO active_pointers_away").await;
+    assert_eq!(
+        get(&state, &backpack).await,
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") })
+        )
+    );
+    assert_eq!(
+        get(&state, catalogue).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    rename("ALTER TABLE content.active_pointers_away RENAME TO active_pointers").await;
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!((status, &body["totalAmount"]), (StatusCode::OK, &json!(1)));
+    assert_eq!(body["elements"][0]["urn"], eyes);
+    let (status, body) = get(&state, catalogue).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["wearables"][0]["id"], eyes);
+    db.drop().await;
+}
+
+/// A provider's items that could not be read, on the first page or on a later
+/// one, are an error of the routes that list them, and the backpack leaves that
+/// provider out. The failure is remembered briefly, never as "no items".
+#[tokio::test]
+async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_third_party_registry(&db.pool).await;
+    let rpc = serve_rpc().await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings {
+            polygon_rpc_url: Some(rpc.clone()),
+            market: MarketSettings {
+                trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("137={rpc}"))),
+                indexes: super::chain_walk::IndexSettings {
+                    third_party_registry_enabled: true,
+                    ..super::chain_walk::IndexSettings::default()
+                },
+                ..MarketSettings::default()
+            },
+            ..Settings::for_tests()
+        },
+    ));
+    state
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    // One item past the first page, whose metadata can be made unreadable.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+             entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+         SELECT '{OWNER}', 'v3', 'wearable', 'bafymore' || n, '{{\"v\":{{}}}}', to_timestamp(1700000000), \
+             ARRAY['{TP_PROVIDER}:c1:more-' || lpad(n::text, 4, '0')], timezone('UTC', now()), '[]' \
+         FROM generate_series(1, 1000) n; \
+         INSERT INTO content.active_pointers (pointer, entity_id, entity_type) \
+         SELECT entity_pointers[1], entity_id, entity_type FROM content.deployments WHERE entity_id LIKE 'bafymore%'"
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let of_owner = format!("/lambdas/users/{OWNER}/third-party-wearables");
+    let linked = format!("/explorer/{OWNER}/wearables?collectionType=third-party");
+    let backpack = format!("{linked}&collectionType=base-wearable");
+    let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
+    let urns = |body: &Value| -> Vec<String> {
+        let elements = body["elements"].as_array().unwrap();
+        elements
+            .iter()
+            .map(|e| e["urn"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let failed = (
+        StatusCode::BAD_GATEWAY,
+        json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") }),
+    );
+    let cut = super::nft_reads::timed_out().into_body();
+    let cut = axum::body::to_bytes(cut, usize::MAX).await.unwrap();
+    let cut = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::from_slice(&cut).unwrap(),
+    );
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let whole = urns(&body);
+    assert!(whole.len() > 1 && whole.iter().any(|urn| urn == TP_URN));
+
+    run(
+        "CREATE FUNCTION content.cut() RETURNS boolean LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'cut' USING ERRCODE = '57014'; END $$",
+    )
+    .await;
+    for (page, unread, fail, repair) in [
+        (
+            "first",
+            &failed,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away",
+            "ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "first, cut by the time bound",
+            &cut,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away; \
+             CREATE VIEW content.active_pointers AS SELECT * FROM content.active_pointers_away WHERE content.cut()",
+            "DROP VIEW content.active_pointers; \
+             ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "later",
+            &failed,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":1e999}' WHERE entity_id = 'bafymore1000'"#,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":{}}' WHERE entity_id = 'bafymore1000'"#,
+        ),
+    ] {
+        state.third_party.forget_items();
+        state.explorer_cache.clear();
+        run(fail).await;
+        assert_eq!(get(&state, &of_owner).await, *unread, "{page}");
+        let (status, body) = get(&state, &linked).await;
+        assert_eq!((status, urns(&body)), (StatusCode::OK, vec![]), "{page}");
+        if page == "later" {
+            let (status, body) = get(&state, &backpack).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let others: Vec<_> = whole.iter().filter(|urn| *urn != TP_URN).cloned().collect();
+            assert_eq!(urns(&body), others);
+        }
+
+        run(repair).await;
+        assert_eq!(
+            get(&state, &of_owner).await,
+            *unread,
+            "{page}: a burst does not repeat the read"
+        );
+        state.third_party.forget_failures();
+        state.explorer_cache.clear();
+        for route in [&of_owner, &linked] {
+            let (status, body) = get(&state, route).await;
+            assert_eq!(status, StatusCode::OK, "{page}: {body}");
+            assert_eq!(urns(&body), [TP_URN], "{page}");
+        }
+    }
     db.drop().await;
 }
 
@@ -3044,6 +3229,150 @@ async fn a_claimed_name_follows_the_ethereum_publication() {
         json!(false),
         "the profile filed under the former publication is not served"
     );
+    db.drop().await;
+}
+
+/// While the RPC of a linked wearable's network fails, every profile route
+/// answers it as deployed and keeps no copy of that answer, so the next
+/// request checks again. What a check did answer still holds: an item whose
+/// own network says it is not held, one its collection does not map and one
+/// without its NFT are left out, and so is one spelled in a way its deployment
+/// was not checked for. The other profiles of a batch are cached.
+#[tokio::test]
+async fn a_failed_check_leaves_the_linked_wearables_as_deployed() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let linked = |network: &str, token: u32| format!("{TP_URN}:{network}:{TP_CONTRACT}:{token}");
+    let set_metadata = async |entity: &str, metadata: Value| {
+        sqlx::query("UPDATE content.deployments SET entity_metadata = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(json!({ "v": metadata }))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    };
+    let range = json!([{ "type": "range", "from": "1", "to": "3" }]);
+    set_metadata(
+        "bafytphat",
+        json!({ "id": TP_URN, "mappings": { "matic": { TP_CONTRACT: range }, "mainnet": { TP_CONTRACT: range } } }),
+    )
+    .await;
+    set_metadata(
+        "bafyprofile",
+        json!({ "avatars": [{ "name": "alice", "avatar": { "wearables": [
+            linked("matic", 2), eyes, linked("matic", 3), TP_URN, hat, linked("matic", 9),
+            linked("mainnet", 3), linked("mainnet", 2), linked("Matic", 3),
+        ], "emotes": [] } }] }),
+    )
+    .await;
+    let other = "0xaaaa000000000000000000000000000000000004";
+    let plain =
+        json!({ "avatars": [{ "name": "bob", "avatar": { "wearables": [eyes], "emotes": [] } }] });
+    deploy(&db.pool, "bafyother", "profile", other, plain, &[]).await;
+
+    // Polygon's endpoint, which can be down; Ethereum's always answers.
+    let down = Arc::new(AtomicBool::new(false));
+    let polygon = serve_rpc_unless(down.clone()).await;
+    let mut settings = walking.settings.clone();
+    settings.polygon_rpc_url = Some(polygon);
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    ));
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+
+    let checked = json!([
+        eyes,
+        format!("{hat}:10"),
+        linked("mainnet", 2),
+        linked("matic", 2)
+    ]);
+    let unchecked = json!([
+        eyes,
+        format!("{hat}:10"),
+        linked("mainnet", 2),
+        linked("matic", 2),
+        linked("matic", 3)
+    ]);
+    let many: Vec<String> = (0..60).map(|n| format!("0x{n:040x}")).collect();
+    let many: Vec<&str> = [OWNER, other]
+        .into_iter()
+        .chain(many.iter().map(String::as_str))
+        .collect();
+    let read = async |route: &str| -> Value {
+        let request = match route {
+            "POST" | "POST many" | "POST since" => Request::post("/lambdas/profiles"),
+            "registry" => Request::post("/profiles"),
+            path => Request::get(format!("{path}{OWNER}")),
+        };
+        let request = match route {
+            "POST since" => request.header("if-modified-since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            _ => request,
+        };
+        let ids = match route {
+            "POST many" => json!({ "ids": many }),
+            _ => json!({ "ids": [OWNER, other] }),
+        };
+        let app = match route {
+            "registry" => super::profiles::registry::router(state.clone()),
+            _ => router(state.clone()),
+        };
+        let request = request.body(Body::from(ids.to_string())).unwrap();
+        let resp = app.oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{route}");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        let profiles = body.as_array().cloned().unwrap_or_else(|| vec![body]);
+        let of_owner = |p: &&Value| p["avatars"][0]["ethAddress"] == OWNER;
+        let profile = profiles.iter().find(of_owner);
+        let profile = profile.unwrap_or_else(|| panic!("{route}: no profile: {profiles:?}"));
+        profile["avatars"][0]["avatar"]["wearables"].clone()
+    };
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let mut failed = 0;
+    for route in [
+        "POST",
+        "POST many",
+        "POST since",
+        "/lambdas/profiles/",
+        "/lambdas/profile/",
+        "registry",
+    ] {
+        state.profile_cache.clear();
+        down.store(true, Ordering::Relaxed);
+        for asked in ["first", "again"] {
+            assert_eq!(read(route).await, unchecked, "{route}, {asked}, unchecked");
+            failed += 1;
+        }
+        // The other profile and the pointers without one, never this one.
+        let kept = match route {
+            "POST many" => 61,
+            "POST" | "POST since" => 1,
+            _ => 0,
+        };
+        assert_eq!(state.profile_cache.len(), kept, "{route}");
+        down.store(false, Ordering::Relaxed);
+        assert_eq!(read(route).await, checked, "{route}, checked");
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.starts_with("profiles_lookup_failures_total{")
+                    && line.contains("route=\"profiles\"")
+                    && line.contains("layer=\"linked_items\"")
+                    && line.ends_with(&format!(" {failed}"))),
+            "{route}: {failed} failed checks: {rendered}"
+        );
+    }
     db.drop().await;
 }
 

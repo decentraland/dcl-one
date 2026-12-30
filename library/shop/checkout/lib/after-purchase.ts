@@ -26,10 +26,10 @@ export function invalidateAfterPurchase(qc: ShopQueryInvalidator, item?: { contr
   scoped("owned-token", item?.contractAddress, item?.tokenId);
   scoped("public-token", item?.contractAddress, item?.tokenId);
   scoped("item-resales", item?.contractAddress, item?.itemId);
+  scoped("token-resale", item?.contractAddress, item?.itemId);
   void qc.invalidateQueries({ queryKey: ["shop-items"] });
   void qc.invalidateQueries({ queryKey: ["catalog-items"] });
   void qc.invalidateQueries({ queryKey: ["overview-listings"] });
-  void qc.invalidateQueries({ queryKey: ["upsell-listings"] });
   void qc.invalidateQueries({ queryKey: ["my-assets"] });
   void qc.invalidateQueries({ predicate: isMyLand });
   void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.purchases] });

@@ -261,12 +261,6 @@ impl JsPagination {
         }
     }
 
-    /// `(offset, limit)` for a JavaScript `slice`, `None` when either is `NaN`.
-    pub fn offset_limit(&self) -> Option<(i64, i64)> {
-        let (size, num) = (self.page_size?, self.page_num?);
-        Some((num.saturating_sub(1).saturating_mul(size), size))
-    }
-
     /// The `[start, end)` of `elements.slice(offset, offset + limit)` over
     /// `len` elements: a negative index counts from the end, a `NaN` is 0.
     pub fn slice_range(&self, len: usize) -> (usize, usize) {

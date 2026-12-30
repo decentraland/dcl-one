@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type MouseEventHandler, type ReactNode } from 'react'
+import { useState, type MouseEventHandler, type ReactNode } from 'react'
 import { Button } from '../../components/Button/Button'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
 import { SearchBar } from '../../components/SearchBar/SearchBar'
@@ -10,7 +10,7 @@ import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
 import { ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
 import { ShopSkeletonCards } from './ShopLoading'
-import { ShopPagedGrid } from './ShopPagedGrid'
+import { ShopManaText } from './ShopManaText'
 import styles from './ShopMyItemsView.module.css'
 
 /** The owned grid while it loads: the catalogue's skeleton cards in the same grid, announced by `label`. */
@@ -30,8 +30,7 @@ export function ShopInventoryGrid({
   onClear,
   itemsHref,
   openItems,
-  children,
-  ...paged
+  children
 }: {
   empty: boolean
   emptyArt: string
@@ -40,7 +39,8 @@ export function ShopInventoryGrid({
   onClear: () => void
   itemsHref: string
   openItems: MouseEventHandler<HTMLAnchorElement>
-} & Omit<ComponentProps<typeof ShopPagedGrid>, 'className' | 'skeletons'>) {
+  children: ReactNode
+}) {
   if (empty) {
     let title = 'Nothing here... yet!'
     let subtitle = 'Explore the Shop and find something awesome to make it yours.'
@@ -77,9 +77,9 @@ export function ShopInventoryGrid({
     )
   }
   return (
-    <ShopPagedGrid {...paged} className={styles.grid} skeletons={5}>
+    <div className={styles.grid} data-testid="grid">
       {children}
-    </ShopPagedGrid>
+    </div>
   )
 }
 
@@ -185,7 +185,7 @@ export function ShopInventoryBids({
         )}
       </div>
       <p className={styles.bidHint}>
-        Bids are paid in MANA. Accepting one sends your item to the bidder and the MANA to you.
+        Bids are paid in <ShopManaText network="ethereum" tip={false} />. Accepting one sends your item to the bidder and the MANA to you.
       </p>
       {missingBid && (
         <p role="status" data-testid="shop-bid-from-link">

@@ -244,7 +244,7 @@ Upstream: `getIndexHandler` (`src/controllers/handlers/index-handler.ts:10-36`) 
 | `limit`, `offset` | `searchParams.get`, the first of a repeated key, then `parseInt`; a positive limit is clamped to 10,000, else 10,000; a non-negative offset, else 0 (`index-handler.ts:17-20`). | `query_param` (first value) and `js_parse_int`, the same bounds (`index.rs:92-96,167-174`, tests `index_limit_clamps_at_max`, `index_offset_parses_and_defaults`, `index_reads_the_first_of_a_repeated_query_key`) (WR-36). MATCH. |
 | Paged set | `getRawWorldRecords({}, {limit, offset})`: every `worlds` row ordered by name, `worlds.name != ALL(getBannedNames())` (WR-17), blocked wallets not excluded; then a world with no deployed scene is skipped, so a page can be shorter than `limit` (`worlds-manager.ts:322-382`, `worlds-indexer.ts:20-32`). | Worlds that have scenes, `blocked_since IS NULL`, `w.name <> ALL(banned_names())` before paging, ordered by name, paged in SQL (`queries.rs:225-266`, `index.rs:134-137`) (WR-17, WR-19). |
 | Scenes per world | All deployed scenes, newest first. | All scenes, newest first. MATCH. |
-| Scene fields | `id`; `title: display.title \|\| ''`; `description: display.description \|\| ''`; `thumbnail: <base>/contents/<hash>` or **absent**; `pointers: parcels`; `runtimeVersion: metadata?.runtimeVersion`, **absent** only when the key is, a stored `null` kept; `timestamp: entity.timestamp \|\| Date.now()` (`worlds-indexer.ts:34-46`). | The same (`index.rs` `scene_summary`; tests `scene_summary_fills_missing_fields_as_upstream`, `scene_summary_keeps_an_explicit_null_runtime_version`) (WR-18). |
+| Scene fields | `id`; `title: display.title \|\| ''`; `description: display.description \|\| ''`; `thumbnail: <base>/contents/<hash>` or **absent**; `pointers: parcels`; `runtimeVersion: metadata?.runtimeVersion`, **absent** only when the key is, a stored `null` kept; `timestamp: entity.timestamp \|\| Date.now()` (`worlds-indexer.ts:34-46`). | The same (`index.rs` `scene_summary`; tests `scene_summary_fills_missing_fields_as_upstream`, `scene_summary_keeps_an_explicit_null_runtime_version`) (WR-18), except that a title is cut at 512 characters and a description at 4,096 (`scene_summary_cuts_a_long_title_and_description`), and that a `runtimeVersion` other than `null` or a string of up to 32 characters is left out (`scene_summary_leaves_out_a_runtime_version_that_is_no_short_string`). |
 | Thumbnail base | `HTTP_BASE_URL`, else the request's origin (`index-handler.ts:15`). | `<PUBLIC_URL>/worlds-content-server`, the worlds `/contents` (WR-12). |
 | `lastUpdated` | ISO time of this request's build. | ISO time of the memoized page's build, up to 30 s old; `ETag` and `If-None-Match` → 304 (`index.rs:18-31,97-131`) (WR-20). |
 | Errors | 500 `{"error":"Internal Server Error"}`. | Same (content envelope). MATCH. |
@@ -522,7 +522,7 @@ documented in `docs/worlds-compatibility.md` "Mounts" (WR-23).
       `worlds/src/core/tests.rs:6367` `index_lists_deny_listed_worlds_and_answers_upstream_fields`.
     - Severity: none (closed).
 
-18. **WR-18 · `/index` · missing scene fields.** Status: MATCH, no work.
+18. **WR-18 · `/index` · missing scene fields.** Status: MATCH for missing fields; the length limits are intended (worlds-compatibility.md).
     - Upstream: `title`/`description` `''` when missing; `thumbnail` and `runtimeVersion` absent
       when missing; `timestamp` falls back to `Date.now()` (`worlds-indexer.ts:38-46`; test
       `index-handler.spec.ts:86` expects `thumbnail` undefined).
@@ -530,8 +530,12 @@ documented in `docs/worlds-compatibility.md` "Mounts" (WR-23).
       and a missing `runtimeVersion` (the query adds the key only when the metadata has it,
       `queries.rs:243-247`), keeps a stored `null`, and answers the page's build time for a missing
       or `0` timestamp, as `||`. `IndexSceneSummary` in `library/catalyst-api` (ts-rs, OpenAPI) and the
-      sites zod schema type `runtimeVersion` as an optional string. Pinned by `worlds/src/index.rs`
-      `scene_summary_fills_missing_fields_as_upstream`, `scene_summary_keeps_an_explicit_null_runtime_version` and
+      sites zod schema type `runtimeVersion` as an optional string. Upstream bounds no field; here
+      a title is cut at 512 characters and a description at 4,096, and a `runtimeVersion` other
+      than `null` or a string of up to 32 characters is left out. Pinned by `worlds/src/index.rs`
+      `scene_summary_fills_missing_fields_as_upstream`, `scene_summary_keeps_an_explicit_null_runtime_version`,
+      `scene_summary_cuts_a_long_title_and_description`,
+      `scene_summary_leaves_out_a_runtime_version_that_is_no_short_string` and
       `index_lists_deny_listed_worlds_and_answers_upstream_fields`.
     - Severity: none (closed).
 

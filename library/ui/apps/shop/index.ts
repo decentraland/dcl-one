@@ -1,8 +1,10 @@
 export { ShopFooter } from './ShopFooter'
 export { default as ShopChrome, ShopNavigation } from './ShopChrome'
 export type { ShopNavSet, ShopNavTab, ShopSection } from './ShopChrome'
+export { heightInChrome } from './heightInChrome'
 export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './ShopManaAction'
 export { ShopManaMark } from './ShopManaMark'
+export { ShopManaLine, ShopManaText } from './ShopManaText'
 export * from './ShopSearch'
 export { ShopHeldCredits } from './ShopHeldCredits'
 export * from './ShopCartDrawer'
@@ -61,7 +63,7 @@ export { ShopCreditsAmount, ShopManaAmount } from './ShopCurrencyAmount'
 export { ShopBuyStatus, type ShopBuyStatusState } from './ShopBuyStatus'
 export { ShopNotFoundView } from './ShopNotFoundView'
 export { ShopPurchaseReceipt } from './ShopPurchaseReceipt'
-export { ShopConfetti, ShopJumpInIcon } from './ShopCelebration'
+export { ShopConfetti } from './ShopCelebration'
 export { prefetchShopQuery, useInfiniteShopQuery, useShopQuery } from './useShopQuery'
 export {
   ShopCollectionBadge,
@@ -113,6 +115,7 @@ export {
 } from './names/ShopNamesHero'
 export { ShopNamesWhy } from './names/ShopNamesWhy'
 export { ShopNameCardArt } from './names/ShopNameCardArt'
+export { ShopCreditsAdded } from './credits/ShopCreditsAdded'
 export { ShopCreditsCardArt } from './credits/ShopCreditsCardArt'
 export {
   NAME_PRICE_SLIDER_MAX,
@@ -124,7 +127,6 @@ export {
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
-export { ShopFlowBanner } from './ShopFlowBanner'
 export {
   ShopCataloguePrice,
   ShopCatalogueCreditsAmount,
@@ -132,15 +134,8 @@ export {
 } from './ShopCataloguePrice'
 export { ShopSaleTag } from './ShopSaleTag'
 export { ShopCartSummary, type CartSummaryProps } from './ShopCartSummary'
-export type { FlowTone } from './ShopFlowBanner'
 export { ShopPaymentCtas, type PaymentCtasProps } from './ShopPaymentCtas'
-export {
-  ShopManaGuidance,
-  type ShopManaGuidanceProps,
-  type GuidanceRevalidation
-} from './ShopManaGuidance'
 export { cardRarity } from './cardRarity'
-export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
   type ShopPaymentMethodStepProps,
@@ -149,6 +144,8 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+// The green check in a circle, for an app's own finished purchase.
+export { default as shopCheckCircleUrl } from './assets/check-circle.svg'
 // The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
 // illustration slot takes the caller's artwork.
 export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
@@ -183,7 +180,6 @@ export {
 } from './ShopItemActivity'
 export { ShopBidList, ShopBidItem, type ShopBidListProps, type ShopBidItemProps } from './ShopBids'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
-export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
 export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
 export { ShopAuthorizeSteps, type ShopAuthorizeStepsProps, type ShopPermission } from './ShopAuthorizeSteps'
@@ -194,10 +190,12 @@ export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoti
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
 export {
   ShopEthereumSend,
+  shopEthereumWaits,
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumNameRecord,
   type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
@@ -232,4 +230,12 @@ export {
   type ShopSendOfferSendStep,
   type ShopSendOfferStep
 } from './ShopSendOffer'
+export {
+  ShopRentDialog,
+  type ShopRentDetails,
+  type ShopRentDialogProps,
+  type ShopRentItem,
+  type ShopRentPeriod,
+  type ShopRentStep
+} from './ShopRentDialog'
 export { ShopActiveListings, type ShopActiveListingsProps } from './ShopActiveListings'

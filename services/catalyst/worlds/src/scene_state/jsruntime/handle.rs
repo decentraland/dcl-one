@@ -63,7 +63,9 @@ pub struct SharedState {
     /// Bounded, recycled client indices. Shared with the scene thread, which
     /// releases a slot only once it has reclaimed that client's entity range;
     /// once the runtime stopped, `JsRuntime::on_client_close` releases it. A
-    /// slot is never freed while its client's socket may still be open.
+    /// slot is never freed while its client's socket may still be read: the
+    /// host reaches `on_client_close` only from that socket's own removal
+    /// (`Scene::remove_connection`), whoever asked the socket to close.
     pub slots: Arc<ClientSlots>,
 
     /// Each connected client's close request (its `Client::cancel`). A runtime

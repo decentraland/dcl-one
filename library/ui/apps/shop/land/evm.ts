@@ -16,6 +16,7 @@ import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
 import { subscribeWallet } from "../../../../web-core/auth/wallet-events";
 import { catalystBase } from "../../../../web-core/catalyst/client";
+import { defaultSleep } from "../../../../web-core/shop-rpc";
 import { askingFor, requireChain } from "@shop/checkout/chain/wallet-network";
 import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
 
@@ -56,6 +57,20 @@ let rpcId = 0;
 /** The relay's network names (src/ops/rpc: `POST /rpc/{network}`). */
 const RPC_NETWORK: Record<number, string> = { 1: "mainnet", 11155111: "sepolia", 137: "polygon", 80002: "amoy" };
 
+/** JSON-RPC's "limit exceeded" (EIP-1474): the relay, or the node behind it, takes no more requests for now. */
+const LIMIT_EXCEEDED = -32005;
+/** The waits before a read refused for load is sent again, when the answer names none the page can read. */
+const BUSY_WAITS_MS = [500, 1_000, 2_000];
+/** The longest of them, whatever the answer asks: a page's read has about ten seconds in all. */
+const MAX_BUSY_WAIT_MS = 2_000;
+
+/** What `Retry-After` asks, in milliseconds: seconds or a date. NaN without one. */
+function askedWait(res: Response): number {
+  const value = res.headers.get("retry-after")?.trim();
+  if (!value) return NaN;
+  return /^\d+$/.test(value) ? Number(value) * 1_000 : Math.max(0, Date.parse(value) - Date.now());
+}
+
 /** Reads through the node's read-only JSON-RPC relay for `chainId` (rpc.decentraland.org's contract). */
 export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: typeof fetch } = {}): ChainReader & { request(method: ReadMethod, params: unknown[], signal?: AbortSignal): Promise<unknown> } {
   const network = RPC_NETWORK[chainId];
@@ -63,21 +78,34 @@ export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: ty
   const url = `${catalystBase(opts.base)}/rpc/${network}`;
   const doFetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   async function request(method: ReadMethod, params: unknown[], signal?: AbortSignal): Promise<unknown> {
-    const res = await doFetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
-      signal,
-    });
-    if (!res.ok) {
-      // The unread body is released, not left holding the connection; a stream that already failed can't
-      // be, and that mustn't replace the status.
-      void res.body?.cancel().catch(() => {});
-      throw new Error(`The chain reader answered ${res.status}`);
+    for (let busy = 0; ; busy++) {
+      const res = await doFetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
+        signal,
+      });
+      const asked = askedWait(res);
+      let refused: boolean;
+      let failure: string;
+      if (res.ok) {
+        const body = (await res.json()) as RpcResponse;
+        if (!body.error) return body.result;
+        refused = body.error.code === LIMIT_EXCEEDED;
+        failure = body.error.message ?? "The chain read failed";
+      } else {
+        // The unread body is released, not left holding the connection; a stream that already failed can't
+        // be, and that mustn't replace the status.
+        void res.body?.cancel().catch(() => {});
+        // A 503 that names a wait is the relay full; any other is an outage.
+        refused = res.status === 429 || (res.status === 503 && !Number.isNaN(asked));
+        failure = `The chain reader answered ${res.status}`;
+      }
+      const wait = refused ? BUSY_WAITS_MS[busy] : undefined;
+      if (wait === undefined) throw new Error(failure);
+      // Aborted meanwhile, it rejects as the request would.
+      await defaultSleep(Math.min(asked || wait, MAX_BUSY_WAIT_MS), signal).catch(() => signal?.throwIfAborted());
     }
-    const body = (await res.json()) as RpcResponse;
-    if (body.error) throw new Error(body.error.message ?? "The chain read failed");
-    return body.result;
   }
   return {
     chainId,
@@ -268,6 +296,14 @@ export function resetUnconfirmedAllowancesForTests(): void {
 
 export { ApprovalBusyError } from "../../../../web-core/approvalQueue";
 
+/** The allowance doesn't cover what is about to be spent, and the caller asked for no approval (`askNone`). Nothing was asked. */
+export class AllowanceShortError extends Error {
+  constructor() {
+    super("The MANA authorization doesn't cover this any more.");
+    this.name = "AllowanceShortError";
+  }
+}
+
 /** The chain a transaction was sent on, and the reader of its newest block. */
 type SentOn = { chainId: number; reader: ChainReader };
 
@@ -342,6 +378,8 @@ export async function ensureAllowance(
      * approval prompt, within the decision's read limit. What it throws ends the decision, with nothing more asked.
      */
     beforePrompt?: () => Promise<void>;
+    /** Only checks: an allowance that is short throws `AllowanceShortError`, and the wallet is asked for nothing. */
+    askNone?: boolean;
     /** How long to wait behind an earlier decision on the same key; tests shorten it. */
     queueTimeoutMs?: number;
     /** How long each read of the decision may take, receipts included; tests shorten it. */
@@ -439,6 +477,7 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   // Ended: it no longer holds a second approval back.
   if (earlier && unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
+  if (opts.askNone) throw new AllowanceShortError();
   const approve = async (amount: bigint) => {
     if (opts.beforePrompt) await bounded(opts.beforePrompt(), readMs);
     return sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review, readTimeoutMs: readMs });

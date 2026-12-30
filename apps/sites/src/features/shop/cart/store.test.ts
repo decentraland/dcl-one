@@ -6,8 +6,9 @@ import { describe, expect, it } from "vitest";
 import { evmAddress } from "@shop/model/address";
 import { itemAsset, tokenAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
-import { storeMint, web3 } from "@shop/payment/fixtures";
+import { SIGNED_OUT, storeMint, web3 } from "@shop/payment/fixtures";
 import { partitionCart } from "@shop/cart/partition";
+import { seenRecently } from "@shop/cart/revalidate";
 import { CART_KEY_PREFIX, CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { createCartStore, useCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage } from "@shop/cart/store";
@@ -44,6 +45,18 @@ describe("one cart per account", () => {
     const id = store.getSnapshot().lines[1]!.id;
     store.setQuantity(id, 5);
     expect(store.getSnapshot().lines[1]!.quantity).toBe(1);
+  });
+
+  it("signing in keeps the price a line was seen at, never as one quoted for the account moments ago", () => {
+    const storage = memory();
+    const store = createCartStore({ storage: () => storage });
+    const seen = { ...storeMint(SIGNED_OUT), quotedAt: Date.now() };
+    const line = store.add({ ...mint, seen });
+    expect(seenRecently(line)).toBe(true);
+    store.scopeTo(A);
+    const [adopted] = store.getSnapshot().lines;
+    expect(adopted!.seen).toEqual({ ...seen, quotedAt: 0 });
+    expect(seenRecently(adopted!)).toBe(false);
   });
 
   it("signing in adopts the anonymous lines; switching accounts loads the other account's own cart", () => {

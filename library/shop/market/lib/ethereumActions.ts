@@ -9,8 +9,9 @@ import { encodeFunctionData, toFunctionSelector, type Hex } from "viem";
 
 import { landCategoryOf, landNetwork } from "../../land/contracts";
 import { RENTALS_ABI } from "../../land/rentalsAbi";
-import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
-import { ADDRESS, ASSET_TYPE, HEX, isContractSignature, mismatch, ZERO_ADDRESS } from "./intentParts";
+import { registrarAbi } from "../../names/name";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI, orderMarketplaces } from "./contracts";
+import { ADDRESS, ASSET_TYPE, HEX, isContractSignature, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { soldCollections } from "./sendable";
 import type { EthereumChainId, OnChainTrade } from "./sendIntent";
 
@@ -18,6 +19,11 @@ import type { EthereumChainId, OnChainTrade } from "./sendIntent";
 export type EthereumActionArgs = {
   /** A listing of the account's own `token`, taken down on the marketplace it was signed for. `trade`: as reviewed. */
   unlist: { marketplace: string; token: { contract: string; tokenId: bigint }; trade: OnChainTrade };
+  /**
+   * An older listing of the account's own `token`: an order the older marketplace keeps on chain, one for each token. `order`: the
+   * id of the one reviewed, which its call doesn't name; its state tells it from a newer one.
+   */
+  removeOrder: { seller: string; marketplace: string; token: { contract: string; tokenId: bigint }; order: string };
   /**
    * A LAND's or an Estate's rental listings withdrawn: every one the account signed for it at `index`, the asset's index in
    * the Rentals contract. `until`: when its last rental ends or ended, as read with it (0 for none), which tells one taken since.
@@ -32,6 +38,11 @@ export type EthereumActionArgs = {
   allowRentals: RentalsPermission;
   /** The account's `token` given for an offer signed on `marketplace`, for `price`. `trade`: as reviewed, paid to the account. */
   acceptOffer: { marketplace: string; token: { contract: string; tokenId: bigint }; price: bigint; trade: OnChainTrade };
+  /**
+   * The ENS record of a NAME that `owner` holds, taken over by it: who controls the record decides where the NAME points, and
+   * buying the NAME doesn't hand it over.
+   */
+  takeRecord: { owner: string; token: { contract: string; tokenId: bigint } };
 };
 
 export type SalesPermission = { owner: string; collection: string; marketplace: string };
@@ -84,6 +95,21 @@ const unlist: EthereumActionEntry<EthereumActionArgs["unlist"]> = {
     if (!takes || others.length > 0 || (takes.assetType !== ASSET_TYPE.ERC20 && takes.assetType !== ASSET_TYPE.USD_PEGGED_MANA) || !same(takes.contractAddress, manaToken(chainId).address)) mismatch("received");
   },
   call: ({ trade }) => encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[trade]] } as never),
+};
+
+/** Takes an older listing down. The marketplace takes it from its seller alone, whoever holds the token. */
+const removeOrder: EthereumActionEntry<EthereumActionArgs["removeOrder"]> = {
+  contracts: orderMarketplaces,
+  contract: ({ marketplace }) => marketplace.toLowerCase(),
+  selector: toFunctionSelector("cancelOrder(address,uint256)"),
+  value: 0n,
+  gasCeiling: 150_000n,
+  check({ seller, token, order }, _chainId, account) {
+    if (!same(seller, account)) mismatch("from");
+    if (!ADDRESS.test(token.contract)) mismatch("contract");
+    if (token.tokenId < 0n || token.tokenId > MAX_UINT || !WORD.test(order) || BigInt(order) === 0n) mismatch("intent");
+  },
+  call: ({ token }) => encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [token.contract as Hex, token.tokenId] }),
 };
 
 const selectorOf = (functionName: string): Hex => toFunctionSelector(RENTALS_ABI.find((item) => item.name === functionName) as never);
@@ -194,8 +220,24 @@ const allowRentals: EthereumActionEntry<EthereumActionArgs["allowRentals"]> = {
   call: ({ collection }) => encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [rentalsOf(collection) as Hex, true] }),
 };
 
+/** The NAMEs' own contract gives a NAME's record to whoever its owner names: here, only to that owner. */
+const takeRecord: EthereumActionEntry<EthereumActionArgs["takeRecord"]> = {
+  contracts: (chainId) => [landNetwork(chainId).nameRegistrar.toLowerCase()],
+  contract: ({ token }) => token.contract.toLowerCase(),
+  selector: toFunctionSelector("reclaim(uint256,address)"),
+  value: 0n,
+  // At most 44,266 as mainnet estimates it over 24 NAMEs. A purchase confirms this for it, as the call can't be estimated
+  // before the NAME is the account's.
+  gasCeiling: 80_000n,
+  check({ owner, token }, _chainId, account) {
+    if (!same(owner, account)) mismatch("from");
+    if (token.tokenId < 0n || token.tokenId > MAX_UINT) mismatch("intent");
+  },
+  call: ({ owner, token }) => encodeFunctionData({ abi: registrarAbi, functionName: "reclaim", args: [token.tokenId, owner as Hex] }),
+};
+
 /** Every action, by name. */
-export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, withdrawRental, takeBack, allowSales, allowRentals, acceptOffer });
+export const ETHEREUM_ACTIONS: { readonly [N in EthereumActionName]: EthereumActionEntry<EthereumActionArgs[N]> } = Object.freeze({ unlist, removeOrder, withdrawRental, takeBack, allowSales, allowRentals, acceptOffer, takeRecord });
 
 function entryOf(action: EthereumAction): EthereumActionEntry<EthereumActionArgs[EthereumActionName]> {
   if (!Object.hasOwn(ETHEREUM_ACTIONS, action.name)) mismatch("venue");

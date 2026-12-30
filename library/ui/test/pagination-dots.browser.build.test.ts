@@ -386,15 +386,18 @@ describe('when Weekly Rituals rotates automatically', () => {
     )
   })
 
-  const clickNext = async () => {
-    const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
+  const nextPoint = () =>
+    browser.evaluate<{ x: number; y: number }>(`(() => {
       const box = document.querySelector('#weekly-rituals [aria-label="Next slide"]').getBoundingClientRect()
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
     })()`)
+  const clickNext = async (abandon = false) => {
+    const point = await nextPoint()
     for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'] as const) {
+      if (abandon && type === 'mouseReleased') await leave()
       await browser.session.send('Input.dispatchMouseEvent', {
         type,
-        ...point,
+        ...(abandon && type === 'mouseReleased' ? { x: 1, y: 1 } : point),
         button: 'left',
         clickCount: 1
       })
@@ -404,13 +407,13 @@ describe('when Weekly Rituals rotates automatically', () => {
   const leave = () =>
     browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
 
-  async function pressKey(key: 'Tab' | 'Enter') {
+  async function pressKey(key: 'Tab' | 'Enter' | 'ArrowRight') {
     for (const type of ['keyDown', 'keyUp'] as const) {
       await browser.session.send('Input.dispatchKeyEvent', {
         type,
         key,
         code: key,
-        windowsVirtualKeyCode: key === 'Tab' ? 9 : 13,
+        windowsVirtualKeyCode: key === 'Tab' ? 9 : key === 'ArrowRight' ? 39 : 13,
         text: type === 'keyDown' && key === 'Enter' ? '\r' : undefined
       })
     }
@@ -427,8 +430,8 @@ describe('when Weekly Rituals rotates automatically', () => {
     }
   })()`)
 
-  async function expectPaused(page: number) {
-    const expected = { focused: true, slide: `Slide ${page} of 3`, live: 'polite' }
+  async function expectPaused(page: number, focused = true) {
+    const expected = { focused, slide: `Slide ${page} of 3`, live: 'polite' }
     await vi.waitFor(async () => expect(await state()).toEqual(expected))
     // Wait past the four-second rotation interval.
     await browser.evaluate('new Promise(resolve => setTimeout(resolve, 4500))')
@@ -467,4 +470,88 @@ describe('when Weekly Rituals rotates automatically', () => {
     },
     10000
   )
+  async function withoutCapabilities() {
+    expect(
+      await browser.evaluate(`(() => {
+      delete UIEvent.prototype.sourceCapabilities
+      return 'sourceCapabilities' in new MouseEvent('click')
+    })()`)
+    ).toBe(false)
+  }
+
+  const assisted = (direction: 'Next' | 'Previous') =>
+    browser.evaluate(`document.querySelector('#weekly-rituals [aria-label="${direction} slide"]')
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, sourceCapabilities: null }))`)
+
+  it('resumes after an abandoned press', async () => {
+    await clickNext(true)
+    await vi.waitFor(async () =>
+      expect(await state()).toEqual({ focused: true, slide: 'Slide 1 of 3', live: 'off' })
+    )
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 2'), { timeout: 6500 })
+  }, 10000)
+
+  it('does not reuse an abandoned press for an assisted click without sourceCapabilities', async () => {
+    await withoutCapabilities()
+    await clickNext(true)
+    await assisted('Next')
+    await expectPaused(2)
+  }, 10000)
+
+  it('pauses when an assisted press activates the other arrow', async () => {
+    await clickNext()
+    await leave()
+    await vi.waitFor(async () => expect(await state()).toMatchObject({ live: 'off' }))
+    await assisted('Previous')
+    await expectPaused(1)
+  }, 10000)
+
+  it('pauses on an assisted press from outside and resumes when focus leaves', async () => {
+    await assisted('Next')
+    await expectPaused(2)
+    await browser.evaluate('document.activeElement.blur()')
+    await vi.waitFor(async () => expect(await state()).toMatchObject({ live: 'off' }))
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
+  }, 15000)
+
+  it('pauses after a mouse click, pointer exit and ArrowRight', async () => {
+    await clickNext()
+    await leave()
+    await vi.waitFor(async () => expect(await state()).toMatchObject({ live: 'off' }))
+    await pressKey('ArrowRight')
+    await expectPaused(3)
+  }, 10000)
+
+  async function tabToLink() {
+    await browser.evaluate(`(() => {
+      const before = document.querySelector('#weekly-rituals h2')
+      before.tabIndex = -1
+      before.focus()
+    })()`)
+    await pressKey('Tab')
+    expect(await browser.evaluate("document.activeElement.matches('#weekly-rituals a')")).toBe(true)
+  }
+
+  it('keeps the pause when an assisted click makes the focused slide inert', async () => {
+    await tabToLink()
+    await assisted('Next')
+    await expectPaused(2)
+  }, 10000)
+
+  it('pauses on Tab into the slide link without activation', async () => {
+    await tabToLink()
+    await expectPaused(1, false)
+  }, 10000)
+
+  it('resumes after a touch tap without sourceCapabilities', async () => {
+    await withoutCapabilities()
+    await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await browser.session.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [await nextPoint()]
+    })
+    await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 2'))
+    await vi.waitFor(async () => expect(await current()).toBe('Go to slide 3'), { timeout: 6500 })
+  }, 10000)
 })

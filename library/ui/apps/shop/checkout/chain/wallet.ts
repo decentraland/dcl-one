@@ -68,6 +68,8 @@ export type SendOptions = {
   value?: bigint;
   /** The buyer's confirmation this transaction is for: read right before it is handed to the wallet. */
   review: ReviewToken;
+  /** Awaited right before that, once the network is the right one: a throw stops it there, with nothing sent. */
+  check?: () => Promise<void>;
   /** Fired right before the transaction is handed to the wallet: from here it may be broadcast. */
   onHandoff?: () => void;
   /** Fired with the hash the moment the wallet hands it back: the point of no return. */
@@ -81,6 +83,11 @@ export type SendOptions = {
 /** Submit from the wallet and wait for the receipt. Resolves only on success. */
 export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
   await requireChain(opts.provider, opts.chainId);
+  if (opts.check) {
+    await opts.check();
+    // It takes a while: the wallet may have moved to another network meanwhile.
+    await requireChain(opts.provider, opts.chainId);
+  }
   assertReviewLive(opts.review);
   opts.onHandoff?.();
   const request = {

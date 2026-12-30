@@ -5,10 +5,10 @@ import { SIGNED_OUT, sessionAccount, type Session } from "@shop/model/settlement
 import type { Eip1193Provider } from "../../../web-core/auth/eip1193";
 import { isUserRejection, readChainId, requestChainSwitch } from "@shop/checkout/chain/wallet-network";
 import { subscribeWallet } from "../../../web-core/auth/wallet-events";
+import { READ_TIMEOUT_MS } from "../../../web-core/bounded";
 
-import { pageLocalStorage, pageSessionStorage } from "../../../web-core/pageStorage";
+import { pageLocalStorage } from "../../../web-core/pageStorage";
 import { createCartStore as createStoredCart, type CartStorage, type CartSnapshot, type CartStore } from "../../../shop/cart/store";
-import { applyWalletReturn, stashWalletReturn as stashReturn, takeWalletReturn as takeReturn, type WalletReturn } from "../../../shop/wallet/returnTo";
 
 export function createCartStore(opts: { storage?: () => CartStorage | null; now?: () => number } = {}): CartStore {
   return createStoredCart({ ...opts, storage: opts.storage ?? pageLocalStorage });
@@ -20,43 +20,45 @@ export function useCart<T>(select: (snapshot: CartSnapshot) => T, store: CartSto
   return select(useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot));
 }
 
-export function stashWalletReturn(entry: Omit<WalletReturn, "at">, now?: number): void {
-  stashReturn(pageSessionStorage(), entry, now);
-}
-
-export function takeWalletReturn(now?: number): WalletReturn | null {
-  return takeReturn(pageSessionStorage(), now);
-}
-
 export function useWalletAccount(provider: Eip1193Provider | null): string | null {
-  const [account, setAccount] = useState<string | null>(null);
+  return useWalletAccountRead(provider).account;
+}
+
+/**
+ * The account `provider` is on, and whether it has said: one that fails to, or takes too long, has, with none. An answer is
+ * only ever its own provider's, and ends when that one is let go.
+ */
+function useWalletAccountRead(provider: Eip1193Provider | null): { account: string | null; read: boolean } {
+  const [answer, setAnswer] = useState<{ from: Eip1193Provider; account: string | null } | null>(null);
   useEffect(() => {
-    if (!provider) {
-      setAccount(null);
-      return;
-    }
+    if (!provider) return;
     let live = true;
     let receivedAccountChange = false;
+    const answered = (account: string | null) => {
+      clearTimeout(late);
+      if (live && !receivedAccountChange) setAnswer({ from: provider, account });
+    };
+    const late = setTimeout(() => answered(null), READ_TIMEOUT_MS);
     const off = subscribeWallet(provider, {
       onAccountsChanged: (next) => {
+        clearTimeout(late);
         receivedAccountChange = true;
-        setAccount(next);
+        setAnswer({ from: provider, account: next });
       },
     });
     provider.request({ method: "eth_accounts" }).then(
-      (list) => {
-        if (live && !receivedAccountChange) {
-          setAccount((list as string[] | undefined)?.[0]?.toLowerCase() ?? null);
-        }
-      },
-      () => {},
+      (list) => answered((list as string[] | undefined)?.[0]?.toLowerCase() ?? null),
+      () => answered(null),
     );
     return () => {
       live = false;
+      clearTimeout(late);
       off();
+      setAnswer(null);
     };
   }, [provider]);
-  return account;
+  const own = answer !== null && answer.from === provider ? answer : null;
+  return { account: own?.account ?? null, read: own !== null };
 }
 
 export type WalletChain = {
@@ -125,6 +127,13 @@ export type ShopWalletState = WalletChain & {
   account: string | null;
   walletAccount: string | null;
   accountMismatch: boolean;
+  /**
+   * Nobody recorded here how this account signed in, and it is only guessed to be a wallet's because the browser has one: it
+   * may be an email account, with no wallet at all. Told to sign in again, which records it, and never about the wallet here.
+   */
+  signInUnknown: boolean;
+  /** Such an account, while the wallet here hasn't said which account it is on: nothing is confirmed until it has. */
+  walletUnread: boolean;
   resolving: boolean;
   revision: string;
 };
@@ -135,6 +144,8 @@ const SIGNED_OUT_STATE: ShopWalletState = {
   account: null,
   walletAccount: null,
   accountMismatch: false,
+  signInUnknown: false,
+  walletUnread: false,
   resolving: false,
   chainId: null,
   pendingChainId: null,
@@ -164,14 +175,17 @@ export function ShopWalletProvider({
     [session.kind, host.provider],
   );
   const chain = useWalletChain(provider);
-  const walletAccount = useWalletAccount(provider);
+  const { account: walletAccount, read: walletRead } = useWalletAccountRead(provider);
 
   useEffect(() => {
     cart.scopeTo(account);
-    applyWalletReturn(pageSessionStorage(), account, cart);
   }, [cart, account, session.kind]);
 
-  const accountMismatch = !!walletAccount && !!account && walletAccount !== account;
+  const signInUnknown = session.kind === "web3" && host.web3Usable === false && !host.signerAway?.();
+  const walletUnread = signInUnknown && !!provider && !walletRead;
+  // A recorded wallet that shares no account is asked for it when it signs. One that is only guessed has to say it is this
+  // account first.
+  const accountMismatch = !!account && (walletAccount ? walletAccount !== account : signInUnknown && !!provider && walletRead);
   const resolving = !!host.resolving;
   const value = useMemo<ShopWalletState>(
     () => ({
@@ -181,10 +195,12 @@ export function ShopWalletProvider({
       account,
       walletAccount,
       accountMismatch,
+      signInUnknown,
+      walletUnread,
       resolving,
       revision: `${session.kind}:${account ?? "-"}:${walletAccount ?? "-"}:${chain.chainId ?? "-"}`,
     }),
-    [chain, host, session, account, walletAccount, accountMismatch, resolving],
+    [chain, host, session, account, walletAccount, accountMismatch, signInUnknown, walletUnread, resolving],
   );
   return createElement(ShopWalletContext.Provider, { value }, children);
 }

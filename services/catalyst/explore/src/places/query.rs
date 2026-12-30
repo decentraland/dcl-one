@@ -40,6 +40,14 @@ pub(super) const IS_PRIVATE_SQL: &str =
 pub(super) const SHOW_IN_PLACES_SQL: &str =
     "COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true)";
 
+/// `disabled_reason` as the read routes answer it: one of the old service's
+/// four codes (`moderation`, `opt_out`, `undeployment`, `overwritten`). An
+/// operator's own wording (`PATCH /api/places/{id}/disable`, the console) is a
+/// moderation disable and reads as `moderation`; the text stays in
+/// `explore.place_moderation`.
+pub(super) const DISABLED_REASON_SQL: &str = "CASE WHEN raw->>'disabled_reason' IN ('moderation', 'opt_out', 'undeployment', 'overwritten') THEN raw->>'disabled_reason' \
+     WHEN jsonb_typeof(raw->'disabled_reason') = 'string' THEN 'moderation' END";
+
 pub(super) const SINGLE_PLAYER_SQL: &str =
     "COALESCE(NULLIF(raw->'single_player', 'null'::jsonb) = 'true'::jsonb, false)";
 
@@ -362,6 +370,15 @@ pub(super) fn build_where_from(
         clauses.push(format!("(world IS FALSE OR id = lower(world_name){scene})"));
     }
     clauses.push(SHOW_IN_PLACES_CLAUSE.to_string());
+    if !f.refused_worlds.is_empty() {
+        // `world IS FALSE` as the indexes state it, so a count of Genesis
+        // places still reads its index alone.
+        clauses.push(format!(
+            "(world IS FALSE OR lower(world_name) <> ALL(${idx}))"
+        ));
+        binds.push(Bind::TextArray(f.refused_worlds.to_vec()));
+        idx += 1;
+    }
     if f.only_categorized {
         clauses.push("array_length(categories, 1) > 0".to_string());
     }

@@ -107,6 +107,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_chain_id: i64::try_from(config.economy.collections_chain_id)
             .context("the collections chain ID is out of range")?,
         usage_start_block: config.shop.credits_usage_start_block,
+        manager_handover_block: config.shop.credits_manager_handover_block,
         usage_interval_secs: config.shop.credits_usage_index_interval_secs,
         usage_requests_per_pass: config.shop.credits_usage_index_requests_per_pass,
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,

@@ -95,10 +95,12 @@ impl Default for Caches {
 
 /// The parsed base wearables, memoized while not empty: an empty answer is
 /// never served from the memo (`current`), so the next request reads again,
-/// and so does each request that waited on it, as before. A failed read
-/// answers empty, and reaches the requests that waited on it (with its cut,
-/// if a cut ended it) instead of each reading again.
-pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<BaseWearable>> {
+/// and so does each request that waited on it, as before. A failed read is
+/// logged and is an error, never an empty list, and reaches the requests that
+/// waited on it (with its cut, if a cut ended it) instead of each reading again.
+pub(crate) async fn cached_base_wearables(
+    state: &MarketplaceState,
+) -> Result<Arc<Vec<BaseWearable>>, ()> {
     state
         .lambdas
         .base_wearables
@@ -117,7 +119,6 @@ pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<B
             },
         )
         .await
-        .unwrap_or_default()
 }
 
 fn catalog_params_from_query(qs: &str) -> CatalogParams {
@@ -879,7 +880,10 @@ fn filter_and_extract_base_wearables(
             let lc_urn = w.item.urn.to_lowercase();
             let name = w.english_name.as_deref().unwrap_or(&w.item.name);
             let haystack = name.to_lowercase();
-            last_id.as_ref().is_none_or(|lid| lc_urn > *lid)
+            // The cursor in the order of the page (below), or items between the two orders are lost.
+            last_id
+                .as_ref()
+                .is_none_or(|lid| locale_cmp(&lc_urn, lid).is_gt())
                 && filters
                     .item_ids
                     .as_ref()
@@ -975,7 +979,9 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     // The base leg reads through the pool, so it runs before the catalogue
     // read holds a connection: never wait on a second one while holding it.
     let mut items = if in_base_range {
-        let base = cached_base_wearables(state).await;
+        let Ok(base) = cached_base_wearables(state).await else {
+            return lambdas_internal_error();
+        };
         filter_and_extract_base_wearables(
             &base,
             filters,
@@ -1539,8 +1545,10 @@ async fn sanitize_outfits(
     let owned_third_party: HashSet<String> = if worn_third_party.is_empty() {
         HashSet::new()
     } else {
-        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party)
+        let refused = super::third_party::Unchecked::Refused;
+        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party, refused)
             .await
+            .and_then(|checked| checked.unanswered.map_or(Ok(checked.kept), Err))
             .map_err(|e| {
                 tracing::warn!(error = %e, address, "outfits: third-party items could not be checked");
                 super::lambdas_internal_error()
@@ -1922,6 +1930,48 @@ mod tests {
         assert!(caches.catalog.bytes() > 1_000 && caches.outfits.bytes() > 1_000);
     }
 
+    /// Pages of any size hold each base wearable once, in the order of the whole list.
+    #[test]
+    fn base_wearables_are_paged_without_a_loss_or_a_repeat() {
+        let base: Vec<BaseWearable> = base_wearables::BASE_WEARABLES
+            .iter()
+            .map(|urn| BaseWearable {
+                english_name: None,
+                item: Arc::new(crate::market::lambdas_explorer::OwnedItem::base(
+                    urn.to_string(),
+                    String::new(),
+                    String::new(),
+                    json!({ "metadata": { "id": urn, "data": { "representations": [] } }, "content": [] }),
+                )),
+            })
+            .collect();
+        let q = wearables_query("collectionType=base-wearable", true)
+            .unwrap_or_else(|_| panic!("parse"));
+        let page = |last: &Option<String>, size: usize| {
+            filter_and_extract_base_wearables(&base, &q.filters, last, size, "http://x")
+                .iter()
+                .map(id_key)
+                .collect::<Vec<_>>()
+        };
+        let whole = page(&None, usize::MAX);
+        assert_eq!(whole.len(), base.len());
+        for size in [1, 10, 73, 100] {
+            let mut walked: Vec<String> = Vec::new();
+            loop {
+                let next = page(&walked.last().cloned(), size);
+                if next.is_empty() {
+                    break;
+                }
+                walked.extend(next);
+                assert!(
+                    walked.len() <= whole.len(),
+                    "pages of {size} repeat an item"
+                );
+            }
+            assert_eq!(walked, whole, "pages of {size}");
+        }
+    }
+
     #[test]
     fn a_rarity_filter_excludes_the_ungraded_base_tier() {
         let q = wearables_query("rarity=mythic", true).unwrap_or_else(|_| panic!("parse"));
@@ -2101,7 +2151,7 @@ mod tests {
         let logs = crate::market::tests::support::Logs::capture();
         let reads_failed = || logs.take().matches("base wearables lookup failed").count();
         assert!(
-            cached_base_wearables(&state).await.is_empty(),
+            cached_base_wearables(&state).await.unwrap().is_empty(),
             "none synced"
         );
         assert_eq!(reads_failed(), 0);
@@ -2136,7 +2186,7 @@ mod tests {
             read_scope::scope(wait.clone(), cached_base_wearables(&state)),
         );
         let both = started.elapsed();
-        assert!(a.is_empty() && b.is_empty());
+        assert!(a.is_err() && b.is_err());
         assert_eq!(
             reads_failed(),
             1,
@@ -2153,7 +2203,7 @@ mod tests {
 
         let later = request("later");
         let c = read_scope::scope(later.clone(), cached_base_wearables(&state)).await;
-        assert!(c.is_empty() && later.cut());
+        assert!(c.is_err() && later.cut());
         assert_eq!(reads_failed(), 1, "the failure was not kept");
         tx.rollback().await.unwrap();
         drop(locker);
