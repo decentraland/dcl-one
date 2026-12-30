@@ -7178,6 +7178,10 @@
           "kind": "regular"
         },
         {
+          "name": "visitedPlaces.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "voiceChat.test.tsx",
           "kind": "regular"
         },
@@ -14423,7 +14427,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "00d1040e06431a424cafa0b6b672cb0131e761ab3dd64fee7a6e67911cf79b97"
+      "sha256": "6de7eb8f47a2a37d25cfd0be4ae590a39a3acf6c1d2da7d55d27182e0e08efff"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -14747,7 +14751,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeScenePoll.test.ts",
-      "sha256": "dff8132160159c9f876888a582e00682166ad880424f8a8e7447a051faa24300"
+      "sha256": "124b67400b557f1f860455128a1296b63dff6426740039796c6a007f44a0c666"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
@@ -15202,7 +15206,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "a24cacb5d2481db4949443845d1455b434dd7dea7ef7422d4d209f4b936dc605"
+      "sha256": "8ee3f11ec210ae474d3306a9b960fe32a9e7bad43d9808470023f82bbbca9cd5"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -15298,7 +15302,7 @@
     },
     {
       "path": "library/explorer-core/features/donate/place.ts",
-      "sha256": "20f6da5af4d01abf9bd989bee1a5e650aed4600193cb92576bbac0c2f03a649f"
+      "sha256": "069d06137b874c6d5e68081b15e84344fc3819a7dd4ae3821a46d9396d676dce"
     },
     {
       "path": "library/explorer-core/features/donate/tip.ts",
@@ -15774,7 +15778,7 @@
     },
     {
       "path": "library/explorer-core/test/donatePlace.test.ts",
-      "sha256": "6a026ce8b4625eb614ebf10f4be5f728ba93575e28b18019d389b61134b26a21"
+      "sha256": "6f5c89eb4400e769e7ae9bf025ac98586b0e8df02d4a86e80109ffe92862e1e0"
     },
     {
       "path": "library/explorer-core/test/donateTip.test.ts",
@@ -18550,7 +18554,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "686660ef8abfc11197483e6d13829bebc8db3a253e27ef25901121e8304e15b1"
+      "sha256": "ed35a99daaa83c64ba6bcf45e740ecf6d398d676a98e4df86808ac00217805ef"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
@@ -18590,7 +18594,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
-      "sha256": "ab0fa85215ebe7868bb8b5018efbc8819b9bd5c099fd7dd87f359b5411d8e839"
+      "sha256": "4bd3295e2bc699a1fa371c027d92d73fe625e9ea87409accf9c673a2b36d28d6"
     },
     {
       "path": "library/ui/apps/hud/features/login/useStoredProfile.ts",
@@ -19030,7 +19034,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "d9f690deafd0c64f502abbf3b90f899ac762d82359a6bb947dc029b6b59dbe92"
+      "sha256": "94492fe9a81db6087d1f4b7c8ea15712e2a26fd7a8945bf7873512b3784c919f"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19906,7 +19910,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "a80798fbbc5580dd37854cfe9c3a938685b43c2524665360da4a018edf2faac6"
+      "sha256": "af71346afa5c86552e312eba6bde64f7d735a20b091d3dad7ec0936345dc906b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -20147,6 +20151,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
       "sha256": "0e28559ad85212fb27ff12cde2a479f4eb6db31303500cf1b013f40259fe52cf"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "sha256": "c1d696d39e65bf12258f4f70f37c044e127f1ef0a3fc4f048a3ad459ab7691e2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",
@@ -68722,6 +68730,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -103339,6 +103377,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/visitedPlaces.test.tsx",
       "kind": "type"
     },
     {

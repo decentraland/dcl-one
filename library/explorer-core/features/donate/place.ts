@@ -7,12 +7,28 @@ import { parseParcel } from '../map/mapCoords'
 /** A World's name in a realm: the realm itself, or its URL's last path segment, ending in `.eth`. */
 const WORLD = /(?:^|\/)([a-z0-9][a-z0-9.-]*\.eth)\/?$/i
 
-export function donatePlaceOf(info: { parcel?: { x: number; y: number }; realm?: string; genesis?: boolean; preview?: boolean }): DonatePlace | null {
+/** A World's name in its realm's address on a worlds server (`…/world/name.dcl.eth`). */
+const WORLD_ADDRESS = /\/world\/([^/?#]+\.eth)\/?$/i
+
+/** The World a scene report is in, lowercased; null where it names none. The address first: a worlds server may
+ *  give a World's realm a name that is not the World's. */
+export function worldOfScene(info: { realm?: string; baseUrl?: string }): string | null {
+  const world = info.baseUrl?.match(WORLD_ADDRESS)?.[1] ?? info.realm?.match(WORLD)?.[1]
+  return world?.toLowerCase() ?? null
+}
+
+export function donatePlaceOf(info: {
+  parcel?: { x: number; y: number }
+  realm?: string
+  baseUrl?: string
+  genesis?: boolean
+  preview?: boolean
+}): DonatePlace | null {
   if (info.preview) return null
   if (info.genesis) return info.parcel ? { parcel: { x: info.parcel.x, y: info.parcel.y } } : null
-  const world = info.realm?.match(WORLD)?.[1]
+  const world = worldOfScene(info)
   if (!world) return null
-  return { world: world.toLowerCase(), ...(info.parcel ? { parcel: { x: info.parcel.x, y: info.parcel.y } } : {}) }
+  return { world, ...(info.parcel ? { parcel: { x: info.parcel.x, y: info.parcel.y } } : {}) }
 }
 
 /**
@@ -30,5 +46,5 @@ export function donatePlaceOfListing(place: { world_name?: string | null; base_p
  * scene included). The engine reports every parcel crossed; the place is asked about again only when this changes.
  */
 export function donateSceneKey(info: Parameters<typeof donatePlaceOf>[0] & { scene?: string }): string | null {
-  return info.scene && donatePlaceOf(info) ? `${info.realm ?? ''}|${info.scene}` : null
+  return info.scene && donatePlaceOf(info) ? `${worldOfScene(info) ?? info.realm ?? ''}|${info.scene}` : null
 }

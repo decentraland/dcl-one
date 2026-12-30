@@ -25,6 +25,12 @@ export function landingDestination(home: { realm: string | null; parcel: string;
   return { world: home.realm != null && home.realm.includes('.') ? home.realm : null, parcel }
 }
 
+/** Whether a place is the landing card's: its World, or the Genesis City place over its parcel. */
+export function isLandingPlace(place: LobbyPlace, dest: LandingDestination): boolean {
+  if (dest.world != null) return place.world_name?.toLowerCase() === dest.world.toLowerCase()
+  return !place.world_name && (place.positions ?? []).includes(`${dest.parcel.x},${dest.parcel.y}`)
+}
+
 export function offlineTitle(dest: LandingDestination): string {
   if (dest.world != null) return dest.world
   return dest.parcel.x === 0 && dest.parcel.y === 0 ? 'Genesis Plaza' : `${dest.parcel.x},${dest.parcel.y}`

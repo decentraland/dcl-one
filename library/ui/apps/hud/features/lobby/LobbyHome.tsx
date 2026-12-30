@@ -63,7 +63,7 @@ import { LobbyProfileMenu } from './LobbyProfileMenu'
 import { inviteLink } from '../sidebar/inviteLink'
 import { LobbyWidget, widgetShown, type LobbyWidgetContext } from './LobbyWidgets'
 import { cellRect, type Rect } from './grid'
-import { offlineTitle, refreshWhere, useFriendLocations, useLanding, usePlaces } from './useLobbyData'
+import { isLandingPlace, offlineTitle, refreshWhere, useFriendLocations, useLanding, usePlaces } from './useLobbyData'
 import { STAGE_BACKDROPS } from './stageBackdrops'
 import styles from './LobbyHome.module.css'
 import type { EngineViewportRegion } from '@explorer-core/engine/protocol'
@@ -255,6 +255,9 @@ export function LobbyHome({
 
   const landing = useLanding(session.homeScene())
   const places = usePlaces()
+  // the landing card, while it is on the board, already offers the home place
+  const homeCard = saved.all.some((p) => widgetFamily(p.widget) === 'Landing') ? landing.dest : null
+  const recent = homeCard == null ? places.recent : (places.recent?.filter((p) => !isLandingPlace(p, homeCard)) ?? null)
   const eventStore = session.events.data.store
   const eventsQuery = eventStore.queries.lobby
   const events = useMemo(() => splitEvents(lobbyEvents(eventStore)), [eventStore])
@@ -368,7 +371,7 @@ export function LobbyHome({
   const ctx: LobbyWidgetContext = {
     welcomeName: profile?.name || null,
     landing: { ...landing, title: landing.place?.title ?? (landing.dest ? offlineTitle(landing.dest) : '') },
-    recent: places.recent,
+    recent,
     recommended: places.recommended,
     live,
     upcoming: events.upcoming,

@@ -1,6 +1,6 @@
 // The place Donate names for where the player stands (features/donate/place).
 import { describe, expect, it } from 'vitest'
-import { donatePlaceOf, donatePlaceOfListing, donateSceneKey } from '../features/donate/place'
+import { donatePlaceOf, donatePlaceOfListing, donateSceneKey, worldOfScene } from '../features/donate/place'
 
 describe('the place Donate names', () => {
   it('is the parcel in Genesis City, and the World by its name and the parcel stood on elsewhere', () => {
@@ -8,6 +8,15 @@ describe('the place Donate names', () => {
     expect(donatePlaceOf({ realm: 'Lorux0r.dcl.eth', parcel: { x: 0, y: 0 } })).toEqual({ world: 'lorux0r.dcl.eth', parcel: { x: 0, y: 0 } })
     expect(donatePlaceOf({ realm: 'https://worlds.example.org/world/boedo.dcl.eth/', parcel: { x: 3, y: -2 } })).toEqual({ world: 'boedo.dcl.eth', parcel: { x: 3, y: -2 } })
     expect(donatePlaceOf({ realm: 'boedo.dcl.eth' })).toEqual({ world: 'boedo.dcl.eth' })
+  })
+
+  it("is the World of the realm's address where the realm goes by another name", () => {
+    const baseUrl = 'https://worlds.example/worlds-content-server/world/Boedo.dcl.eth'
+    expect(donatePlaceOf({ realm: 'boedo', baseUrl, parcel: { x: 3, y: -2 } })).toEqual({ world: 'boedo.dcl.eth', parcel: { x: 3, y: -2 } })
+    expect(worldOfScene({ realm: 'other.dcl.eth', baseUrl })).toBe('boedo.dcl.eth')
+    expect(worldOfScene({ realm: 'boedo.dcl.eth', baseUrl: 'https://worlds.example/world' })).toBe('boedo.dcl.eth')
+    expect(worldOfScene({ realm: 'boedo', baseUrl: 'https://realm.example' })).toBeNull()
+    expect(donateSceneKey({ realm: 'boedo', baseUrl, scene: 'bafya' })).not.toBeNull()
   })
 
   it('is none in a preview, a local realm, or Genesis City between scenes', () => {

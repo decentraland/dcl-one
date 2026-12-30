@@ -85,7 +85,7 @@ import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
-import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
+import { donatePlaceOf, donateSceneKey, worldOfScene } from '@explorer-core/features/donate/place'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -3527,7 +3527,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'sceneInfo':
           setSceneTitle(msg.title)
-          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
+          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: worldOfScene(msg) ?? msg.realm ?? '' })
           {
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
@@ -3546,11 +3546,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             setSceneHash(msg.scene)
             setPermissionRules(null)
           }
-          if (msg.title !== '' && msg.parcel != null && msg.realm && !msg.preview && (msg.genesis || msg.realm.includes('.'))) {
-            const key = `${msg.realm}|${msg.title}`
-            if (key !== visitedTitle.current) {
+          if (msg.title !== '' && msg.parcel != null && !msg.preview) {
+            const realm = msg.genesis ? msg.realm : worldOfScene(msg)
+            const key = `${realm ?? ''}|${msg.title}`
+            if (realm && key !== visitedTitle.current) {
               visitedTitle.current = key
-              recordVisit({ realm: msg.realm, genesis: msg.genesis === true, parcel: msg.parcel }).catch(() => undefined)
+              recordVisit({ realm, genesis: msg.genesis === true, parcel: msg.parcel }).catch(() => undefined)
             }
           }
           break
