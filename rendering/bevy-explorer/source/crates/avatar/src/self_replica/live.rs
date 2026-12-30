@@ -411,6 +411,7 @@ mod tests {
                         jump_count: 0,
                         glide_state: GlideState::PropClosed,
                         jumping: false,
+                        fall: Default::default(),
                         movement_blend: 1.0,
                         teleport: false,
                         precision: Vec3::ZERO,
