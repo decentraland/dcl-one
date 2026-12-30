@@ -41,7 +41,7 @@ impl Plugin for WorldStatePlugin {
                 kind: DebugInputKind::Text,
             });
         }
-        app.init_resource::<LastFrame>()
+        app.register_required_components::<PrimaryUser, LastFrame>()
             .add_systems(Last, record_last_frame)
             .add_console_command::<WorldStateCommand, _>(world_state_cmd)
             .add_debug_section(DebugSection {
@@ -84,19 +84,16 @@ impl WorldState {
     }
 }
 
-/// The real time of the last whole frame, seconds, and where it left the player. A command runs
-/// before or after the player moves in its frame, so the two are read together at the frame's end.
-#[derive(Resource, Default)]
+/// The real time of the last whole frame, seconds, and where it left the player; none before the
+/// player's first frame ends. A command runs before or after the player moves in its frame, so the
+/// two are read together at the frame's end.
+#[derive(Component, Default)]
 struct LastFrame(Option<(f64, Vec3)>);
 
-fn record_last_frame(
-    real: Option<Res<Time<Real>>>,
-    player: Query<&Transform, With<PrimaryUser>>,
-    mut last: ResMut<LastFrame>,
-) {
-    last.0 = real
-        .zip(player.single().ok())
-        .map(|(real, player)| (real.elapsed_secs_f64(), player.translation));
+fn record_last_frame(real: Res<Time<Real>>, mut player: Query<(&Transform, &mut LastFrame)>) {
+    for (player, mut last) in &mut player {
+        last.0 = Some((real.elapsed_secs_f64(), player.translation));
+    }
 }
 
 // Realm-advertised endpoints can contain credentials in userinfo, paths or signed queries.
@@ -127,8 +124,7 @@ fn world_state_cmd(
     world_hold: Option<Res<WorldHold>>,
     realm: Res<CurrentRealm>,
     priorities: Option<Res<InputPriorities>>,
-    last_frame: Res<LastFrame>,
-    player: Query<(&Transform, Has<OutOfWorld>), With<PrimaryUser>>,
+    player: Query<(&Transform, &LastFrame, Has<OutOfWorld>), With<PrimaryUser>>,
 ) {
     if let Some(Ok(_)) = input.take() {
         let player = player.single().ok();
@@ -137,7 +133,7 @@ fn world_state_cmd(
             signed_in: address.is_some(),
             world_held: world_hold.is_some(),
             realm_connected: realm.connected,
-            out_of_world: player.map(|(_, out)| out),
+            out_of_world: player.map(|(.., out)| out),
         };
         input.reply_ok(
             serde_json::json!({
@@ -157,8 +153,8 @@ fn world_state_cmd(
                 // none where the app takes no input (the headless client)
                 "keyboardClaimed": priorities.map(|p| p.keyboard_claimed()),
                 // the same axes as /player_position
-                "position": player.map(|(t, _)| [t.translation.x, t.translation.y, -t.translation.z]),
-                "lastFrame": last_frame.0.map(|(secs, at)| {
+                "position": player.map(|(t, ..)| [t.translation.x, t.translation.y, -t.translation.z]),
+                "lastFrame": player.and_then(|(_, last, _)| last.0).map(|(secs, at)| {
                     serde_json::json!({ "secs": secs, "position": [at.x, at.y, -at.z] })
                 }),
             })
@@ -214,8 +210,6 @@ mod tests {
         .in_world());
     }
 
-    /// The command in the app the headless client has: the console without bevy_console's UI, and
-    /// no window, HUD or input.
     /// Sends `/world_state` and runs the frame that answers it.
     fn ask(app: &mut App) -> serde_json::Value {
         let answer = Arc::new(Mutex::new(None));
@@ -278,9 +272,39 @@ mod tests {
     }
 
     #[test]
+    fn world_state_reports_no_last_frame_for_a_player_who_replaced_another() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::time::TimePlugin,
+            ConsolePlugin {
+                add_bevy_console: false,
+            },
+            WorldStatePlugin,
+            ArrivalsPlugin,
+        ))
+        .init_resource::<Wallet>()
+        .init_resource::<CurrentRealm>();
+        let first = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), Transform::from_xyz(8.0, 0.0, 0.0)))
+            .id();
+        app.update();
+        assert_eq!(ask(&mut app)["lastFrame"]["position"][0], 8.0);
+
+        app.world_mut().despawn(first);
+        app.world_mut()
+            .spawn((PrimaryUser::default(), Transform::from_xyz(1.0, 0.0, 0.0)));
+        assert_eq!(ask(&mut app)["lastFrame"], serde_json::Value::Null);
+        assert_eq!(ask(&mut app)["lastFrame"]["position"][0], 1.0);
+    }
+
+    /// The command in the app the headless client has: the console without bevy_console's UI, and
+    /// no window, HUD or input.
+    #[test]
     fn world_state_answers_without_a_window() {
         let mut app = App::new();
         app.add_plugins((
+            bevy::time::TimePlugin,
             ConsolePlugin {
                 add_bevy_console: false,
             },
@@ -314,6 +338,7 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((
+            bevy::time::TimePlugin,
             ConsolePlugin {
                 add_bevy_console: false,
             },
