@@ -4,7 +4,7 @@ import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type 
 import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
-import { cents, creditsOf, creditsOff } from "./credits.mts";
+import { cents, centsDown, creditsOf, creditsOff } from "./credits.mts";
 import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
 import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
@@ -14,6 +14,7 @@ import { readsAfter, watchRpc } from "./rpc.mts";
 import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCart, priceIn, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Priced, type Token } from "./shop.mts";
 import { signedPost } from "./signed.mts";
 import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
+import { buysWithCredits } from "./stops.mts";
 
 export const CHAIN_MS = 2 * 60_000;
 export const INDEXED_MS = 5 * 60_000;
@@ -62,6 +63,10 @@ export type Scenario = {
   email?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
+  /** What no other use case that names it can use at the same time. */
+  shares?: string;
+  /** Its windows leave no video: they go through a page that shows a private address. */
+  unfilmed?: true;
   /** What it waits for. Its steps go as far as they can without it. */
   blocked?: string;
   /** What it leaves out or stands in for, on its report. */
@@ -96,13 +101,25 @@ export async function shownAsOwner(c: Context, s: StepTools, token: Token, x: Pe
   const shown = async () => ((await tokenRecord(c.sites, token))?.owner === lower(x.address) ? true : undefined);
   const what = `the Shop to show ${x.name} as the owner`;
   if (!isLand(token)) return void (await s.wait(what, shown, INDEXED_MS));
-  const block = Number(await c.chain.getBlockNumber());
-  let read: number | undefined;
-  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (await shown()) ?? ((read = await landReadTo(c.sites)) !== undefined && read >= block ? true : undefined), LAND_MS).catch((e) => {
-    if (e instanceof Held) throw e;
-    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === undefined ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
-  });
+  await landsRead(c, s, Number(await c.chain.getBlockNumber()), x, shown);
   await s.wait(what, shown, PAGE_MS);
+}
+/** Waits until the site has read who owns each LAND up to `block`, by when `x` got one, or until `sooner` tells enough. A site
+ * that says it is behind has failed nothing: the run is blocked. One that doesn't answer, or not as it should, has failed. */
+async function landsRead(c: Context, s: Pick<StepTools, "wait">, block: number, x: Person, sooner: () => Promise<true | undefined> = async () => undefined): Promise<void> {
+  let [read, broke]: [number | null | undefined, boolean] = [undefined, false];
+  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => {
+    // The time can run out while a request is on its way: only one that fails has broken.
+    try {
+      return (await sooner()) ?? ((read = await landReadTo(c.sites)) != null && read >= block ? true : undefined);
+    } catch (e) {
+      broke = true;
+      throw e;
+    }
+  }, LAND_MS).catch((e) => {
+    if (e instanceof Held || broke || read === undefined) throw e;
+    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === null ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
+  });
 }
 const mana = (wei: bigint) => `${formatEther(wei)} MANA`;
 
@@ -265,12 +282,13 @@ export async function landNotForSale(x: Person): Promise<void> {
   if (await x.page.getByTestId("land-buy").isVisible()) throw new Error(`the LAND's page still offers ${x.name} to buy it`);
 }
 
-/** The shelf of My items for what isn't an item's copy. */
+/** The shelf of My items for what isn't a wearable, which is what it opens on. */
+export const EMOTES = "?section=emotes";
 const shelfOf = (t: Token) => (isLand(t) ? "?section=land" : lower(t.contract) === SEPOLIA_NAMES ? "?section=names" : "");
-export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
+export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[], shelf = shelfOf(tokens[0]!)): Promise<void> {
   const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
   await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
-    await x.page.goto(`${c.sites}/shop/my-items${shelfOf(tokens[0]!)}`);
+    await x.page.goto(`${c.sites}/shop/my-items${shelf}`);
     return Promise.all(tiles.map((t) => t.waitFor({ timeout: 20_000 }))).then(() => true as const, () => undefined);
   }, INDEXED_MS);
   await tiles[0]!.scrollIntoViewIfNeeded();
@@ -318,6 +336,23 @@ export const accepted = (token: () => Token) => (): Expected => ({ type: "bid_ac
 
 /** On Ethereum the site also tells whoever gets a LAND or an Estate, however it came, once it has read that it did. */
 export const landReceived = (c: Context, x: Person, land: () => Token): Step => notified(c, x, "it received the land", () => landArrived(land(), SEPOLIA_ESTATES), LAND_MS);
+
+/** Waits for the notice that `x` got a LAND or an Estate, one that isn't in `known`, and takes it, so that no later step finds it.
+ * Nothing for any other token. */
+export async function hearsOfLand(c: Context, s: Pick<StepTools, "wait">, x: Person, token: Token, known: ReadonlySet<string> = c.known): Promise<void> {
+  if (!isLand(token)) return;
+  const { id } = await s.wait(`${x.name}'s notification that it got ${named(token)}`, async () => newNotice(await inbox(x.key, c.sites).catch(() => []), known, landArrived(token, SEPOLIA_ESTATES)), NOTICE_MS);
+  c.known.add(id);
+}
+
+/** Waits until the site has read that `x` has its LAND or Estate back, after it went to `other`, and has told each of them once
+ * that they got it. The next use case would start from the old owner, or find those notices. `known`: those from before it left. */
+export async function siteCaughtUp(c: Context, s: StepTools, token: Token, x: Person, other: Person, known: ReadonlySet<string>): Promise<void> {
+  // Its owner alone doesn't tell: the site may name `x` for not having read that it left.
+  await landsRead(c, s, Number(await c.chain.getBlockNumber({ cacheTime: 0 })), x);
+  await shownAsOwner(c, s, token, x);
+  for (const p of [other, x]) await hearsOfLand(c, s, p, token, known);
+}
 
 /** After every scenario: neither A nor B was told of anything the scenario didn't expect. */
 export const nothingElse = (c: Context): Step => ({
@@ -485,7 +520,7 @@ export const creditsDown = (c: Context, x: Person, had: () => number, price: () 
       const left = await creditsOf(x.key, x.address, c.sites).catch(() => had());
       return left < had() ? { left } : undefined;
     }, INDEXED_MS);
-    if (cents(had()) - cents(left) !== cents(price())) throw new Error(`${x.name}'s Credits went from ${had()} to ${left}, and the price was ${price()}`);
+    if (centsDown(had(), left) !== cents(price())) throw new Error(`${x.name}'s Credits went from ${had()} to ${left}, and the price was ${price()}`);
     return `From ${had()} to ${left}`;
   },
 });
@@ -499,18 +534,20 @@ const credits: Scenario = {
   pending: creditsOff,
   steps(c) {
     let had = NaN;
+    let price = NaN;
     let bought!: Awaited<ReturnType<typeof buyOne>>;
     return [
       hasCredits(c, c.a, (n) => (had = n)),
       {
         name: "A buys an item from its creator with Credits", part: "when",
         actor: "A",
+        asks: [(asked) => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], () => price)(asked)],
         async run(s) {
-          bought = await buyOne(c, s, "credits");
+          bought = await buyOne(c, s, "credits", undefined, undefined, undefined, (amount) => (price = priceIn(amount)));
           return bought.detail;
         },
       },
-      creditsDown(c, c.a, () => had, () => priceIn(bought.amount)),
+      creditsDown(c, c.a, () => had, () => price),
       { name: "A sees it in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, [bought.token]) },
     ];
   },

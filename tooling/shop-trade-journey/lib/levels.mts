@@ -12,7 +12,7 @@ export const FLOWS = {
   sell: "UC-13 UC-14 UC-15 UC-26 UC-33a UC-33e UC-43c UC-43g UC-44b UC-44g UC-45a UC-45b UC-45c UC-45e UC-45g UC-45h UC-45j",
   offers: "UC-16 UC-17 UC-18 UC-19 UC-27 UC-43a UC-43d UC-43g UC-43h UC-44a UC-44c UC-44f UC-45d UC-45f UC-45g UC-45i UC-45k",
   transfer: "UC-20 UC-31 UC-33c UC-33d UC-43e UC-43i UC-44e UC-44g",
-  rent: "UC-28 UC-29 UC-30 UC-44d UC-44g",
+  rent: "UC-28 UC-29 UC-30 UC-44d UC-44g UC-44h",
   names: "UC-32 UC-33",
   permissions: "UC-21",
   creator: "UC-22 UC-23 UC-24",

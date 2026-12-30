@@ -6,7 +6,7 @@ import {
   clearRemoveAssets,
   error,
   getAssetCatalog,
-  getDataLayerInterface,
+  getActiveDataLayer,
   removeAssets,
 } from '..';
 import type { RemovalResult } from '../../../lib/data-layer/remove-assets';
@@ -21,7 +21,7 @@ describe('removeAssetsSaga', () => {
   const dataLayer = {} as IDataLayer;
   const run = (result: Omit<RemovalResult, 'batched'>) =>
     expectSaga(removeAssetsSaga, action).provide([
-      [matchers.call.fn(getDataLayerInterface), dataLayer],
+      [matchers.call.fn(getActiveDataLayer), dataLayer],
       [matchers.call.fn(removeAssetFiles), { ...result, batched: true }],
     ]);
 
@@ -58,7 +58,7 @@ describe('removeAssetsSaga', () => {
     const storage = {} as Storage;
     const runWithStorage = (provided: Storage | undefined) =>
       expectSaga(removeAssetsSaga, folderAction).provide([
-        [matchers.call.fn(getDataLayerInterface), dataLayer],
+        [matchers.call.fn(getActiveDataLayer), dataLayer],
         [matchers.call.fn(removeAssetFiles), { removed: paths, batched: true }],
         [matchers.call.fn(getStorage), provided],
         [matchers.call.fn(removeEmptyFolders), undefined],

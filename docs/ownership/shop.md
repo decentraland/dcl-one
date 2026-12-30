@@ -20,13 +20,15 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   item on Ethereum, takes its own listings down there, older ones included, and on the manage page of a LAND it rents out removes its rental listing and
   claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
   one for sale, each after allowing the marketplace on its collection, and lists its LAND for rent from its manage page, after
-  allowing the Rentals contract. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. An email account can only transfer a NAME it holds, or take down its listing. Behind
+  allowing the Rentals contract. It buys a used NAME too, and then takes over the NAME's ENS record, which says who decides where it points; the NAME's page offers any owner that step while another account has the record. An email account makes no offers on NAMEs and doesn't list its own for sale. Behind
   `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
   takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below
   ([ADR](../adr/2026-12-22-email-accounts-sell-on-polygon.md)). `everyone` pages take signed-out visitors too, and
   so do an item's resales and offers on its page, and NAME resales (`resales`, `ethereumResales`): buying one or making an offer asks
-  them to sign in first. The Shop's Marketplace tabs and the site's LAND link show only once signed in.
+  them to sign in first. They also open the rent page of a LAND listed for rent and pick its period there: going on asks
+  them to sign in, and the period is kept. An email account that would rent it from its
+  own address, but whose signer isn't in this browser, is asked to sign in again on the LAND's page. The Shop's Marketplace tabs and the site's LAND link show only once signed in.
   Apart from those pages, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
   sites recorded (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension
   alone. A recorded account whose signer isn't in this browser (an email account whose in-app signer is gone, a wallet
@@ -35,9 +37,9 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
-- Credits are the main payment option, and a card shows only its Credits price, except on the web Shop for an item on
-  Ethereum, which only its owners sell: it shows what the cheapest copy on sale costs, in MANA, to whoever its page
-  shows those copies to. Logged-in web3 wallets can also pay in MANA, offered on the item page and at checkout, and so
+- Credits are the main payment option, and a card shows only its Credits price, except for an item on Ethereum,
+  which only its owners sell: on the web Shop and in world it shows what the cheapest copy on sale costs, in MANA, to
+  whoever that Shop shows resales to. Logged-in web3 wallets can also pay in MANA, offered on the item page and at checkout, and so
   can a web2 (managed) account while it holds MANA on Polygon, where its in-app signer signs the relayed payment with
   no gas (`Session::pays_mana_on` in `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in
   `library/shop/model/settlement.ts` for what a buyer is shown, the same in the web Shop and the in-world Shop). The
@@ -48,10 +50,16 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   in dollars (USD-pegged MANA), which only a creator's item order may be. A web2 account may pay such a line too
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it
   settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental, a price under the
-  relay's minimum), it is asked for a web3 wallet, except for a token on sale on Ethereum, on its own page behind
-  `dapps-shop-ethereum-by-email`, as above. A resale is bought from its own page: the web cart takes none, and one saved
-  before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its page
-  says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
+  relay's minimum), the page shows that account its price and no Buy, except for a token on sale on Ethereum, on its own
+  page behind `dapps-shop-ethereum-by-email`, as above. An email account has no wallet to connect or switch to: no text,
+  tooltip, disabled button or error it is shown names one. What it can't do isn't offered to it, or says that it isn't
+  available from this account (`apps/sites/test/unit/email-account-copy.ts` reads what every Sites test that mounts the
+  Shop's wallet provider shows one). An account whose way of signing in nobody recorded (`ShopWalletState.signInUnknown`)
+  may be an email account: the pages, the cart and the purchase dialogs tell it to sign in again, and nothing of the wallet
+  that is there. Selling, offers, Settings and the purchase of a resale listed on an older marketplace still take it for
+  that wallet's account, and may name it. A resale is bought from its own page: the web cart takes none, and
+  one saved before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its
+  page says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
   in-world Shop sells neither.
 - The eligibility rule in root `AGENTS.md` (backend and settlement decide, never a hidden button) has one
   exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.

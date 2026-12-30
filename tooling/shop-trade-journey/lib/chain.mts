@@ -2,7 +2,7 @@
 import { erc20Abi, erc721Abi, parseEventLogs, zeroAddress, type Hex, type Log, type TransactionReceipt } from "viem";
 import { tokenWords } from "./asked.mts";
 import type { ChainClient } from "./funding.mts";
-import { placeOf, SEPOLIA } from "./places.mts";
+import { isUnique, placeOf } from "./places.mts";
 import type { Token } from "./shop.mts";
 
 export type Minted = Token & { itemId: string; hash: Hex; block: bigint };
@@ -11,10 +11,8 @@ export type Sale = { hash: Hex; paid: bigint; received: bigint };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** A collection's token id carries its item's in the bits above the issued number. */
 const itemOf = (tokenId: bigint) => String(tokenId >> 216n);
-/** Whether it is a LAND, an Estate or a NAME, which are copies of no item. */
-const isUnique = (t: Token) => SEPOLIA.collections.some((c) => same(c, t.contract));
 /** A token as a report calls it. */
-export const named = (t: Token): string => (isUnique(t) ? tokenWords(t.contract, t.tokenId) : `token ${issued(t)}`);
+export const named = (t: Token): string => (isUnique(t.contract) ? tokenWords(t.contract, t.tokenId) : `token ${issued(t)}`);
 /** The number the Shop shows a token by, in place of its whole id. */
 export const issued = (t: Token) => `#${BigInt(t.tokenId) & ((1n << 216n) - 1n)} of item ${itemOf(BigInt(t.tokenId))}`;
 

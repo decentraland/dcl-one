@@ -7,12 +7,12 @@ import { parseAbi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import type { EthereumWallet } from "./capability";
 import { keptPurchase, persistedEthereumSend } from "./persisted";
 import { UNCONFIRMED_AFTER_MS } from "./purchase";
@@ -204,7 +204,7 @@ describe("useEthereumPurchase", () => {
     const listedAt = (price: bigint, nft: string = land) => {
       const seller = `0x${"5e".repeat(20)}` as const;
       scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, seller, nft, price, 4_000_000_000n]);
-      scriptCall(chain, nft, ERC721_ABI, "ownerOf", seller);
+      scriptSeller(chain, nft, seller);
     };
 
     it("should review the listing it is given when the caller reads again in the same render", async () => {

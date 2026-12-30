@@ -1,12 +1,14 @@
 // What a wallet should be asked for at the point where a run that sends nothing ends. Each checks the request against what
 // the screen promised, and throws when it is another one, or for another price, token or contract.
-import { parseEther } from "viem";
+import { parseEther, type Hex } from "viem";
 import { assets, callIn, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
 import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
 import { CREDIT as CENTS, cents } from "./credits.mts";
 import type { Maybe, Stops } from "./evidence.mts";
+import { cancelCall } from "./direct.mts";
 import { AMOY, placeOf, SEPOLIA, type Place } from "./places.mts";
 import type { Item, Token } from "./shop.mts";
+import type { SignedTrade } from "./wallet.mts";
 
 export const MARKETPLACE = AMOY.marketplace;
 export const STORE = "0xe36abc9ec616c83caaa386541380829106149d68";
@@ -130,6 +132,22 @@ export const cancels = (token: Token, gas = false, at: Place = AMOY): Stops => (
   return ends(asked);
 };
 
+/** A trade as a call names it, with nothing that its maker didn't sign: who takes it says who gets it. */
+const asSigned = (call: Asked["call"]) => {
+  const [trade] = call!.args[0] as [{ checks: { allowedProof: unknown }; sent: { beneficiary: unknown }[] }];
+  const plain = { ...trade, checks: { ...trade.checks, allowedProof: null }, sent: trade.sent.map((a) => ({ ...a, beneficiary: null })) };
+  return JSON.stringify(plain, (_, v: unknown) => (typeof v === "bigint" ? String(v) : typeof v === "string" ? v.toLowerCase() : v));
+};
+/** What `stops` takes, and only about the trade that `made` names, just as its maker signed it: another one of the same token at the
+ * same price can pay somebody else, or give it to them. */
+export const onlyThe = (made: () => { signer: Hex; trade: SignedTrade } | undefined, stops: Stops): Stops => (asked) => {
+  const said = stops(asked);
+  const wanted = made();
+  if (!wanted) throw new Error("this run has signed no such trade");
+  const { signer, trade } = wanted;
+  if ((asked.call!.args[0] as unknown[]).length !== 1 || !same(asked.contract, trade.contract) || asSigned(asked.call) !== asSigned(callIn(cancelCall(signer, trade)))) throw new Error(`the wallet was asked ${asked.what}, and it isn't about the one that was signed in this run`);
+  return said;
+};
 export const transfers = (token: Token, from: string, to: string, gas = false, at: Place = AMOY): Stops => (asked) => {
   must(["transferFrom", "safeTransferFrom"].includes(asked.call?.name ?? "") && same(asked.contract, token.contract) && paidBy(asked, gas), asked, `to transfer the token, ${how(gas)}`, at);
   const [sender, receiver, id] = asked.call!.args;
@@ -226,16 +244,23 @@ export const sellsNew = (item: Item, credits: number, supply: number): Stops => 
 
 // The rest are Sepolia's, where the wallet pays for everything.
 export type Period = { days: number; perDay: string };
-/** Signs a new rental listing: each of `periods`, for anyone. */
+/** The end of a rental listing whose date nobody changed: the last second of the day, here, that is 30 days after its form opened. */
+export const rentalEnds = (opened: number): number => {
+  const day = new Date(opened + 30 * DAY * 1000);
+  return Math.trunc(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() / 1000) - 1;
+};
+/** How long ago the form may have opened, which can be on the day before. */
+const FORM_MS = 15 * 60_000;
+/** Signs a new rental listing: each of `periods`, for anyone, until the date that its form comes with. */
 export const rentsOut = (land: Token, periods: Period[]): Stops => (asked) => {
   const { rental } = asked;
   must(!!rental, asked, "to sign a rental listing on the Rentals contract", SEPOLIA);
   must(same(rental!.contract, land.contract) && rental!.tokenId === land.tokenId, asked, "about the LAND on the screen", SEPOLIA);
   const told = rental!.days.map((d, n) => `${d.least}-${d.most} at ${rental!.perDay[n]}`).sort();
-  must(told.join() === periods.map((p) => `${p.days}-${p.days} at ${parseEther(p.perDay)}`).sort().join(), asked, `for ${periods.map((p) => `${p.days} days at ${p.perDay} MANA a day`).join(" and ")}`, SEPOLIA);
+  must(!rental!.uneven && told.join() === periods.map((p) => `${p.days}-${p.days} at ${parseEther(p.perDay)}`).sort().join(), asked, `for ${periods.map((p) => `${p.days} days at ${p.perDay} MANA a day`).join(" and ")}`, SEPOLIA);
   must(BigInt(rental!.to) === 0n, asked, "for anyone to rent", SEPOLIA);
   const days = (rental!.expires - Date.now() / 1000) / DAY;
-  must(days > 0 && days < 731, asked, "with an end date in the next two years", SEPOLIA);
+  must([Date.now(), Date.now() - FORM_MS].some((t) => rental!.expires === rentalEnds(t)), asked, "with the end date that the form comes with, 30 days from now", SEPOLIA);
   return `${ends(asked)}. It would end in ${Math.round(days)} days`;
 };
 /** Rents a LAND from `lessor`, and lets `operator` use it. */

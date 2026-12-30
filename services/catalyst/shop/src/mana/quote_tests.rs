@@ -31,6 +31,7 @@ struct Endpoint {
     slow: AtomicBool,
     /// The wallet holds none of the chain's own money.
     no_gas_money: AtomicBool,
+    name_taken: AtomicBool,
 }
 
 impl Endpoint {
@@ -82,6 +83,31 @@ async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -
         "eth_estimateGas" => "0x30d40".into(),
         "eth_getBalance" if node.no_gas_money.load(Ordering::SeqCst) => "0x0".into(),
         "eth_getBalance" => "0xde0b6b3a7640000".into(),
+        "eth_call" if node.chain_id.load(Ordering::SeqCst) == crate::types::ChainId::SEPOLIA.0 => {
+            let call = &request["params"][0];
+            let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+            let contracts = &pins["sepolia"];
+            let target = call["to"].as_str().unwrap();
+            let is = |key: &str| target.eq_ignore_ascii_case(contracts[key].as_str().unwrap());
+            let data = call["data"].as_str().unwrap();
+            let value = if is("DCLRegistrar") {
+                assert!(data.starts_with("0x6352211e")); // ownerOf(uint256)
+                u128::from(node.name_taken.load(Ordering::SeqCst))
+            } else if is("DCLControllerV2") {
+                assert_eq!(
+                    data,
+                    format!(
+                        "0x{}",
+                        hex::encode(&alloy_primitives::keccak256("PRICE()")[..4])
+                    )
+                );
+                100_000_000_000_000_000_000
+            } else {
+                assert!(is("MANAToken"));
+                200_000_000_000_000_000_000
+            };
+            format!("0x{value:064x}")
+        }
         "eth_call" => format!("0x{:064x}", 5_000_000_000_000_000_000u64),
         other => panic!("unexpected {other}"),
     };
@@ -130,9 +156,81 @@ async fn node(chain_id: u64) -> Option<(SharedState, Arc<Endpoint>)> {
         market,
         rentals,
         super::super::Settings::default(),
-        super::super::venues::Book::production(|id| (id == chain_id).then(|| url.clone())),
+        if chain_id == crate::types::ChainId::SEPOLIA.0 {
+            super::super::venues::Book::testnet(|id| (id == chain_id).then(|| url.clone()))
+        } else {
+            super::super::venues::Book::production(|id| (id == chain_id).then(|| url.clone()))
+        },
     ));
     Some((state, endpoint))
+}
+
+#[tokio::test]
+async fn sepolia_only_quotes_registration_in_mana_and_distinguishes_taken_names() {
+    use crate::types::{ChainId, NameLabel};
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+    let contracts = &pins["sepolia"];
+    let label = NameLabel::parse("PixelGolf").unwrap();
+    let line = json!({
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": contracts["DCLRegistrar"],
+            "token": { "kind": "token", "tokenId": label.token_id().to_string() } },
+        "listing": { "name": label.as_str() }
+    });
+    let free = offers(&state, vec![line.clone()]).await.remove(0);
+    assert_eq!(free["eligibility"]["allowed"], json!(["mana"]), "{free}");
+    assert_eq!(free["quotes"].as_array().unwrap().len(), 1);
+    let mana = &free["mana"];
+    assert_eq!(mana["chainId"], ChainId::SEPOLIA.0);
+    assert_eq!(mana["amount"], "100000000000000000000");
+    assert_eq!(mana["executable"], true, "{free}");
+    assert_eq!(mana["nativeGasRequired"], true);
+    for (field, key) in [
+        (&mana["call"]["to"], "DCLControllerV2"),
+        (&mana["allowance"]["spender"], "DCLControllerV2"),
+        (&mana["allowance"]["token"], "MANAToken"),
+    ] {
+        assert_eq!(field, &contracts[key].as_str().unwrap().to_lowercase());
+    }
+    assert_eq!(mana["allowance"]["amount"], mana["amount"]);
+    endpoint.name_taken.store(true, Ordering::SeqCst);
+    let taken = offers(&state, vec![line]).await.remove(0);
+    assert_eq!(taken["refusal"]["code"], "nameTaken", "{taken}");
+}
+
+#[tokio::test]
+async fn sepolia_other_listings_are_refused_before_any_rpc() {
+    use crate::types::ChainId;
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let mut lines = vec![];
+    for contract in [
+        crate::land_authz::LAND_REGISTRY_SEPOLIA,
+        crate::land_authz::ESTATE_REGISTRY_SEPOLIA,
+    ] {
+        for listing in [
+            json!({"tradeId":"unused"}),
+            json!({"orderId":"unused"}),
+            json!({"rentalId":"unused"}),
+        ] {
+            lines.push(json!({"asset": {"chainId": ChainId::SEPOLIA, "contract": contract, "token":{"kind":"token","tokenId":"7"}}, "listing":listing}));
+        }
+    }
+    let mut item = mint(1);
+    item["asset"]["chainId"] = json!(ChainId::SEPOLIA);
+    lines.push(item);
+    let results = offers(&state, lines).await;
+    assert_eq!(results.len(), 7);
+    for result in results {
+        assert_eq!(
+            result["message"], "chain 11155111 is not one the Shop settles on",
+            "{result}"
+        );
+    }
+    assert!(endpoint.asked.lock().is_empty());
 }
 
 fn mint(item: usize) -> Value {

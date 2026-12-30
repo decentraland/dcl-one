@@ -5,6 +5,7 @@ import { encodeFunctionResult, keccak256, parseAbi, toFunctionSelector, type Abi
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { resetHeadsForTests } from "@web-core/shop-rpc";
 import { RpcError, setRpcTransport } from "../lib/rpc";
 import type { ReceiptLog } from "../lib/tx";
 import { TurnTakenError, type Turn } from "./lock";
@@ -70,6 +71,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 
 /** Installs `chain` as the RPC; the returned function restores the previous transport. */
 export function installChain(chain: FakeChain): () => void {
+  resetHeadsForTests({ receipts: true });
   return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
     if (chain.delay) await new Promise((r) => setTimeout(r, chain.delay));
@@ -124,6 +126,15 @@ export function scriptCall<const abi extends Abi>(chain: FakeChain, to: string, 
   const item = (abi as readonly { type: string; name?: string }[]).find((i) => i.type === "function" && i.name === functionName)!;
   const selector = toFunctionSelector(item as never);
   chain.calls.set(`${to.toLowerCase()}:${selector}`, encodeFunctionResult({ abi, functionName, result } as never));
+}
+
+const TOKEN_READS = parseAbi(["function ownerOf(uint256) view returns (address)", "function isApprovedForAll(address, address) view returns (bool)", "function getApproved(uint256) view returns (address)"]);
+
+/** Scripts every token of `collection` as `seller`'s, who lets any marketplace take it, or none with `sells` off. */
+export function scriptSeller(chain: FakeChain, collection: string, seller: string, { sells = true }: { sells?: boolean } = {}): void {
+  scriptCall(chain, collection, TOKEN_READS, "ownerOf", seller);
+  scriptCall(chain, collection, TOKEN_READS, "isApprovedForAll", sells);
+  scriptCall(chain, collection, TOKEN_READS, "getApproved", `0x${"0".repeat(40)}`);
 }
 
 export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
