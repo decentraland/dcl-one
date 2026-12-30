@@ -290,8 +290,9 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
       {label}
     </Button>
   )
+  // Confirm's button is its own element: kept from Review's, the click that opens Confirm would submit its form too.
   const next = (label: string, props: { disabled?: boolean; loading?: boolean; onClick?: () => void; type?: 'submit'; form?: string }, icon = <GeneralRightArrow size={24} aria-hidden="true" />) => (
-    <Button key="next" size="lg" viewport="responsive" endIcon={icon} {...props}>
+    <Button key={props.type ?? 'next'} size="lg" viewport="responsive" endIcon={icon} {...props}>
       {label}
     </Button>
   )
