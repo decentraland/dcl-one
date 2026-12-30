@@ -81,6 +81,8 @@ pub struct Slot<A, C, B> {
     pub invitable: bool,
     pub cadence: IdleCadence,
     next: Next<B>,
+    /// The last shared walk was a retry after an endpoint hold.
+    retried: bool,
 }
 
 impl<A, C, B> Slot<A, C, B> {
@@ -95,6 +97,7 @@ impl<A, C, B> Slot<A, C, B> {
             invitable: false,
             cadence: IdleCadence::default(),
             next: Next::Shareable,
+            retried: false,
         }
     }
 
@@ -109,6 +112,7 @@ impl<A, C, B> Slot<A, C, B> {
         self.stood_by = false;
         self.forget_checkpoint();
         self.next = Next::Shareable;
+        self.retried = false;
         self.acquisition.take()
     }
 
@@ -176,6 +180,25 @@ impl<A, C, B> Slot<A, C, B> {
         self.due = now;
     }
 
+    /// Keep the slot at `checkpoint` for one more shared walk, after a read
+    /// its group shared met an endpoint on hold. It can join a peer before
+    /// its due time. Refused until [`Self::succeeded`] when the last shared
+    /// walk was such a retry.
+    pub fn retry_together(&mut self, checkpoint: Option<C>, now: Instant) -> bool {
+        if checkpoint.is_none() || self.must_walk_alone() || self.retried {
+            return false;
+        }
+        self.regroup(checkpoint, false, now);
+        self.invitable = true;
+        self.retried = true;
+        true
+    }
+
+    /// A pass ended without an error: the next hold allows a retry again.
+    pub fn succeeded(&mut self) {
+        self.retried = false;
+    }
+
     pub fn fall_back(&mut self, budget: B, now: Instant) {
         self.next = Next::Fallback(budget);
         self.invitable = false;
@@ -230,6 +253,34 @@ mod tests {
         assert!(slot.can_join(&1, now, |_| true));
         assert_eq!(slot.begin_attempt(|| 10), 10);
         assert!(!slot.must_walk_alone());
+    }
+
+    #[test]
+    fn a_held_endpoint_allows_one_shared_retry_until_a_pass_succeeds() {
+        let now = Instant::now();
+        let mut slot: Slot<(), u8, u8> = Slot::new(now);
+        slot.acquisition = Some(());
+        assert!(!slot.retry_together(None, now), "no known position");
+        assert!(slot.retry_together(Some(2), now));
+        slot.due = now + Duration::from_secs(1);
+        assert!(slot.can_join(&2, now, |_| true));
+        assert!(!slot.retry_together(Some(2), now));
+        slot.fall_back(3, now);
+        assert_eq!(slot.begin_attempt(|| 10), 3);
+        slot.after_alone(false);
+        assert_eq!(slot.begin_attempt(|| 10), 10);
+        slot.after_alone(false);
+        assert!(
+            !slot.retry_together(Some(2), now),
+            "both solo passes failed"
+        );
+        slot.succeeded();
+        assert!(slot.retry_together(Some(2), now));
+        slot.lose_lease(now);
+        assert!(slot.retry_together(Some(2), now));
+        slot.lose_lease(now);
+        slot.after_alone(true);
+        assert!(!slot.retry_together(Some(2), now), "it walks alone next");
     }
 
     #[test]

@@ -509,15 +509,30 @@ impl NetworkDriver for ShopDriver {
     }
 }
 
+/// When the hold on projection `i`'s endpoint ends, while there is one.
+fn held_until(network_config: &NetworkConfig, i: usize) -> Option<Instant> {
+    let url = &network_config.projections[i].url;
+    network_config.cooldowns.until(url)
+}
+
+/// Up to a second after the hold that ends at `until`, the same for every
+/// slot standing at block `at`, so those that can share fall due together.
+fn shared_jitter(until: Instant, at: i64) -> Duration {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (until, at).hash(&mut hasher);
+    Duration::from_millis(hasher.finish() % 1_001)
+}
+
 fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> bool {
-    let Some(until) = network_config
-        .cooldowns
-        .until(&network_config.projections[i].url)
-    else {
+    let Some(until) = held_until(network_config, i) else {
         return false;
     };
-    slot.due = until + Duration::from_millis(rand::random_range(0..=1_000));
-    slot.invitable = false;
+    let jitter = slot.shared_checkpoint().map_or_else(
+        || Duration::from_millis(rand::random_range(0..=1_000)),
+        |at| shared_jitter(until, at.block),
+    );
+    slot.due = until + jitter;
     slot.cadence = schedule::IdleCadence::default();
     slot.line = "waiting for the RPC endpoint to recover".into();
     true
@@ -1011,7 +1026,7 @@ fn summarize(
                 MemberEnd::Ended(_) => "ended in its opening",
                 MemberEnd::Failed { .. } => "failed",
                 MemberEnd::Regroup { .. } => "regrouping",
-                MemberEnd::Fallback { .. } => "falling back alone",
+                MemberEnd::Fallback { .. } => "a shared read failed",
             };
             format!("{}: {what}", network_config.projections[*j].lease)
         })
@@ -1126,6 +1141,11 @@ async fn settle_one(
             Attempt::Interrupted => "interrupted",
         },
     );
+    // A close of a shared walk goes back to its group after a hold.
+    let together = shared
+        && matches!(&outcome, Attempt::Ran(Err(err)) if !chain_walk::admission_fence_held(err))
+        && held_until(network_config, i).is_some()
+        && slot.retry_together(checkpoint.clone(), now);
     let Some(acquisition) = slot.acquisition.as_mut() else {
         return;
     };
@@ -1150,6 +1170,7 @@ async fn settle_one(
             slot.due = now + slot.cadence.next_delay(cfg.interval, idle);
             slot.invitable = o.folded && !o.paused && o.quarantined.is_none();
             slot.checkpoint = checkpoint;
+            slot.succeeded();
             slot.line = o.summary();
             tracing::info!(lease = %projection.lease, acquisition = number, summary = %slot.line, "marketplace chain index pass");
         }
@@ -1166,6 +1187,12 @@ async fn settle_one(
             slot.forget_checkpoint();
             slot.line = "a sales admission fence was held; the next pass retries".into();
             tracing::info!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), "marketplace chain index pass met a held sales admission fence; the next pass retries");
+        }
+        Attempt::Ran(Err(err)) if together => {
+            ctx.pass_done();
+            slot.line = TOGETHER_AGAIN.into();
+            tracing::warn!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), "marketplace chain index pass failed on a held endpoint; its group walks again");
+            ctx.error(format!("{}: {err:#}", projection.lease));
         }
         Attempt::Ran(Err(err)) => {
             ctx.pass_done();
@@ -1294,6 +1321,7 @@ fn settle_member(
         MemberEnd::Ended(out) => {
             count_pass(slot, pass_result(&out));
             ctx.pass_done();
+            slot.succeeded();
             if let Some(a) = slot.acquisition.as_mut() {
                 a.failures = 0;
             }
@@ -1316,17 +1344,22 @@ fn settle_member(
         MemberEnd::Failed { error, tainted } => {
             count_pass(slot, "failed");
             ctx.pass_done();
-            let failures = slot.acquisition.as_mut().map_or(1, |a| {
-                a.failures += 1;
-                a.failures
-            });
-            let wait = cfg.wait_after_failure(failures);
-            slot.due = now + wait;
-            if tainted {
-                restart(slot, projection);
+            let at = slot.checkpoint.clone();
+            if !tainted && held_until(network_config, j).is_some() && slot.retry_together(at, now) {
+                slot.line = TOGETHER_AGAIN.into();
+            } else {
+                let failures = slot.acquisition.as_mut().map_or(1, |a| {
+                    a.failures += 1;
+                    a.failures
+                });
+                let wait = cfg.wait_after_failure(failures);
+                slot.due = now + wait;
+                if tainted {
+                    restart(slot, projection);
+                }
+                slot.forget_checkpoint();
+                slot.line = format!("failed in a shared walk; next in {} s", wait.as_secs());
             }
-            slot.forget_checkpoint();
-            slot.line = format!("failed in a shared walk; next in {} s", wait.as_secs());
             tracing::warn!(lease = %projection.lease, error = %format!("{error:#}"), tainted, "marketplace chain index: a shared walk's member failed");
             ctx.error(format!("{}: {error:#}", projection.lease));
         }
@@ -1334,9 +1367,15 @@ fn settle_member(
             count_pass(slot, "regrouped");
             regroup(slot, checkpoint, solo, now);
         }
-        MemberEnd::Fallback { budget } => {
-            count_pass(slot, "fell_back");
-            fall_back(slot, budget, now);
+        MemberEnd::Fallback { budget, checkpoint } => {
+            if held_until(network_config, j).is_some() && slot.retry_together(Some(checkpoint), now)
+            {
+                count_pass(slot, "regrouped");
+                slot.line = TOGETHER_AGAIN.into();
+            } else {
+                count_pass(slot, "fell_back");
+                fall_back(slot, budget, now);
+            }
         }
     }
     if slot
@@ -1363,6 +1402,8 @@ fn regroup(slot: &mut Slot, checkpoint: Option<Checkpoint>, solo: bool, now: Ins
         "regrouping".into()
     };
 }
+
+const TOGETHER_AGAIN: &str = "the endpoint failed a shared walk; walking together again";
 
 /// A member whose shared read failed: it walks next, alone, with what it had
 /// left; the walk after that is alone too, on a whole budget.
@@ -2446,13 +2487,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_endpoint_delays_its_fallbacks_without_consuming_their_budget() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = axum::Router::new().route(
-            "/",
-            axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
-        );
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = unavailable_endpoint().await;
         let config = network_config(vec![
             projection("a", &url),
             projection("b", &url),
@@ -2477,6 +2512,43 @@ mod tests {
                 assert_eq!(s.due, now);
             }
         }
+    }
+
+    /// An endpoint that answers every request with HTTP 503.
+    async fn unavailable_endpoint() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    /// Slots that can share fall due together after a hold, whenever each one
+    /// met it, and one that a peer could invite early still can be.
+    #[tokio::test]
+    async fn a_hold_leaves_the_slots_that_can_share_due_together() {
+        let url = unavailable_endpoint().await;
+        let config = network_config(vec![projection("a", &url), projection("b", &url)]);
+        let rpc =
+            crate::chain_index::rpc::Rpc::at(&config.http, &url).with_cooldowns(&config.cooldowns);
+        assert!(rpc.head_block().await.is_err());
+        let until = config.cooldowns.until(&url).unwrap();
+        let mut slots: Vec<Slot> = config
+            .projections
+            .iter()
+            .map(|p| slot(p, Some(checkpoint(98)), Instant::now()))
+            .collect();
+        slots[1].invitable = true;
+        assert!(defer_for_rpc(&config, 0, &mut slots[0]));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(defer_for_rpc(&config, 1, &mut slots[1]));
+        assert_eq!(slots[0].due, slots[1].due);
+        assert!(slots[0].due >= until && slots[0].due <= until + Duration::from_secs(1));
+        assert_eq!(companions(&config, &slots, 1, slots[1].due), [0]);
+        assert!(!slots[0].invitable && slots[1].invitable);
     }
 
     /// A member out of step keeps the checkpoint it was read at, not the one

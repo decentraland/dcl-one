@@ -177,6 +177,7 @@ struct FakeChain {
     finalized_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Every request in arrival order, as [`call_tag`] names it.
     calls: Mutex<Vec<String>>,
+    outage: Mutex<Option<Outage>>,
     /// What `eth_chainId` answers (137 unless a test moves it).
     chain_id: std::sync::atomic::AtomicU64,
     /// Refuse every header read by number (a backend that does not answer).
@@ -322,6 +323,7 @@ impl FakeChain {
             heads_waiting: AtomicUsize::new(0),
             finalized_gate: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
+            outage: Mutex::new(None),
             chain_id: std::sync::atomic::AtomicU64::new(137),
             fail_headers: std::sync::atomic::AtomicBool::new(false),
             missing_headers: Mutex::new(Vec::new()),
@@ -392,6 +394,31 @@ fn hex_u64(v: &Value) -> u64 {
 /// The fake chain's block time: two seconds a block from 1,600,000,000.
 fn time_of(block: u64) -> i64 {
     1_600_000_000 + 2 * block as i64
+}
+
+/// From the next walk on, HTTP 503 for `failing` requests whose [`call_tag`]
+/// is `like`, or a `like` with more after it, once `answered` succeeded.
+struct Outage {
+    like: &'static str,
+    answered: usize,
+    failing: usize,
+    walking: bool,
+}
+
+impl Outage {
+    fn meets(&mut self, tag: &str) -> bool {
+        self.walking |= tag == "chain id";
+        let alike = |rest: &str| rest.is_empty() || rest.starts_with(' ');
+        if !self.walking || self.failing == 0 || !tag.strip_prefix(self.like).is_some_and(alike) {
+            return false;
+        }
+        if self.answered > 0 {
+            self.answered -= 1;
+            return false;
+        }
+        self.failing -= 1;
+        true
+    }
 }
 
 /// One request as the request-order test pins it: the method and the
@@ -476,7 +503,11 @@ async fn rpc(
     }
     chain.open.lock().push(tag.clone());
     let _open = Open(&chain, tag.clone());
+    let out = chain.outage.lock().as_mut().is_some_and(|o| o.meets(&tag));
     chain.calls.lock().push(tag);
+    if out {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let finalized_gate = chain.finalized_gate.lock().clone();
     if let Some(gate) = finalized_gate
         && body["method"] == "eth_getBlockByNumber"
@@ -15741,7 +15772,7 @@ mod supervisor {
         let budgets: Vec<_> = ends
             .iter()
             .map(|(slot, end)| match end {
-                chain_group::MemberEnd::Fallback { budget } => (*slot, *budget),
+                chain_group::MemberEnd::Fallback { budget, .. } => (*slot, *budget),
                 _ => panic!("member {slot} did not fall back"),
             })
             .collect();
@@ -17039,12 +17070,14 @@ mod supervisor {
         let hooked = |inner: Arc<dyn ChainIndex>| -> MakeIndex {
             let (fold_gate, fold_armed, folding) =
                 (fold_gate.clone(), fold_armed.clone(), folding.clone());
+            let trace = chain.clone();
             Arc::new(move || {
                 Arc::new(Hooked {
                     inner: Some(inner.clone()),
                     armed_fold_gate: Some(fold_gate.clone()),
                     armed: fold_armed.clone(),
                     entered: folding.clone(),
+                    fold_trace: Some(trace.clone()),
                     ..Hooked::default()
                 }) as Arc<dyn ChainIndex>
             })
@@ -17105,6 +17138,106 @@ mod supervisor {
             meanwhile(&self.chain);
             self.fold_armed.store(false, Ordering::SeqCst);
             self.fold_gate.add_permits(2);
+        }
+    }
+
+    const PAIR: [&str; 2] = [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA];
+
+    /// The pair stands at 998 when the head moves to 1,100 and its next
+    /// shared walk meets an outage: `failing` requests like `like` fail after
+    /// `answered` good ones. Returns the requests from that walk until both
+    /// published at 1,098, failed ones included, and the counts.
+    async fn recovery(
+        like: &'static str,
+        answered: usize,
+        failing: usize,
+    ) -> Option<(Vec<String>, Counts)> {
+        let db = ScratchDb::create().await?;
+        let (_recording, counts) = counting();
+        let p = paired(&db, vec![], Duration::from_secs(60)).await;
+        p.between_turns(|chain| {
+            chain.calls.lock().clear();
+            *chain.head.lock() = 1_100;
+            *chain.outage.lock() = Some(Outage {
+                like,
+                answered,
+                failing,
+                walking: false,
+            });
+        })
+        .await;
+        for indexer in PAIR {
+            eventually("each published at 1,098", || async {
+                last_block(&db.pool, indexer).await == 1_098
+                    && published(&db.pool, indexer, ChainNet::Matic).await
+            })
+            .await;
+        }
+        assert!(p.jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let mut calls = std::mem::take(&mut *p.chain.calls.lock());
+        let failed = p.chain.outage.lock().take().unwrap().failing;
+        assert_eq!(failed, 0, "the outage was not met: {calls:?}");
+        calls.drain(..calls.iter().position(|t| t == "chain id").unwrap());
+        let last = PAIR.map(|i| {
+            let published = format!("published {i}");
+            calls.iter().position(|t| *t == published).unwrap()
+        });
+        calls.truncate(last[0].max(last[1]));
+        calls.retain(|t| !t.starts_with("folded ") && !t.starts_with("published "));
+        println!(
+            "{failing} failed '{like}': {} requests {calls:?}",
+            calls.len()
+        );
+        db.drop().await;
+        Some((calls, counts))
+    }
+
+    /// The number of requests that open a walk.
+    fn walks(calls: &[String]) -> usize {
+        calls.iter().filter(|t| *t == "chain id").count()
+    }
+
+    /// The members of a shared walk whose window read met a failed endpoint
+    /// walk together again after the hold.
+    #[tokio::test]
+    async fn a_failed_shared_window_is_read_again_by_the_group() {
+        let Some((calls, counts)) = recovery("logs", 0, 1).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 2, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "regrouped"), 1);
+            assert_eq!(counts.passes(indexer, "fell_back"), 0);
+            assert_eq!(counts.passes(indexer, "failed"), 0);
+        }
+    }
+
+    /// The same when the endpoint fails before the walk has opened.
+    #[tokio::test]
+    async fn a_shared_walk_that_could_not_open_is_opened_again_by_the_group() {
+        let Some((calls, counts)) = recovery("chain id", 0, 2).await else {
+            return;
+        };
+        // The refused read, its repeat, and the one shared walk.
+        assert_eq!(walks(&calls), 3, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "failed"), 1);
+            assert_eq!(counts.passes(indexer, "fell_back"), 0);
+        }
+    }
+
+    /// Only once in a row: when the group's retry fails too, each member goes
+    /// on alone.
+    #[tokio::test]
+    async fn a_second_failed_shared_window_sends_each_member_on_alone() {
+        let Some((calls, counts)) = recovery("logs", 0, 2).await else {
+            return;
+        };
+        assert_eq!(walks(&calls), 4, "{calls:?}");
+        for indexer in PAIR {
+            assert_eq!(counts.passes(indexer, "regrouped"), 1);
+            assert_eq!(counts.passes(indexer, "fell_back"), 1);
+            assert_eq!(counts.passes(indexer, "failed"), 0);
         }
     }
 
