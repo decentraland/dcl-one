@@ -35,11 +35,11 @@ ok
 cell jog_n3 | S2/S5 jog | N3 30 ms, 10% loss | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.40 m8_backward=1 m13_h_p95=30.0]
 '''
 
-# One cell under jitter in two runs: the pairs the received states leave not one cubic and the pairs
-# the shared edges clamp are measures of either run.
-M5_SHIPPED = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=32.0 m5_step_p95=0.50 m5_shared_break_pct=0.0]
+# One cell under jitter in two runs, each classing the pairs as its own edges draw them: the
+# two-piece edges step a third of them, the shared edges clamp some and step none.
+M5_SHIPPED = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=32.0 m5_step_p95=0.50 m5_clamped_pct=0.0]
 '''
-M5_SHARED = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=32.0 m5_step_p95=0.50 m5_shared_break_pct=8.0]
+M5_SHARED = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=8.0 m5_step_p95=- m5_clamped_pct=8.0]
 '''
 
 FIELDS = ('past', 'pos', 'peak', 'jerks')
@@ -90,17 +90,22 @@ class RigTableTest(unittest.TestCase):
         self.assertIn('| M13 E_play horizontal P95, cm | ≤ 10 (N0–N1) | 12.0 ✗ | 4.0 |', lines[clean:n3])
         self.assertNotIn('jog_n4', report)
 
-    def test_holds_every_column_to_the_same_bars_whatever_its_edges(self):
+    def test_holds_every_column_to_the_same_bars_on_the_pairs_its_edges_drew(self):
         lines = rig_table.edges_report(self.parse(M5_SHIPPED), self.parse(M5_SHARED)).splitlines()
         cell = lines[lines.index('jog_n1'):]
-        self.assertIn('| M5 pairs on smooth motion not one cubic, % | < 5 | 32.0 ✗ | 32.0 ✗ |', cell)
-        self.assertIn('| M5 step of stepped pairs on smooth motion P95, m/s | ≤ 0.13 | 0.50 ✗ | 0.50 ✗ |', cell)
-        self.assertIn('| M5 pairs on smooth motion the shared edges clamp, % |  | 0.0 | 8.0 |', cell)
+        self.assertIn('| M5 pairs on smooth motion not one cubic, % | < 5 | 32.0 ✗ | 8.0 ✗ |', cell)
+        self.assertIn('| M5 step of stepped pairs on smooth motion P95, m/s | ≤ 0.13 | 0.50 ✗ | - |', cell)
+        self.assertIn('| M5 pairs on smooth motion drawn as one cubic with a slope clamped, % |  | 0.0 | 8.0 |', cell)
+        # a label's own bars are escaped, so each row keeps its columns
+        self.assertTrue(all(line.replace('\\|', '').count('|') == 5 for line in cell if line.startswith('| M5')),
+                        cell)
 
     def test_labels_two_runs_of_the_same_edges_by_their_files(self):
         shipped = self.parse(SHIPPED_OUTPUT)
         lines = rig_table.edges_report(shipped, shipped, ('main', 'head')).splitlines()
         self.assertEqual(lines[2], '| Metric | Bar | main | head |')
+        self.assertEqual(rig_table.column_names('main/rig.txt', 'head/rig.txt'), ('main/rig.txt', 'head/rig.txt'))
+        self.assertEqual(rig_table.column_names('main.txt', 'head.txt'), ('main', 'head'))
 
     def run_script(self, text, *options, other=None):
         with tempfile.TemporaryDirectory() as tmp:
