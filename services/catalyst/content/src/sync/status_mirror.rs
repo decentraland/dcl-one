@@ -212,19 +212,6 @@ impl SyncStatus {
         }
     }
 
-    /// The stored frontier, for a process that leads the sync before it ever
-    /// followed: only a follower's refresh reads it otherwise.
-    pub(crate) async fn load_frontier(&self, pool: &PgPool) {
-        match read(pool).await {
-            Ok(Some(Published {
-                frontier_ms: Some(ms),
-                ..
-            })) => self.advance_sync_frontier_ms(ms),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "could not read the stored sync frontier"),
-        }
-    }
-
     async fn load_snapshot(&self, pool: &PgPool, generation: u64) {
         #[cfg(test)]
         self.follower
@@ -463,11 +450,17 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
             return;
         };
-        let leader = SyncStatus::default();
-        publish(&pool, &leader, "previous").await.unwrap();
-        leader.load_frontier(&pool).await;
-        assert_eq!(leader.state(), SyncState::Bootstrapping);
-        assert!(!leader.admits_entry(), "a first sync");
+        publish(&pool, &SyncStatus::default(), "previous")
+            .await
+            .unwrap();
+        let started = async || {
+            let process = Arc::new(SyncStatus::default());
+            process.attach_fleet(pool.clone());
+            process.refresh().await;
+            assert_eq!(process.state(), SyncState::Bootstrapping);
+            process
+        };
+        assert!(!started().await.admits_entry(), "a first sync");
 
         sqlx::query(
             "INSERT INTO content.system_properties (key, value) VALUES ($1, '1700000000000')",
@@ -476,7 +469,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        leader.load_frontier(&pool).await;
+        let leader = started().await;
         assert_eq!(leader.sync_frontier_ms(), Some(1_700_000_000_000));
         assert!(leader.admits_entry() && !leader.is_ready());
         assert!(!leader.takes_some_deploys());

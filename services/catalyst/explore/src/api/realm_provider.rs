@@ -2,8 +2,8 @@
 //! doc unity-explorer boots Genesis City from; `GET /realms`, `GET /status`
 //! and service probes. Serve adds the statistics handler for `/hot-scenes`.
 //! The content block reads the node's sync status
-//! directly. Entry requires `Syncing` content and, when attached, a healthy
-//! comms core. A 503 keeps the diagnostic document and the same core counts.
+//! directly. Entry requires content that follows its peers, or followed them
+//! before and is catching up, and, when attached, a healthy comms core. A 503 keeps the diagnostic document and the same core counts.
 
 use crate::shared::health::{SERVER_PASS, status_checks_router_with};
 use crate::shared::routing::{erase, get};

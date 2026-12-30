@@ -28,9 +28,13 @@ one entry. A `?catalyst=` query cannot select a different deployment.
   document, including `healthy: false` and `acceptingUsers: false`.
   Content that reports `Bootstrapping` also allows entry when the database
   holds a sync frontier: the node has followed its peers before, and every
-  release starts a new sync leader that catches up from there. Its document
-  still says `Bootstrapping` and `content.healthy: false`. A first sync has
-  no frontier and keeps entry closed.
+  release starts a new sync leader that catches up from each peer's stored
+  position. The frontier has no age limit. The document still says
+  `Bootstrapping` and `content.healthy: false`. The root content `/about`
+  and the deployment gates keep waiting for the catch-up.
+  A first sync keeps entry closed until it reports `Syncing`. Only with
+  `PHASED_SYNC=false` does it open earlier, because it then stores a
+  frontier as each peer settles.
   An attached population reader is unhealthy before its first update and
   when its last update is more than 90 seconds old. An unknown count within
   that window, a known zero and an intentionally absent Comms attachment

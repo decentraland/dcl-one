@@ -535,8 +535,11 @@ impl SyncStatus {
     /// has followed them before (the stored frontier) and is catching up, as
     /// every new sync leader does.
     pub fn admits_entry(&self) -> bool {
-        self.is_ready()
-            || (self.state() == SyncState::Bootstrapping && self.sync_frontier_ms().is_some())
+        match self.state() {
+            SyncState::Syncing | SyncState::PartiallySynced { .. } => true,
+            SyncState::Bootstrapping => self.sync_frontier_ms().is_some(),
+            SyncState::Failed => false,
+        }
     }
 
     /// Set when the process serves unsynced while `SYNC_SOURCE` names a peer
