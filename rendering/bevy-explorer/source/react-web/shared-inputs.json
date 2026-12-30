@@ -1287,6 +1287,10 @@
           "kind": "regular"
         },
         {
+          "name": "relay-refusal.ts",
+          "kind": "regular"
+        },
+        {
           "name": "reportedText.test.ts",
           "kind": "regular"
         },

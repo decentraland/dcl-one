@@ -2409,6 +2409,47 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         m.untouched();
       });
 
+      describe("when the relay doesn't cover the authorization", () => {
+        const answers = (body: object, status = 503) => {
+          const before = globalThis.fetch;
+          let posts = 0;
+          globalThis.fetch = (async (url: string, init?: RequestInit) => {
+            if (!String(url).endsWith("/transactions")) return before(url, init);
+            posts++;
+            return new Response(JSON.stringify({ ok: false, ...body }), { status });
+          }) as typeof fetch;
+          return () => posts;
+        };
+
+        it("asks before its owner pays for it, approves exactly what was shown, and then signs the offer", async () => {
+          let sent = (): number => 0;
+          const m = await start({ allowance: () => (sent() ? 180n * WHOLE : 0n) });
+          sent = () => m.wallet.sent.length;
+          const posts = answers({ code: "high_congestion", not_sent: true });
+          press("Authorize");
+          const pays = await screen.findByTestId("shop-offer-pays");
+          expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. You can wait, or send it now from your wallet and pay the network fee in POL.");
+          expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
+          fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+          fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));
+          expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+          expect(decodeFunctionData({ abi: ERC20_ABI, data: m.wallet.sent[0]!.data as Hex })).toMatchObject({ functionName: "approve", args: [expect.stringMatching(new RegExp(MARKET, "i")), 180n * WHOLE] });
+          expect([posts(), m.wallet.sent.length, m.posted.length]).toEqual([1, 1, 1]);
+        });
+
+        it.each([
+          ["the relay doesn't say that it sent nothing", { code: "high_congestion" }, 503],
+          ["it only asks to wait", { code: "rate_limited", not_sent: true }, 429],
+        ])("never offers it when %s", async (_, body, status) => {
+          const m = await start();
+          answers(body, status);
+          press("Authorize");
+          expect(await within(complete()).findByRole("alert")).toBeInTheDocument();
+          expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+          expect(m.wallet.sent).toHaveLength(0);
+        });
+      });
+
       it("goes straight to the signature when they are authorized already", async () => {
         const m = await start({ allowance: 180n * WHOLE });
         expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();

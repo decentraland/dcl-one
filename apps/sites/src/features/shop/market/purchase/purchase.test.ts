@@ -560,6 +560,35 @@ describe("bids are MANA only", () => {
       await expect(approvingOnly({ request } as never, terms, 1n).request({ method: "eth_accounts" })).resolves.toEqual([terms.account]);
     });
 
+    describe("once its owner chose to pay the fee", () => {
+      const send = async (over: Record<string, string> = {}, amount = manaFromWhole(180)) => {
+        const request = vi.fn(async () => "0xhash");
+        const data = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [terms.spender as Hex, amount] });
+        const tx = { from: terms.account, to: manaToken(CHAIN.POLYGON).address, data, ...over };
+        return { request, answer: approvingOnly({ request } as never, terms, manaFromWhole(180), true).request({ method: "eth_sendTransaction", params: [tx] }) };
+      };
+
+      it("sends the approval that was shown", async () => {
+        await expect((await send()).answer).resolves.toBe("0xhash");
+      });
+
+      it.each([
+        ["another amount", () => send({}, manaFromWhole(181))],
+        ["another account", () => send({ from: BOOK.creator })],
+        ["another contract", () => send({ to: BOOK.collection })],
+        ["a value with it", () => send({ value: "0x1" })],
+      ])("refuses %s", async (_, asked) => {
+        const { request, answer } = await asked();
+        await expect(answer).rejects.toThrow(/isn't the approval you were shown/);
+        expect(request).not.toHaveBeenCalled();
+      });
+
+      it("signs nothing", async () => {
+        const request = vi.fn();
+        await expect(approvingOnly({ request } as never, terms, 1n, true).request({ method: "eth_signTypedData_v4", params: [] })).rejects.toThrow(/isn't the approval you were shown/);
+      });
+    });
+
     it.each(["eth_sendTransaction", "eth_sign", "eth_signTypedData", "personal_sign", "wallet_sendCalls", "wallet_switchEthereumChain"])("refuses %s", async (method) => {
       const request = vi.fn();
       await expect(approvingOnly({ request } as never, terms, 1n).request({ method, params: [] })).rejects.toThrow(/isn't the approval you were shown/);
