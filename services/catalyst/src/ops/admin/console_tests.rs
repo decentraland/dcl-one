@@ -2566,13 +2566,14 @@ async fn place_reports_are_listed_and_settled_behind_the_console_switch() {
         (Some("resolved"), Some("removed"), Some(operator.as_str())),
         "{body}"
     );
-    // A named moderator is kept, and an open report is settled by nobody.
+    // The session settles it, whoever the body names, and nobody an open one.
     for (patch, by) in [
         (
             json!({ "status": "dismissed", "resolved_by": "Jane" }),
-            Some("Jane"),
+            Some(operator.as_str()),
         ),
         (json!({ "status": "open" }), None),
+        (json!({ "status": "open", "resolved_by": "Jane" }), None),
     ] {
         let mut request = patch;
         request["id"] = json!(id.to_string());
