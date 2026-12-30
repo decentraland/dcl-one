@@ -72,7 +72,10 @@ impl PacedLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loop_pacing::tests::{ms, T};
+    use crate::loop_pacing::{
+        tests::{ms, T},
+        LOOP_FLOOR,
+    };
 
     #[test]
     fn the_loop_keeps_the_grid_and_its_waits_clear_of_it_by_the_sleepers_accuracy() {
@@ -86,6 +89,24 @@ mod tests {
             grid - paced.last_wait_end,
             Duration::new(0, pacing.sleeper.native_accuracy_ns())
         );
+    }
+
+    /// What was sent ahead of the loop comes out of the floor. A deadline on the grid already has
+    /// it in it, and so does the next frame's.
+    #[test]
+    fn the_time_spent_ahead_of_the_loop_comes_out_once() {
+        let mut pacing = LoopPacing::default();
+        let s = Instant::now();
+        let early = ms(0.6);
+        pacing.grid.next_frame_end = s + ms(9.0);
+        assert_eq!(pacing.begin(s - early, Some(T)).deadline, s + ms(9.0));
+        assert_eq!(pacing.grid.next_frame_end, s + ms(9.0) + T);
+
+        // after a long frame
+        pacing.grid.next_frame_end = s - ms(5.0);
+        let floor = s - early + LOOP_FLOOR;
+        assert_eq!(pacing.begin(s - early, Some(T)).deadline, floor);
+        assert_eq!(pacing.grid.next_frame_end, floor + T);
     }
 
     /// With a frame cap the loop's end sleeps to the deadline; uncapped it returns at once.

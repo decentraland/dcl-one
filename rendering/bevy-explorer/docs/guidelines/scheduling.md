@@ -220,7 +220,10 @@ settled:
   before it) and movement info (`broadcast_movement_info`), and the raycasts of the movement scene
   alone. The other scenes' raycasts stay in `SceneSets::Input`.
 - `Send`: `send_scene_updates` with that scene alone in the queue, unless it still owes a reply.
-  The loop then leaves it out of its own queue.
+  The loop then leaves it out of its own queue, and counts the time the send took as its own
+  (`MovementScene::early_send`): its bounds, the 1 ms floor among them, run from that much before
+  its start. Otherwise the pass it no longer needs for this scene would go to others, on top of the
+  send. One pass always runs, so replies are taken and another scene gets a tick.
 
 The input is of this frame. The camera, the player and the colliders the raycasts meet are where
 the last `PostUpdate` left them, as they are in the loop. What the scene gets a frame later than in

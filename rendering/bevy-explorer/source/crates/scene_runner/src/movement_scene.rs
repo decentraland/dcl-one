@@ -9,13 +9,14 @@
 //! engine looks for the reply once more, right before the movement step ([`take_late_reply`]). It
 //! never waits for it.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use bevy::{input::InputSystem, math::FloatOrd, prelude::*};
 use common::sets::{MovementSceneSets, SceneSets};
 use dcl_types::{SceneId, SceneResponse, TryRecvError, SCENE_RESPONSE_CAPACITY};
 use input_manager::InputManagerSet;
 use ui_core::ui_actions::UiFocusActionSet;
+use web_time::Instant;
 
 use crate::{
     can_tick,
@@ -33,6 +34,9 @@ pub struct MovementScene {
     held: VecDeque<(SceneId, SceneResponse)>,
     /// Set while the loop's schedule receives from that scene alone and sends nothing.
     pub(crate) taking_late_reply: bool,
+    /// How long this frame's tick took to send ahead of the scene loop, which counts it as its own
+    /// time.
+    pub(crate) early_send: Duration,
 }
 
 impl SceneUpdates {
@@ -83,13 +87,24 @@ pub fn take_late_reply(world: &mut World) {
     updates.movement_scene.taking_late_reply = false;
 }
 
-/// Queues the movement scene alone for `send_scene_updates`, unless it still owes a reply. The loop
-/// builds its own queue, which leaves out a scene that was sent this frame's tick.
+/// Sends the movement scene its tick, if one is due.
+fn send_early_tick(world: &mut World) {
+    let start = Instant::now();
+    if world.run_system_cached(queue_movement_scene).unwrap() {
+        world.run_system_cached(send_scene_updates).unwrap();
+        let mut updates = world.resource_mut::<SceneUpdates>();
+        updates.movement_scene.early_send = start.elapsed();
+    }
+}
+
+/// Queues the movement scene alone for `send_scene_updates`, unless it still owes a reply, and
+/// returns whether it did. The loop builds its own queue, which leaves out a scene that was sent
+/// this frame's tick.
 fn queue_movement_scene(
     scenes: Query<(&RendererSceneContext, Has<SuperUserScene>), Without<SceneLoading>>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
-) {
+) -> bool {
     let now = time.elapsed_secs_f64();
     let due = updates.movement_scene.entity.filter(|scene| {
         scenes.get(*scene).is_ok_and(|(context, super_user)| {
@@ -99,6 +114,7 @@ fn queue_movement_scene(
     let queue = due.map(|scene| (scene, FloatOrd(0.0)));
     updates.scene_queue = queue.into_iter().collect();
     updates.eligible_jobs = updates.scene_queue.len();
+    due.is_some()
 }
 
 pub(crate) struct MovementScenePlugin;
@@ -114,12 +130,7 @@ impl Plugin for MovementScenePlugin {
                 .after(SceneSets::UiActions)
                 .after(UiFocusActionSet),
         );
-        app.add_systems(
-            PreUpdate,
-            (queue_movement_scene, send_scene_updates)
-                .chain()
-                .in_set(MovementSceneSets::Send),
-        );
+        app.add_systems(PreUpdate, send_early_tick.in_set(MovementSceneSets::Send));
     }
 }
 

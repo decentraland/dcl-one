@@ -28,7 +28,7 @@ use crate::{
     send_scene_updates, update_scene_priority,
     update_world::CrdtExtractors,
     CrdtSnapshotEvent, EntityAllocatedEvent, HudFullscreen, InteractableArea, MobileUiEmulation,
-    SceneProfileEvent, SceneThreadHandle, Toasts,
+    SceneLoopTiming, SceneProfileEvent, SceneThreadHandle, Toasts,
 };
 
 /// When in a frame the movement scene answers the ticks it was sent.
@@ -236,6 +236,41 @@ fn a_scene_that_keeps_to_the_loop_is_sent_its_tick_there() {
     let runtime = run(&mut app, 2);
     assert_eq!(runtime.sent, [0]);
     assert_eq!(runtime.steps, [(0, 0), (1, 1)], "too late to be answered");
+}
+
+#[test]
+fn a_tick_that_is_slow_to_send_leaves_the_loop_one_pass() {
+    let mut app = app(Answers::Never);
+    let world = app.world_mut();
+    let movement_scene = world.resource::<Runtime>().scene;
+    // two scenes are due a tick, and a third has replied to its last
+    let mut due = [(); 2].map(|_| running_scene(world).1);
+    let (owing, _ticks) = running_scene(world);
+    put_in_flight(world, owing);
+    answer(world.resource::<SceneUpdates>(), owing);
+    world.resource_mut::<SceneLoopSchedule>().add_systems(
+        (|updates: Res<SceneUpdates>| {
+            let deadline = updates.loop_end_time;
+            assert!(Instant::now() > deadline, "the send took the whole floor");
+        })
+        .before(SceneLoopSets::SendToScene),
+    );
+
+    world.run_schedule(PreUpdate);
+    assert!(in_flight(world, movement_scene));
+    let mut updates = world.resource_mut::<SceneUpdates>();
+    let early_send = &mut updates.movement_scene.early_send;
+    assert!(*early_send > Duration::ZERO);
+    *early_send = FRAME;
+    world.run_schedule(Update);
+
+    let timing = world.resource::<SceneLoopTiming>();
+    assert_eq!(timing.scene_schedule_run_count, 1);
+    let sent = due.iter_mut().filter_map(|ticks| ticks.try_recv().ok());
+    assert_eq!(sent.count(), 1);
+    assert!(!in_flight(world, owing));
+    let updates = world.resource::<SceneUpdates>();
+    assert_eq!(updates.movement_scene.early_send, Duration::ZERO);
 }
 
 #[test]
