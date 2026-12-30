@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { dispatchToolKey } from './tool-keys';
+import { dispatchToolKey, usedByTool } from './tool-keys';
 
 const keyEvent = (type: 'keydown' | 'keyup', key: string, repeat = false) =>
   ({
@@ -32,5 +32,17 @@ describe('when handing keys to tools', () => {
     expect(dispatchToolKey([listener], keyEvent('keydown', 'b', true))).toBe(false);
     expect(dispatchToolKey([listener], keyEvent('keydown', ']', true))).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('should keep a key a tool used from the editor for as long as it is held', () => {
+    const listener = vi.fn(() => true);
+    const [press, held, later] = [false, true, true].map(r => keyEvent('keydown', 'Delete', r));
+    dispatchToolKey([listener], press);
+    dispatchToolKey([listener], held);
+    expect([press, held].map(usedByTool)).toEqual([true, true]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    dispatchToolKey([listener], keyEvent('keyup', 'Delete'));
+    dispatchToolKey([listener], later);
+    expect(usedByTool(later)).toBe(false);
   });
 });

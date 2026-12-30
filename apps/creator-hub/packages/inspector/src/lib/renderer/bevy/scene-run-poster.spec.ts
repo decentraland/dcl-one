@@ -6,6 +6,7 @@ describe('createSceneRunPoster', () => {
   let options: {
     iframe: { focus: ReturnType<typeof vi.fn> };
     takeDeferredReload: ReturnType<typeof vi.fn>;
+    takeStage: ReturnType<typeof vi.fn>;
     reset: ReturnType<typeof vi.fn>;
     requestRunning: ReturnType<typeof vi.fn>;
     postRunning: ReturnType<typeof vi.fn>;
@@ -16,6 +17,7 @@ describe('createSceneRunPoster', () => {
     options = {
       iframe: { focus: vi.fn() },
       takeDeferredReload: vi.fn(() => false),
+      takeStage: vi.fn(() => false),
       reset: vi.fn(),
       requestRunning: vi.fn(),
       postRunning: vi.fn(),
@@ -68,6 +70,29 @@ describe('createSceneRunPoster', () => {
       expect(options.reset).toHaveBeenCalled();
       expect(options.requestRunning).toHaveBeenCalledWith(true);
       expect(options.postRunning).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the scene is run after a level was shown in it', () => {
+    beforeEach(() => {
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+      options.takeStage.mockReturnValue(true);
+      createSceneRunPoster(options)(true);
+    });
+
+    it('should run the scene once it is loaded without the level', () => {
+      expect(options.reset).toHaveBeenCalled();
+      expect(options.requestRunning).toHaveBeenCalledWith(true);
+      expect(options.postRunning).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the scene is paused with a level in it', () => {
+    it('should leave the scene as it is', () => {
+      options.takeStage.mockReturnValue(true);
+      createSceneRunPoster(options)(false);
+      expect(options.reset).not.toHaveBeenCalled();
+      expect(options.postRunning).toHaveBeenCalledWith(false);
     });
   });
 });

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 
@@ -9,6 +10,8 @@ import {
   BEVY_REALM_SUPERVISION_EVENT,
   type BevyRealmBuildEvent,
   type BevyRealmSupervisionEvent,
+  type RealmOptions,
+  type RealmUrls,
 } from '/shared/types/ipc';
 
 import { MAIN_WINDOW_ID } from '../mainWindow';
@@ -40,9 +43,9 @@ import {
  *
  * It's the same server the dev testing setup runs by hand — see the
  * `bevy-renderer-testing-setup` runbook. `--no-client` suppresses every
- * auto-launch (no deep-link, no browser); `--data-layer` is load-bearing:
- * without it `/data-layer` 404s and the inspector tree shows default entities
- * instead of the scene.
+ * auto-launch (no deep-link, no browser). `--data-layer` makes the server save the
+ * scene; it is left out, with no `wsUrl`, when the inspector saves it itself
+ * ({@link RealmOptions}), so two programs never write the same files.
  *
  * Lifecycle: one server per project path, started when the Bevy renderer becomes
  * active for that project and killed when the project closes (or on app quit via
@@ -67,8 +70,8 @@ type Realm = {
   child: Child;
   /** e.g. `http://localhost:8004` — fed to the inspector's `bevyRealm` config. */
   url: string;
-  /** e.g. `ws://localhost:8004/data-layer` — the inspector's `dataLayerRpcWsUrl`. */
-  wsUrl: string;
+  /** e.g. `ws://127.0.0.1:8004/data-layer?token=…` — the inspector's `dataLayerRpcWsUrl`. */
+  wsUrl?: string;
   port: number;
   /** It spawned the scene's Multiplayer Server (it left it to a preview otherwise). */
   servesMultiplayer: boolean;
@@ -161,7 +164,9 @@ const dependencyWatches: Map<string, DependencyWatch> = new Map();
 // In-flight start() per path. Serializes concurrent starts (a rapid renderer
 // toggle) so a second caller reuses the first's pending server instead of
 // spawning a duplicate, and lets kill() cancel a start that hasn't resolved yet.
-const starting: Map<string, Promise<{ url: string; wsUrl: string }>> = new Map();
+const starting: Map<string, Promise<RealmUrls>> = new Map();
+// What the editor asked of each scene's realm, kept across its restarts.
+const optionsByPath: Map<string, RealmOptions> = new Map();
 let shuttingDown = false;
 
 // Deliberate stops per path. A start reads the count before it prepares and spawns nothing
@@ -212,9 +217,10 @@ async function getEnv(path: string) {
 
 /**
  * Start (or reuse) the Bevy realm server for a project. Resolves once the server
- * is serving, returning the realm + data-layer URLs the inspector needs.
+ * is serving, returning the realm + data-layer URLs the inspector needs. `options`
+ * apply to a realm this starts, and to those that replace it until kill().
  */
-export function start(path: string): Promise<{ url: string; wsUrl: string }> {
+export function start(path: string, options?: RealmOptions): Promise<RealmUrls> {
   const existing = realms.get(path);
   if (isRealmRunning(existing)) {
     return Promise.resolve({ url: existing.url, wsUrl: existing.wsUrl });
@@ -225,6 +231,8 @@ export function start(path: string): Promise<{ url: string; wsUrl: string }> {
   const inFlight = starting.get(path);
   if (inFlight) return inFlight;
 
+  if (options) optionsByPath.set(path, options);
+
   const promise = startInternal(path).finally(() => {
     // Only clear if still ours — kill() or a later start may have replaced it.
     if (starting.get(path) === promise) starting.delete(path);
@@ -233,15 +241,25 @@ export function start(path: string): Promise<{ url: string; wsUrl: string }> {
   return promise;
 }
 
-async function startInternal(path: string): Promise<{ url: string; wsUrl: string }> {
+async function startInternal(path: string): Promise<RealmUrls> {
   const stopsBefore = deliberateStops.get(path) ?? 0;
   await stopRealm(path);
 
   const port = await getAvailablePort();
   const url = `http://localhost:${port}`;
-  const wsUrl = `ws://localhost:${port}/data-layer`;
+  // Only the editor on this machine uses the realm: it listens on the loopback address, and
+  // its data layer asks for a token made for this run, which the inspector gets in its URL.
+  // An sdk-commands that does not know DATA_LAYER_TOKEN ignores both it and the query.
+  const dataLayerToken = randomBytes(16).toString('hex');
+  const wsUrl = optionsByPath.get(path)?.editorSaves
+    ? undefined
+    : `ws://127.0.0.1:${port}/data-layer?token=${dataLayerToken}`;
   const spawnsServer = await spawnsMultiplayerServer(path);
-  const env = await getEnv(path);
+  const env = {
+    ...(await getEnv(path)),
+    HTTP_SERVER_HOST: '127.0.0.1',
+    DATA_LAYER_TOKEN: dataLayerToken,
+  };
   if ((deliberateStops.get(path) ?? 0) !== stopsBefore) throw new StartCancelled();
   watchDependencies(path);
   // A preview that already runs its own server keeps it; a second one would lose the room.
@@ -254,7 +272,7 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
       `${port}`,
       '--no-browser',
       '--no-client',
-      '--data-layer',
+      ...(wsUrl ? ['--data-layer'] : []),
       ...(leavesServer ? [NO_SERVER_FLAG] : []),
     ],
     cwd: path,
@@ -547,7 +565,7 @@ async function autoRestart(path: string, supervisor: Supervisor): Promise<void> 
   if (shuttingDown || supervisors.get(path) !== supervisor) return;
   supervisor.restarting = true;
   notify({ kind: 'restarting', path });
-  let realm: { url: string; wsUrl: string };
+  let realm: RealmUrls;
   try {
     realm = await start(path);
   } catch (error) {
@@ -600,7 +618,7 @@ async function stopRealm(path: string, hint = REALM_SERVER_PREVIEW_HINT): Promis
  * A realm that is still booting (an automatic restart, say) is awaited through start(), and
  * this reports it as restarted: the automatic restart it may belong to no longer will.
  */
-export async function ensure(path: string): Promise<{ url: string; wsUrl: string }> {
+export async function ensure(path: string): Promise<RealmUrls> {
   dropSupervisor(path);
   const realm = getRealm(path);
   if (realm) return { url: realm.url, wsUrl: realm.wsUrl };
@@ -622,6 +640,7 @@ export async function kill(path: string): Promise<void> {
   dropSupervisor(path);
   deliberateStops.set(path, (deliberateStops.get(path) ?? 0) + 1);
   serverUnavailable.delete(path);
+  optionsByPath.delete(path);
   unwatchDependencies(path);
   await stopRealm(path);
   clearRealmDown(path);

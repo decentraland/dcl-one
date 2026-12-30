@@ -12,17 +12,18 @@ import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { useShopServices } from "../../checkout/services";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { readOpenOffers } from "../../market/purchase/offerAllowance";
-import { landCategoryOf } from "@shop/land/contracts";
+import { isNameRegistrar, landCategoryOf } from "@shop/land/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import type { ManaWei } from "@shop/model/money";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
-import { useEthereumByEmail } from "../../market/ethereum/capability";
+import { ethereumWalletNow, useEthereumByEmail, type EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
+import { BoughtName } from "./BoughtName";
 import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
 
 export type EthereumPayListing = EthereumListing & {
@@ -146,8 +147,8 @@ function useListedPurchase({ open, item, token, listing, manaQuote, loadTrade = 
   if (estate && now.data && !now.data.asShown) return { purchase: null, fault: "estate-changed" };
   if ((tradeId !== null && !trade.data) || (estate && !now.data)) return { purchase: null, fault: null };
   if (trade.data) return { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
-  const { chainId, contractAddress, tokenId, price, marketplaceAddress } = listing;
-  const order = { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
+  const { chainId, contractAddress, tokenId, orderId, price, marketplaceAddress } = listing;
+  const order = { id: orderId, contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 
@@ -235,6 +236,13 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     reportedNow.current = reported;
   }, [reported]);
   const unreported = () => !reportedNow.current;
+  // What the account confirms of a NAME covers taking over its ENS record next, held to the wallet it had on that press.
+  const usedName = isNameRegistrar(token.contractAddress);
+  const pressedWith = useRef<EthereumWallet | null>(null);
+  const press = (confirm: () => Promise<boolean>) => {
+    if (usedName && account) pressedWith.current = ethereumWalletNow(account.toLowerCase());
+    void confirm();
+  };
   const canPutAway = view.dismiss !== null && !view.tryAgain && (nothingOnSale || listed.fault !== null);
   const [notPutAway, setNotPutAway] = useState(false);
   const putAway = () => {
@@ -259,6 +267,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   // A failure (a step of it was kept) or a new fee that a new read finds behind another send: the screen says so, links that
   // send and reads again, as the notice would over nothing sent.
   const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
+  if (usedName && account && view.send?.kind === "complete")
+    return <BoughtName bought={view.send} txUrl={view.txUrl} usd={view.usd} token={token} account={account} item={item} confirmed={view.recordMax} pressedWith={pressedWith} onMyItems={onMyItems} onClose={onClose} env={env} />;
   if (view.send)
     return (
       <ShopEthereumSend
@@ -268,7 +278,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         busy={view.busy}
         changed={changed}
         reported={reported}
-        onConfirmFee={() => void view.confirmFee(unreported)}
+        onConfirmFee={() => press(() => view.confirmFee(unreported))}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
@@ -302,7 +312,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         usd={view.usd}
         blocked={reported ? "reported" : changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={() => void view.confirm(unreported)}
+        onConfirm={() => press(() => view.confirm(unreported))}
         onClose={wait}
       />
     );
@@ -317,6 +327,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
       onItsWay={funding.onItsWay}
       onContinue={() => setReviewing(true)}
       onRetry={view.refresh}
+      ethUsd={view.usd.eth}
       onClose={onClose}
     />
   );

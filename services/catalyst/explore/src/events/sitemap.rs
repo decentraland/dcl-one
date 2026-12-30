@@ -1,6 +1,6 @@
 //! The events site's sitemaps: `GET /events/sitemap.xml` (the index: the
-//! static and schedules maps, then one events page per 100 approved
-//! events), `/events/sitemap.static.xml`, `/events/sitemap.events.xml?page=`
+//! static and schedules maps, then one events page per 100 approved,
+//! undeleted events), `/events/sitemap.static.xml`, `/events/sitemap.events.xml?page=`
 //! and `/events/sitemap.schedules.xml`, every location on the events site
 //! (`EVENTS_BASE_URL`, the old default `https://events.decentraland.org`).
 
@@ -48,10 +48,11 @@ fn open(tag: &str) -> String {
 
 pub async fn sitemap_index(State(state): State<SharedState>) -> Result<Response, ApiError> {
     let base = &state.settings.events_base_url;
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM explore.event WHERE approved IS TRUE")
-            .fetch_one(&state.pool)
-            .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM explore.event WHERE approved IS TRUE AND deleted IS FALSE",
+    )
+    .fetch_one(&state.pool)
+    .await?;
     let pages = if count <= 0 {
         0
     } else {
@@ -204,5 +205,41 @@ mod tests {
             body,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"></urlset>"
         );
+    }
+
+    /// The index names one page per 100 events the pages list, so a deleted event never adds an empty page.
+    #[tokio::test]
+    async fn the_index_counts_only_the_events_its_pages_list() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use std::sync::Arc;
+        use tower::ServiceExt;
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO explore.event (id, name, approved, raw) \
+             SELECT gen_random_uuid()::text, 'e', true, jsonb_build_object('deleted_by_admin', n > 100) \
+             FROM generate_series(1, 101) n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let app = crate::router(Arc::new(crate::ExploreState::new(
+            pool,
+            crate::Settings::for_tests(),
+            None,
+        )));
+        let request = Request::get("/events/sitemap.xml")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("sitemap.events.xml?page=0"), "{body}");
+        assert!(!body.contains("sitemap.events.xml?page=1"), "{body}");
     }
 }

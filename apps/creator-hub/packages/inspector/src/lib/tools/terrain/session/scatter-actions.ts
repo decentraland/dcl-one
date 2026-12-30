@@ -182,16 +182,16 @@ export function scatterActions(shared: Shared) {
           shared.scatterEntities.delete(key);
         }
       }
-      const files: Record<string, Uint8Array> = {};
-      for (const parcel of dropModel(shared.scatterCopies, index)) {
-        files[scatterPath(parcel)] = encodeScatter(
-          shared.scatterCopies.get(parcelKey(parcel)) ?? [],
-        );
-      }
       shared.settings = {
         ...shared.settings,
         scatter: shared.settings.scatter.filter((_, i) => i !== index),
       };
+      const files: Record<string, Uint8Array> = {};
+      for (const parcel of shared.changeGround(({ copies }) => dropModel(copies, index))) {
+        files[scatterPath(parcel)] = encodeScatter(
+          shared.scatterCopies.get(parcelKey(parcel)) ?? [],
+        );
+      }
       files[SETTINGS_PATH] = encodeSettings(shared.settings);
       await shared.commit({ files, ecs });
       const { model: picked, mix } = shared.state.brush;

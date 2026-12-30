@@ -13,14 +13,14 @@ import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt
 import { AMOY, SEPOLIA } from "./places.mts";
 import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, stage } from "./stage.mts";
-import { showStaged, stagedTrade, type Staged } from "./staged.mts";
+import { onlyOf, showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
 const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
 const OLD_OFFERS = "an offer from before the marketplace of today, and the site has none";
-const STAGED_LISTING = "Staged: the listing. A real one costs gas to take down, so its owner's key signs one that only this run's windows are shown.";
-const STAGED_OFFER = "Staged: the offer. A real one costs gas to cancel, so its maker's key signs one that only this run's windows are shown.";
-const STAGED_OWNER = "Staged: who holds the token. The email account has none, so only this run's windows see it hold one of B's.";
+export const STAGED_LISTING = "Staged: the listing. A real one costs gas to take down, so its owner's key signs one that only this run's windows are shown.";
+export const STAGED_OFFER = "Staged: the offer. A real one costs gas to cancel, so its maker's key signs one that only this run's windows are shown.";
+export const STAGED_OWNER = "Staged: who holds the token. The email account has none, so only this run's windows see it hold one of B's.";
 const STAGED_RELAY = "Staged: the relay's answer. The site's own relay is never asked.";
 /** One that can't be staged, so only a run that sends can do it: `real` are its steps there. */
 const onlyForReal = (waiting: Variant, real: (c: Context) => Step[]): Variant => ({ ...waiting, sends: "both", steps: (c) => (c.gas ? real(c) : waiting.steps(c)) });
@@ -33,7 +33,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
   const first = (c: Context, gasless = false): Step[] => {
     let token!: Token;
     const gas = noGas(c.a);
-    const pays = (paid: boolean): Stops => (asked) => accepts("listing", [{ asset: token, price: c.price }], paid)(asked);
+    const pays = (paid: boolean): Stops => (asked) => onlyOf(c.b, token, accepts("listing", [{ asset: token, price: c.price }], paid))(asked);
     return [
       holds(c, c.b, (t) => (token = t)),
       ...onSale(c, c.b, () => token, c.price),
@@ -63,7 +63,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
           allowsMarketplace(c, c.b, true),
           ...sale(c, { from: c.a, to: c.b }, () => token, {
             name: "B buys it from its page, with no permission asked", by: c.b,
-            stops: (asked) => accepts("listing", [{ asset: token, price: c.price }], false)(asked),
+            stops: (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], false))(asked),
             async run(s) {
               await bar.during(() => buyTokenWithMana(c.b.page, c.sites, token, c.price, s));
               if (s.permissions()) throw new Error(`the Shop asked for ${s.permissions()} permissions, not none`);
@@ -160,8 +160,8 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
           allowsMarketplace(c, c.b, true),
           ...sale(c, { from: c.a, to: c.b }, () => token, {
             name: "B buys it, and the relay refuses to send it", by: c.b,
-            stops: (asked) => accepts("listing", [{ asset: token, price: c.price }], true)(asked),
-            asks: whenRelayIsDown((gas) => (asked) => accepts("listing", [{ asset: token, price: c.price }], gas)(asked)),
+            stops: (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], true))(asked),
+            asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], gas))(asked)),
             async run(s) {
               await fakeRelay(c.b, "refuses");
               await buyTokenWithMana(c.b.page, c.sites, token, c.price, s);
@@ -299,7 +299,7 @@ const DEAD = variants("UC-12", "A token that can't be bought", [
         c.gas ? {
           name: v === "c" ? "A takes it down" : "A changes its price", part: "when",
           actor: "A",
-          asks: [(asked) => cancels(token)(asked), ...(v === "d" ? [(asked: Asked) => signs("listing", token, changed)(asked)] : [])],
+          asks: [(asked) => onlyOf(c.a, token, cancels(token))(asked), ...(v === "d" ? [(asked: Asked) => signs("listing", token, changed)(asked)] : [])],
           async run(s) {
             await ownerAction(c.a.page, c.sites, token, v === "c" ? "owner-remove" : "owner-edit-price", s);
             await (v === "c" ? removeListing(c.a.page, s) : listToken(c.a.page, changed, s));
@@ -537,8 +537,8 @@ function anotherPrice(c: Context): Step[] {
     {
       name: "A sets another price, and takes the old listing down first", part: "when",
       actor: "A",
-      stops: (asked) => cancels(token)(asked),
-      asks: [(asked) => cancels(token)(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
+      stops: (asked) => onlyOf(c.a, token, cancels(token))(asked),
+      asks: [(asked) => onlyOf(c.a, token, cancels(token))(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
       async run(s) {
         await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
         await listToken(c.a.page, NEW_PRICE, s);
@@ -556,7 +556,7 @@ function takesDown(c: Context): Step[] {
     {
       name: "A takes it down", part: "when",
       actor: "A",
-      stops: (asked) => cancels(token)(asked),
+      stops: (asked) => onlyOf(c.a, token, cancels(token))(asked),
       async run(s) {
         await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
         await removeListing(c.a.page, s);
@@ -580,8 +580,8 @@ const EDIT = [
           {
             name: "A sets another price, the relay refuses, and A chooses to pay the fee", part: "when",
             actor: "A",
-            stops: (asked) => cancels(token, true)(asked),
-            asks: [...whenRelayIsDown((gas) => (asked) => cancels(token, gas)(asked)), (asked) => signs("listing", token, NEW_PRICE)(asked)],
+            stops: (asked) => onlyOf(c.a, token, cancels(token, true))(asked),
+            asks: [...whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, cancels(token, gas))(asked)), (asked) => signs("listing", token, NEW_PRICE)(asked)],
             async run(s) {
               await fakeRelay(c.a, "refuses");
               await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
@@ -610,8 +610,8 @@ const EDIT = [
           {
             name: "A takes it down, the relay refuses, and A chooses to pay the fee", part: "when",
             actor: "A",
-            stops: (asked) => cancels(token, true)(asked),
-            asks: whenRelayIsDown((gas) => (asked) => cancels(token, gas)(asked)),
+            stops: (asked) => onlyOf(c.a, token, cancels(token, true))(asked),
+            asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, cancels(token, gas))(asked)),
             async run(s) {
               await fakeRelay(c.a, "refuses");
               await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
@@ -747,7 +747,7 @@ const OFFER = variants("UC-16", "Make an offer", [
         {
           name: "B cancels the one it has from there", part: "when",
           actor: "B",
-          stops: (asked) => cancels(token)(asked),
+          stops: (asked) => onlyOf(c.b, token, cancels(token))(asked),
           async run(s) {
             await c.b.page.getByRole("dialog").getByRole("button", { name: /^Cancel it$/ }).click();
             await confirmCancelling(c.b.page, s);
@@ -881,7 +881,7 @@ function cancelsIt(c: Context, x: Person): Step[] {
   return [
     holds(c, owner, (t) => (token = t)),
     ...offered(c, x, owner, () => token, c.price),
-    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => cancels(token)(asked), run: (s) => cancelOffer(x.page, c.sites, token, s) },
+    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => onlyOf(x, token, cancels(token))(asked), run: (s) => cancelOffer(x.page, c.sites, token, s) },
     noOfferToAccept(c, () => token, owner),
   ];
 }
@@ -900,8 +900,8 @@ const CANCEL = variants("UC-17", "Cancel an offer", [
         {
           name: "B cancels it, the relay refuses, and B chooses to pay the fee", part: "when",
           actor: "B",
-          stops: (asked) => cancels(token, true)(asked),
-          asks: whenRelayIsDown((gas) => (asked) => cancels(token, gas)(asked)),
+          stops: (asked) => onlyOf(c.b, token, cancels(token, true))(asked),
+          asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.b, token, cancels(token, gas))(asked)),
           async run(s) {
             await fakeRelay(c.b, "refuses");
             await cancelOffer(c.b.page, c.sites, token, s).catch(() => {});
@@ -924,7 +924,7 @@ function acceptsIt(c: Context, lets: Step, gas: boolean): Step[] {
     ...offered(c, c.b, c.a, () => token, c.price),
     ...sale(c, { from: c.a, to: c.b }, () => token, {
       name: "A reviews it, types its amount and accepts it", by: c.a,
-      stops: (asked) => accepts("offer", [{ asset: token, price: c.price }], gas)(asked),
+      stops: (asked) => onlyOf(c.b, token, accepts("offer", [{ asset: token, price: c.price }], gas))(asked),
       run: (s) => acceptOffer(c.a.page, c.sites, token, c.price, s),
     }),
     notified(c, c.b, "the offer was accepted", accepted(() => token)),
@@ -944,7 +944,7 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
       ...sale(c, { from: c.b, to: c.a }, () => token, {
         name: "B accepts it, and is asked for a permission first", by: c.b,
         stops: letsSell(c.item.contract),
-        asks: [letsSell(c.item.contract), (asked) => accepts("offer", [{ asset: token, price: c.price }], true)(asked)],
+        asks: [letsSell(c.item.contract), (asked) => onlyOf(c.a, token, accepts("offer", [{ asset: token, price: c.price }], true))(asked)],
         run: (s) => acceptOffer(c.b.page, c.sites, token, c.price, s),
       }),
       notified(c, c.a, "the offer was accepted", accepted(() => token)),
@@ -997,24 +997,38 @@ const openReview = async (c: Context, x: Person, token: Token, s: StepTools) => 
   await x.page.getByTestId("shop-accept").or(x.page.getByTestId("shop-accept-confirm")).first().waitFor({ timeout: PAGE_MS });
 };
 const reviewSays = async (x: Person) => (await x.page.getByRole("dialog").first().innerText()).replace(/\s+/g, " ");
-/** Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has settled. */
+/**
+ * Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has
+ * settled. The Shop reads whether the buyer can pay while the form is open, and may put its notice in the form's place at any
+ * moment. It lets A accept before it knows, so A gives it a moment first, as a person would.
+ */
 const triesToAccept = async (x: Person, price: string, s: StepTools) => {
   const confirm = x.page.getByTestId("shop-accept-confirm");
   const amount = confirm.getByLabel("Enter the offer amount to confirm");
-  if (await amount.isVisible()) {
-    await amount.fill(price);
-    const accept = confirm.getByRole("button", { name: /^Accept offer$/, disabled: false });
-    await accept.waitFor({ timeout: PAGE_MS });
-    await s.shot("the offer, before accepting it");
-    await accept.click();
-    const authorize = x.page.getByRole("dialog").getByRole("button", { name: /^Authorize$/, disabled: false });
-    if (await authorize.waitFor({ timeout: 8000 }).then(() => true, () => false)) {
-      await s.shot("the permission, before giving it");
-      await authorize.click();
-      await x.page.waitForTimeout(6000);
-    }
-    await s.shot("what the Shop says");
+  const notice = x.page.getByTestId("shop-accept-blocked");
+  if (await notice.waitFor({ timeout: 5000 }).then(() => true, () => false)) return reviewSays(x);
+  /** Goes on to a control of the form, or says that the notice took its place. */
+  const goesTo = async (control: Locator): Promise<boolean> => {
+    await control.or(notice).first().waitFor({ timeout: PAGE_MS });
+    return !(await notice.isVisible());
+  };
+  /** Acts on the form. The notice may take its place meanwhile, and then what failed there says nothing. */
+  const does = async (act: () => Promise<void>): Promise<boolean> => {
+    const failed = await Promise.race([act().then(() => null, (e: Error) => e), notice.waitFor({ timeout: 2 * PAGE_MS }).then(() => null, () => null)]);
+    if (await notice.isVisible()) return false;
+    if (failed) throw failed;
+    return true;
+  };
+  const accept = confirm.getByRole("button", { name: /^Accept offer$/, disabled: false });
+  if (!(await goesTo(amount)) || !(await does(() => amount.fill(price, { timeout: PAGE_MS }))) || !(await goesTo(accept))) return reviewSays(x);
+  await s.shot("the offer, before accepting it");
+  if (!(await does(() => accept.click({ timeout: PAGE_MS })))) return reviewSays(x);
+  const authorize = x.page.getByRole("dialog").getByRole("button", { name: /^Authorize$/, disabled: false });
+  if ((await authorize.or(notice).first().waitFor({ timeout: 8000 }).then(() => true, () => false)) && !(await notice.isVisible())) {
+    await s.shot("the permission, before giving it");
+    if (await does(() => authorize.click({ timeout: PAGE_MS }))) await notice.waitFor({ timeout: 6000 }).catch(() => {});
   }
+  await s.shot("what the Shop says");
   return reviewSays(x);
 };
 const REFUSED = variants("UC-19", "An offer that can't be accepted", [
@@ -1380,13 +1394,20 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
           if (!(await buyButton(page).isVisible())) return "Its page doesn't offer it any more";
           await s.shot("the token's page");
           await buyButton(page).click();
-          const buy = page.locator('[data-testid="buy-modal-buy"]:not([disabled])');
-          await appears(page, s, buy.or(page.getByTestId("buy-error")).first());
+          // While the dialog checks the listing, Buy shows as loading.
+          const buy = page.locator('[data-testid="buy-modal-buy"]:not([disabled]):not([aria-disabled="true"])');
+          const stopped = page.getByTestId("seller-permission");
+          await appears(page, s, buy.or(stopped).or(page.getByTestId("buy-error")).first());
+          const refused = /no longer available|isn't (on|for) sale|isn't selling|can't be bought|unavailable/i;
+          if (await stopped.isVisible()) {
+            if (await page.getByTestId("buy-modal-buy").isVisible()) throw new Error("the dialog says why it can't be bought, and still offers Buy");
+            return mustSay(await text(page, "seller-permission"), refused);
+          }
           if (await buy.isVisible()) {
             await s.shot("the purchase, before Buy");
             await buy.click();
           }
-          return mustSay(await errorSaid(c.a, s), /no longer available|isn't (on|for) sale|can't be bought|unavailable/i);
+          return mustSay(await errorSaid(c.a, s), refused);
         },
       },
     ];

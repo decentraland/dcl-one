@@ -532,7 +532,7 @@ describe("relaying a meta-transaction", () => {
     const answering = (status: number, body: unknown) =>
       (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
     const relay = (fetchImpl: typeof fetch) => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl });
-    // This relay (services/catalyst/shop, evm/tests.rs): refusals before any send carry the evidence.
+    // The relay tests in services/catalyst/shop/src/evm/tests.rs check refusals before any send.
     const estimateReverted = { ok: false, error: "invalid_transaction", message: "gas estimation reverted: execution reverted", not_sent: true };
     await expect(relay(answering(400, estimateReverted))).rejects.toMatchObject({ reason: "relayer-rejected" });
     const aboveTheFeeCap = { ok: false, error: "high_congestion", message: "the fee per gas 2000 wei exceeds RELAYER_MAX_FEE_PER_GAS_WEI 1000: not sent", not_sent: true };
