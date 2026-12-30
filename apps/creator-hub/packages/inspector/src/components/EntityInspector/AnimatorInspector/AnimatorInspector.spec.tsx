@@ -83,6 +83,45 @@ describe('AnimatorInspector', () => {
     });
   });
 
+  describe('when the values of the Animator are copied and pasted', () => {
+    const openMenu = async () => {
+      fireEvent.click(screen.getByLabelText('More options'));
+      await settle();
+    };
+    const getItems = () =>
+      ['Copy Values', 'Paste Values', 'Reset Values', 'Delete Component'].filter(name =>
+        screen.queryByText(name),
+      );
+
+    it('should only offer a paste without an Animator, and add one with it', async () => {
+      const { Animator } = inspector.components;
+      const states = [state('idle'), state('walk', true)];
+      vi.stubGlobal('navigator', {
+        clipboard: {
+          readText: async () =>
+            JSON.stringify({ __dclComponent: Animator.componentName, value: { states } }),
+        },
+      });
+      await show();
+      await openMenu();
+      expect(getItems()).toEqual(['Paste Values']);
+
+      fireEvent.click(screen.getByText('Paste Values'));
+      await settle();
+      vi.unstubAllGlobals();
+      expect(Animator.get(entity).states).toEqual(states);
+      expect(getPlaying()).toEqual([false, true]);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it('should offer all of it with an Animator', async () => {
+      inspector.components.Animator.create(entity, { states: [state('idle')] });
+      await show();
+      await openMenu();
+      expect(getItems()).toHaveLength(4);
+    });
+  });
+
   describe('when the Animator names other clips than the model has', () => {
     beforeEach(async () => {
       inspector.components.Animator.create(entity, { states: [state('old'), state('walk', true)] });
