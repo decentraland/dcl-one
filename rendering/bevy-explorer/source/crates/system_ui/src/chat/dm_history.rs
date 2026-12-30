@@ -28,7 +28,7 @@ use comms::{
 };
 use console::PendingConsoleResponses;
 use platform::{DmHistoryEntry, DmHistoryReaction};
-use system_bridge::{DmHistoryEntryData, DmReactionData, SystemApi};
+use system_bridge::{DmHistoryEntryData, DmReactionData, SystemApi, MAX_MESSAGE_REACTIONS};
 use wallet::Wallet;
 
 enum DmStoreOp {
@@ -146,7 +146,8 @@ fn blocked_authors(ban_block: &BanBlock) -> HashSet<String> {
     }
 }
 
-/// The stored DMs, oldest first, each with the reactions recorded after it.
+/// The stored DMs, oldest first, each with the reactions recorded after it. A new emoji past a
+/// message's limit is dropped.
 fn fold_reactions(entries: Vec<DmHistoryEntry>) -> Vec<DmHistoryEntryData> {
     let mut dms = Vec::<DmHistoryEntryData>::new();
     let mut by_id = HashMap::<String, usize>::new();
@@ -186,11 +187,13 @@ fn fold_reactions(entries: Vec<DmHistoryEntry>) -> Vec<DmHistoryEntryData> {
                     reactions[i].from.push(entry.from);
                 }
             }
-            (None, false) => reactions.push(DmReactionData {
-                emoji: reaction.emoji,
-                from: vec![entry.from],
-            }),
-            (None, true) => (),
+            (None, false) if reactions.len() < MAX_MESSAGE_REACTIONS => {
+                reactions.push(DmReactionData {
+                    emoji: reaction.emoji,
+                    from: vec![entry.from],
+                })
+            }
+            (None, _) => (),
         }
     }
     dms
@@ -440,7 +443,7 @@ mod tests {
     use comms::chat_reaction::chat_message_id;
     use platform::{DmHistoryEntry, DmHistoryReaction};
 
-    use super::{history_key, visible_history};
+    use super::{history_key, visible_history, MAX_MESSAGE_REACTIONS};
 
     fn message(from: &str, sent_at: f64, text: &str) -> DmHistoryEntry {
         DmHistoryEntry {
@@ -488,6 +491,41 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].message, "hi");
         assert!(shown[0].reactions.is_empty());
+    }
+
+    #[test]
+    fn a_message_keeps_its_first_emoji_up_to_the_limit() {
+        let me = Address::repeat_byte(1);
+        let (me_key, other_key) = (
+            format!("{me:#x}"),
+            format!("{:#x}", Address::repeat_byte(2)),
+        );
+        let id = chat_message_id(me, 1.0);
+        let react = |from: &str, emoji: &str| reaction(from, &id, emoji);
+        let emoji = |entries: &[DmHistoryEntry]| {
+            visible_history(entries.to_vec(), &HashSet::new())[0]
+                .reactions
+                .iter()
+                .map(|r| (r.emoji.clone(), r.from.len()))
+                .collect::<Vec<_>>()
+        };
+
+        let mut entries = vec![message(&me_key, 1.0, "hi")];
+        entries.extend((0..MAX_MESSAGE_REACTIONS).map(|n| react(&me_key, &format!("e{n}"))));
+        entries.push(react(&other_key, "late"));
+        entries.push(react(&other_key, "e0"));
+        let kept = emoji(&entries);
+        assert_eq!(kept.len(), MAX_MESSAGE_REACTIONS);
+        assert_eq!(kept[0], ("e0".to_owned(), 2));
+        assert!(kept.iter().all(|(e, _)| e != "late"));
+
+        // an emoji nobody uses any more leaves its place to a new one
+        let mut gone = react(&me_key, "e1");
+        gone.reaction.as_mut().unwrap().remove = true;
+        entries.extend([gone, react(&other_key, "next")]);
+        let kept = emoji(&entries);
+        assert_eq!(kept.len(), MAX_MESSAGE_REACTIONS);
+        assert_eq!(kept[MAX_MESSAGE_REACTIONS - 1], ("next".to_owned(), 1));
     }
 
     #[test]
