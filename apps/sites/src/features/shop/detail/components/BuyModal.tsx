@@ -15,7 +15,7 @@
 //   - "Buy Item" with the price in MANA for a resale, which nothing else pays: no Credits, no packs and nothing to choose;
 //   - the approval a self-custody wallet grants, the progress, a purchase still being confirmed, "Purchase complete!"
 //     and the error.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -50,7 +50,7 @@ import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought, startBuying, stopBuying } from "../../market/lib/confirmed-sales";
+import { confirmBought, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
@@ -380,11 +380,18 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const qc = useQueryClient();
   const tradeId = line.listing?.tradeId ?? null;
   const boughtIn = phase === "complete" && tokenId !== null && buyer ? (result?.status === "confirmed" ? result.txHash : null) : undefined;
-  const success = boughtIn === null ? TEXT.successAlone : TEXT.success;
-  useEffect(() => {
+  // One this page didn't send, found done after a reload, may still be missing from My items, or have been sold since.
+  const [kept, setKept] = useState<string | null>(null);
+  const purchases = usePurchases();
+  const token = { chainId: tokenChain, contractAddress: tokenContract, tokenId: tokenId ?? "" };
+  const promised = boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
+  const success = promised ? TEXT.success : TEXT.successAlone;
+  // Before the finished screen paints, so it is read out once.
+  useLayoutEffect(() => {
     if (boughtIn === undefined || !buyer || tokenId === null) return;
-    const kept = confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain);
-    if (kept && boughtIn) readBoughtToken(qc, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
+    if (!confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain) || !boughtIn) return;
+    setKept(boughtIn);
+    readBoughtToken(qc, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
   }, [boughtIn, buyer, tokenChain, tokenContract, tokenId, tradeId, qc]);
   useEffect(() => {
     if (phase === "error" && buyer && tokenId !== null) stopBuying({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, buyer);

@@ -14,7 +14,8 @@ import { lookAtReceipt } from "../components/useTxWatch";
 import { readContract } from "./rpc";
 import { bounded, READ_TIMEOUT_MS } from "./tx";
 import { tokenKey } from "../store/cancelledOffers";
-import { CONFIRMED_FOR_MS, forgetPurchases, updatePurchase, usePurchases, type Purchase } from "./confirmed-sales";
+import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
+import { CONFIRMED_FOR_MS, forgetPurchases, purchasesArrived, updatePurchase, usePurchases, type Purchase } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
@@ -63,23 +64,23 @@ async function readLists(qc: QueryClient, account: string): Promise<void> {
 }
 
 /**
- * Where a token of `category` stands in the lists on screen: `shown`; `behind`, left out of a first page that has everything;
- * `onAnother`, left out of a first page that has more after it. `unseen` when no such page is on screen, or none was read: a
- * filtered list and a later page never show what was just bought.
+ * Where a token of `category` stands in the first page of the account's list with no filter, the one that shows what was just
+ * bought: `shown`; `onAnother`, left out of a full page that has more after it; `behind`, left out of any other. `unseen` when
+ * that page isn't on screen, or wasn't read, whatever a filtered list or a later page has.
  */
 function inLists(qc: QueryClient, account: string, p: Token, category: string | undefined): "shown" | "behind" | "onAnother" | "unseen" {
   const isLand = category === "parcel" || category === "estate";
   const { items, land } = listsOf(account);
-  const its = (query: { queryKey: readonly unknown[] }) => (isLand ? land(query) && query.queryKey[4] === "owned" : items(query) && query.queryKey[2] === category);
+  const its = (query: { queryKey: readonly unknown[] }) => (isLand ? land(query) && query.queryKey[4] === "owned" && sameAddress(String(query.queryKey[1]), account) : items(query) && query.queryKey[2] === category);
   for (const { queryKey, state } of qc.getQueryCache().findAll({ predicate: its, type: "active" })) {
+    // The filters and the page are what tells one list's key from another's (myAssetsKey, usePagedList).
+    const [status, rarities, subCategory, search, , network] = isLand ? ["all", [], null, "", "", "all"] : (queryKey.slice(3) as [string, string[], unknown, string, string, string]);
+    if (status !== "all" || rarities.length > 0 || subCategory || search || network !== "all" || queryKey.at(-1) !== 0) continue;
     const page = state.data as { items?: Token[]; results?: NftResult[]; total: number } | undefined;
     if (!page) continue;
     const tokens: Token[] = page.items ?? (page.results ?? []).map(({ nft }) => nft);
     if (tokens.some((token) => tokenKey(token) === tokenKey(p))) return "shown";
-    // The filters and the page are what tells one list's key from another's (myAssetsKey, usePagedList).
-    const [status, rarities, subCategory, search, , network] = isLand ? ["all", [], null, "", "", "all"] : (queryKey.slice(3) as [string, string[], unknown, string, string, string]);
-    if (status !== "all" || rarities.length > 0 || subCategory || search || network !== "all" || queryKey.at(-1) !== 0) continue;
-    return tokens.length >= page.total ? "behind" : "onAnother";
+    return tokens.length >= ITEMS_PAGE_SIZE && page.total > tokens.length ? "onAnother" : "behind";
   }
   return "unseen";
 }
@@ -132,18 +133,22 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         forgetPurchases([p.id]);
         return null;
       }
-      // The chain says it's theirs: shown from here on, whether or not what is on screen is still behind the server.
-      if (theirs) updatePurchase(p.id, { standing: "done" });
-      if (arrived && !elsewhere) return arrived;
+      let undone = p.standing === "undone";
       if (theirs || receipt === "confirmed") {
+        undone = false;
         receipts.set(p.id, { seen: seen || receipt === "confirmed", without: 0 });
-        if (p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
+        // After a reload only its owner says it is still theirs.
+        if (theirs || p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
       } else if (receipt === "waiting") {
         receipts.set(p.id, { seen, without: without + 1 });
         // One never seen says nothing: a wallet that raised the fee sent it under another hash.
-        if (seen && (elsewhere || without + 1 >= LOOKS_WITHOUT) && p.standing === "done") updatePurchase(p.id, { standing: "undone" });
+        if (seen && (elsewhere || without + 1 >= LOOKS_WITHOUT) && p.standing === "done") {
+          undone = true;
+          updatePurchase(p.id, { standing: "undone" });
+        }
       }
-      return null;
+      // The server may still hold what the network took back.
+      return arrived && !elsewhere && !undone ? arrived : null;
     };
     const next = (wait: number) => {
       timer = setTimeout(async () => {
@@ -167,11 +172,11 @@ export function useArrivals(account: string | null, only: Token | null = null, o
             return at === "shown" || at === "onAnother";
           });
           // Those left are asked for again from the start.
-          if (over.length > 0) return forgetPurchases(over.map((p) => p.id));
+          if (over.length > 0) return purchasesArrived(over);
         }
         for (const p of open.filter((one) => Date.now() >= one.until)) {
           // The server has it, and no list on screen lacks it.
-          if (unseen.has(p)) forgetPurchases([p.id]);
+          if (unseen.has(p)) purchasesArrived([p]);
           else updatePurchase(p.id, { late: true });
         }
         if (open.some((p) => Date.now() < p.until)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));

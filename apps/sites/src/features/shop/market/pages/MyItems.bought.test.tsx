@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters } from "viem";
 
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
-import { confirmBought, forgetBought, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { confirmBought, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
 import MyItems from "./MyItems";
 
@@ -134,6 +134,7 @@ describe("when a token was just bought here and the server's list doesn't have i
     await after(3_100);
     expect(screen.queryByText("Just bought")).toBeNull();
     expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    expect(inMyItems([], { contractAddress: HAT, tokenId: "7", chainId: 137 }, me)).toBe(true);
     const asked = server.asked.length;
     await after(120_000);
     expect(server.asked).toHaveLength(asked);
@@ -271,8 +272,11 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
   });
 
-  it("should leave a first page that has more after it, once the server has it", async () => {
-    server.more = 30;
+  const page = (n: number) => Array.from({ length: n }, (_, i) => nft({ contractAddress: HAT, tokenId: `${100 + i}`, name: `Hat ${i}`, owner: me }));
+
+  it("should leave a full first page that has more after it, once the server has it", async () => {
+    server.list = page(48);
+    server.more = 1;
     bought();
     open();
     await screen.findByText("Just bought");
@@ -280,6 +284,74 @@ describe("when a token was just bought here and the server's list doesn't have i
     await after(3_100);
     expect(screen.queryByText("Just bought")).toBeNull();
     expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it.each([
+    ["one of 31", 1, 30],
+    ["47 of 49", 47, 2],
+    ["all 48", 48, 0],
+  ])("should stay in a first page of %s: no other page explains it", async (_which, rows, more) => {
+    server.list = page(rows);
+    server.more = more;
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [mine];
+    await after(60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a filtered list", "&rarities=epic"],
+    ["a later page", "&page=2"],
+  ])("should still show in the first page, itself behind, after %s had it", async (_which, search) => {
+    server.list = [mine, ...page(59)];
+    bought();
+    const { unmount } = open(`?section=wearables${search}`);
+    expect(await names()).toContain("Nacho Hat");
+    server.arrived = [mine];
+    await after(60_000);
+    unmount();
+    server.list = [old];
+    open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    await after(10_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should say it is being confirmed again though the server still names the buyer, and come back with its receipt", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [mine];
+    await after(3_100);
+    receipt = null;
+    await after(6_100 + 12_100 + 24_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.getByTestId("bought-undone")).toBeInTheDocument();
+    server.list = [mine, old];
+    await after(30_100);
+    expect(screen.getByTestId("bought-undone")).toBeInTheDocument();
+    server.list = [old];
+    receipt = { status: "0x1" };
+    await after(30_100);
+    expect(screen.queryByTestId("bought-undone")).toBeNull();
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    server.list = [mine, old];
+    await after(30_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should stay when its receipt was never found, though the server has it and the list doesn't", async () => {
+    receipt = null;
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [mine];
+    await after(120_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    expect(screen.queryByTestId("bought-undone")).toBeNull();
   });
 
   it("should say it is slow, and not that it's gone, when the list never gets it", async () => {

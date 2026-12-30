@@ -41,6 +41,8 @@ const BOUGHT_KEY = "dcl-shop-bought:v1";
 let purchases: readonly Purchase[] | null = null;
 /** The tokens a dialog of this page is buying, by account, from the buyer's press until that purchase ends. */
 const buying = new Set<string>();
+/** The purchases that ended because the reads have them, by account. */
+const arrived = new Set<string>();
 /** Who is signed in; undefined while no page has said. */
 let holder: string | null | undefined;
 
@@ -135,6 +137,7 @@ export function confirmBought(goal: Goal, account: string, chainId: number): boo
   // Two purchases of one item are waited for together.
   const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies } : {};
   if (goal.kind === "token") changes.delete(keyOf(goal));
+  arrived.delete(`${owner}|${id}`);
   writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at: now, until: now + CONFIRMED_FOR_MS, standing: "done", late: false }]);
   return true;
 }
@@ -143,6 +146,12 @@ export function forgetPurchases(ids: readonly string[]): void {
   const now = readPurchases();
   const left = now.filter((p) => !ids.includes(p.id));
   if (left.length !== now.length) writePurchases(left);
+}
+
+/** The reads have them now: they are over, and still in My items. */
+export function purchasesArrived(those: readonly Purchase[]): void {
+  for (const p of those) arrived.add(`${p.account}|${p.id}`);
+  forgetPurchases(those.map((p) => p.id));
 }
 
 export function updatePurchase(id: string, patch: Partial<Pick<Purchase, "standing" | "late" | "until">>): void {
@@ -154,7 +163,10 @@ export function updatePurchase(id: string, patch: Partial<Pick<Purchase, "standi
 /** Who is signed in now, and who was: on a sign-out or another account, what the last one bought here is no longer kept. */
 export function purchasesChangeHands(account: string | null, before: string | null): void {
   holder = account?.toLowerCase() ?? null;
-  if (before && before.toLowerCase() !== holder) buying.clear();
+  if (before && before.toLowerCase() !== holder) {
+    buying.clear();
+    arrived.clear();
+  }
   if (before && before.toLowerCase() !== holder) forgetPurchases(readPurchases().filter((p) => p.account === before.toLowerCase()).map((p) => p.id));
 }
 
@@ -165,6 +177,10 @@ export const usePurchases = (): readonly Purchase[] => useSyncExternalStore(subs
 /** The purchase a token's page shows over its reads: one seen confirmed that still stands. A contract's address can be another chain's too. */
 export const boughtHere = (all: readonly Purchase[], token: Token & { chainId: number }, account?: string | null) =>
   all.find((p) => p.kind === "token" && p.hash !== null && p.standing === "done" && p.chainId === token.chainId && keyOf(p) === keyOf(token) && (account === undefined || p.account === account?.toLowerCase()));
+
+/** Whether My items has the token `account` bought here: from the purchase that stands, or because its reads got it. */
+export const inMyItems = (all: readonly Purchase[], token: Token & { chainId: number }, account: string): boolean =>
+  !!boughtHere(all, token, account) || arrived.has(`${account.toLowerCase()}|${goalId({ kind: "token", ...token, hash: null, tradeId: null }, token.chainId)}`);
 
 /** What was confirmed of the token no longer tells how it is: another change of it was. */
 export function forgetConfirmed(token: Token): void {
@@ -251,6 +267,7 @@ export function resetConfirmedForTests(): void {
   changes.clear();
   cancelled.clear();
   buying.clear();
+  arrived.clear();
   writePurchases([]);
   purchases = null;
   holder = undefined;
