@@ -34,6 +34,8 @@ vi.mock('../src/modules/electron', () => ({
   getUserDataPath: () => '/tmp/creator-hub-test',
   getAppDataPath: () => '/tmp/creator-hub-test-appdata',
 }));
+// mainWindow reads the config, whose migrations load @sentry/electron/main.
+vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/explorer-gateway', () => ({
   callExplorerTool: vi.fn(),
   explorerTools: () => [],
