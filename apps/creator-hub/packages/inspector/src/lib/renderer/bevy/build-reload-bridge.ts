@@ -14,9 +14,9 @@ import type { SceneBuildEvent } from '../../logic/scene-build-events';
  *
  * The host relays the bundler's own per-cycle events (the trigger files, then "bundle
  * saved"), so the two cases are told apart by the files a cycle names, never by timing.
- * Edits of scripts and smart items are the ones that need a reload of their own: the
- * forward bridge can't send them, so `noteEdit()` marks the bundle that gets them as one
- * to reload on. While the scene is frozen that reload is deferred — a paused scene shows
+ * Edits that the forward bridge doesn't send (scripts, smart items, tags and so on, see
+ * `watchUnforwardedEdits`) need a reload of their own: `noteEdit()` marks the bundle that
+ * gets them as one to reload on. While the scene is frozen that reload is deferred — a paused scene shows
  * nothing such an edit does, so reloading it mid-edit only disrupts — and Play consumes it
  * (`takeDeferredReload`), the way the standalone bevy-editor reloads a stale scene on
  * Play. A Play pressed before that bundle is there waits for it (`awaitBuild`).
@@ -253,7 +253,7 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       ? `source changed: ${changedSources.join(', ')}`
       : reloadCarried
         ? 'carried over from an interrupted reload'
-        : 'a script or smart item was edited';
+        : 'an edit that is not sent live';
     reloadCarried = false;
     decide(editOnly, reason);
   };

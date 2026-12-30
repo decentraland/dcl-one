@@ -191,14 +191,14 @@ describe('createBuildReloadBridge', () => {
     });
   });
 
-  describe('when a script or smart item was edited', () => {
+  describe('when an edit that is not sent live', () => {
     it('should reload on the bundle that embeds it, although only autosave files triggered it', () => {
       bridge.noteEdit();
       cycle(COMPOSITE);
       vi.advanceTimersByTime(QUIET_MS);
 
       expect(reload).toHaveBeenCalledTimes(1);
-      expect(reload).toHaveBeenCalledWith('a script or smart item was edited');
+      expect(reload).toHaveBeenCalledWith('an edit that is not sent live');
     });
 
     it('should reload just once for the edit', () => {
@@ -212,7 +212,7 @@ describe('createBuildReloadBridge', () => {
     });
   });
 
-  describe('when a script or smart item was edited while the scene is frozen', () => {
+  describe('when an edit that is not sent live while the scene is frozen', () => {
     beforeEach(() => {
       running = false;
       bridge.noteEdit();
