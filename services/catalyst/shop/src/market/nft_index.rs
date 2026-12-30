@@ -1275,12 +1275,13 @@ impl ChainIndex for NftIndex {
         end: &crate::chain_index::rpc::BlockHeader,
     ) -> anyhow::Result<()> {
         if self.chain_id() == ChainNet::Ethereum.chain_id() {
-            estate_repair::record(
-                conn,
-                previous,
-                (casts::to_i64(end.number)?, Some(&end.hash)),
-            )
-            .await?;
+            estate_repair::ARCHIVE
+                .record(
+                    conn,
+                    previous,
+                    (casts::to_i64(end.number)?, Some(&end.hash)),
+                )
+                .await?;
         }
         Ok(())
     }
