@@ -494,7 +494,8 @@ a read. The `catalyst-jobs` crate is its only writer.
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
   from the block the range was read on top of, so a range read before a
   replay or a reorg rewound the cursor is refused with or without a second
-  process. LAND rejects a malformed or out-of-range `blockNumber` even on
+  process. The usage index also reads its last 128 blocks again; that commit
+  leaves the cursor alone and adds only logs that are missing. LAND rejects a malformed or out-of-range `blockNumber` even on
   discarded parcel documents. This is an RPC failure with backoff. Check
   the provider response against the reported prefix before retrying.
   A LAND fold takes
@@ -11922,7 +11923,7 @@ Invariants:
   `/v1/trades/{id}` returns it. A Credits authorization or price for a named
   trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
   left for the chain to check. `POST /v1/purchase-offers` refuses the same two
-  from the verdict it already reads.
+  from the verdict it already reads, and a trade outside its dates.
 
 ## Shop open-trade listing legs
 
