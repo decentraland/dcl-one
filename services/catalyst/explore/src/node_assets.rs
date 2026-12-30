@@ -6,6 +6,8 @@ use crate::Settings;
 
 use crate::api::posters::{HOST_PREFIX, valid_file};
 
+/// The base domains of Decentraland's own deployments, whose URLs the imported catalogues hold.
+const DECENTRALAND_DOMAINS: [&str; 2] = ["decentraland.org", "decentraland.zone"];
 const POSTER_BUCKET: &str = "events-assets-099ac00.decentraland.org";
 pub const DEFAULT_EVENT_IMAGE: &str = "/assets/event-default.webp";
 pub(crate) const EVENTS_MOUNT: &str = "/events";
@@ -181,8 +183,9 @@ pub fn node_asset_url(url: &str, base: &str) -> Option<String> {
     let (parsed, _) = parse_upstream_url(url)?;
     let host = parsed.host_str()?;
     let path = parsed.path();
+    let service = decentraland_service(host);
 
-    if host == "api.decentraland.org" && matches!(path, "/v1/map.png" | "/v2/map.png") {
+    if service == Some("api") && matches!(path, "/v1/map.png" | "/v2/map.png") {
         return Some(format!(
             "{base}/api{}",
             &parsed[Position::BeforePath..Position::AfterQuery]
@@ -192,16 +195,19 @@ pub fn node_asset_url(url: &str, base: &str) -> Option<String> {
         return None;
     }
 
-    match host {
-        POSTER_BUCKET if poster_path(path).is_some() => Some(mounted_poster_url(path, Some(base))),
-        host if is_peer_host(host)
-            && path
-                .strip_prefix("/content/contents/")
-                .is_some_and(is_asset_segment) =>
+    if host == POSTER_BUCKET {
+        return poster_path(path).map(|_| mounted_poster_url(path, Some(base)));
+    }
+    match service? {
+        service
+            if is_peer(service)
+                && path
+                    .strip_prefix("/content/contents/")
+                    .is_some_and(is_asset_segment) =>
         {
             Some(format!("{base}{path}"))
         }
-        "worlds-content-server.decentraland.org"
+        "worlds-content-server"
             if path
                 .strip_prefix("/contents/")
                 .is_some_and(is_asset_segment) =>
@@ -218,10 +224,10 @@ pub fn to_node(url: &str, base: Option<&str>) -> String {
         .unwrap_or_else(|| url.to_owned())
 }
 
-/// Maps a production jump link to the node while retaining its query spelling.
+/// Maps a jump link of one of Decentraland's own sites to the node while retaining its query spelling.
 pub fn node_page_url(url: &str, base: &str) -> Option<String> {
     let (parsed, path_and_query) = parse_upstream_url(url)?;
-    if parsed.host_str()? != "decentraland.org"
+    if !DECENTRALAND_DOMAINS.contains(&parsed.host_str()?)
         || !matches!(parsed.path(), "/jump" | "/jump/events")
         || parsed.query().is_none()
     {
@@ -257,20 +263,26 @@ fn parse_asset_url(url: &str) -> Option<(Url, &str)> {
     Some((parsed, path_and_query))
 }
 
-fn is_peer_host(host: &str) -> bool {
-    if host == "peer.decentraland.org" {
+/// `peer` of `peer.decentraland.org`: the name of a host right below one of Decentraland's domains.
+fn decentraland_service(host: &str) -> Option<&str> {
+    DECENTRALAND_DOMAINS
+        .iter()
+        .find_map(|domain| host.strip_suffix(domain)?.strip_suffix('.'))
+}
+
+/// `peer`, or a regional one such as `peer-ec1` or `peer-ue-2`.
+fn is_peer(service: &str) -> bool {
+    if service == "peer" {
         return true;
     }
 
-    let Some(region) = host
-        .strip_prefix("peer-")
-        .and_then(|host| host.strip_suffix(".decentraland.org"))
-    else {
+    let Some(region) = service.strip_prefix("peer-") else {
         return false;
     };
     let Some((digit, letters)) = region.as_bytes().split_last() else {
         return false;
     };
+    let letters = letters.strip_suffix(b"-").unwrap_or(letters);
     digit.is_ascii_digit() && !letters.is_empty() && letters.iter().all(u8::is_ascii_alphabetic)
 }
 
@@ -602,6 +614,22 @@ mod tests {
                 "https://node.example/worlds-content-server/contents/1b79f38a",
             ),
             (
+                "https://peer.decentraland.zone/content/contents/bafybeihjx4",
+                "https://node.example/content/contents/bafybeihjx4",
+            ),
+            (
+                "https://peer-ue-2.decentraland.zone/content/contents/bafybeihjx4",
+                "https://node.example/content/contents/bafybeihjx4",
+            ),
+            (
+                "https://worlds-content-server.decentraland.zone/contents/1b79f38a",
+                "https://node.example/worlds-content-server/contents/1b79f38a",
+            ),
+            (
+                "https://api.decentraland.zone/v2/map.png?center=-9,-9",
+                "https://node.example/api/v2/map.png?center=-9,-9",
+            ),
+            (
                 "https://api.decentraland.org/v1/map.png?name=hello world",
                 "https://node.example/api/v1/map.png?name=hello%20world",
             ),
@@ -647,6 +675,12 @@ mod tests {
             "https://peer.decentraland.org/content/contents/%2e/x",
             "https://peer.decentraland.org/content/contents/%78",
             "https://peer-1.decentraland.org/content/contents/x",
+            "https://peer--1.decentraland.org/content/contents/x",
+            "https://a.peer.decentraland.zone/content/contents/x",
+            "https://peerdecentraland.zone/content/contents/x",
+            "https://peer.decentraland.zone.evil.example/content/contents/x",
+            "https://peer.decentraland.zone/content/contents/x?sig=1",
+            "https://events-assets-099ac00.decentraland.zone/poster/a.webp",
             "https://peer-eu12.decentraland.org/content/contents/x",
             "https://peer.decentraland.org:443/content/contents/x",
             "https://@peer.decentraland.org/content/contents/x",
@@ -680,6 +714,10 @@ mod tests {
                 "https://decentraland.org/jump?position=1%2c1&name=a+b",
                 "https://node.example/jump?position=1%2c1&name=a+b",
             ),
+            (
+                "https://decentraland.zone/jump/events?position=0%2C0&realm=x.dcl.eth",
+                "https://node.example/jump/events?position=0%2C0&realm=x.dcl.eth",
+            ),
         ] {
             assert_eq!(node_page_url(upstream, D).as_deref(), Some(node));
         }
@@ -688,6 +726,8 @@ mod tests {
             "https://decentraland.org/events/event/?id=1",
             "https://play.decentraland.org/?position=1,1",
             "https://decentraland.org.evil.example/jump/events?position=1,1",
+            "https://decentraland.zone.evil.example/jump/events?position=1,1",
+            "https://play.decentraland.zone/jump?position=1,1",
             "http://decentraland.org/jump/events?position=1,1",
             "https://example.com/party",
             "https://decentraland.org/jump/events",
@@ -696,6 +736,28 @@ mod tests {
             "https://decentraland.org/jump/other/../events?position=1,1",
         ] {
             assert_eq!(node_page_url(url, D), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_node_on_either_domain_or_on_a_new_one_serves_stored_urls_from_its_own() {
+        for public_url in [
+            "https://node.example",
+            "https://moved.example/",
+            "https://decentraland.zone",
+        ] {
+            let base = crate::Settings::asset_rewrite_base_for(Some(public_url)).unwrap();
+            assert_eq!(
+                to_node(
+                    "https://peer.decentraland.zone/content/contents/x",
+                    Some(&base)
+                ),
+                format!("{base}/content/contents/x")
+            );
+            assert_eq!(
+                node_page_url("https://decentraland.zone/jump?position=1,1", &base),
+                Some(format!("{base}/jump?position=1,1"))
+            );
         }
     }
 
