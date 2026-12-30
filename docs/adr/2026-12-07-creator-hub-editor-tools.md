@@ -547,10 +547,13 @@ and mirrored copies add blocks along a line or beside one that is there.
   Clients play a model's first clip without an `Animator`, so no component and no SDK version
   is needed. A copy jumps back when its turn ends, so the layers' edge stays out of sight: they
   are built from 2 m blocks that reach past the shore, where the ground hides them, and are cut
-  to keep clear of dry ground lower than the water. They also never slide past the scene's
+  to keep clear of dry ground lower than the water. Ripples come before a hidden edge: ground
+  level with the water, or a hole in the bed, can show the film slide past the shore, since
+  cutting it back would leave still water there. They also never slide past the scene's
   border, where the Bevy client draws a red warning; a still, solid strip of the same material
-  covers the water their edge uncovers there. Nine copies keep each slide under half a
-  metre from the middle, and each copy adds its blocks' triangles. The ripples move in the
+  covers the water their edge uncovers there. Nine copies keep each slide under
+  half a metre from the middle, and each copy adds its triangles, so equal neighbouring pieces
+  are joined into one rectangle. The ripples move in the
   editor too: its frozen scene stops scene code, not a model's own clip. Water baked before a
   change to the ripples keeps its look until it is baked again. A load removes the ripple
   entities an earlier build put under water bodies.

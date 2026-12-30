@@ -7,6 +7,7 @@ import { fitSphereIntoCameraFrustum } from '../../logic/math';
 import { PARCEL_SIZE } from '../../utils/scene';
 import { Keys, keyState } from './keys';
 import type { EcsEntity } from './EcsEntity';
+import { TERRAIN_WATER_FILE } from './sdkComponents/gltf-container';
 import { LEFT_BUTTON, MIDDLE_BUTTON, RIGHT_BUTTON } from './mouse-utils';
 
 type SpeedChangeEvent = { change: number };
@@ -98,6 +99,8 @@ export class CameraManager {
   centerViewOnEntity(entity: EcsEntity) {
     // get a bounding sphere from bounding box
     const { min, max } = entity.getHierarchyBoundingVectors();
+    // The terrain tool's water models reach far below their surface, only to sort by it.
+    if (TERRAIN_WATER_FILE.test(entity.ecsComponentValues.gltfContainer?.src ?? '')) min.y = max.y;
     let center: BABYLON.Vector3;
     let radius: number;
     // Babylon returns (MAX_VALUE, MAX_VALUE, MAX_VALUE), (MIN_VALUE, MIN_VALUE, MIN_VALUE) for empty nodes

@@ -187,6 +187,7 @@ export function installSave(shared: Shared): void {
         }
         continue;
       }
+      shared.waterMaterials.set(baked.path, baked.materials);
       if (baked.path === existing?.src) continue;
       addFile(files, baked.path, baked.bytes);
       const transform = atOrigin(baked.origin.x, baked.origin.y, baked.origin.z);
@@ -372,7 +373,11 @@ export function installSave(shared: Shared): void {
       }
       await putGrass(parcel, grassOf.get(key) ?? null, shared.root, files, ecs);
     }
-    await putWater(baked.water, shared.root, files, ecs);
+    const { water } = shared.settings;
+    const same = JSON.stringify(baked.water.map(({ body }) => body)) === JSON.stringify(water);
+    if (baked.water.length === 0 || same) await putWater(baked.water, shared.root, files, ecs);
+    // The water changed while this save waited: the bake would bring back what it was.
+    else await saveWater(water, shared.root, files, ecs);
     shared.countUseSoon();
     shared.setState({ triangles: shared.totalTriangles() });
     return { files, ecs };

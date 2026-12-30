@@ -577,10 +577,13 @@ export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | nul
 
 /**
  * Where the ripple layers lie: the blocks of RIPPLE_BLOCK_METRES holding water and the ones
- * around them, merged into row runs. A layer slides and then jumps back, so its edge must stay
- * out of sight. Past the shore the ground hides it, and no film may slide over a lower dry
- * hollow: a block near one is cut to the cells that stay clear of it and those the water needs,
- * which come first where the two are a slide apart. A block with a hole is left out.
+ * around them. A layer slides and then jumps back, so its edge must stay out of sight. Past the
+ * shore the ground hides it, and no film may slide over a lower dry hollow: the cells that would
+ * are left out, save those the water needs, which come first where the two are a slide apart. A
+ * block with a hole is left out.
+ *
+ * Ripples come before a hidden edge: over ground level with the water, and at a hole beside a
+ * block, the film still shows as it slides, since cutting it back would leave still water there.
  *
  * The layers also never slide out of the scene, where the Bevy client draws a red warning. Their
  * edge then moves over open water along the border, so `border` has the water it can uncover,
@@ -621,105 +624,68 @@ function rippleRects(
     return false;
   };
   const leavesScene = new Uint8Array(cellColumns * cellRows);
-  for (let row = 0; row < cellRows; row++) {
-    for (let col = 0; col < cellColumns; col++) {
-      if (slidesOver(col, row, (c, r) => !inScene(c, r))) leavesScene[row * cellColumns + col] = 1;
-    }
-  }
-  const leaveOut = (col: number, row: number) =>
-    leavesScene[row * cellColumns + col] === 1 ||
-    (slidesOver(col, row, showsFilm) && !slidesOver(col, row, isWet));
 
   const step = Math.max(1, Math.round(RIPPLE_BLOCK_METRES / field.cellSize));
   const columns = Math.ceil(cellColumns / step);
   const rows = Math.ceil(cellRows / step);
-  const NONE = 0;
-  const WATER = 1;
-  const CLOSED = 2;
-  const blocks = new Uint8Array(columns * rows);
+  const blockOf = (col: number, row: number) =>
+    Math.floor(row / step) * columns + Math.floor(col / step);
+  const water = new Uint8Array(columns * rows);
+  const holed = new Uint8Array(columns * rows);
   for (let row = 0; row < cellRows; row++) {
     for (let col = 0; col < cellColumns; col++) {
-      const block = Math.floor(row / step) * columns + Math.floor(col / step);
-      if (blocks[block] === CLOSED) continue;
-      if (field.flags[field.cellIndex(col, row)] & CELL_HOLE) blocks[block] = CLOSED;
-      else if (wet(col, row)) blocks[block] = WATER;
+      if (slidesOver(col, row, (c, r) => !inScene(c, r))) leavesScene[row * cellColumns + col] = 1;
+      if (field.flags[field.cellIndex(col, row)] & CELL_HOLE) holed[blockOf(col, row)] = 1;
+      else if (wet(col, row)) water[blockOf(col, row)] = 1;
     }
   }
-  const besideWater = (bc: number, br: number) => {
-    for (let r = Math.max(0, br - 1); r <= Math.min(rows - 1, br + 1); r++) {
-      for (let c = Math.max(0, bc - 1); c <= Math.min(columns - 1, bc + 1); c++) {
-        if (blocks[r * columns + c] === WATER) return true;
-      }
-    }
-    return false;
-  };
-  const cells = (col0: number, row0: number, col1: number, row1: number): RippleRect => ({
-    x0: field.xOf(col0),
-    z0: field.zOf(row0),
-    x1: field.xOf(col1),
-    z1: field.zOf(row1),
-  });
-  const sliding: RippleRect[] = [];
+  const rippled = new Uint8Array(columns * rows);
   for (let br = 0; br < rows; br++) {
-    const row0 = br * step;
-    const row1 = Math.min(cellRows, row0 + step);
-    let open: RippleRect | null = null;
     for (let bc = 0; bc < columns; bc++) {
-      const kind = blocks[br * columns + bc];
-      if (kind === CLOSED || (kind === NONE && !besideWater(bc, br))) {
-        open = null;
-        continue;
-      }
-      const col0 = bc * step;
-      const col1 = Math.min(cellColumns, col0 + step);
-      const cut: RippleRect[] = [];
-      let whole = true;
-      for (let row = row0; row < row1; row++) {
-        let start = col0;
-        for (let col = col0; col <= col1; col++) {
-          const gap = col < col1 && leaveOut(col, row);
-          if (gap) whole = false;
-          if (!gap && col < col1) continue;
-          if (col > start) cut.push(cells(start, row, col, row + 1));
-          start = col + 1;
+      if (!water[br * columns + bc] || holed[br * columns + bc]) continue;
+      for (let r = Math.max(0, br - 1); r <= Math.min(rows - 1, br + 1); r++) {
+        for (let c = Math.max(0, bc - 1); c <= Math.min(columns - 1, bc + 1); c++) {
+          if (!holed[r * columns + c]) rippled[r * columns + c] = 1;
         }
       }
-      if (!whole) {
-        sliding.push(...cut);
-        open = null;
-      } else if (open) open.x1 = field.xOf(col1);
-      else {
-        open = cells(col0, row0, col1, row1);
-        sliding.push(open);
-      }
     }
   }
-
+  const slidesHere = (col: number, row: number) =>
+    rippled[blockOf(col, row)] === 1 &&
+    leavesScene[row * cellColumns + col] === 0 &&
+    (!slidesOver(col, row, showsFilm) || slidesOver(col, row, isWet));
   const uncovered = (col: number, row: number) =>
     wet(col, row) &&
     slidesOver(col, row, (c, r) => !inScene(c, r) || leavesScene[r * cellColumns + c] === 1);
-  const border: RippleRect[] = [];
-  // Runs of the row before, by where they start, so equal ones join into one.
+  return { sliding: cellRects(field, slidesHere), border: cellRects(field, uncovered) };
+}
+
+/** The cells `test` takes, as row runs, with equal runs of neighbouring rows joined into one. */
+function cellRects(field: TerrainField, test: (col: number, row: number) => boolean): RippleRect[] {
+  const rects: RippleRect[] = [];
+  // Runs of the row before, by where they start.
   let above = new Map<number, RippleRect>();
-  for (let row = 0; row < cellRows; row++) {
+  for (let row = 0; row < field.cellRows; row++) {
     const here = new Map<number, RippleRect>();
-    for (let col = 0; col < cellColumns; col++) {
-      if (!uncovered(col, row)) continue;
+    for (let col = 0; col < field.cellColumns; col++) {
+      if (!test(col, row)) continue;
       const start = col;
-      while (col < cellColumns && uncovered(col, row)) col++;
-      const run = cells(start, row, col, row + 1);
+      while (col < field.cellColumns && test(col, row)) col++;
+      const x1 = field.xOf(col);
+      const z1 = field.zOf(row + 1);
       const over = above.get(start);
-      if (over && over.x1 === run.x1) {
-        over.z1 = run.z1;
+      if (over && over.x1 === x1) {
+        over.z1 = z1;
         here.set(start, over);
       } else {
-        border.push(run);
+        const run = { x0: field.xOf(start), z0: field.zOf(row), x1, z1 };
+        rects.push(run);
         here.set(start, run);
       }
     }
     above = here;
   }
-  return { sliding, border };
+  return rects;
 }
 
 /** How far under its surface a ripple layer's node sits; the top layer's is on it. */
@@ -891,6 +857,7 @@ export type BakedWater = {
   bytes: Uint8Array;
   origin: { x: number; y: number; z: number };
   triangles: number;
+  materials: number;
 };
 
 /**
@@ -955,10 +922,10 @@ export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | nu
         ]
       : []),
   ];
-  const bytes =
-    mesh.rippleRects.length > 0
-      ? writeGlb([...nodes, ...ripples], undefined, rippleAnimation(nodes.length))
-      : writeGlb(nodes);
+  const rippled = mesh.rippleRects.length > 0;
+  const bytes = rippled
+    ? writeGlb([...nodes, ...ripples], undefined, rippleAnimation(nodes.length))
+    : writeGlb(nodes);
   return {
     body,
     path: waterPath(body.id, contentHash(bytes)),
@@ -966,6 +933,7 @@ export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | nu
     origin: mesh.origin,
     triangles:
       mesh.triangles + (ripples.length * mesh.rippleRects.length + mesh.borderRects.length) * 2,
+    materials: nodes.length + (rippled ? 1 : 0),
   };
 }
 

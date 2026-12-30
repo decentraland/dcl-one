@@ -104,6 +104,8 @@ export interface Shared {
   /** Scatter entities by `parcel|model`, and water entities by body id, with the src last seen. */
   scatterEntities: Map<string, { entity: Entity; src: string }>;
   waterEntities: Map<string, { entity: Entity; src: string }>;
+  /** Materials each water model has, by its path, which names its content. */
+  waterMaterials: Map<string, number>;
   /** Ripple entities an earlier build left under the water bodies, to remove. */
   rippleEntities: Entity[];
   /** Grass entities by parcel key, and the triangles each parcel's grass draws. */

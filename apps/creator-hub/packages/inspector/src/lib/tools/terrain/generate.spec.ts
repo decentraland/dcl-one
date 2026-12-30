@@ -605,6 +605,22 @@ describe('water', () => {
     expect(waterMesh(bowl(), { ...body, level: 1.5 })!.borderRects).toEqual([]);
   });
 
+  it('builds the ripples of open water from few rectangles, however large the scene', () => {
+    const open = (parcels: number) => {
+      const layout = Array.from({ length: parcels * parcels }, (_, i) => ({
+        x: i % parcels,
+        y: Math.floor(i / parcels),
+      }));
+      const f = new TerrainField({ base: { x: 0, y: 0 }, parcels: layout }, 0.25);
+      const body: WaterBody = { id: 'sea', x: 8, z: 8, level: 0.5, style: 'lake' };
+      return waterMesh(f, body)!;
+    };
+    for (const { rippleRects, borderRects } of [open(1), open(6)]) {
+      expect(rippleRects.length).toBeLessThanOrEqual(4);
+      expect(borderRects.length).toBeLessThanOrEqual(8);
+    }
+  });
+
   it('finds the water that lies under other water', () => {
     const f = bowl();
     const at = (id: string, x: number, level: number): WaterBody => ({

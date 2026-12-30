@@ -15,6 +15,7 @@ import { STAMP_PRESETS } from '../stamps';
 import { GRASS_CARD_PATH } from '../grass';
 import { readHeightmap } from '../heightmap';
 import type { ScatterCopies } from '../scatter';
+import { parseGlb } from '../scatter';
 import { WATER_NORMAL_PATH, coveredWater, depthColours } from '../water';
 import { BUILTIN_TEXTURES, starterTextureBytes } from '../layers';
 import { fitTexture, readImageInfo, textureProblem } from '../image';
@@ -169,6 +170,24 @@ export function installLoad(shared: Shared): void {
     return triangles;
   };
 
+  /** The materials of the water models in the scene, read from the files not baked this session. */
+  const waterMaterialCount = async () => {
+    let count = 0;
+    for (const { src } of [...shared.waterEntities.values()]) {
+      if (!shared.waterMaterials.has(src)) {
+        const bytes = await ctx.files.read(src);
+        if (!bytes) continue;
+        try {
+          shared.waterMaterials.set(src, parseGlb(bytes).json.materials?.length ?? 0);
+        } catch {
+          continue; // a file that isn't a model has none to count
+        }
+      }
+      count += shared.waterMaterials.get(src)!;
+    }
+    return count;
+  };
+
   /**
    * The textures and materials the baked files use (ground layers drawn, water, grass), the
    * highest ground, and the grass of parcels not baked this session, as the engine counts them.
@@ -192,12 +211,14 @@ export function installLoad(shared: Shared): void {
     for (const body of shared.settings.water) {
       if (shared.waterEntities.has(body.id) && depthColours(body)) textures.add(`depth:${body.id}`);
     }
+    const water = await waterMaterialCount();
+    if (shared.disposed || shared.field !== live) return;
     const grass = totalGrassTriangles() > 0;
     if (grass) textures.add(GRASS_CARD_PATH);
     const n = shared.chunks.size || 1;
     shared.setState({
       textures: textures.size,
-      materials: layers.length + shared.waterEntities.size + (grass ? 1 : 0),
+      materials: layers.length + water + (grass ? 1 : 0),
       textureBudget: Math.floor(10 * Math.log2(n + 1)),
       materialBudget: Math.floor(20 * Math.log2(n + 1)),
       highest: Math.round(usage.highest * 100) / 100,
