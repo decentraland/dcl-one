@@ -123,7 +123,7 @@ use common::{
     structs::{AppConfig, PrimaryUser},
     util::TryPushChildrenEx,
 };
-use cosmic_text::{CacheKey, CacheKeyFlags, Placement, SwashContent};
+use cosmic_text::{CacheKey, CacheKeyFlags, LayoutGlyph, Placement, SwashContent};
 use dcl_component::{
     proto_components::{
         sdk::components::{common::TextAlignMode, PbTextShape},
@@ -134,7 +134,7 @@ use dcl_component::{
 use dcl_types::interface::ComponentPosition;
 use indexmap::IndexMap;
 use scene_material::{MaterialExtPlugin, SceneBound, SceneMaterial};
-use std::{cell::RefCell, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, sync::Arc, time::Duration};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
     zeno::{Angle, Format, Transform, Vector},
@@ -1266,7 +1266,7 @@ fn auto_fit_point_size(
     let measure_layout = TextLayout::new(JustifyText::Left, LineBreak::NoWrap);
     let mut computed = ComputedTextBlock::default();
     // `max` is the unbounded (unwrapped) block size in pixels at the raster size.
-    let natural = text_pipeline
+    let mut natural = text_pipeline
         .create_text_measure(
             measure_entity,
             fonts.assets(),
@@ -1279,10 +1279,13 @@ fn auto_fit_point_size(
         .ok()?
         .max;
     // the gap between lines grows with the block, as the lines do
-    let lines = computed.buffer().layout_runs().count();
+    let lines = text_lines(computed.buffer(), spans);
+    if is_spaced(spans) {
+        natural.x = lines.iter().fold(0.0, |width, line| line.width.max(width));
+    }
     let natural = Vec2::new(
         natural.x,
-        natural.y + lines.saturating_sub(1) as f32 * line_gap,
+        natural.y + lines.len().saturating_sub(1) as f32 * line_gap,
     );
 
     if natural.x <= 0.0 || natural.y <= 0.0 {
@@ -1368,6 +1371,86 @@ impl LaidOutText {
     }
 }
 
+/// Whether a `<cspace>` spaces any of the text.
+fn is_spaced(spans: &[TextSpanData]) -> bool {
+    spans
+        .iter()
+        .any(|(.., extras)| extras.is_some_and(|extras| extras.letter_spacing != 0.0))
+}
+
+/// A line of a laid out buffer, in text pixels (y down from the block's top).
+struct TextLine<'a> {
+    glyphs: Cow<'a, [LayoutGlyph]>,
+    /// The baseline.
+    y: f32,
+    top: f32,
+    height: f32,
+    width: f32,
+}
+
+/// The lines of a shaped `buffer`, wrapped and justified with the spans' letter spacing.
+fn text_lines<'a>(buffer: &'a CosmicBuffer, spans: &[TextSpanData]) -> Vec<TextLine<'a>> {
+    if !is_spaced(spans) {
+        return buffer
+            .layout_runs()
+            .map(|run| TextLine {
+                glyphs: Cow::Borrowed(run.glyphs),
+                y: run.line_y,
+                top: run.line_top,
+                height: run.line_height,
+                width: run.line_w,
+            })
+            .collect();
+    }
+
+    // cosmic-text has no letter spacing: widen the shaped glyphs and lay the lines out again, so
+    // that they wrap and justify at their spaced width
+    let metrics = buffer.metrics();
+    let mut lines = Vec::new();
+    let mut top = 0.0;
+    for line in &buffer.lines {
+        let Some(mut shape) = line.shape_opt().cloned() else {
+            continue;
+        };
+        let glyphs = shape
+            .spans
+            .iter_mut()
+            .flat_map(|span| &mut span.words)
+            .flat_map(|word| &mut word.glyphs)
+            // a word joiner or a combining mark is no character of its own
+            .filter(|glyph| glyph.x_advance > 0.0);
+        // the space goes between characters: none after the line's last
+        let last = line.text().trim_end().len();
+        for glyph in glyphs.filter(|glyph| glyph.end < last) {
+            let Some(extras) = spans[glyph.metadata].3 else {
+                continue;
+            };
+            let font_size = glyph
+                .metrics_opt
+                .map_or(metrics.font_size, |metrics| metrics.font_size);
+            glyph.x_advance += extras.letter_spacing / font_size;
+        }
+        for line in shape.layout(
+            metrics.font_size,
+            buffer.size().0,
+            buffer.wrap(),
+            line.align(),
+            buffer.monospace_width(),
+        ) {
+            let height = line.line_height_opt.unwrap_or(metrics.line_height);
+            lines.push(TextLine {
+                y: top + (height - line.max_ascent - line.max_descent) / 2.0 + line.max_ascent,
+                top,
+                height,
+                width: line.w,
+                glyphs: Cow::Owned(line.glyphs),
+            });
+            top += height;
+        }
+    }
+    lines
+}
+
 /// Lay the spans out: a glyph per glyph and a quad per extra. `width` wraps (if `linebreak`
 /// allows it) and is the width lines are justified within; unbounded text is justified within
 /// its widest line. Every glyph is rastered at `raster_size` and its quad scaled to the size
@@ -1407,22 +1490,24 @@ pub fn layout_text(
 
     // `line_gap` pixels go between each line and the next, so each line moves down by its
     // index times the gap
-    let block_size = |buffer: &CosmicBuffer| {
-        buffer
-            .layout_runs()
+    let block_size = |lines: &[TextLine]| {
+        lines
+            .iter()
             .enumerate()
-            .fold(Vec2::ZERO, |size, (line, run)| {
+            .fold(Vec2::ZERO, |size, (index, line)| {
                 Vec2::new(
-                    size.x.max(run.line_w),
-                    size.y
-                        .max(run.line_top + line as f32 * line_gap + run.line_height),
+                    size.x.max(line.width),
+                    size.y.max(line.top + index as f32 * line_gap + line.height),
                 )
             })
     };
-    let mut size = block_size(computed.buffer());
+    let mut lines = text_lines(computed.buffer(), spans);
+    let mut size = block_size(&lines);
     if width.is_none() && justify != JustifyText::Left && computed.buffer().lines.len() > 1 {
+        drop(lines);
         update(Some(size.x), &mut computed)?;
-        size = block_size(computed.buffer());
+        lines = text_lines(computed.buffer(), spans);
+        size = block_size(&lines);
     }
     if let Some(width) = width {
         size.x = width;
@@ -1443,14 +1528,9 @@ pub fn layout_text(
         None | Some(0) => usize::MAX,
         Some(count) => count.max(1) as usize,
     };
-    for (line, run) in computed
-        .buffer()
-        .layout_runs()
-        .enumerate()
-        .take(visible_lines)
-    {
-        let gap = line as f32 * line_gap;
-        // extras cover the run's glyphs of each span, as one segment per span
+    for (index, line) in lines.iter().enumerate().take(visible_lines) {
+        let gap = index as f32 * line_gap;
+        // extras cover the line's glyphs of each span, as one segment per span
         let mut segment: Option<(usize, f32, f32)> = None;
         let flush = |segment: Option<(usize, f32, f32)>, quads: &mut Vec<TextQuad>| {
             let Some((span, start, end)) = segment else {
@@ -1460,10 +1540,10 @@ pub fn layout_text(
                 return;
             };
             let mut bar = |top: f32, height: f32, z: f32, color: Color| {
-                let top = run.line_top + gap + run.line_height * top;
+                let top = line.top + gap + line.height * top;
                 quads.push(TextQuad {
                     min: Vec2::new(start, top),
-                    max: Vec2::new(end, top + (run.line_height * height).max(1.0)),
+                    max: Vec2::new(end, top + (line.height * height).max(1.0)),
                     z,
                     uv_min: GlyphAtlas::white_uv(),
                     uv_max: GlyphAtlas::white_uv(),
@@ -1482,7 +1562,7 @@ pub fn layout_text(
             }
         };
 
-        for glyph in run.glyphs {
+        for glyph in line.glyphs.iter() {
             let span = glyph.metadata;
             match segment.as_mut() {
                 Some((seg_span, _, end)) if *seg_span == span => *end = glyph.x + glyph.w,
@@ -1511,7 +1591,7 @@ pub fn layout_text(
                 key: physical.cache_key,
                 pen: Vec2::new(
                     physical.x as f32,
-                    (run.line_y + gap).round() + physical.y as f32,
+                    (line.y + gap).round() + physical.y as f32,
                 ),
                 scale,
                 color: color.0.to_linear(),
@@ -2557,6 +2637,8 @@ pub struct TextExtras {
     strike: bool,
     underline: bool,
     mark: Option<Color>,
+    /// The space after each character, in text pixels. A `TextShape`'s only.
+    letter_spacing: f32,
 }
 
 pub type TextSpanData = (TextSpan, TextFont, TextColor, Option<TextExtras>);
@@ -2571,7 +2653,8 @@ enum Surface {
     /// `<link>` has nothing to label, so it shows as written.
     Sign,
     /// A `UiText`: the UI rasters each size it draws, so a `<size>` draws at whole units of
-    /// the text's font size, and `<link=label>` labels its spans for the pointer.
+    /// the text's font size, and `<link=label>` labels its spans for the pointer. It lays out
+    /// its own text, with no letter spacing, so `<cspace>` shows as written.
     Ui,
 }
 
@@ -2627,6 +2710,27 @@ impl Drawn {
     }
 }
 
+/// Take the space off the last character drawn, as `</cspace>` does: the space goes between the
+/// characters inside the tag. The character gets a span of its own.
+fn end_letter_spacing(spans: &mut Vec<TextSpanData>) {
+    let Some(ix) = spans.iter().rposition(|(span, ..)| !span.0.is_empty()) else {
+        return;
+    };
+    let (span, font, color, extras) = &mut spans[ix];
+    let last = span
+        .0
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(start, _)| start);
+    let last = TextSpan(span.0.split_off(last));
+    let extras = extras.map(|extras| TextExtras {
+        letter_spacing: 0.0,
+        ..extras
+    });
+    let last = (last, font.clone(), *color, extras);
+    spans.insert(ix + 1, last);
+}
+
 fn build_text_spans(
     text: &str,
     font_size: f32,
@@ -2676,16 +2780,22 @@ fn build_text_spans(
     // the last section drawn ended inside `<nobr>`, so the next one joins it
     let mut joins_previous = false;
     let mut no_parse = false;
+    // an open `<cspace>` replaces the one before it, and a close ends them all
+    let mut letter_spacing = 0.0f32;
 
     let mut spans: Vec<TextSpanData> = Vec::default();
 
     while section_start < text.len() {
         // read the tags here; one that isn't read stays in the text, and inside `<noparse>`
-        // every tag but `</noparse>` does. A sign shows `<link>` as written.
+        // every tag but `</noparse>` does. A sign shows `<link>` as written, and the UI `<cspace>`.
         while let Some((markup, len)) = read_tag(&text[section_start..]).filter(|(markup, _)| {
             (!no_parse || *markup == Markup::EndNoParse)
-                && !(surface == Surface::Sign
-                    && matches!(markup, Markup::Link(_) | Markup::EndLink))
+                && !match surface {
+                    Surface::Sign => matches!(markup, Markup::Link(_) | Markup::EndLink),
+                    Surface::Ui => {
+                        matches!(markup, Markup::LetterSpacing(_) | Markup::EndLetterSpacing)
+                    }
+                }
         }) {
             match markup {
                 Markup::Bold(true) => b_count += 1,
@@ -2732,6 +2842,17 @@ fn build_text_spans(
                 Markup::EndSize => {
                     sizes.pop();
                 }
+                Markup::LetterSpacing(spacing) => {
+                    let size = sizes.last().copied().unwrap_or(base_size);
+                    letter_spacing =
+                        spacing.resolve(size) / base_size * font_size * FONT_SIZE_SCALE;
+                }
+                Markup::EndLetterSpacing => {
+                    if letter_spacing != 0.0 {
+                        end_letter_spacing(&mut spans);
+                    }
+                    letter_spacing = 0.0;
+                }
                 Markup::Link(label) => link_data.push(label),
                 Markup::EndLink => {
                     link_data.pop();
@@ -2757,6 +2878,10 @@ fn build_text_spans(
         }
         if let Some(mark) = marks.last().as_ref() {
             maybe_extras.get_or_insert_default().mark = Some(**mark);
+        }
+
+        if letter_spacing != 0.0 && letter_spacing.is_finite() {
+            maybe_extras.get_or_insert_default().letter_spacing = letter_spacing;
         }
 
         let span_size = match (sizes.last(), surface) {
@@ -2963,6 +3088,19 @@ mod emoji_span_tests {
     /// The spans of black `text` in a built-in family that have text, as their text, face and
     /// colour.
     fn spans(text: &str, family: FontName) -> Vec<(String, Handle<Font>, Color)> {
+        built_spans(text, 16.0, family, Surface::Ui)
+            .into_iter()
+            .map(|(span, font, color, _)| (span.0, font.font, color.0))
+            .collect()
+    }
+
+    /// The spans of black `text`, of size 16 drawn at `font_size`, that have text.
+    fn built_spans(
+        text: &str,
+        font_size: f32,
+        family: FontName,
+        surface: Surface,
+    ) -> Vec<TextSpanData> {
         builtin_fonts();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -2996,16 +3134,17 @@ mod emoji_span_tests {
             let family = TextFontFamily::Builtin(family);
             let (spans, _) = build_text_spans(
                 &text,
-                16.0,
+                font_size,
                 16.0,
                 Color::BLACK,
                 &family,
                 &mut fonts,
-                Surface::Ui,
+                surface,
             );
-            let span = |(span, font, color, _): TextSpanData| (span.0, font.font, color.0);
-            let spans = spans.into_iter().map(span);
-            spans.filter(|(text, ..)| !text.is_empty()).collect()
+            spans
+                .into_iter()
+                .filter(|(span, ..)| !span.0.is_empty())
+                .collect()
         };
         app.world_mut().run_system_once(build).unwrap()
     }
@@ -3038,6 +3177,57 @@ mod emoji_span_tests {
                 "{family:?}"
             );
         }
+    }
+
+    /// The spans of a `TextShape`'s `text`, of size 16 drawn at 32, as their text and letter
+    /// spacing.
+    fn letter_spacings(text: &str) -> Vec<(String, f32)> {
+        built_spans(text, 32.0, FontName::Serif, Surface::Sign)
+            .into_iter()
+            .map(|(span, _, _, extras)| {
+                let spacing = extras.map_or(0.0, |extras| extras.letter_spacing);
+                (span.0, spacing / FONT_SIZE_SCALE)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cspace_spaces_the_letters_of_a_text_shape() {
+        let spaced = |spans: &[(&str, f32)]| -> Vec<(String, f32)> {
+            spans.iter().map(|(t, s)| (t.to_string(), *s)).collect()
+        };
+        // times the size drawn, over the tags inside, and none after the last letter
+        assert_eq!(
+            letter_spacings("<cspace=0.25em><b>FROM</b></cspace> x"),
+            spaced(&[("FRO", 8.0), ("M", 0.0), (" x", 0.0)])
+        );
+        // in the text's units
+        assert_eq!(letter_spacings("<cspace=-2>ab"), spaced(&[("ab", -4.0)]));
+        // of the size at the tag
+        assert_eq!(
+            letter_spacings("<size=50%><cspace=0.25em>ab</size>c"),
+            spaced(&[("ab", 4.0), ("c", 4.0)])
+        );
+        // the next one replaces it, and one close ends them all
+        assert_eq!(
+            letter_spacings("<cspace=0.5em>q<cspace=0.0em>u<cspace=0.25em>ab</cspace>c"),
+            spaced(&[("q", 16.0), ("u", 0.0), ("a", 8.0), ("b", 0.0), ("c", 0.0)])
+        );
+        // a value it can't read shows
+        let refused = letter_spacings("<cspace=10%>a");
+        let shown: String = refused.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(shown, "<cspace=10%>a");
+        assert!(refused.iter().all(|(_, spacing)| *spacing == 0.0));
+    }
+
+    #[test]
+    fn cspace_shows_as_written_on_a_ui_text() {
+        let text = "<cspace=0.25em>ab</cspace>";
+        let shown: String = spans(text, FontName::Serif)
+            .into_iter()
+            .map(|(text, ..)| text)
+            .collect();
+        assert_eq!(shown, text);
     }
 
     #[test]

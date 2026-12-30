@@ -58,6 +58,7 @@ impl LayoutHarness {
                 underline: true,
                 strike: true,
                 mark: Some(Color::BLACK),
+                ..default()
             }),
         )];
         layout_text(
@@ -81,11 +82,41 @@ impl LayoutHarness {
         )
         .unwrap()
     }
+
+    /// `text` at size 20 with `spacing` pixels between its characters.
+    fn shape_letters(
+        &mut self,
+        text: &str,
+        spacing: f32,
+        width: Option<f32>,
+        justify: JustifyText,
+    ) -> LaidOutText {
+        let extras = TextExtras {
+            underline: true,
+            letter_spacing: spacing,
+            ..default()
+        };
+        self.lay_out(&[(text, 20.0, Some(extras))], width, justify)
+    }
+
     /// One line of spans at their own sizes, rastered at 20.
     fn shape_sized(&mut self, spans: &[(&str, f32)]) -> LaidOutText {
         let spans = spans
             .iter()
-            .map(|(text, size)| {
+            .map(|(text, size)| (*text, *size, None))
+            .collect::<Vec<_>>();
+        self.lay_out(&spans, None, JustifyText::Left)
+    }
+
+    fn lay_out(
+        &mut self,
+        spans: &[(&str, f32, Option<TextExtras>)],
+        width: Option<f32>,
+        justify: JustifyText,
+    ) -> LaidOutText {
+        let spans = spans
+            .iter()
+            .map(|(text, size, extras)| {
                 (
                     TextSpan::new(*text),
                     TextFont {
@@ -94,16 +125,20 @@ impl LayoutHarness {
                         ..default()
                     },
                     TextColor(Color::WHITE),
-                    None,
+                    *extras,
                 )
             })
             .collect::<Vec<_>>();
         layout_text(
             Entity::PLACEHOLDER,
             &spans,
-            JustifyText::Left,
-            LineBreak::NoWrap,
-            None,
+            justify,
+            if width.is_some() {
+                LineBreak::WordOrCharacter
+            } else {
+                LineBreak::NoWrap
+            },
+            width,
             None,
             0.0,
             20.0,
@@ -283,4 +318,68 @@ fn a_huge_size_lays_out() {
         text.glyphs[0].key,
         harness.shape_sized(&[("a", 20.0)]).glyphs[0].key
     );
+}
+
+/// The pens of a block's glyphs along x.
+fn pens(text: &LaidOutText) -> Vec<f32> {
+    text.glyphs.iter().map(|glyph| glyph.pen.x).collect()
+}
+
+#[test]
+fn letter_spacing_goes_between_characters_only() {
+    let mut harness = LayoutHarness::new();
+    let plain = harness.shape_letters("ABCD", 0.0, None, JustifyText::Left);
+    for spacing in [-3.0, 5.0] {
+        let spaced = harness.shape_letters("ABCD", spacing, None, JustifyText::Left);
+        for (ix, (spaced, plain)) in spaced.glyphs.iter().zip(&plain.glyphs).enumerate() {
+            assert_eq!(spaced.key, plain.key);
+            assert_eq!(spaced.pen.y, plain.pen.y);
+            let moved = spaced.pen.x - plain.pen.x;
+            // a pen is a whole pixel
+            assert!((moved - ix as f32 * spacing).abs() <= 1.0, "{ix}: {moved}");
+        }
+        // three spaces between four letters, under the line too
+        let grown = 3.0 * spacing;
+        assert!((spaced.size.x - plain.size.x - grown).abs() < 0.01);
+        assert_eq!(spaced.size.y, plain.size.y);
+        assert!((spaced.bars[0].max.x - plain.bars[0].max.x - grown).abs() < 0.01);
+    }
+}
+
+#[test]
+fn letter_spacing_justifies_and_wraps_the_spaced_line() {
+    let mut harness = LayoutHarness::new();
+    let plain = harness.shape_letters("ABCD", 0.0, None, JustifyText::Left);
+    let spaced = harness.shape_letters("ABCD", -3.0, None, JustifyText::Left);
+
+    // the spaced line ends where the box does
+    let width = Some(200.0);
+    let right = harness.shape_letters("ABCD", -3.0, width, JustifyText::Right);
+    assert!((right.bars[0].max.x - 200.0).abs() < 0.01);
+    let center = harness.shape_letters("ABCD", -3.0, width, JustifyText::Center);
+    let middle = (center.bars[0].min.x + center.bars[0].max.x) / 2.0;
+    assert!((middle - 100.0).abs() < 0.01);
+
+    // a box the text only fits when tightened keeps it on one line
+    let width = Some((plain.size.x + spaced.size.x) / 2.0);
+    let wrapped = harness.shape_letters("ABCD", 0.0, width, JustifyText::Left);
+    assert!(wrapped.size.y > plain.size.y);
+    let fits = harness.shape_letters("ABCD", -3.0, width, JustifyText::Left);
+    assert_eq!(fits.size.y, plain.size.y);
+    assert_eq!(pens(&fits), pens(&spaced));
+}
+
+#[test]
+fn spaced_lines_sit_where_the_unspaced_do() {
+    let mut harness = LayoutHarness::new();
+    for justify in [JustifyText::Left, JustifyText::Center, JustifyText::Right] {
+        let plain = harness.shape_letters("AB\n\nCDE", 0.0, None, justify);
+        // too little to move a pen
+        let spaced = harness.shape_letters("AB\n\nCDE", 0.0001, None, justify);
+        assert_eq!(spaced.size.y, plain.size.y);
+        for (spaced, plain) in spaced.glyphs.iter().zip(&plain.glyphs) {
+            assert_eq!(spaced.pen, plain.pen, "{justify:?}");
+        }
+        assert_eq!(spaced.bars.len(), plain.bars.len());
+    }
 }
