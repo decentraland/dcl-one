@@ -239,11 +239,11 @@ that scene alone and sends nothing. The pass takes one reply: anything more the 
 what other scenes have, waits for the next loop. So does a reply that misses the movement step too.
 
 `PostLoop` has run by then, so its part is done again: `pick_movement` picks the player's movement
-as it does there, and `end_walk_by_late_reply` ends a walk. A reply to a tick sent before a
-`movePlayerTo` or `walkPlayerTo` started neither cancels nor ends it. The animation plays from the next
-frame's `PostLoop`. If a newer reply has replaced it by then, that reply's animation gets the late
-one's seek and fade, for the same clip, and the sounds it lacks. A newer reply with no animation
-plays none of them.
+as it does there, and `end_move_by_late_reply` ends the timed `movePlayerTo` or the `walkPlayerTo`
+that the reply cancels or completes, before the movement step. A reply to a tick sent before the
+move started ends neither. The animation plays from the next frame's `PostLoop`. If a newer reply
+has replaced it by then, that reply's animation gets the late one's seek and fade, for the same
+clip, and the sounds it lacks. A newer reply with no animation plays none of them.
 
 The scene occupies none of the `scene_threads` slots: with a tick in every frame and a reply after
 the loop, it would keep the only one from the other scenes.

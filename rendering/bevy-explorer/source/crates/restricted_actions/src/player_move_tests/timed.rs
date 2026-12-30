@@ -271,6 +271,28 @@ fn a_controller_velocity_cancels_a_timed_move_where_it_is() {
 }
 
 #[test]
+fn a_late_velocity_cancels_a_timed_move_before_a_newer_reply_replaces_it() {
+    let (mut app, player) = moves();
+    app.add_systems(PostUpdate, end_move_by_late_reply);
+    let controller = controller(&mut app);
+    let mut answer = request(&mut app, TARGET, Some(LOOK_AT), Some(1.0));
+    run(&mut app, 24);
+    let reached = position(&app, player);
+
+    let sent = now(&app);
+    reply(&mut app, controller, sent, moving_at(Vec3::Y * 8.0));
+    app.world_mut().run_schedule(PostUpdate);
+    // in the reply's own frame, so the movement step that follows applies the velocity
+    assert!(!physics_suppressed(&app));
+
+    reply(&mut app, controller, sent, moving_at(Vec3::ZERO));
+    app.update();
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert_eq!(position(&app, player), reached);
+    assert_eq!(velocity(&app, player), Vec3::ZERO);
+}
+
+#[test]
 fn a_late_reply_from_before_a_timed_move_does_not_cancel_it() {
     // how many frames after the move's first the reply comes
     for late in [0, 3] {
