@@ -1,3 +1,6 @@
+// The rank and slot helpers require the noise buffer at group 2, binding 104.
+// With NO_SCENE_CELLS only the comparison is available.
+
 // The two draws must never both discard at a rank boundary.
 fn lod_reject(rank: u32, threshold: u32, coarse: bool) -> bool {
     return select(threshold < rank, rank < threshold, coarse);

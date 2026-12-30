@@ -2030,15 +2030,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Over the last tenth of its range a model dithers out. Its impostor starts and ends its fade
     two percent of the model's range earlier so rounding can draw both at a pixel without a gap.
     Bevy gives both draws a signed fade level in sixteenths, measured from the instance's origin
-    in each view. Both draws use Bevy's ordered pattern. The depth-only pass still writes
-    solid depth through holes in a fading model.
-    We kept the ranked landscape experiment on a branch. Matching the prepass to the
-    colour pass added a fragment stage to all models with fade margins, including fully
-    visible trees and stones. In the [#5640](https://github.com/decentraland/dcl-one/pull/5640)
-    dense 1080p depth-only test, paired median frame time rose 37.86% with the ranked
-    mask and 37.80% with matched Bayer dithering. Changing the pattern alone did little
-    to recover the cost. Reconsider matching depth when both steady and dense fading
-    views meet the frame budget, including tail latency.
+    in each view. Both draws use Bevy's ordered pattern. We keep the depth-only pass
+    solid, even through holes in a fading model. Matching the colour pass added a
+    fragment stage to every model with a fade margin, including fully visible trees
+    and stones. In [#5640's dense 1080p depth-only test](https://github.com/decentraland/dcl-one/pull/5640),
+    paired median frame time rose 37.86% with the ranked mask and 37.80% with matched
+    Bayer dithering. These measurements include host updates and device waits. They
+    predate the shared imposter material in #5056 and apply only to the experiment,
+    preserved at [`25f4016d91`](https://github.com/decentraland/dcl-one/tree/25f4016d916c0f25561dd1d66d5f497313286f82).
+    Reconsider matching depth when both steady and dense fading views meet the frame
+    budget, including tail latency.
     A model's range uses its impostor's scale step, so the renderer's table of ranges, which keeps
     every range it has seen (bevy patch 0136), holds about two hundred. Each child is spawned a
     little past its range, by the reference point's offset and how late its class may be worked
