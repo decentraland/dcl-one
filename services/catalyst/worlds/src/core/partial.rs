@@ -23,7 +23,7 @@
 use crate::shared::casts::{ApproxF64, len_i64, saturating_i64};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -1719,12 +1719,12 @@ async fn run_cleanup(
     Ok(report)
 }
 
-/// Whether the stored file at `key` is at least `floor` old: absent, withheld, without a
-/// modification time or modified in the future is not. One stat through the store's handle.
-async fn aged(
+/// Whether the store holds a file at `key`, not withheld. One stat through the store's handle.
+/// Its age says nothing: a writer that names a stored file checks it again under the shared side
+/// of the store lock, held to its commit, so it finds an unlinked one gone.
+async fn stored(
     state: &CoreState,
     key: &str,
-    floor: Duration,
     conn: Option<&mut PgConnection>,
 ) -> Result<bool, ReclaimError> {
     let info = match conn {
@@ -1737,13 +1737,7 @@ async fn aged(
         }
         other => ReclaimError::Failed(other.to_string()),
     })?;
-    Ok(is_aged(info.and_then(|info| info.modified), floor))
-}
-
-fn is_aged(modified: Option<SystemTime>, floor: Duration) -> bool {
-    modified
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age >= floor)
+    Ok(info.is_some())
 }
 
 /// Reclaims a batch of expired uploads, oldest first, counted in `report`: an upload fails when a
@@ -1770,12 +1764,6 @@ async fn reclaim(
     .fetch_all(&state.pool)
     .await
     .map_err(|e| failed(&e))?;
-    // The collector's age floor: a younger file may belong to a writer still committing.
-    let upload_limits = &state.settings.upload_limits;
-    let floor = catalyst_storage::gc::orphan_age_floor(
-        upload_limits.multipart_upload_timeout_ms,
-        upload_limits.deployment_processing_timeout_ms,
-    );
     let mut files = Files {
         candidates: Vec::new(),
         unchecked: written.into(),
@@ -1794,7 +1782,7 @@ async fn reclaim(
             if fixed.contains(&key) {
                 continue;
             }
-            match aged(state, &key, floor, None).await {
+            match stored(state, &key, None).await {
                 Ok(true) => files.candidates.push((entity_id, key)),
                 Ok(false) => {}
                 Err(error @ ReclaimError::Authority(_)) => return Err(error),
@@ -1810,7 +1798,7 @@ async fn reclaim(
         if entity_ids.is_empty() {
             return Ok(());
         }
-        let settled = reclaim_hold(state, floor, entity_ids, &mut files, size, report).await?;
+        let settled = reclaim_hold(state, entity_ids, &mut files, size, report).await?;
         if entity_ids.is_empty() || !again() {
             return Ok(());
         }
@@ -1830,7 +1818,7 @@ async fn reclaim(
 
 /// The files a batch's uploads stored, each with its upload, that no hold has settled.
 struct Files {
-    /// Old enough to reclaim.
+    /// Found in the store.
     candidates: Vec<(String, String)>,
     /// Not looked at yet.
     unchecked: VecDeque<(String, String)>,
@@ -1847,7 +1835,6 @@ impl Files {
 /// not reach, in `entity_ids` the uploads with a file left, and answers how many it settled.
 async fn reclaim_hold(
     state: &CoreState,
-    floor: Duration,
     entity_ids: &mut Vec<String>,
     files: &mut Files,
     size: usize,
@@ -1855,7 +1842,7 @@ async fn reclaim_hold(
 ) -> Result<usize, ReclaimError> {
     let failed = |e: &dyn std::fmt::Display| ReclaimError::Failed(e.to_string());
     let limits = &state.settings.partial_uploads;
-    // A batch with no old files only releases SQL reservations. Keep the
+    // A batch with no stored files only releases SQL reservations. Keep the
     // exclusive lock and the expiry recheck for overlapping cleanup and publish.
     let batch = if files.candidates.is_empty() {
         None
@@ -1925,8 +1912,7 @@ async fn reclaim_hold(
         let ok = match unlinked.get(key) {
             Some(ok) => *ok,
             None => {
-                // Stored again since the scan, it is young again: keep it.
-                let ok = match aged(state, key, floor, Some(&mut *lock)).await {
+                let ok = match stored(state, key, Some(&mut *lock)).await {
                     Err(error @ ReclaimError::Authority(_)) => return Err(error),
                     Ok(false) => true,
                     Ok(true) => match batch.delete(key).await {
@@ -2035,18 +2021,6 @@ mod tests {
         assert!(query_declares_partial(&uri("/entities?a=1&partial=true")));
         assert!(!query_declares_partial(&uri("/entities?partial=false")));
         assert!(!query_declares_partial(&uri("/entities")));
-    }
-
-    /// The reclaim's age check reads the stored file's time from the store's handle: absent,
-    /// timeless or future is never old enough to unlink.
-    #[test]
-    fn only_a_file_modified_at_least_the_floor_ago_is_aged() {
-        let floor = Duration::from_secs(3600);
-        let now = SystemTime::now();
-        assert!(is_aged(Some(now - 2 * floor), floor));
-        assert!(!is_aged(Some(now), floor));
-        assert!(!is_aged(Some(now + floor), floor), "a future time is young");
-        assert!(!is_aged(None, floor), "absent or without a time");
     }
 
     #[test]
