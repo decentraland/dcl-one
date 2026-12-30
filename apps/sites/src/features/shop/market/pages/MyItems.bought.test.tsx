@@ -13,6 +13,10 @@ import { chromeKeys } from "@/data/lib/chrome";
 import { findMinted, lookOf } from "../lib/arrivals";
 import { confirmBought, confirmGone, copiesInMyItems, followSent, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
+import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { evmAddress } from "@shop/model/address";
+import { usePrivateQueryLifecycle } from "../../../components/chrome/usePrivateQueryLifecycle";
 import MyItems from "./MyItems";
 
 type Query = Record<string, unknown>;
@@ -32,13 +36,17 @@ const parcel = nft({ contractAddress: LAND, tokenId: "77", name: "Parcel 1,2", c
 const old = nft({ contractAddress: HAT, tokenId: "1", name: "Old Hat", owner: me });
 
 /** What the server answers: the lists it has (`more`: how many are on their other pages), whether the buyer owns what they bought, and what fails. */
-const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, tokenDown: false, more: 0, asked: [] as Record<string, unknown>[] }));
+const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, tokenDown: false, byOwner: false, more: 0, asked: [] as Record<string, unknown>[] }));
 vi.mock("@/data/lib/auth/shop-client", () => ({
   sitesShopClient: () => ({
     market: {
       nfts: async (query: Record<string, unknown>) => {
         server.asked.push(query);
-        const answer = (data: unknown[]) => ({ data, total: data.length });
+        // `byOwner`: as the server does, only what the account asked for has.
+        const answer = (rows: unknown[]) => {
+          const data = server.byOwner && query.owner ? rows.filter((row) => (row as typeof hat).nft.owner === String(query.owner).toLowerCase()) : rows;
+          return { data, total: data.length };
+        };
         // One token, whoever holds it.
         if (query.tokenId && !query.owner) return answer([hat, parcel].filter((row) => row.nft.tokenId === query.tokenId));
         if (query.tokenId && server.tokenDown) throw new Error("down");
@@ -59,7 +67,7 @@ let onChain: (method: string) => Promise<void> = async () => {};
 let restore = () => {};
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  Object.assign(server, { list: [old], arrived: [], down: false, tokenDown: false, more: 0, asked: [] });
+  Object.assign(server, { list: [old], arrived: [], down: false, tokenDown: false, byOwner: false, more: 0, asked: [] });
   receipt = { status: "0x1" };
   holder = null;
   onChain = async () => {};
@@ -896,6 +904,38 @@ describe("when a token was sent away here and the server's list still has it", (
     expect(await names()).toEqual(["Old Hat"]);
     act(() => purchasesChangeHands(null, me));
     expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("should be the other account's once that one signs in here, and not its sender's any more", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const SignedIn = ({ account }: { account: string }) => (usePrivateQueryLifecycle(account), (<MyItems />));
+    const page = (account: string) => (
+      <ShopHarness path="/shop/my-items" entry="/shop/my-items?section=wearables" session="web3">
+        {/* The harness keeps the account it started with. */}
+        <ShopWalletProvider host={fixtureHost("web3", evmAddress(account))}>
+          <QueryClientProvider client={client}>
+            <SignedIn account={account} />
+          </QueryClientProvider>
+        </ShopWalletProvider>
+      </ShopHarness>
+    );
+    server.byOwner = true;
+    const { rerender } = render(page(me));
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    act(() => patchManageCaches(client, { address: me, ...HAT_7 }, { kind: "gone" }));
+    expect(await names()).toEqual(["Old Hat"]);
+    // The server has it now.
+    const theirs = nft({ contractAddress: HAT, tokenId: "7", owner: OTHER });
+    Object.assign(server, { list: [theirs, old], arrived: [theirs] });
+    rerender(page(OTHER));
+    await after(5_000);
+    await vi.waitFor(async () => expect(await names()).toEqual(["Nacho Hat"]));
+    await after(200_000);
+    expect(await names()).toEqual(["Nacho Hat"]);
+    rerender(page(me));
+    await vi.waitFor(async () => expect(await names()).toEqual(["Old Hat"]));
+    await after(60_000);
+    expect(await names()).toEqual(["Old Hat"]);
   });
 
   it("should leave out a LAND too", async () => {

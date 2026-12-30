@@ -323,8 +323,8 @@ const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, ord
 /** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away, or bought by `viewer`, names no owner. */
 export function withConfirmed(row: OwnedToken, viewer: string | null): OwnedToken {
   const listing = row.tradeId || row.legacyOrder?.id;
-  if (leftHere(readSent(), row, row.owner)) return { ...offSale(row), owner: "" };
   const change = changes.get(keyOf(row));
+  if (leftHere(readSent(), row, row.owner)) return { ...offSale(row), owner: "" };
   if (change && change.owner === row.owner.toLowerCase() && Date.now() - change.at < CONFIRMED_FOR_MS) {
     if (row.tradeId?.toLowerCase() === change.tradeId.toLowerCase()) return row;
     return { ...offSale(row), isOnSale: true, orderPriceWei: change.wei.toString(), tradeId: change.tradeId };
