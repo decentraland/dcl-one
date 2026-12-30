@@ -144,6 +144,9 @@ function withShopStyles(path = '../../../../../library/ui/apps/shop/InWorldShop.
   return sheet
 }
 
+/** Each trip to the Backpack the Shop asked for, with its tab. */
+const toBackpack = (props: InWorldShopProps): unknown[][] => vi.mocked(props.onNavigate).mock.calls.filter(([page]) => page === 'backpack')
+
 const emit = (event: Record<string, unknown>): void =>
   act(() => shell.handlers.get(SHOP_EVENT)?.({ type: SHOP_EVENT, v: 1, operation: 'op', buyer: BUYER, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], ...event }))
 
@@ -455,9 +458,19 @@ describe('buying in the in-world Shop', () => {
     balance = 200
     emit({ state: 'succeeded', txHash: '0xabc' })
     expect(await screen.findByRole('status', { name: 'Credits balance: 200' })).toBeTruthy()
-    expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
+    expect(toBackpack(props)).toEqual([])
     emit({ state: 'succeeded', txHash: '0xabc', next: 'backpack' })
-    expect(props.onNavigate).toHaveBeenCalledWith('backpack')
+    // a shell that says no tab: on Wearables, as before
+    expect(toBackpack(props)).toEqual([['backpack', 'wearables']])
+  })
+
+  it('goes to the Backpack on the tab the purchase says: Emotes for an emote', async () => {
+    serveCatalogue()
+    answerShell()
+    const props = renderShop()
+    await screen.findByRole('status', { name: 'Credits balance: 700' })
+    emit({ state: 'succeeded', txHash: '0xabc', next: 'backpack', backpackTab: 'emotes' })
+    expect(toBackpack(props)).toEqual([['backpack', 'emotes']])
   })
 
   it("leaves the Go to backpack of a purchase a HUD surface opened (the passport's BUY) to that surface", async () => {
@@ -469,7 +482,7 @@ describe('buying in the in-world Shop', () => {
     const own: SceneShell = { request: (async () => ({ v: 1, operation: 'op-hud', buyer: BUYER, state: 'reviewing', items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }] })) as unknown as SceneShell['request'], listen: () => () => {} }
     expect(await openItemPurchase({ contract: CONTRACT, itemId: '1' }, 'pointer', onBackpack, undefined, own)).toBe('opened')
     emit({ operation: 'op-hud', state: 'succeeded', txHash: '0xabc', next: 'backpack' })
-    expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
+    expect(toBackpack(props)).toEqual([])
   })
 
   it('asks the shell for its operations when it mounts, so a reloaded app follows them', async () => {

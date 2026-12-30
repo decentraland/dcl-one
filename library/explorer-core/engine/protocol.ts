@@ -2969,6 +2969,9 @@ export interface OutfitHistoryMessage {
 
 export interface GetEmotesRequest {
   kind: 'getEmotes'
+  /** Read the owned emotes again rather than answer the list read before: an emote bought, received or sent away
+   *  since then shows. A read that fails answers the list read before, when there is one. */
+  fresh?: true
 }
 
 export interface TriggerEmoteRequest {

@@ -77,6 +77,7 @@ import {
   sameItem,
   unitsOf,
   TERMINAL_STATES,
+  type ShopBackpackTab,
   type ShopBalance,
   type ShopManaBalance,
   type ShopBuyRequest,
@@ -365,7 +366,7 @@ const ADMIT_TRIES = 20
 /** How long a part's unkept receipt waits before it is tried again. */
 const RECEIPT_RETRY_MS = 5_000
 /** What an operation holds only on the page running it: never written to storage (keep), and kept when storage is read again. */
-const PAGE_ONLY_KEYS = ['store', 'watching', 'unwatchWallet', 'input', 'release', 'foreign', 'expiredSince', 'checkout', 'manaRetry', 'manaSending', 'manaShown', 'receiptUnkept', 'receiptRetry', 'restartedAs'] as const satisfies readonly Exclude<keyof Operation, keyof OperationRecord>[]
+const PAGE_ONLY_KEYS = ['store', 'watching', 'unwatchWallet', 'input', 'release', 'foreign', 'expiredSince', 'checkout', 'manaRetry', 'manaSending', 'manaShown', 'receiptUnkept', 'receiptRetry', 'restartedAs', 'backpackTab'] as const satisfies readonly Exclude<keyof Operation, keyof OperationRecord>[]
 // Every field an operation has beyond its record is listed above, or this fails to compile, so none is written to storage unseen.
 const PAGE_ONLY_COMPLETE: [Exclude<Exclude<keyof Operation, keyof OperationRecord>, (typeof PAGE_ONLY_KEYS)[number]>] extends [never] ? true : never = true
 void PAGE_ONLY_COMPLETE
@@ -844,6 +845,8 @@ export type Operation = OperationRecord & {
   receiptRetry?: boolean
   /** Ended because the buyer started it again from its dialog (TRY AGAIN, a changed price): the operation that carries it on. */
   restartedAs?: string
+  /** With `next`: the Backpack tab its Go to backpack opens on, the one holding the first item its success dialog showed. */
+  backpackTab?: ShopBackpackTab
 }
 
 /** A part of a cart's plan, run by its own operation for a known buyer. */
@@ -895,6 +898,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       ...(op.cart && !op.cartSplit ? { cart: true as const } : {}),
       ...(receipt ? { cartReceipt: receipt } : {}),
       ...(op.next ? { next: op.next } : {}),
+      ...(op.next && op.backpackTab ? { backpackTab: op.backpackTab } : {}),
       // A checkout of several says Go to backpack once, on its last part, for all of them: it names them, so whoever follows
       // another part (the passport's BUY, answered with the part holding its item) takes the step as its own.
       ...(op.next && op.checkout && op.checkout.ops.length > 1 && op.checkout.ops[op.checkout.ops.length - 1] === op ? { parts: op.checkout.ops.map((part) => part.id) } : {}),
@@ -1303,6 +1307,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         analytics.navigate(op, 'backpack', 'success')
         hide(op)
         op.next = 'backpack'
+        // The Backpack opens on the tab of the first item the dialog shows.
+        op.backpackTab = items[0]?.category === 'emote' ? 'emotes' : 'wearables'
         publish(op)
       }
     })

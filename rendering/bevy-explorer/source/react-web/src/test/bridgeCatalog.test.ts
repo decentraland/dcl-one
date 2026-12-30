@@ -112,6 +112,79 @@ describe('bridge emotes list', () => {
     expect(sent).toEqual([{ kind: 'emotes', emotes: expect.objectContaining({ length: 10 }), failed: true }])
   })
 
+  const ownedOf = (sent: SceneToPage[]): Array<{ owned: string[]; failed?: boolean }> =>
+    sent.flatMap((m) => (m.kind === 'emotes' ? [{ owned: m.emotes.filter((e) => e.rarity !== 'base').map((e) => e.urn), failed: m.failed }] : []))
+
+  it('answers the list read before, and a fresh read asks again: an emote bought since shows', async () => {
+    player.current = { userId: '0xfresh' }
+    http.getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 }).mockResolvedValueOnce({ elements: [{ urn: OWNED, name: 'Bow', rarity: 'rare' }], totalAmount: 1 })
+    const { sent, ask } = start()
+    await ask({ kind: 'getEmotes' })
+    await ask({ kind: 'getEmotes' })
+    expect(http.getJson).toHaveBeenCalledTimes(1)
+    await ask({ kind: 'getEmotes', fresh: true })
+    expect(http.getJson).toHaveBeenCalledTimes(2)
+    expect(ownedOf(sent)).toEqual([{ owned: [], failed: undefined }, { owned: [], failed: undefined }, { owned: [OWNED], failed: undefined }])
+  })
+
+  it('a fresh read that fails answers the list read before, not marked as failed', async () => {
+    player.current = { userId: '0xkept' }
+    const down = new Error('503')
+    expectConsoleOutput('error', [['[emotes] read again failed, the list read before stands', down]])
+    http.getJson.mockResolvedValueOnce({ elements: [{ urn: OWNED, name: 'Bow', rarity: 'rare' }], totalAmount: 1 }).mockRejectedValueOnce(down)
+    const { sent, ask } = start()
+    await ask({ kind: 'getEmotes' })
+    await ask({ kind: 'getEmotes', fresh: true })
+    expect(ownedOf(sent)).toEqual([{ owned: [OWNED], failed: undefined }, { owned: [OWNED], failed: undefined }])
+  })
+
+  it('a read that answers after a newer one caches nothing and answers the newer list', async () => {
+    player.current = { userId: '0xorder' }
+    let older = (_page: unknown): void => {}
+    http.getJson
+      .mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      .mockReturnValueOnce(new Promise((resolve) => (older = resolve)))
+      .mockResolvedValueOnce({ elements: [{ urn: OWNED, name: 'Bow', rarity: 'rare' }], totalAmount: 1 })
+    const { sent, ask } = start()
+    await ask({ kind: 'getEmotes' })
+    const slow = ask({ kind: 'getEmotes', fresh: true })
+    await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(2))
+    await ask({ kind: 'getEmotes', fresh: true })
+    older({ elements: [], totalAmount: 0 })
+    await slow
+    await ask({ kind: 'getEmotes' })
+    expect(ownedOf(sent)).toEqual([{ owned: [], failed: undefined }, { owned: [OWNED], failed: undefined }, { owned: [OWNED], failed: undefined }, { owned: [OWNED], failed: undefined }])
+  })
+
+  it('a fresh read that fails after another read filled the list answers that list', async () => {
+    player.current = { userId: '0xfilled' }
+    const down = new Error('503')
+    expectConsoleOutput('error', [['[emotes] read again failed, the list read before stands', down]])
+    let first = (_page: unknown): void => {}
+    let second = (_e: unknown): void => {}
+    http.getJson.mockReturnValueOnce(new Promise((resolve) => (first = resolve))).mockReturnValueOnce(new Promise((_resolve, reject) => (second = reject)))
+    const { sent, ask } = start()
+    const wheel = ask({ kind: 'getEmotes' })
+    await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(1))
+    const opening = ask({ kind: 'getEmotes', fresh: true })
+    await vi.waitFor(() => expect(http.getJson).toHaveBeenCalledTimes(2))
+    first({ elements: [{ urn: OWNED, name: 'Bow', rarity: 'rare' }], totalAmount: 1 })
+    await wheel
+    second(down)
+    await opening
+    expect(ownedOf(sent)).toEqual([{ owned: [OWNED], failed: undefined }, { owned: [OWNED], failed: undefined }])
+  })
+
+  it('a fresh read with nothing read before that fails answers the base emotes marked as failed', async () => {
+    player.current = { userId: '0xnothing' }
+    const down = new Error('503')
+    expectConsoleOutput('error', [['[emotes] read failed', down]])
+    http.getJson.mockRejectedValueOnce(down)
+    const { sent, ask } = start()
+    await ask({ kind: 'getEmotes', fresh: true })
+    expect(ownedOf(sent)).toEqual([{ owned: [], failed: true }])
+  })
+
   it('a player who owns no emotes gets the base ones, not marked as failed', async () => {
     player.current = { userId: '0xnone' }
     http.getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })

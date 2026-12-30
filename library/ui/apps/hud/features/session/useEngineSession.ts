@@ -85,6 +85,7 @@ import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
+import { useBoughtRefresh } from '../backpack/boughtRefresh'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -2110,6 +2111,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const lookTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
+  // A page asked for and not answered yet (queryCatalog), and the request of a quiet read again (refreshCatalog).
+  const catalogAsked = useRef(false)
+  const quietCatalogReqId = useRef(0)
   // Equip and unequip send the entire look. Keep both the grid and category slots waiting
   // for the equipped set on open and after Revert, even when the catalog page arrived first.
   const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
@@ -2991,7 +2995,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'catalogPage':
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
-          if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current) {
+          // A quiet read again that failed keeps the page shown.
+          if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current && !(msg.failed && msg.requestId === quietCatalogReqId.current)) {
+            catalogAsked.current = false
             catalogTimer.clear()
             setCatalogItems(msg.items)
             setCatalogTotal(msg.total)
@@ -4344,7 +4350,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const retryOutfits = useCallback(() => ensure('getOutfits'), [ensure])
   const loadBackpack = useCallback(() => {
     ensure('getWearables')
-    ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
+    // The Backpack's Emotes tab reuses the emotes list, read again at each opening so that an emote bought, received or
+    // sent away since shows: quietly once read, the list shown staying until the new one comes.
+    if (fetchedRef.current.has('getEmotes')) driverRef.current?.send({ kind: 'getEmotes', fresh: true })
+    else ensure('getEmotes')
     ensure('getOutfits') // Backpack's Outfits tab.
     driverRef.current?.send({ kind: 'getOwnedNames' })
   }, [ensure])
@@ -5318,15 +5327,32 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const queryCatalog = useCallback((q: CatalogQuery) => {
     catalogReqId.current += 1
     lastCatalogQuery.current = q
+    catalogAsked.current = true
     setCatalogLoading(true)
     // A bridge reload can lose both replies. Neither wait should hide Retry indefinitely.
     catalogTimer.start(() => {
       catalogReqId.current += 1
+      catalogAsked.current = false
       setCatalogLoading(false)
       setCatalogFailed(true)
     })
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
   }, [catalogTimer])
+  // The page shown, asked again with no loading state: it stays until the answer comes, and stays if that fails. Not
+  // while a page is being asked for, which brings the newest one anyway.
+  const refreshCatalog = useCallback(() => {
+    const q = lastCatalogQuery.current
+    if (q == null || catalogAsked.current) return
+    catalogReqId.current += 1
+    quietCatalogReqId.current = catalogReqId.current
+    driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
+  }, [])
+  // A purchase in this page reads the open Backpack again until it shows what was bought (../backpack/boughtRefresh).
+  const rereadBackpack = useCallback(() => {
+    refreshCatalog()
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true })
+  }, [refreshCatalog])
+  useBoughtRefresh({ account: chatAccount, open: backpackOpen, wearables: catalogItems, emotes, reread: rereadBackpack })
   const retryCatalog = useCallback(() => {
     if (lookRequest === 'failed') {
       ensure('getWearables')
@@ -5883,6 +5909,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogTimer.clear()
     catalogReqId.current += 1
     lastCatalogQuery.current = null
+    catalogAsked.current = false
     setCatalogLoading(false)
     setCatalogFailed(false)
     setCatalogItems([])

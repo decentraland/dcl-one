@@ -1,0 +1,141 @@
+// What a purchase made in this page (the in-world Shop, a passport's BUY) brings to the Backpack. The Backpack reads its
+// items from the index of what each account holds, which takes the purchase's transaction in some seconds after it is
+// final (about half a minute at most on Polygon). So while the Backpack is open and doesn't show yet what was bought,
+// it reads again, quietly: after 3 s, then 6, 12 and 24 s later, then every 30 s, for ten minutes from the purchase.
+// Coming back to this tab with the Backpack open (from a purchase on the web Shop, say) reads at once and then on the
+// same schedule for a minute. Nothing is read while it is closed: each opening reads its page and the owned emotes.
+
+import { useEffect, useRef, useState } from 'react'
+import { inShell, onShellMessage } from '@explorer-core/lib/shell'
+import { SHOP_EVENT, SHOP_PROTOCOL } from '../../../shop/shopEvent'
+
+/** How long after a purchase the Backpack still reads again for it. */
+export const BOUGHT_FOR_MS = 10 * 60_000
+/** How long after coming back to the tab the Backpack reads again. */
+export const RETURN_FOR_MS = 60_000
+const FIRST_READ_MS = 3_000
+const LAST_READ_MS = 30_000
+
+/** An item's `<contract>:<item id>`, lowercase, from its collections-v2 urn (a token's too); null for any other urn. */
+export function boughtKey(urn: string): string | null {
+  const parts = urn.toLowerCase().split(':')
+  const at = parts.indexOf('collections-v2')
+  return at >= 0 && parts.length > at + 2 ? `${parts[at + 1]}:${parts[at + 2]}` : null
+}
+
+/**
+ * What a purchase the shell made bought, from its message: the operation, the buyer (lowercase) and each line's item key
+ * with how many it bought, once it succeeded; null for anything else (a NAME, a purchase not over, a message of another
+ * shape). The whole message is the Shop's to read (shopProtocol's parseOperationEvent, which loads the Shop's own rules
+ * and chain code); this reads only what the Backpack needs, so the HUD loads none of that.
+ */
+export function boughtBy(message: Record<string, unknown>): { operation: string; buyer: string; lines: { key: string; quantity: number }[] } | null {
+  const { type, v, state, name, operation, buyer, items } = message
+  if (type !== SHOP_EVENT || v !== SHOP_PROTOCOL || state !== 'succeeded' || name !== undefined) return null
+  if (typeof operation !== 'string' || typeof buyer !== 'string' || !Array.isArray(items) || items.length === 0) return null
+  const lines: { key: string; quantity: number }[] = []
+  for (const line of items as unknown[]) {
+    if (line == null || typeof line !== 'object') return null
+    const { contract, itemId, quantity } = line as Record<string, unknown>
+    if (typeof contract !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(contract) || typeof itemId !== 'string' || !/^(0|[1-9][0-9]{0,77})$/.test(itemId)) return null
+    if (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1) return null
+    lines.push({ key: `${contract}:${itemId}`.toLowerCase(), quantity })
+  }
+  return { operation, buyer: buyer.toLowerCase(), lines }
+}
+
+/** An item the Backpack shows, with how many copies it holds (one when it says none). */
+type Shown = { urn: string; amount?: number }
+
+export interface BoughtRefresh {
+  /** The signed-in account, lowercase: only its purchases count. */
+  account: string | null
+  /** Whether the Backpack is open. */
+  open: boolean
+  /** What the Backpack shows now: its page of wearables and its emotes. */
+  wearables: readonly Shown[]
+  emotes: readonly Shown[]
+  /** Reads the Backpack's page and its emotes again, keeping what they show until the answers come. */
+  reread: () => void
+}
+
+export function useBoughtRefresh({ account, open, wearables, emotes, reread }: BoughtRefresh): void {
+  // Each item bought and not shown yet, by its key: when its purchase was heard and, for an item the Backpack showed then,
+  // the copies it must show with the ones bought.
+  const bought = useRef(new Map<string, { at: number; atLeast: number | null }>())
+  // Each purchase is heard once: its Go to backpack, or a repeat, says it again.
+  const heard = useRef(new Set<string>())
+  // Until when coming back to the tab keeps the Backpack reading.
+  const returnedUntil = useRef(0)
+  // Bumped by each purchase heard and each return to the tab: the schedule starts again from it.
+  const [restarts, setRestarts] = useState(0)
+  const rereadRef = useRef(reread)
+  rereadRef.current = reread
+  const shownRef = useRef<{ wearables: readonly Shown[]; emotes: readonly Shown[] }>({ wearables, emotes })
+  shownRef.current = { wearables, emotes }
+
+  useEffect(() => {
+    bought.current.clear()
+    heard.current.clear()
+    if (!inShell || account == null) return
+    return onShellMessage(SHOP_EVENT, (message) => {
+      const purchase = boughtBy(message)
+      if (purchase == null || purchase.buyer !== account || heard.current.has(purchase.operation)) return
+      heard.current.add(purchase.operation)
+      const now = Date.now()
+      const shown = [...shownRef.current.wearables, ...shownRef.current.emotes]
+      for (const { key, quantity } of purchase.lines) {
+        // Another copy of an item it shows, or of one still awaited: shown once it holds them all.
+        const showing = shown.find((item) => boughtKey(item.urn) === key)
+        const held = bought.current.get(key)?.atLeast ?? (showing != null ? (showing.amount ?? 1) : null)
+        bought.current.set(key, { at: now, atLeast: held == null ? null : held + quantity })
+      }
+      setRestarts((n) => n + 1)
+    })
+  }, [account])
+
+  // What the Backpack shows, with the copies bought, is no longer waited for.
+  useEffect(() => {
+    for (const item of [...wearables, ...emotes]) {
+      const key = boughtKey(item.urn)
+      const awaited = key == null ? undefined : bought.current.get(key)
+      if (key != null && awaited != null && (awaited.atLeast == null || (item.amount ?? 1) >= awaited.atLeast)) bought.current.delete(key)
+    }
+  }, [wearables, emotes])
+
+  // Back to this tab with the Backpack open: read now, and on the schedule for a minute. A host that never hides its page
+  // (the native HUD) never says it.
+  useEffect(() => {
+    if (!open) return
+    const back = (): void => {
+      if (document.visibilityState !== 'visible') return
+      returnedUntil.current = Date.now() + RETURN_FOR_MS
+      rereadRef.current()
+      setRestarts((n) => n + 1)
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    let wait = FIRST_READ_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const waiting = (): boolean => {
+      const now = Date.now()
+      for (const [key, { at }] of bought.current) if (now - at >= BOUGHT_FOR_MS) bought.current.delete(key)
+      return bought.current.size > 0 || now < returnedUntil.current
+    }
+    const next = (): void => {
+      if (!waiting()) return
+      timer = setTimeout(() => {
+        if (!waiting()) return
+        rereadRef.current()
+        wait = Math.min(wait * 2, LAST_READ_MS)
+        next()
+      }, wait)
+    }
+    next()
+    return () => clearTimeout(timer)
+  }, [open, restarts])
+}

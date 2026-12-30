@@ -72,17 +72,42 @@ function thumbUrl(base: string, el: CatalogElement): string {
 // owned catalog (below), unlike the wearables map which accumulates.
 const tokenUrnByItem = new Map<string, string>()
 
-// The owned-emotes catalog rarely changes within a session, so cache it (and the item→token map it
-// feeds) per address — re-opening the backpack then costs nothing. Equipped SLOTS are NOT cached;
-// they're recomputed from the Backpack's look on every getEmotes, so assignments stay current.
+// The owned-emotes catalog, cached (with the item→token map it feeds) per address: the emote wheel
+// answers from it. A `fresh` read (each Backpack opening, and after a purchase) asks again, so an
+// emote bought, received or sent away since shows; when that read fails, the cached list stands.
+// Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
+// assignments stay current.
 let ownedCache: { address: string; elements: CatalogElement[] } | null = null
+// Bumped on an account change, so a read asked for the previous account caches nothing.
+let account = 0
 identity.onChange(() => {
+  account += 1
   ownedCache = null
   tokenUrnByItem.clear()
 })
-async function getOwned(base: string, address: string): Promise<CatalogElement[]> {
-  if (ownedCache?.address === address) return ownedCache.elements
-  const elements = await fetchOwned(base, address)
+// Reads overlap (an opening's and the one after a purchase): each is numbered, and one that answers after a newer one
+// caches nothing and answers the newer list.
+let reads = 0
+let newestAnswered = 0
+async function getOwned(base: string, address: string, fresh = false): Promise<CatalogElement[]> {
+  const cached = (): CatalogElement[] | null => (ownedCache?.address === address ? ownedCache.elements : null)
+  const before = cached()
+  if (before != null && !fresh) return before
+  const requestedFor = account
+  const read = ++reads
+  let elements: CatalogElement[]
+  try {
+    elements = await fetchOwned(base, address)
+  } catch (e) {
+    // the list as it stands now: another read may have filled it meanwhile
+    const stands = requestedFor === account ? cached() : null
+    if (stands == null) throw e
+    console.error('[emotes] read again failed, the list read before stands', e)
+    return stands
+  }
+  if (requestedFor !== account) return elements
+  if (read < newestAnswered) return cached() ?? elements
+  newestAnswered = read
   ownedCache = { address, elements }
   tokenUrnByItem.clear()
   for (const el of elements) {
@@ -152,12 +177,12 @@ export function registerEmotes(ctx: Ctx): void {
     editLook({ emotes: slots })
   })
 
-  ctx.on('getEmotes', async () => {
+  ctx.on('getEmotes', async (msg) => {
     const player = getPlayer()
     const base = await catalystBase()
 
-    // Owned custom emotes from the catalog (cached per address).
-    const owned = player != null ? await getOwned(base, player.userId).catch((e: unknown) => {
+    // Owned custom emotes from the catalog (cached per address; read again when `fresh`).
+    const owned = player != null ? await getOwned(base, player.userId, msg.fresh === true).catch((e: unknown) => {
       console.error('[emotes] read failed', e)
       return null
     }) : null
