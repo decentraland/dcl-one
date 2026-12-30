@@ -2358,8 +2358,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         fail(op, "We couldn't start this purchase. Nothing was charged.", again)
         return
       }
-      if (prepared === 'stop') {
+      if (prepared === 'stop' || prepared === 'changed') {
         running = false
+        if (prepared === 'changed') fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
         return
       }
       if ('why' in prepared) {
@@ -2992,11 +2993,15 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             console.warn('[shell/shop] could not prepare the purchase', e)
             prepared = { why: "We couldn't start this purchase. Nothing was charged." }
           }
-          if (prepared === 'stop' || 'why' in prepared) {
+          if (prepared === 'stop' || prepared === 'changed' || 'why' in prepared) {
             // The first part: nothing of the checkout was reserved or sent (an approval may remain, never a sale).
             setPart(buyer, planId, i, { state: 'cancelled' })
             cancelRest(buyer, planId, i + 1)
-            if (prepared !== 'stop') fail(op, prepared.why, prepared.ended ? undefined : again)
+            if (prepared === 'changed') {
+              // Not the sign-in: its rollout went off, or its plan was closed elsewhere.
+              if (current()) fail(op, "We couldn't start this purchase. Nothing was charged.")
+              else signInChanged()
+            } else if (prepared !== 'stop') fail(op, prepared.why, prepared.ended ? undefined : again)
             return
           }
           split = prepared
@@ -3070,7 +3075,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * Credits and MANA together, before anything is reserved: the item's sale read again, its MANA price `P` (a mint's, or a
    * MANA listing's after its coupon), the credit `C = floor(P * part / quote)` the node will sign and the gap `G = P - C`
    * the buyer pays, never above what they confirmed. Short of an allowance for `G`, AUTHORIZE asks for exactly `G`
-   * (authorizeGap). 'stop': the buyer left it, and nothing more is said.
+   * (authorizeGap). 'stop': the buyer left it, and nothing more is said. 'changed': `current` stopped holding while its
+   * dialog is still up, which the caller ends with the reason.
    */
   const prepareSplit = async (
     op: Operation,
@@ -3082,7 +3088,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
      * what keeps that its approval may be asked for, right before it is (false: it isn't).
      */
     cart?: { part: QuotePart; terms: SplitQuote; priceWei: bigint; beforeApprove: () => boolean }
-  ): Promise<SplitRun | { why: string; ended?: true } | 'stop'> => {
+  ): Promise<SplitRun | { why: string; ended?: true } | 'stop' | 'changed'> => {
+    const over = (): 'stop' | 'changed' | null => (op.state !== 'reviewing' || !slot.holds(op) ? 'stop' : current() ? null : 'changed')
     const terms = cart?.terms ?? quote.split!
     const part = cart?.part ?? quote.parts[0]!
     show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
@@ -3148,7 +3155,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       try {
         // No step asks for an approval that can buy nothing.
         await check?.()
-        if (op.state !== 'reviewing' || !slot.holds(op) || !current()) return 'stop'
+        const left = over()
+        if (left) return left
         release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, cart?.beforeApprove, check)
       } catch (e) {
         if (e instanceof SellerStoppedError) return { why: e.message, ended: true }
@@ -3156,9 +3164,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       }
       if (!release) return 'stop'
     }
-    if (op.state !== 'reviewing' || !slot.holds(op) || !current()) {
+    const left = over()
+    if (left) {
       release?.()
-      return 'stop'
+      return left
     }
     release ??= await lockIfFree(locks, grantLock)
     if (!release) return { why: SPLIT_APPROVING_ELSEWHERE }
