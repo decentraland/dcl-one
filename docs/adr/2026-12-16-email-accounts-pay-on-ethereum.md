@@ -287,6 +287,9 @@ An account lists its LAND or Estate for rent from its manage page, behind
 The same store and sender rent a LAND or an Estate from its listing, from the
 account's own address.
 
+- The dialog has four steps: the period, a review with the operator, the total
+  typed to confirm it, and the rent. A signed-out visitor picks the period first
+  and signs in to go on.
 - The calls are MANA's `approve` to the Rentals contract, when the allowance is
   short, then the Rentals contract's `acceptListing`. That call takes the listing
   as its lessor signed it, the period and the days the page chose, the operator,

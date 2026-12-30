@@ -475,8 +475,11 @@
     font-weight: 600;
   }
 
+  /* It keeps its height when the content is taller than the dialog, which scrolls: shrunk, it would cut a title whose
+   * subtitle wraps. */
   .titleBar {
     display: flex;
+    flex: none;
     gap: var(--dcl-space-16);
     align-items: center;
     box-sizing: border-box;

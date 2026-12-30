@@ -8,7 +8,7 @@ import { Matrix } from '@dcl/ecs-math/dist/Matrix';
 
 import { createOperations } from '../../sdk/operations';
 import { isStaged } from '../../sdk/stage';
-import { createEditorComponents } from '../../sdk/components';
+import { createComponents, createEditorComponents } from '../../sdk/components';
 import { ParticleSystemSchema } from '../../sdk/components/ParticleSystem';
 import { PARCEL_SIZE } from '../../utils/scene';
 import type { Stage } from '../types';
@@ -170,6 +170,12 @@ export class BevySceneContext {
 
   readonly operations = createOperations(this.engine);
   readonly editorComponents = createEditorComponents(this.engine);
+
+  constructor() {
+    // The engine reports no change of a component it doesn't know, so it has to know all that
+    // the editor can edit, for `watchUnforwardedEdits`.
+    createComponents(this.engine);
+  }
 
   #frameHandlers = new Set<() => void>();
   // Subscribers to raw ECS changes (the forward edit bridge translates these to

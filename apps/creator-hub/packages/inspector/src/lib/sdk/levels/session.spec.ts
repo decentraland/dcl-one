@@ -157,6 +157,11 @@ describe('levels', () => {
       expect([...scene.dataLayer.files.keys()]).toContain('assets/levels/red-door-2/level.json');
     });
 
+    it('should keep out of folders that builds and published scenes leave out', async () => {
+      await scene.session.create([scene.operations.addChild(ROOT, 'Other')], 'Dist');
+      expect([...scene.dataLayer.files.keys()]).toContain('assets/levels/dist-2/level.json');
+    });
+
     it('should keep on the first copy what a part names outside', async () => {
       const lamp = scene.operations.addChild(ROOT, 'Lamp');
       scene.Billboard.create(lamp, { targetEntity: door });

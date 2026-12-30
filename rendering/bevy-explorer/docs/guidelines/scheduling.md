@@ -238,8 +238,8 @@ reply that misses the movement step too.
 `PostLoop` has run by then, so its part is done again: `pick_movement` picks the player's movement
 as it does there, and `end_walk_by_late_reply` ends a walk. The animation plays from the next
 frame's `PostLoop`. If a newer reply has replaced it by then, that reply's animation gets the late
-one's seek, for the same clip, and the sounds it lacks. A newer reply with no animation plays none
-of them.
+one's seek and fade, for the same clip, and the sounds it lacks. A newer reply with no animation
+plays none of them.
 
 The scene occupies none of the `scene_threads` slots: with a tick in every frame and a reply after
 the loop, it would keep the only one from the other scenes.

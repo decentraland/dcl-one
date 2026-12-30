@@ -509,6 +509,7 @@ describe("Seller sign-in panels", () => {
 const summary = { total: 3, mints: 2, resales: 1, earnedWei: MANA(10), earnedUsd: "0", unpricedSales: 3, byCollection: [{ contractAddress: BOOK.collection, sold: 2, earnedWei: MANA(6), earnedUsd: "0", unpricedSales: 2 }], byItem: [], royalties: { resales: 4, volumeWei: MANA(40), royaltiesWei: MANA(3) } } satisfies SalesSummary;
 const storeRoutes = (over: FakeRoute[] = []): FakeRoute[] => [
   ...over,
+  { method: "GET", path: /^\/v[12]\/collections$/, reply: () => ({ body: { data: [], total: 0 } }) },
   { method: "GET", path: /^\/v1\/sales\/summary$/, reply: () => ({ body: { data: summary } }) },
   { method: "GET", path: /^\/v1\/sales$/, reply: () => ({ body: { data: [sale({ id: "s1" }), sale({ id: "s2", itemId: "8" })], total: 2 } }) },
   { method: "GET", path: /^\/v3\/catalog\/shop$/, reply: () => ({ body: { data: [{ listingType: "primary", itemId: "7", contractAddress: BOOK.collection, priceCredits: 25, tradeId: "t7", compareAtCredits: null, saleEndsAt: null }], total: 1 } }) },
@@ -584,6 +585,195 @@ describe("My store", () => {
     failing = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+  });
+
+  describe("when the sales can't be read", () => {
+    const LIST = /^\/v1\/sales$/;
+    const SUMMARY = /^\/v1\/sales\/summary$/;
+    const DOWN = "We can't show your sales right now. Your collections and items are up to date.";
+    const SOME = "We can't show some of your sales figures right now. Your collections and items are up to date.";
+    let failing: RegExp[];
+    const open = (path = "/shop/my-store", who: "web2" | "web3" = "web3") => {
+      const answers = storeRoutes();
+      const out = (reads: RegExp): FakeRoute => ({
+        method: "GET",
+        path: reads,
+        reply: (request) =>
+          failing.includes(reads)
+            ? { status: 503, body: { error: "Service Unavailable", message: "sales", source: "sales-index" } }
+            : (answers.find((route) => String(route.path) === String(reads))!.reply as (r: typeof request) => { body: unknown })(request),
+      });
+      return mountShop({ path, who, routes: storeRoutes([out(LIST), out(SUMMARY), { method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [] } }) }]) });
+    };
+    const notice = async (text: string) => {
+      expect(await screen.findByTestId("store-sales-down")).toHaveTextContent(text);
+      // One notice, with the one way to try again.
+      expect(screen.getAllByRole("button", { name: "Try again" }).map((button) => button.parentElement!.parentElement!.textContent)).toEqual([`${text}Try again`]);
+      expect(screen.queryByTestId("shop-outage")).toBeNull();
+      expect(document.body.textContent).not.toMatch(/catching up|wallet/i);
+    };
+    const unknown = (tile: string) => {
+      expect(screen.getByTestId(tile)).toHaveTextContent("Not available right now");
+      expect(within(screen.getByTestId(tile)).getByTestId("store-unknown")).toBeInTheDocument();
+      expect(within(screen.getByTestId(tile)).queryByText(/^\d/)).toBeNull();
+    };
+
+    it.each(["web2", "web3"] as const)("keeps the store, and tells no figure as zero, for a %s account", async (who) => {
+      failing = [LIST, SUMMARY];
+      open("/shop/my-store", who);
+      await notice(DOWN);
+      for (const tile of ["store-tile-sold", "store-tile-earnings"]) unknown(tile);
+      expect(screen.getByTestId("store-tile-listed")).toHaveTextContent("1of 2");
+      for (const panel of ["store-chart-unavailable", "store-best-unavailable", "store-sales-unavailable"]) expect(screen.getByTestId(panel)).toHaveTextContent("Not available right now");
+      expect(screen.queryByTestId("store-chart-total")).toBeNull();
+      expect(screen.queryByText(/No sales|Nothing/)).toBeNull();
+
+      fireEvent.click(screen.getByTestId("store-tab-audience"));
+      await notice(DOWN);
+      for (const tile of ["store-tile-collectors", "store-tile-royalties"]) unknown(tile);
+      expect(screen.getByTestId("store-buyers-unavailable")).toBeInTheDocument();
+      expect(screen.queryByText(/Nobody has bought/)).toBeNull();
+
+      fireEvent.click(screen.getByTestId("store-tab-collections"));
+      await notice(DOWN);
+      expect(within(screen.getByTestId("store-collection-earned")).getByTestId("store-unknown")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Show the items in Neon Nights" }));
+      const rows = screen.getAllByTestId("store-item");
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(within(row).getByTestId("store-unknown")).toBeInTheDocument();
+      expect(within(rows.find((row) => row.textContent?.includes("Cyber Boots"))!).getByTestId("store-item-list")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("store-tab-discounts"));
+      expect(screen.queryByTestId("store-sales-down")).toBeNull();
+    });
+
+    it("reads them all again on Try again, with the store on screen meanwhile", async () => {
+      failing = [LIST, SUMMARY];
+      open();
+      await notice(DOWN);
+      const skeletons = vi.fn();
+      const watch = new MutationObserver(() => screen.queryByTestId("store-skeleton") && skeletons());
+      watch.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => watch.disconnect());
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Try again", busy: true })).toBeInTheDocument();
+      await screen.findByRole("button", { name: "Try again", busy: false });
+      await notice(DOWN);
+      failing = [];
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.queryByTestId("store-sales-down")).toBeNull());
+      expect(screen.getByTestId("store-tile-sold")).toHaveTextContent("3");
+      expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+      expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
+      expect(skeletons).not.toHaveBeenCalled();
+    });
+
+    it("doesn't call the items up to date when their status or a collection failed too, and Try again reads those as well", async () => {
+      const STATUS = /^\/v3\/catalog\/shop$/;
+      const ITEMS_READ = /^\/v3\/catalog\/items$/;
+      failing = [LIST, SUMMARY, STATUS, ITEMS_READ];
+      const answers = storeRoutes();
+      const out = [LIST, SUMMARY, STATUS, ITEMS_READ].map((path): FakeRoute => ({
+        method: "GET",
+        path,
+        reply: (request) => (failing.includes(path) ? { status: 503, body: { error: "Service Unavailable" } } : (answers.find((route) => String(route.path) === String(path))!.reply as (r: typeof request) => { body: unknown })(request)),
+      }));
+      mountShop({ path: "/shop/my-store", who: "web2", routes: storeRoutes(out) });
+      const told = await screen.findByTestId("store-sales-down");
+      await waitFor(() => expect(told).toHaveTextContent("We can't show all of your store right now."));
+      expect(told).not.toHaveTextContent("up to date");
+      unknown("store-tile-listed");
+      expect(screen.getByTestId("store-tile-listed")).not.toHaveTextContent("Everything is listed");
+      failing = [];
+      fireEvent.click(within(told).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.queryByTestId("store-sales-down")).toBeNull());
+      await waitFor(() => expect(screen.getByTestId("store-tile-listed")).toHaveTextContent("1of 2"));
+    });
+
+    it("says the dollar earnings are unavailable, not unpriced, when only the summary fails", async () => {
+      failing = [SUMMARY];
+      open();
+      await notice(SOME);
+      fireEvent.click(screen.getByTestId("store-currency-usd"));
+      await waitFor(() => unknown("store-tile-earnings"));
+      expect(within(screen.getByTestId("store-tile-earnings")).queryByTitle("No dollar rate for this day yet")).toBeNull();
+      fireEvent.click(screen.getByTestId("store-tab-collections"));
+      expect(within(screen.getByTestId("store-collection-earned")).getByTestId("store-unknown")).toBeInTheDocument();
+      expect(screen.queryByTestId("store-sort-collections-earnings")).toBeNull();
+    });
+
+    it("keeps what the list tells when only the summary fails", async () => {
+      failing = [SUMMARY];
+      open();
+      await notice(SOME);
+      expect(screen.getByTestId("store-sold")).toHaveTextContent("2");
+      expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
+      expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+      fireEvent.click(screen.getByTestId("store-tab-audience"));
+      expect(screen.getByTestId("store-collectors")).toHaveTextContent("1");
+      unknown("store-tile-royalties");
+    });
+
+    it("keeps what the summary tells when only the list fails", async () => {
+      failing = [LIST];
+      open();
+      await notice(SOME);
+      expect(screen.getByTestId("store-sold")).toHaveTextContent("3");
+      expect(screen.getByTestId("store-earnings")).toHaveTextContent("10");
+      for (const panel of ["store-chart-unavailable", "store-best-unavailable", "store-sales-unavailable"]) expect(screen.getByTestId(panel)).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("store-tab-audience"));
+      unknown("store-tile-collectors");
+      expect(screen.getByTestId("store-royalties")).toHaveTextContent("3");
+    });
+
+    it("still replaces the page when the catalogue is what fails", async () => {
+      failing = [LIST, SUMMARY];
+      const before = globalThis.fetch;
+      globalThis.fetch = ((url: string, init?: RequestInit) => (String(url).includes("/builder-api/") ? Promise.resolve(new Response("{}", { status: 500 })) : before(url, init))) as typeof fetch;
+      open();
+      expect(await screen.findByTestId("shop-error", {}, { timeout: 5000 })).toHaveTextContent("We couldn't load your store.");
+      expect(screen.queryByTestId("store-sales-down")).toBeNull();
+      expect(screen.queryByTestId("store-tile-sold")).toBeNull();
+    });
+
+    it("loads the next page of Creations' recent sales as loading, not as unavailable, when only the summary fails", async () => {
+      primeRemoteFlags({ [MY_STORE_FLAG]: false });
+      let next: () => void = () => {};
+      const held = new Promise<void>((go) => (next = go));
+      mountShop({
+        path: "/shop/my-items?section=creations",
+        who: "web2",
+        routes: storeRoutes([
+          { method: "GET", path: SUMMARY, reply: () => ({ status: 503, body: { error: "Service Unavailable" } }) },
+          { method: "GET", path: LIST, reply: async ({ url }) => {
+            const skip = Number(url.searchParams.get("skip") ?? 0);
+            if (skip) await held;
+            return { body: { data: Array.from({ length: 12 }, (_, i) => sale({ id: `s${i}` })).slice(skip, skip + Number(url.searchParams.get("first") ?? 1000)), total: 12 } };
+          } },
+        ]),
+      });
+      expect(await screen.findByTestId("store-sales-down")).toHaveTextContent(SOME);
+      const recent = screen.getByRole("region", { name: "Recent sales" });
+      fireEvent.click(await within(recent).findByRole("button", { name: "Next" }));
+      expect(await within(recent).findByText("Loading sales…")).toBeInTheDocument();
+      expect(within(recent).queryByText("Not available right now")).toBeNull();
+      next();
+      expect(await within(recent).findByText(/Page 2 of/)).toBeInTheDocument();
+    });
+
+    it("keeps the collections in My Items' Creations too, with one notice", async () => {
+      primeRemoteFlags({ [MY_STORE_FLAG]: false });
+      failing = [LIST, SUMMARY];
+      open("/shop/my-items?section=creations");
+      await notice(DOWN);
+      for (const tile of ["store-tile-sold", "store-tile-earnings", "store-tile-collectors", "store-tile-resales"]) unknown(tile);
+      expect(screen.getByTestId("store-tile-listed")).toHaveTextContent("1");
+      const row = screen.getByRole("button", { name: "Neon Nights" }).closest("tr")!;
+      expect(within(row).getAllByTestId("store-unknown")).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+      expect(screen.getAllByTestId("store-item")).toHaveLength(2);
+      expect(within(screen.getByRole("region", { name: "Recent sales" })).getByText("Not available right now")).toBeInTheDocument();
+    });
   });
 
   it("shows sales and MANA earnings, the collections with each item's Shop state, and lists an unlisted item for credits", async () => {
@@ -1154,7 +1344,7 @@ const publishable: PublishableItem = {
 
 describe("Store tiles", () => {
   it("say how sales and earnings moved against the period before", () => {
-    const stats = { sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: null } as unknown as StoreStats;
+    const stats = { collections: [], sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: null } as unknown as StoreStats;
     render(<StoreTiles period="7d" stats={stats} trend={{ sold: { current: 12, previous: 8, pct: 50 }, earnings: { current: 30, previous: 0, pct: null }, collectors: { total: 4, repeat: 1, repeatPct: 25, top: [], topSharePct: 0 }, buyers: [], quietDays: null, royalties: null }} />);
     expect(within(screen.getByTestId("store-tile-sold")).getByTestId("store-delta")).toHaveAccessibleName("Up 50% vs the 7 days before");
     expect(within(screen.getByTestId("store-tile-earnings")).getByTestId("store-delta")).toHaveTextContent("new");
@@ -1164,7 +1354,7 @@ describe("Store tiles", () => {
   });
 
   it("name no network on the marks of their totals, which add up both", async () => {
-    const stats = { sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: { resales: 2, volumeWei: 7n * 10n ** 18n, paidWei: null } } as unknown as StoreStats;
+    const stats = { collections: [], sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: { resales: 2, volumeWei: 7n * 10n ** 18n, paidWei: null } } as unknown as StoreStats;
     const trend = { sold: { current: 12, previous: 8, pct: 50 }, earnings: { current: 30, previous: 0, pct: null }, collectors: { total: 4, repeat: 1, repeatPct: 25, top: [], topSharePct: 0 }, buyers: [], quietDays: null, royalties: null };
     render(
       <CurrencyTips chains={{ ethereum: 1, polygon: 137 }}>

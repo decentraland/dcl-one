@@ -224,7 +224,7 @@ fn find_movement_scene_clips(
 }
 
 /// The scene and the animation of a late reply. `SceneSets::PostLoop` plays it a frame later, when a
-/// newer reply can have replaced it, and a clip's seek and sounds come in one reply only.
+/// newer reply can have replaced it, and a clip's seek, fade and sounds come in one reply only.
 #[derive(Resource, Default)]
 struct UnplayedAnimation(Option<(Entity, MovementAnimation)>);
 
@@ -255,7 +255,8 @@ fn keep_unplayed_animation(
 }
 
 /// Adds to the animation of a reply received in the loop what the late one before it left unplayed:
-/// the sounds it lacks and, for the same clip, the seek. A reply with no animation plays none of it.
+/// the sounds it lacks and, for the same clip, the seek and the fade. A reply with no animation plays
+/// none of it.
 fn add_unplayed_animation(
     mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut unplayed: ResMut<UnplayedAnimation>,
@@ -271,7 +272,11 @@ fn add_unplayed_animation(
     if let Some(animation) = active.component.animation.as_mut() {
         if animation.src == late.src {
             animation.playback_time = animation.playback_time.or(late.playback_time);
+            // used only if the clip starts now, and then the late reply is what started it
+            animation.transition_seconds = late.transition_seconds;
         }
+        // a scene can hold one list over replies, which plays once; `merge_riders` in `comms` keeps
+        // both lists, as a sender leaves such repeats out
         late.sounds.retain(|late| !animation.sounds.contains(late));
         animation.sounds.splice(..0, late.sounds);
     }
@@ -505,8 +510,15 @@ impl FromConfig for AvatarLocomotionSettings {
     }
 }
 
+/// The most sounds one reply plays; the rest of its list is dropped. The default movement scene
+/// lists a few at most, and the list's length is the scene's choice, so it bounds the work on them.
+const MAX_SOUNDS: usize = 32;
+
 impl From<PbAvatarMovement> for AvatarMovement {
-    fn from(value: PbAvatarMovement) -> Self {
+    fn from(mut value: PbAvatarMovement) -> Self {
+        if let Some(animation) = value.animation.as_mut() {
+            animation.sounds.truncate(MAX_SOUNDS);
+        }
         Self {
             velocity: value.velocity.unwrap_or_default().world_vec_to_vec3(),
             orientation: value.orientation,

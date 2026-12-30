@@ -22,7 +22,7 @@ use common::{
     structs::{CurrentRealm, CursorLocks, PreviewMode},
 };
 use comms::{
-    global_crdt::{CrdtContexts, SceneRealms},
+    global_crdt::{CrdtContexts, SceneMissedGlobalUpdates, SceneRealms},
     SceneRoomConnection, ServerSceneRooms,
 };
 use dcl_component::proto_components::sdk::components::{
@@ -89,7 +89,8 @@ fn app() -> (App, Entity, Entity) {
         .init_resource::<ServerSceneRooms>()
         .insert_resource(FrameCount(FRAME))
         .add_event::<PrintConsoleLine>()
-        .add_event::<RpcCallEvent>();
+        .add_event::<RpcCallEvent>()
+        .add_event::<SceneMissedGlobalUpdates>();
     let world = app.world_mut();
     world
         .resource_mut::<Time>()
@@ -178,7 +179,10 @@ fn app() -> (App, Entity, Entity) {
 fn reply(app: &mut App, scene: Entity) {
     let movement = PbAvatarMovement {
         velocity: Some(Vector3::world_vec_from_vec3(&Vec3::X)),
-        animation: Some(walk(Some(0.5), "step")),
+        animation: Some(MovementAnimation {
+            transition_seconds: Some(0.4),
+            ..walk(Some(0.5), "step")
+        }),
         ..default()
     };
     let mut data = Vec::new();
@@ -247,13 +251,13 @@ fn a_reply_without_a_movement_after_a_late_one_stops_the_player() {
 }
 
 #[test]
-fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_and_seek() {
-    // whether a newer reply is played next, its clip and sound, and the seek and sounds that play
-    for (newer, src, sound, seek, sounds) in [
-        (true, "Walk.glb", "land", Some(0.5), "step land"),
-        (true, "Jump.glb", "land", None, "step land"),
-        (true, "Walk.glb", "step", Some(0.5), "step"),
-        (false, "Walk.glb", "land", None, "land"),
+fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_seek_and_fade() {
+    // whether a newer reply is played next, its clip and sound, and what plays of the two
+    for (newer, src, sound, seek, fade, sounds) in [
+        (true, "Walk.glb", "land", Some(0.5), 0.4, "step land"),
+        (true, "Jump.glb", "land", None, 0.1, "step land"),
+        (true, "Walk.glb", "step", Some(0.5), 0.4, "step"),
+        (false, "Walk.glb", "land", None, 0.1, "land"),
     ] {
         let (mut app, scene, player) = app();
         reply(&mut app, scene);
@@ -267,14 +271,28 @@ fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_and_seek()
         active.scene_last_update += u32::from(newer);
         active.component.animation = Some(MovementAnimation {
             src: src.to_owned(),
+            transition_seconds: Some(0.1),
             ..walk(None, sound)
         });
         world.run_system_once(add_unplayed_animation).unwrap();
         let active = world.get::<ActivePlayerComponent<AvatarMovement>>(player);
         let played = active.unwrap().component.animation.as_ref().unwrap();
         assert_eq!(played.playback_time, seek);
+        assert_eq!(played.transition_seconds, Some(fade));
         assert_eq!(played.sounds.join(" "), sounds);
     }
+}
+
+#[test]
+fn a_reply_plays_no_more_sounds_than_the_limit() {
+    let mut animation = walk(None, "step");
+    animation.sounds = (0..=MAX_SOUNDS).map(|sound| sound.to_string()).collect();
+    let first = animation.sounds[..MAX_SOUNDS].to_vec();
+    let movement = AvatarMovement::from(PbAvatarMovement {
+        animation: Some(animation),
+        ..default()
+    });
+    assert_eq!(movement.animation.unwrap().sounds, first);
 }
 
 #[test]

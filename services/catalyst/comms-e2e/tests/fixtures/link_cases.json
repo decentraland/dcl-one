@@ -1,0 +1,72 @@
+{
+  "references": {
+    "local": { "about": "A local server", "path_ms": 0, "realm": "plaza.dcl.eth", "position": [20, 40] },
+    "production": { "about": "A deployed server", "path_ms": 64, "position": [-115, -122] }
+  },
+  "scripts": {
+    "jog-and-hold": [
+      { "mark": "stand", "ms": 500 },
+      {
+        "mark": "jog",
+        "keys": ["KeyW"],
+        "during": [{ "ms": 1000 }, { "mark": "hold", "hold": true }, { "ms": 3000 }]
+      },
+      { "tap": "ControlLeft" }
+    ],
+    "out-and-back": [
+      { "keys": ["ShiftLeft", "KeyS"], "until_farther_m": 225, "max_ms": 60000 },
+      { "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 12, "max_ms": 60000 },
+      { "mark": "line", "move_to": { "x": 0, "z": 24, "ms": 4000 } }
+    ]
+  },
+  "cases": [
+    {
+      "name": "mobile-4g-both",
+      "about": "A mobile 4G connection on both clients",
+      "up": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
+      "down": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "out-and-back",
+      "layers": ["ci", "self-replica", "live", "on-request"]
+    },
+    {
+      "name": "pause-1.0",
+      "about": "The sender's uplink held 1 s, 1 s into a jog",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "hold": { "hop": "up", "ms": 1000 },
+      "tier": "mid",
+      "layers": ["ci", "live"],
+      "script": "jog-and-hold"
+    },
+    {
+      "name": "every-field",
+      "about": "Every condition a hop can have",
+      "up": {
+        "delay_ms": 100,
+        "jitter_ms": 20,
+        "jitter": "fifo",
+        "loss_pct": 1,
+        "burst": 2,
+        "reorder_pct": 5,
+        "reorder_ms": 50,
+        "duplicate_pct": 2,
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 },
+        "stall": { "ms": 300, "at_ms": 2000, "every_ms": 8000, "spread_ms": 4000 },
+        "rate_kbps": 64,
+        "queue_ms": 500
+      },
+      "down": { "delay_ms": 30, "jitter_ms": 30, "jitter": "uniform" },
+      "sender_fps": [10, 20],
+      "start": { "at": [456, 4.7, 668], "look_at": [356, 4.7, 668] },
+      "tier": "far",
+      "layers": ["ci"],
+      "script": "scenarios",
+      "real_realm": true,
+      "model_gap": "the network is the deployment's own",
+      "hosts": false
+    }
+  ]
+}

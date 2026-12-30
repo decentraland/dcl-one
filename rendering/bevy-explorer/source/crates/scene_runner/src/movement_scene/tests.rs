@@ -10,7 +10,10 @@ use common::{
     sets::SceneLoopSets,
     structs::{AppConfig, CurrentRealm, PreviewMode},
 };
-use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
+use comms::{
+    global_crdt::{SceneMissedGlobalUpdates, SceneRealms},
+    SceneRoomConnection, ServerSceneRooms,
+};
 use dcl_types::{RendererResponse, SceneCensus, SceneElapsedTime, SceneWake};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
@@ -147,6 +150,7 @@ fn app(answers: Answers) -> App {
         .add_event::<EntityAllocatedEvent>()
         .add_event::<PrintConsoleLine>()
         .add_event::<RpcCallEvent>()
+        .add_event::<SceneMissedGlobalUpdates>()
         .add_event::<SceneProfileEvent>()
         .add_systems(
             Update,
