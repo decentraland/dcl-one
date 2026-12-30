@@ -15,8 +15,6 @@ export type LevelFile = {
   format: number;
   id: string;
   name: string;
-  /** The number the next new part gets. A deleted part's number is not used again. */
-  nextPart: number;
   composite: CompositeJson;
 };
 
@@ -43,12 +41,11 @@ export function parseLevelFile(text: string): LevelFile {
   if (file.format > FORMAT) {
     throw new LevelFormatError('The level was made with a newer Creator Hub');
   }
-  const { format, id, name, nextPart, composite } = file;
+  const { format, id, name, composite } = file;
   const isValid =
     typeof id === 'string' &&
     id !== '' &&
     typeof name === 'string' &&
-    typeof nextPart === 'number' &&
     isObject(composite) &&
     Array.isArray(composite.components) &&
     composite.components.every(
@@ -56,12 +53,12 @@ export function parseLevelFile(text: string): LevelFile {
         isObject(component) && typeof component.name === 'string' && isObject(component.data),
     );
   if (!isValid) throw new LevelFormatError('The level is missing some of its contents');
-  return { format, id, name, nextPart, composite: composite as CompositeJson };
+  return { format, id, name, composite: composite as CompositeJson };
 }
 
 export function writeLevelFile(file: Omit<LevelFile, 'format'>): string {
-  const { id, name, nextPart, composite } = file;
-  return `${JSON.stringify({ format: FORMAT, id, name, nextPart, composite }, null, 2)}\n`;
+  const { id, name, composite } = file;
+  return `${JSON.stringify({ format: FORMAT, id, name, composite }, null, 2)}\n`;
 }
 
 /** The same text for the same contents, whatever the order of the keys and of the components. */
@@ -76,7 +73,7 @@ function canonical(value: unknown): string {
 }
 
 /** A 53-bit hash (cyrb53): two versions of one level must differ, nothing depends on more. */
-function hash(text: string): string {
+export function hash(text: string): string {
   let a = 0xdeadbeef;
   let b = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {

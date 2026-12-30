@@ -16,7 +16,7 @@ const encode = (text: string) => Buffer.from(new TextEncoder().encode(text));
 
 /** A folder of the user next to the one of the scene, as the Creator Hub serves them. */
 function withShared(own: Storage, shared: Storage): Storage {
-  const of = (path: string) => (/^(my-levels|custom)(\/|$)/.test(path) ? shared : own);
+  const of = (path: string) => (/^(~my-levels|custom)(\/|$)/.test(path) ? shared : own);
   return {
     readFile: path => of(path).readFile(path),
     writeFile: (path, content) => of(path).writeFile(path, content),

@@ -1,7 +1,12 @@
+import type { Entity } from '@dcl/ecs';
+
+import { createEngineContext } from '../../../data-layer/host/utils/engine';
 import type { Storage } from '../../../logic/storage';
 import { createInMemoryStorage } from '../../../logic/storage';
+import { createOperations } from '../../operations';
 import { ROOT } from '../../tree';
 import { hashBytes } from '../../../utils/hash';
+import { buildContents, openContents } from '../document';
 import { createSceneReader, prepareIncoming } from './incoming';
 import { addDoor, DOOR_FILES, listFiles, openScene } from './library.testing';
 import type { TestScene } from './library.testing';
@@ -90,12 +95,14 @@ describe('levels that all scenes share', () => {
           'files/textures/red wood.png',
           'level.json',
           'picture.jpg',
-        ].map(name => `my-levels/red-door/${name}`),
+        ].map(name => `~my-levels/red-door/${name}`),
       );
     });
 
     it('should not name a folder of the scene it is from', async () => {
-      const text = new TextDecoder().decode(await shared.readFile('my-levels/red-door/level.json'));
+      const text = new TextDecoder().decode(
+        await shared.readFile('~my-levels/red-door/level.json'),
+      );
       expect(text).toContain('{assetPath}/models/door.gltf');
       expect(text).not.toContain('assets/');
     });
@@ -122,8 +129,8 @@ describe('levels that all scenes share', () => {
       await save(scene, id);
 
       const files = await listFiles(shared);
-      expect(files).not.toContain('my-levels/red-door/files/sounds/creak.mp3');
-      expect(files.every(path => path.startsWith('my-levels/red-door/'))).toBe(true);
+      expect(files).not.toContain('~my-levels/red-door/files/sounds/creak.mp3');
+      expect(files.every(path => path.startsWith('~my-levels/red-door/'))).toBe(true);
     });
   });
 
@@ -166,12 +173,12 @@ describe('levels that all scenes share', () => {
 
     it('should still have the old version when the editor closed between two moves', async () => {
       await save(scene, id);
-      await shared.move('my-levels/red-door', `my-levels/~old-${Date.now()}-1`);
+      await shared.move('~my-levels/red-door', `~my-levels/~old-${Date.now()}-1`);
       expect((await openStore(scene).read()).levels.get(id)?.name).toBe('Red Door');
 
       await save(scene, id);
       const files = await listFiles(shared);
-      expect(files.every(path => path.startsWith('my-levels/red-door/'))).toBe(true);
+      expect(files.every(path => path.startsWith('~my-levels/red-door/'))).toBe(true);
     });
   });
 
@@ -294,6 +301,60 @@ describe('levels that all scenes share', () => {
     });
   });
 
+  describe('when a level has one inside whose script it changed', () => {
+    let gate: string;
+
+    const readDoor = (from: TestScene, top: Entity) => {
+      const { parts } = from.Link.get(top);
+      const door = parts.map(({ entity }) => entity as Entity).find(it => from.Script.has(it))!;
+      const { path, layout } = from.Script.get(door).value[0];
+      const [{ jsonPayload }] = from.Actions.get(door).value;
+      return {
+        path,
+        speed: JSON.parse(layout!).params.speed.value,
+        called: JSON.parse(jsonPayload).scriptPath,
+      };
+    };
+
+    beforeEach(async () => {
+      const [[door]] = [...scene.engine.getEntitiesWith(scene.Link)];
+      const wall = scene.operations.addChild(ROOT, 'Wall');
+      await scene.operations.dispatch();
+      const top = await scene.session.create([wall, door], 'Gate');
+      gate = scene.Link.get(top).level;
+      const script = scene.Script.getMutable(door).value[0];
+      const layout = JSON.parse(script.layout!);
+      layout.params.speed.value = 9;
+      script.layout = JSON.stringify(layout);
+      const payload = { scriptPath: script.path, methodName: 'start', params: {} };
+      scene.Actions.create(door, {
+        id: 1,
+        value: [{ name: 'Go', type: 'call_script_method', jsonPayload: JSON.stringify(payload) }],
+      });
+      await scene.operations.dispatch();
+      await scene.session.applyToLevel(top);
+      await save(scene, id);
+      await save(scene, gate);
+    });
+
+    it('should keep that in a scene that has the one inside already', async () => {
+      const other = await openScene({}, shared);
+      await place(other, id);
+      const top = await place(other, gate);
+
+      const path = 'assets/levels/red-door/files/scripts/Door.ts';
+      expect(readDoor(other, top)).toEqual({ path, speed: 9, called: path });
+      expect(other.session.getStatus({ top, link: other.Link.get(top) })).toBe('ok');
+      expect(await getSceneFingerprint(other, gate)).toBe(await getLibraryFingerprint(other, gate));
+    });
+
+    it('should keep that in its own scene, after it was deleted there', async () => {
+      await scene.session.remove(gate);
+      const path = 'assets/scripts/Door.ts';
+      expect(readDoor(scene, await place(scene, gate))).toEqual({ path, speed: 9, called: path });
+    });
+  });
+
   describe('when a scene gets the newer version', () => {
     let other: TestScene;
 
@@ -355,6 +416,29 @@ describe('levels that all scenes share', () => {
       expect(other.session.getStatus({ top: outer, link: other.Link.get(outer) })).toBe('ok');
     });
 
+    it('should not take a part that both scenes added for the same one', async () => {
+      const addPart = async (to: TestScene, name: string) => {
+        const level = to.session.getState().levels.get(id)!;
+        const { engine } = createEngineContext();
+        const contents = openContents(engine, level, []);
+        createOperations(engine).addChild(contents.top, name);
+        await to.session.save(buildContents(engine, contents, level).level);
+      };
+      const findPart = (name: string) =>
+        [...other.engine.getEntitiesWith(other.Name)].find(([, { value }]) => value === name)?.[0];
+
+      await place(other, id);
+      await addPart(other, 'Lamp');
+      other.Transform.getMutable(findPart('Lamp')!).position.y = 50;
+      await other.operations.dispatch();
+      await addPart(scene, 'Knob');
+      await save(scene, id);
+      await replace(other, id);
+
+      expect(findPart('Lamp')).toBeUndefined();
+      expect(other.Transform.get(findPart('Knob')!).position.y).toBe(0);
+    });
+
     it('should use the files of the scene that are the same, and leave the others', async () => {
       const [[top]] = [...scene.engine.getEntitiesWith(scene.Link)];
       await scene.write('assets/scripts/Door.ts', `${DOOR_FILES['assets/scripts/Door.ts']}\n// 2`);
@@ -375,7 +459,7 @@ describe('levels that all scenes share', () => {
       await save(scene, id);
       const store = openStore(scene);
       const before = await getLibraryFingerprint(scene, id);
-      await store.rename((await store.read()).levels.get(id)!, 'Blue Door');
+      await store.rename(id, 'Blue Door');
       expect((await store.read()).levels.get(id)!.name).toBe('Blue Door');
       expect(await getLibraryFingerprint(scene, id)).toBe(before);
     });
@@ -384,7 +468,7 @@ describe('levels that all scenes share', () => {
   describe('when a folder can’t be used', () => {
     it('should list the others, and say what is wrong with it', async () => {
       await save(scene, id);
-      await shared.writeFile('my-levels/broken/level.json', Buffer.from('{'));
+      await shared.writeFile('~my-levels/broken/level.json', Buffer.from('{'));
       const { levels, problems } = await openStore(scene).read();
       expect(levels.size).toBe(1);
       expect(problems).toEqual([{ folder: 'broken', message: 'The file is not valid JSON' }]);

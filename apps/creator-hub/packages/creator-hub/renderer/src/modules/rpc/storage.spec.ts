@@ -104,9 +104,9 @@ describe('StorageRPC', () => {
     });
 
     it('resolves its paths against that folder and not against the project', async () => {
-      await inspector.request('list', { path: 'my-levels' }).catch(() => undefined);
+      await inspector.request('list', { path: '~my-levels' }).catch(() => undefined);
       await inspector.request('write_file', {
-        path: 'my-levels/gate/level.json',
+        path: '~my-levels/gate/level.json',
         content: Buffer.from('{}'),
       });
 
@@ -118,14 +118,20 @@ describe('StorageRPC', () => {
     });
 
     it('keeps a folder of the project whose name only starts the same in the project', async () => {
-      await inspector.request('exists', { path: 'my-levels-old/a.txt' });
+      await inspector.request('exists', { path: '~my-levels-old/a.txt' });
 
-      expect(fs.resolveWithin).toHaveBeenCalledWith('/scenes/my-scene', 'my-levels-old/a.txt');
+      expect(fs.resolveWithin).toHaveBeenCalledWith('/scenes/my-scene', '~my-levels-old/a.txt');
+    });
+
+    it('keeps a folder of the project called my-levels in the project', async () => {
+      await inspector.request('exists', { path: 'my-levels/a.txt' });
+
+      expect(fs.resolveWithin).toHaveBeenCalledWith('/scenes/my-scene', 'my-levels/a.txt');
     });
 
     it('moves a folder and sends one to the trash', async () => {
-      await inspector.request('move', { from: 'my-levels/~new-1', to: 'my-levels/gate' });
-      await inspector.request('trash', { path: 'my-levels/gate' });
+      await inspector.request('move', { from: '~my-levels/~new-1', to: '~my-levels/gate' });
+      await inspector.request('trash', { path: '~my-levels/gate' });
 
       expect(fs.rename).toHaveBeenCalledWith(
         '/user-data/My Levels/~new-1',
@@ -135,9 +141,9 @@ describe('StorageRPC', () => {
     });
 
     it('refuses to move or trash the whole folder', async () => {
-      await expect(inspector.request('trash', { path: 'my-levels' })).rejects.toThrow();
+      await expect(inspector.request('trash', { path: '~my-levels' })).rejects.toThrow();
       await expect(
-        inspector.request('move', { from: 'my-levels', to: 'my-levels/gate' }),
+        inspector.request('move', { from: '~my-levels', to: '~my-levels/gate' }),
       ).rejects.toThrow();
 
       expect(fs.trash).not.toHaveBeenCalled();

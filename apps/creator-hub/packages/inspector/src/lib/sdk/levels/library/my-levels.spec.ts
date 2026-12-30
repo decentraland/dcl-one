@@ -115,11 +115,11 @@ describe('My levels', () => {
       expect(mine.getState().levels.get('lamp')).toMatchObject({ name: 'Lamp', parts: 1 });
       expect(mine.getState().pictures.has('lamp')).toBe(true);
       expect(await listFiles(shared)).toEqual([
-        'my-levels/converted.json',
-        'my-levels/lamp/files.json',
-        'my-levels/lamp/files/lamp.glb',
-        'my-levels/lamp/level.json',
-        'my-levels/lamp/picture.jpg',
+        '~my-levels/converted.json',
+        '~my-levels/lamp/files.json',
+        '~my-levels/lamp/files/lamp.glb',
+        '~my-levels/lamp/level.json',
+        '~my-levels/lamp/picture.jpg',
       ]);
       expect(await listFiles(shared, 'custom')).toEqual(before);
     });
@@ -232,7 +232,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect(getNames()).toEqual(['lamp']);
       expect(mine.getState().failed).toEqual([{ id: 'bad', name: 'Bad', reason }]);
       expect((await listFiles(shared)).filter(path => path.includes('bad'))).toEqual([]);
-      expect((await listFiles(shared)).filter(path => path.includes('~'))).toEqual([]);
+      expect((await listFiles(shared)).filter(path => path.includes('/~'))).toEqual([]);
     });
 
     it('should convert one that was put right on another try', async () => {
@@ -305,7 +305,7 @@ export class A { constructor(public src: string, public entity: Entity, public t
       await mine.convertItems();
       expect(getReason('a')).toBe('It could not be read. Try again');
       expect((await listFiles(shared)).filter(path => !path.includes('/b/'))).toEqual([
-        'my-levels/converted.json',
+        '~my-levels/converted.json',
       ]);
       expect(getNames()).toEqual(['b']);
     });
@@ -387,10 +387,47 @@ export class A { constructor(public src: string, public entity: Entity, public t
       await openOther();
       await others.place(id, AT);
       await mine.remove(id);
-      expect((await listFiles(shared)).filter(path => path !== 'my-levels/converted.json')).toEqual(
-        [],
-      );
+      expect(
+        (await listFiles(shared)).filter(path => path !== '~my-levels/converted.json'),
+      ).toEqual([]);
       expect(other.session.getState().levels.has(id)).toBe(true);
+    });
+
+    it('should only get another name when another window has changed it or deleted it', async () => {
+      await mine.save(id);
+      await openOther();
+      await change();
+      await mine.save(id);
+      await others.rename(id, 'Blue Door');
+      await mine.load();
+      await mine.compare();
+      expect(getNames()).toEqual(['Blue Door']);
+      expect(mine.getState().isSame.get(id)).toBe(true);
+
+      await mine.remove(id);
+      await expect(others.rename(id, 'Green Door')).rejects.toThrow('no longer in My levels');
+      expect((await listFiles(shared)).filter(path => path.endsWith('level.json'))).toEqual([]);
+    });
+
+    it('should not come back when an old version was still there as it was deleted', async () => {
+      await mine.save(id);
+      for (const path of await listFiles(shared, '~my-levels/red-door')) {
+        const old = path.replace('red-door', `~old-${Date.now()}-1`);
+        await shared.writeFile(old, await shared.readFile(path));
+      }
+      await mine.remove(id);
+      await mine.load();
+      expect(getNames()).toEqual([]);
+    });
+
+    it('should differ after an edit of a big file that leaves its size as it was', async () => {
+      const big = 'a'.repeat(2 * 1024 * 1024);
+      await scene.write('assets/models/door.bin', big);
+      await mine.save(id);
+      expect(mine.getState().isSame.get(id)).toBe(true);
+      await scene.write('assets/models/door.bin', `b${big.slice(1)}`);
+      await mine.compare();
+      expect(mine.getState().isSame.get(id)).toBe(false);
     });
 
     it('should tell of the files that its code only names', async () => {

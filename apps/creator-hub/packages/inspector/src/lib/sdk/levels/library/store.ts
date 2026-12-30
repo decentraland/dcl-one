@@ -12,7 +12,7 @@ import { LEVEL_INSTANCE } from '../links';
 import type { LevelPackage } from './package';
 
 /** The host leads this folder to one that all scenes of the user share. */
-export const LIBRARY_DIR = 'my-levels';
+export const LIBRARY_DIR = '~my-levels';
 const PICTURE_NAME = 'picture.jpg';
 const MANIFEST_NAME = 'files.json';
 const FILES_DIR = 'files';
@@ -157,6 +157,11 @@ export function createStore(fs: LibraryFs) {
       .sort((a, b) => Number(isOld(a)) - Number(isOld(b)));
   };
 
+  const find = async (id: string): Promise<MyLevel | null> => {
+    const [folder] = await findFolders(id);
+    return folder === undefined ? null : await readFolder(folder);
+  };
+
   const read = async (): Promise<MyLevels> => {
     const levels = new Map<string, MyLevel>();
     const problems: MyLevels['problems'] = [];
@@ -276,7 +281,13 @@ export function createStore(fs: LibraryFs) {
       }
     },
 
-    async rename({ folder, file }: MyLevel, name: string): Promise<MyLevel> {
+    /** The level as it is there now, or null. */
+    find,
+
+    async rename(id: string, name: string): Promise<MyLevel | null> {
+      const level = await find(id);
+      if (!level) return null;
+      const { folder, file } = level;
       const { content } = copyLevel(openLevel('', file), { name });
       const next = pathOf(folder, `${NEW_PREFIX}${FILE_NAME}`);
       await fs.writeFile(next, content as Buffer);
@@ -285,9 +296,12 @@ export function createStore(fs: LibraryFs) {
     },
 
     /** Moves it to the trash of the system. */
-    async remove({ folder }: Pick<MyLevel, 'folder'>): Promise<void> {
-      await fs.trash(pathOf(folder));
-      known.delete(folder);
+    async remove(id: string): Promise<void> {
+      // An old version that is still there would take its place.
+      for (const folder of (await findFolders(id)).reverse()) {
+        await fs.trash(pathOf(folder));
+        known.delete(folder);
+      }
     },
 
     /** The level and the ones that came along, each after the ones it has copies of. */

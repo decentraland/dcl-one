@@ -122,7 +122,7 @@ export function defineComponents(engine: IEngine, other: IEngine) {
 export function writeCopies(
   engine: IEngine,
   copies: readonly CopyToWrite[],
-  addEntity: () => Entity = () => engine.addEntity(),
+  addEntity: (top: Entity, part: number) => Entity = () => engine.addEntity(),
 ): number {
   const Transform = getTransforms(engine);
   const Names = getNames(engine);
@@ -152,7 +152,7 @@ export function writeCopies(
     );
     const entities = new Map<number, Entity>();
     for (const [part, { parent }] of level.parts) {
-      const entity = own.get(part) ?? addEntity();
+      const entity = own.get(part) ?? addEntity(top, part);
       entities.set(part, entity);
       if (parent === null) continue;
       const parentEntity = entities.get(parent)!;

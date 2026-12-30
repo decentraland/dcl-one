@@ -51,7 +51,7 @@ export const getWritablePath = (filePath: string, project: Project) =>
 /** The directories outside the project, by the first segment of the paths that reach them. */
 const getSharedRoot = (segment: string) => {
   if (segment === 'custom') return custom.getPath();
-  if (segment === 'my-levels') return myLevels.getPath();
+  if (segment === '~my-levels') return myLevels.getPath();
   return null;
 };
 

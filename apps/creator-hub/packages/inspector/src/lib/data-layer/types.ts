@@ -15,7 +15,7 @@ export type FileSystemInterface = {
   readdir: (dirPath: string) => Promise<{ name: string; isDirectory: boolean }[]>;
   rm: (filePath: string) => Promise<void>;
   rmdir: (dirPath: string) => Promise<void>;
-  stat: (filePath: string) => Promise<{ size: number }>;
+  stat: (filePath: string) => Promise<{ size: number; changedAt?: number }>;
   /** Optional, as `trash` is: the hosts that serve one scene over a socket have neither. */
   move?: (from: string, to: string) => Promise<void>;
   trash?: (path: string) => Promise<void>;

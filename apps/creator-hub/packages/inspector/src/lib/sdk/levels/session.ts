@@ -485,7 +485,7 @@ export function createLevelSession(
           throw new Error('Update this copy before you change its level');
         }
         const applied = override ? [override] : copy.link.overrides;
-        const { engine: own, nextPart } = saveLevel(level).level;
+        const { engine: own } = saveLevel(level).level;
         const entities = toEntityMap(copy.link);
         const read = readForLevel(engine, entities);
         const ownTokens = createTokens(
@@ -524,7 +524,7 @@ export function createLevelSession(
           writeValues(own, part as Entity, values, before, ownTokens, () => 0 as Entity);
         }
         recordChanges(own, changes, getVersion, new Set());
-        const saved = saveLevel({ ...level, engine: own, nextPart });
+        const saved = saveLevel({ ...level, engine: own });
         remember([saved.level]);
         const synced = syncLevels(new Map([...state.levels, [level.id, saved.level]]), getVersion);
         await update(synced.levels, new Map([[level.path, saved.content], ...synced.files]), {

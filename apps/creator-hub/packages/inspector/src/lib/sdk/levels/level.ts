@@ -15,13 +15,7 @@ import {
 import type { EntityValues } from '../smart-item-updates/composite';
 import { createTokens } from '../smart-item-updates/composite';
 import type { CompositeJson, LevelFile } from './format';
-import {
-  FIRST_PART,
-  getRevision,
-  LevelFormatError,
-  parseLevelFile,
-  writeLevelFile,
-} from './format';
+import { getRevision, LevelFormatError, parseLevelFile, writeLevelFile } from './format';
 import { getChildren, getLinks, getTree } from './links';
 import { getNames, readPart, TOP_PART } from './parts';
 
@@ -38,7 +32,6 @@ export type Level = {
   name: string;
   path: string;
   revision: string;
-  nextPart: number;
   /** Its parts as a scene of their own, each the entity of its number. */
   engine: IEngine;
   /** Each part after its parent. */
@@ -113,8 +106,6 @@ export function openLevel(path: string, file: LevelFile): Level {
     name: file.name,
     path,
     revision: getRevision(file.composite),
-    // A number given out twice would tie the parts of copies to the wrong entities.
-    nextPart: Math.max(file.nextPart, FIRST_PART, ...[...parts.keys()].map(part => part + 1)),
     engine,
     parts,
     uses,
@@ -129,9 +120,8 @@ export function saveLevel({
   id,
   name,
   path,
-  nextPart,
   engine,
-}: Pick<Level, 'id' | 'name' | 'path' | 'nextPart' | 'engine'>): {
+}: Pick<Level, 'id' | 'name' | 'path' | 'engine'>): {
   level: Level;
   content: Uint8Array;
 } {
@@ -139,7 +129,7 @@ export function saveLevel({
   composite.components = composite.components.filter(
     component => component.name !== CoreComponents.NETWORK_ENTITY,
   );
-  const text = writeLevelFile({ id, name, nextPart, composite });
+  const text = writeLevelFile({ id, name, composite });
   return {
     level: openLevel(path, parseLevelFile(text)),
     content: new TextEncoder().encode(text),
@@ -155,7 +145,7 @@ export function copyLevel(level: Level, changes: Partial<Pick<Level, 'id' | 'nam
 }
 
 /** What is in the engine of the level now, as its file has it. */
-export function toFile({ id, name, nextPart, engine }: Level): LevelFile {
-  const { content } = saveLevel({ id, name, path: '', nextPart, engine });
+export function toFile({ id, name, engine }: Level): LevelFile {
+  const { content } = saveLevel({ id, name, path: '', engine });
   return parseLevelFile(new TextDecoder().decode(content));
 }

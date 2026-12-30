@@ -149,8 +149,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     setState({ failed: item ? [...others, item] : others });
   };
 
-  const getLevel = (id: string): MyLevel => {
-    const level = state.levels.get(id);
+  const checkFound = <T>(level: T | null | undefined): T => {
     if (!level) throw new Error('This level is no longer in My levels');
     return level;
   };
@@ -334,7 +333,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     /** Places a copy in the scene, which gets the level first when it lacks it. */
     place: (id: string, position: Vector3Type, parent?: Entity): Promise<PlaceResult> =>
       enqueue(async () => {
-        const level = getLevel(id);
+        const level = checkFound(await store.find(id));
         const before = new Set(getSceneLevels().keys());
         const top = await session.placeIncoming(
           id,
@@ -354,14 +353,14 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     /** The other levels that the scene has and that `get` would change too. */
     findChangedAlong(id: string): string[] {
       const levels = getSceneLevels();
-      const { inner } = getLevel(id);
+      const { inner } = checkFound(state.levels.get(id));
       return inner.flatMap(file => levels.get(file.id)?.name ?? []);
     },
 
     /** Gives the level of the scene, and all its copies, the version of My levels. */
     get: (id: string): Promise<void> =>
       enqueue(async () => {
-        const level = getLevel(id);
+        const level = checkFound(await store.find(id));
         const ids = new Set([id, ...level.inner.map(file => file.id)]);
         await checkSaved(ids);
         await documents.replace(levels =>
@@ -372,12 +371,12 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
       }),
 
     rename: (id: string, name: string) =>
-      enqueue(async () => setLevel(await store.rename(getLevel(id), name))),
+      enqueue(async () => setLevel(checkFound(await store.rename(id, name)))),
 
     /** Moves it to the trash of the system. The scenes that have it keep it. */
     remove: (id: string) =>
       enqueue(async () => {
-        await store.remove(getLevel(id));
+        await store.remove(id);
         const levels = new Map(state.levels);
         levels.delete(id);
         setState({ levels });

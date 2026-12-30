@@ -6,12 +6,9 @@ import { createSceneReader } from './incoming';
 import { gatherLevels, getFingerprint, packLevel } from './package';
 import type { MyLevel } from './store';
 
-/** A bigger file is only read again when its size is another one. */
-const MAX_REREAD_SIZE = 1024 * 1024;
-
 type Seen = {
   revisions: string;
-  files: Map<string, { size: number; hash: string }>;
+  files: Map<string, { changedAt: number | undefined; hash: string }>;
   fingerprint: string;
 };
 
@@ -21,13 +18,15 @@ export function createComparer(fs: FileSystemInterface) {
   const seen = new Map<string, Seen>();
   const known = new WeakMap<MyLevel, string>();
 
+  const readTime = async (path: string) => (await fs.stat(path).catch(() => null))?.changedAt;
+
   const isUnchanged = async ({ files }: Seen) => {
-    for (const [path, { size, hash }] of files) {
-      const now = await fs.stat(path).catch(() => null);
-      if (now?.size !== size) return false;
-      if (size > MAX_REREAD_SIZE) continue;
+    for (const [path, file] of files) {
+      const changedAt = await readTime(path);
+      if (changedAt !== undefined && changedAt === file.changedAt) continue;
       const content = await read(path);
-      if (!content || (await hashBytes(content)) !== hash) return false;
+      if (!content || (await hashBytes(content)) !== file.hash) return false;
+      file.changedAt = changedAt;
     }
     return true;
   };
@@ -39,14 +38,23 @@ export function createComparer(fs: FileSystemInterface) {
     const before = seen.get(id);
     if (before?.revisions === revisions && (await isUnchanged(before))) return before.fingerprint;
 
-    const { levels: packed, files, found } = await packLevel(levels, id, read);
+    // Before the contents: a file that changes in between is read again next time.
+    const times = new Map<string, number | undefined>();
+    const {
+      levels: packed,
+      files,
+      found,
+    } = await packLevel(levels, id, async path => {
+      times.set(path, await readTime(path));
+      return await read(path);
+    });
     const paths = [...found.files.keys()];
     const hashes = new Map<string, string>();
     const contents: Seen['files'] = new Map();
     for (const [index, [path, content]] of [...files].entries()) {
       const hash = await hashBytes(content);
       hashes.set(path, hash);
-      contents.set(paths[index], { size: content.byteLength, hash });
+      contents.set(paths[index], { changedAt: times.get(paths[index]), hash });
     }
     const fingerprint = getFingerprint(
       packed.map(level => ({ id: level.id, composite: toFile(level).composite })),

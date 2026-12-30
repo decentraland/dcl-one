@@ -1,6 +1,5 @@
 import type { FileSystemInterface } from '../../../data-layer/types';
 import { hashBytes } from '../../../utils/hash';
-import { getRelativeResourcePath } from '../../../utils/path-utils';
 import { FILE_NAME, getNewLevelPath } from '../format';
 import type { Level } from '../level';
 import { copyLevel, toFile } from '../level';
@@ -121,22 +120,28 @@ async function placeFiles(
 }
 
 const isScript = (path: string) => /\.[cm]?[jt]sx?$/i.test(path);
-const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
-/** Where the scripts of the scene's version go, by the path they have there. */
-function matchScripts(
-  before: readonly Level[],
-  base: string | null,
-  targets: ReadonlyMap<string, Target>,
-): Map<string, string> {
-  const scripts = [...targets].filter(([file]) => isScript(file));
+const readScripts = (levels: readonly Level[]) =>
+  [...readTexts(levels.map(level => toFile(level).composite))].flatMap(([text, kind]) =>
+    kind === 'file' && isScript(text) ? [text] : [],
+  );
+
+/** How many names two paths have in common, from the end. */
+function countShared(a: string, b: string): number {
+  const [one, other] = [a.split('/').reverse(), b.split('/').reverse()];
+  const count = one.findIndex((name, index) => name !== other[index]);
+  return count === -1 ? one.length : count;
+}
+
+/** The script of `to` that each one of `from` is another version of, where that is clear. */
+function matchScripts(from: readonly Level[], to: readonly Level[]): Map<string, string> {
+  const scripts = readScripts(to);
   const moved = new Map<string, string>();
-  for (const [text, kind] of readTexts(before.map(level => toFile(level).composite))) {
-    if (kind !== 'file' || !isScript(text)) continue;
-    const file = base === null ? null : base ? getRelativeResourcePath(text, base) : text;
-    const alike = scripts.filter(([other]) => nameOf(other) === nameOf(text));
-    const target = targets.get(file ?? '') ?? (alike.length === 1 ? alike[0][1] : undefined);
-    if (target && target.path !== text) moved.set(text, target.path);
+  for (const text of readScripts(from)) {
+    const shared = scripts.map(other => countShared(text, other));
+    const most = Math.max(0, ...shared);
+    const alike = scripts.filter((_, index) => shared[index] === most);
+    if (most > 0 && alike.length === 1 && alike[0] !== text) moved.set(text, alike[0]);
   }
   return moved;
 }
@@ -180,19 +185,32 @@ export async function prepareIncoming(
       const own = levels.get(level.id);
       if (!own) return level;
       const { level: renamed } = copyLevel(level, { name: own.name });
-      const nextPart = Math.max(level.nextPart, own.nextPart);
-      return { ...renamed, nextPart, revision: level.revision };
+      return { ...renamed, revision: level.revision };
     }),
     text => targets.get(found.paths.get(text) ?? '')?.path ?? text,
     ({ id }) => paths.get(id)!,
   );
+  const shared = relocated.filter(({ id }) => levels.has(id));
+  const own = shared.map(({ id }) => levels.get(id)!);
+  const ids = new Set(own.map(({ id }) => id));
+  // What a copy changed of a script is told by the path of the script. Where the scene keeps its
+  // own version of a level, the copies that come in have to say the path that this one has.
+  const versions = isReplacing
+    ? relocated
+    : [
+        ...moveScripts(
+          new Map(relocated.map(level => [level.id, level])),
+          ids,
+          matchScripts(shared, own),
+        ).levels.values(),
+      ];
   return {
-    levels: relocated.filter(({ id }) => isReplacing || !levels.has(id)),
-    versions: relocated,
+    levels: versions.filter(({ id }) => isReplacing || !levels.has(id)),
+    versions,
     move: moveScripts(
       levels,
-      new Set(before.map(({ id }) => id)),
-      matchScripts(before, base, targets),
+      isReplacing ? ids : new Set(),
+      isReplacing ? matchScripts(own, shared) : new Map(),
     ),
     pickFiles(written) {
       const files = new Map([...targets].map(([file, { path }]) => [path, file]));

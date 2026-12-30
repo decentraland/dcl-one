@@ -72,16 +72,21 @@ describe('an open level', () => {
     expect(build().revision).toBe(level.revision);
   });
 
-  it('should keep the numbers of its parts, and give a new one the next', () => {
+  it('should keep the numbers of its parts, and never give a new one a number that another scene gives out', () => {
     const { level, contents, operations, partOf, build } = openGate();
     const handle = [...level.parts].find(([, { name }]) => name === 'Handle')![0];
     operations.removeEntity(partOf(handle));
     operations.addChild(contents.top, 'Lamp');
     const saved = build();
-    const names = new Map([...saved.parts].map(([part, { name }]) => [part, name]));
-    expect(names.has(handle)).toBe(false);
-    expect(names.get(level.nextPart)).toBe('Lamp');
-    expect(saved.nextPart).toBe(level.nextPart + 1);
+    const find = ({ parts }: Level) => [...parts].find(([, { name }]) => name === 'Lamp')![0];
+    expect([...saved.parts.keys()].filter(part => part !== find(saved))).toEqual(
+      [...level.parts.keys()].filter(part => part !== handle),
+    );
+    expect(find(build())).toBe(find(saved));
+
+    const other = openGate();
+    other.operations.addChild(other.contents.top, 'Lamp');
+    expect(find(other.build())).not.toBe(find(saved));
   });
 
   it('should be the saved one again once an edit is taken back', () => {

@@ -28,12 +28,14 @@ entity inside it, and an **override** is a value changed on one copy.
    for anything else. The top entity of the copy also has `inspector::LevelInstance`: the
    level's id, its revision, the entity of each part and the overrides. Clients, asset
    bundles, scene builds and `dcl-scene-cli` need no knowledge of levels.
-2. **The source is `assets/levels/<slug>/level.json`:** `format`, `id`, `name`, `nextPart`
-   and `composite`. The name never ends in `.composite`, which every scene build would load. The
+2. **The source is `assets/levels/<slug>/level.json`:** `format`, `id`, `name` and
+   `composite`. The name never ends in `.composite`, which every scene build would load. The
    id stays when the level is renamed or its folder moves.
 3. **`composite` reads like a scene.** Parts are its entities, numbered from 512, so 0, 1 and 2
-   keep meaning the scene, the player and the camera. A part's number never changes, and
-   `nextPart` keeps a deleted part's number from being used again. Entity 0 holds only the order
+   keep meaning the scene, the player and the camera. A part's number never changes. One that is
+   added gets a random number, so that two scenes never give the same number to different parts, and
+   a deleted part's number is not used again. A part that comes from a level inside gets a number
+   made from its place there, which is the same in every scene. Entity 0 holds only the order
    of the tree and the counter for action ids. Files are named by their path in the project and are
    not duplicated.
 4. **The revision is a hash of the contents,** independent of formatting and key order. A copy
@@ -125,7 +127,7 @@ entity inside it, and an **override** is a value changed on one copy.
 
 19. **My levels are the levels that all scenes of the user share.** A scene owns its levels, and
     My levels hold a version of any of them to take to other scenes. They are in the folder
-    `My Levels` of the user data, which Creator Hub serves to the editor as `my-levels`. Each has
+    `My Levels` of the user data, which Creator Hub serves to the editor as `~my-levels`. Each has
     a folder with `level.json`, `picture.jpg`, `files.json` with the hash of each file, `files/`,
     and `levels/<id>.json` for each level that it contains or loads. Paths in these files start
     with `{assetPath}/`. A folder is written under another name and moved to its place when it is

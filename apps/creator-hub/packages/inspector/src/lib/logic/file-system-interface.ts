@@ -44,7 +44,7 @@ export function createFileSystemInterface(storage: Storage): FileSystemInterface
       const resolvedDirPath = normalizePath(dirPath).replace(/^\.\/|^\.+(?=\/|$)/, '');
       return storage.list(resolvedDirPath);
     },
-    async stat(filePath: string): Promise<{ size: number }> {
+    async stat(filePath: string): ReturnType<Storage['stat']> {
       return storage.stat(normalizePath(filePath));
     },
     async move(from: string, to: string): Promise<void> {

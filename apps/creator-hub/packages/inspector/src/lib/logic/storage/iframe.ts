@@ -36,7 +36,7 @@ export type Result = {
   [Method.RMDIR]: void;
   [Method.EXISTS]: boolean;
   [Method.LIST]: { name: string; isDirectory: boolean }[];
-  [Method.STAT]: { size: number };
+  [Method.STAT]: { size: number; changedAt?: number };
   [Method.MOVE]: void;
   [Method.TRASH]: void;
 };

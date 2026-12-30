@@ -68,6 +68,7 @@ export type Result = {
   }[];
   [Method.STAT]: {
     size: number;
+    changedAt: number;
   };
   [Method.MOVE]: void;
   [Method.TRASH]: void;
@@ -95,7 +96,7 @@ export class StorageRPC extends RPC<Method, Params, Result> {
     this.handle('write_file', async writeParams => {
       // What a shared level brings along isn't the open scene, and gets moved right after.
       const isCrdtOrComposite =
-        /\.(crdt|composite)$/.test(writeParams.path) && !writeParams.path.startsWith('my-levels/');
+        /\.(crdt|composite)$/.test(writeParams.path) && !writeParams.path.startsWith('~my-levels/');
 
       if (isCrdtOrComposite && delaySceneWrites) {
         return debouncedWrite(writeParams);
@@ -143,7 +144,7 @@ export class StorageRPC extends RPC<Method, Params, Result> {
     this.handle('stat', async ({ path }) => {
       const filePath = await getPath(path, params.project);
       const stats = await fs.stat(filePath);
-      return { size: stats.size };
+      return { size: stats.size, changedAt: stats.mtimeMs };
     });
 
     this.handle('move', async ({ from, to }) => {

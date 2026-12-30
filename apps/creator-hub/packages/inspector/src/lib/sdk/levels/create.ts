@@ -154,12 +154,7 @@ export function readForLevel(
 export function buildLevel(
   engine: IEngine,
   { entities, group }: Selection,
-  {
-    id,
-    name,
-    path,
-    nextPart = 0,
-  }: Pick<Level, 'id' | 'name' | 'path'> & Partial<Pick<Level, 'nextPart'>>,
+  { id, name, path }: Pick<Level, 'id' | 'name' | 'path'>,
 ) {
   const { engine: own } = createEngineContext();
   defineComponents(own, engine);
@@ -208,7 +203,6 @@ export function buildLevel(
     id,
     name,
     path,
-    nextPart: Math.max(nextPart, TOP_PART + 1, ...[...entities.keys()].map(part => part + 1)),
     engine: own,
   });
 }

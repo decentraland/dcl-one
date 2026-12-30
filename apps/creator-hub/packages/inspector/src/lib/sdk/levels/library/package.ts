@@ -115,5 +115,5 @@ export function getFingerprint(
     );
     return `${id}:${getRevision(withoutVersions)}`;
   });
-  return [...contents.sort(), ...[...hashes.values()].sort()].join('\n');
+  return [...contents.sort(), ...[...new Set(hashes.values())].sort()].join('\n');
 }

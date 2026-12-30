@@ -356,7 +356,6 @@ describe('levels', () => {
         const transform = { position: { x: 0, y: 3, z: 0 }, parent: 512 };
         dataOf(file, 'core::Transform')[514] = { json: transform };
         dataOf(file, 'core-schema::Name')[514] = { json: { value: 'Bell' } };
-        file.nextPart = 515;
       });
       await scene.session.load();
 
