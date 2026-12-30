@@ -1588,6 +1588,22 @@ describe("a credits group of one unit paid with Credits and MANA together", () =
     return { h, price, share, gap };
   }
 
+  it("a listing that ended holds no credit, and one that ends after sends nothing and says what was authorized", async () => {
+    const end = (h: Harness) => h.chain.signatures.push({ functionName: "cancelledSignatures", contract: BOOK.marketplace.contract, result: true });
+    const { h: before } = await splitHarness();
+    end(before);
+    expect(await runGroup(before.deps, before.group, before.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: "This item is no longer available, so nothing was bought.", final: true } });
+    expect(authorizations(before.shop)).toBe(0);
+    const { h: after } = await splitHarness();
+    after.deps.split = { ...after.deps.split!, authorized: true, onCredit: () => (end(after), true) };
+    expect(await runGroup(after.deps, after.group, after.resolved)).toMatchObject({
+      status: "failed",
+      failure: { kind: "refused", message: "Your MANA is authorized, but this item is no longer available, so nothing was bought. The Credits it held come back on their own.", final: true },
+      released: [expect.any(String)],
+    });
+    expect([before, after].flatMap((h) => [...h.wallet.requests, ...h.relay.posts])).toEqual([]);
+  });
+
   it("on a deployment whose relay runs on another chain, it is refused before a credit is asked for", async () => {
     const { h } = await splitHarness();
     (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { settlementChainId: CHAIN.AMOY };
@@ -2380,6 +2396,79 @@ describe("a listing that ended while its purchase was open", () => {
     end(h);
     h.deps.ctx.reader = { ...h.chain, call: (chainId, to, data, signal) => (to === MULTICALL3 ? Promise.reject(new Error("the RPC is down")) : h.chain.call(chainId, to, data, signal)) };
     expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+  });
+});
+
+describe("a listing that ended while its purchase with Credits was open", () => {
+  const GONE = "This item is no longer available, so nothing was bought.";
+  const GIVEN_BACK = `${GONE} The Credits it held come back on their own.`;
+  const CREDIT = `0x${"a1".repeat(32)}`;
+  const end = (h: Harness) => h.chain.signatures.push({ functionName: "cancelledSignatures", contract: BOOK.marketplace.contract, result: true });
+  const asked = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction");
+  const WHO = [
+    ["an email account", web2()],
+    ["a web3 wallet", web3()],
+  ] as const;
+
+  it.each(WHO)("holds none of the Credits of %s, and asks for nothing", async (_who, session) => {
+    const h = await harness({ session });
+    end(h);
+    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "failed", failure: { kind: "refused", message: GONE, final: true }, released: [] });
+    expect(authorizations(h.shop)).toBe(0);
+    expect(asked(h)).toEqual([]);
+    expect(h.relay.posts).toEqual([]);
+  });
+
+  it.each(WHO)("ended once %s holds the credit: nothing is signed, and the credit goes back", async (_who, session) => {
+    const h: Harness = await harness({
+      session,
+      handlers: {
+        authorizeCreditBatch: ({ body }) => {
+          end(h);
+          return batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+        },
+      },
+    });
+    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true }, released: [CREDIT] });
+    expect(asked(h)).toEqual([]);
+    expect(h.relay.posts).toEqual([]);
+  });
+
+  it.each(WHO)("ended while %s signs: the signature goes nowhere, and the credit goes back", async (_who, session) => {
+    const h = await harness({ session });
+    h.wallet.next = "hold";
+    const run = runGroup(h.deps, h.group, h.resolved);
+    await vi.waitFor(() => expect(asked(h)).toHaveLength(1));
+    end(h);
+    h.wallet.release();
+    expect(await run).toEqual({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true }, released: [CREDIT] });
+    expect(asked(h)).toHaveLength(1);
+    expect(h.relay.posts).toEqual([]);
+  });
+
+  it("ended as the relay refuses the purchase: the wallet isn't asked to send it instead", async () => {
+    const h = await harness({ relay: "refuse" });
+    const relay = h.deps.ctx.fetchImpl!;
+    h.deps.ctx.fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+      end(h);
+      return relay(...args);
+    }) as typeof fetch;
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GIVEN_BACK, final: true }, released: [CREDIT] });
+    expect(asked(h).map((r) => r.method)).toEqual(["eth_signTypedData_v4"]);
+  });
+
+  it.each(WHO)("goes on for %s while the chain doesn't say", async (_who, session) => {
+    const h = await harness({ session });
+    end(h);
+    h.deps.ctx.reader = { ...h.chain, call: (chainId, to, data, signal) => (to === MULTICALL3 ? Promise.reject(new Error("the RPC is down")) : h.chain.call(chainId, to, data, signal)) };
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+  });
+
+  it("a relay's refusal that names a cancelled listing isn't told as the buyer's own", async () => {
+    const h = await harness({ session: web2(), relay: "refuse", refuseBody: { message: "Error simulating transaction: the signature was cancelled" } });
+    const result = await runGroup(h.deps, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed", released: [CREDIT] });
+    expect((result as { failure: { message: string } }).failure.message).not.toBe(ERROR_COPY.rejected);
   });
 });
 

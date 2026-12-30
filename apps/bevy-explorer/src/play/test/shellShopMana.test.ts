@@ -741,6 +741,73 @@ describe('the in-world purchase with MANA', () => {
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
     })
 
+    describe('when the listing ends after it was shown', () => {
+      const end = (w: World) => w.chain.signatures.push({ functionName: 'cancelledSignatures', contract: BOOK.marketplace.contract, result: true })
+      const listed = (w: World, opts: Parameters<typeof page>[1] = {}) => {
+        const listing = manaTrade()
+        const offer = (session: Session) =>
+          serverOffer(
+            { asset: itemAsset(CHAIN.POLYGON, BOOK.collection, ITEM), kind: 'wearable', sale: 'primaryMint', price: { manaWei: storePrice('wearable') }, venues: { credits: BOOK.marketplace, mana: BOOK.marketplace }, call: { kind: 'accept' }, available: 10 },
+            session
+          )
+        return page(w, { split: true, creditsCents: 50, services: managed, offer, trade: () => listing, ...opts })
+      }
+      const asked = (w: World) => w.wallet.requests.filter((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')
+
+      it.each(['before', 'on'] as const)('asks for no approval when it ends %s Authorize MANA, and holds no Credits', async (when) => {
+        const w = world()
+        splitShop(w)
+        const p = listed(w)
+        await p.open()
+        const method = await p.until('method')
+        if (when === 'before') end(w)
+        method.handlers.onPay?.('split')
+        if (when === 'on') {
+          const auth = await p.until('authorize')
+          end(w)
+          auth.handlers.onAuthorize?.()
+        }
+        const { view } = await p.until('failed')
+        expect(view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+        expect(view).not.toMatchObject({ retry: true })
+        expect(p.shown.some((s) => s.view.step === 'authorize')).toBe(when === 'on')
+        expect(asked(w)).toHaveLength(0)
+        expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      })
+
+      it('sends no sale when it ends once the MANA is approved, and says so', async () => {
+        const w = world()
+        splitShop(w)
+        const p = listed(w)
+        await p.open()
+        ;(await p.until('method')).handlers.onPay?.('split')
+        const auth = await p.until('authorize')
+        const relay = w.relay.fetchImpl
+        w.relay.fetchImpl = (async (...a: Parameters<typeof fetch>) => {
+          const answer = await relay(...a)
+          end(w)
+          return answer
+        }) as typeof fetch
+        auth.handlers.onAuthorize?.()
+        const { view } = await p.until('failed')
+        expect(view).toMatchObject({ message: 'Your MANA is authorized, but this item is no longer available, so nothing was bought.' })
+        expect(relayedTo(w)).toEqual([MANA])
+        expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      })
+
+      it.each(['web3', 'managed'] as const)('holds no Credits of a %s buyer who pays with Credits alone', async (kind) => {
+        const w = world()
+        const p = listed(w, { kind, split: false, creditsCents: 7000 })
+        await p.open()
+        const method = await p.until('method')
+        end(w)
+        method.handlers.onPay?.('credits')
+        expect((await p.until('failed')).view).toMatchObject({ message: 'This item is no longer available, so nothing was bought.' })
+        expect(asked(w)).toHaveLength(0)
+        expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      })
+    })
+
     it('completes with Web Locks the browser frees a moment after their release, from the approval to the sale', async () => {
       on()
       const w = world()

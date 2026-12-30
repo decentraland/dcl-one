@@ -44,12 +44,13 @@ import { canPayGasItself, isManagedWallet } from "@shop/checkout/lib/wallet-kind
 import { belowRelayMinimum } from "@shop/payment/rule";
 import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
-import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
+import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits, type ListingCoupon } from "./credits";
+import type { SignedTrade } from "./encoding";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
 import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
-import { sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent } from "./sellerCheck";
+import { listingCheck, sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent } from "./sellerCheck";
 import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
@@ -84,6 +85,8 @@ export type SplitPlan = {
   creditsCents: number;
   confirmedWei: bigint;
   session: SignedSession;
+  /** The buyer approved its MANA in this purchase, which a stop after it says. */
+  authorized?: boolean;
   /**
    * The credit the node issued, once checked to be the share it must be: before anything is signed for it. False: the
    * caller couldn't keep the purchase's record, so nothing is signed or sent and the credit is released.
@@ -432,6 +435,12 @@ async function authorizeNamed(
   }
 }
 
+/** The signed listings a group buys and their coupons, unit by unit as the sale takes them: one bought twice needs two of its uses left. */
+function signedUnits(lines: ResolvedLine[]): { trades: SignedTrade[]; coupons: ListingCoupon[] } {
+  const units = toUnits(lines).flatMap((u) => (u.acquisition === "trade" ? [u] : []));
+  return { trades: units.map((u) => u.trade), coupons: units.flatMap((u) => u.coupon ?? []) };
+}
+
 /** The Credits the group's credit takes from the balance. */
 const chargedCents = (group: CartGroup, split: SplitPlan | undefined) => split?.creditsCents ?? (group.total.method === "credits" ? group.total.charged : 0);
 
@@ -455,6 +464,19 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   // Off the relay's chain, no credit is asked for a group that no wallet here may send (chain/sender).
   try {
     assertSender({ chainId: group.key.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
+  } catch (e) {
+    const failure = failureFor(e, isManagedWallet(ctx));
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    return { status: "failed", failure, released: [] };
+  }
+  // A listing that ended holds no credit: read before one is asked for, and again before each request of the sale.
+  let creditHeld = false;
+  const { trades, coupons } = signedUnits(lines);
+  const standing = listingCheck(ctx, group.key.chainId, trades, coupons);
+  const check = standing && ((sent?: AlreadySent) => standing(sent ?? (split?.authorized ? "authorized" : undefined), creditHeld));
+  const saleCtx: RailContext = check ? { ...ctx, check } : ctx;
+  try {
+    await check?.();
   } catch (e) {
     const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
@@ -512,6 +534,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const auth = asked.auth;
   const creditId = auth.credit.id;
+  creditHeld = true;
   const authorized: GroupEvent = { type: "authorized", creditIds: [creditId], expiresAt: Math.floor(Number(auth.credit.expiresAt)) };
   // The caller keeps the credit before anything else is done with it: unkept, it is released and nothing is signed.
   if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
@@ -587,7 +610,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     let settled = false;
     if (relayRuns(chainId, ctx.gasless ?? gaslessEnabled())) {
       try {
-        await buyManyGasless(ctx, {
+        await buyManyGasless(saleCtx, {
           purchases,
           onBuilt,
           onSigned: handoff,
@@ -634,7 +657,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
           kept = false;
         }
       }
-      await buyManyWithCredits(ctx, {
+      await buyManyWithCredits(saleCtx, {
         purchases,
         onBuilt,
         ...(kept && deps.onCreditsEnvelope ? { onDispatch: keepEnvelope } : {}),
@@ -793,9 +816,8 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
 async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[], keep?: (call: SignedCall) => void): Promise<GroupResult> {
   const { store } = deps;
   let authorized = false;
-  // Unit by unit, as the sale takes them: a listing bought twice needs two of its uses left.
-  const listed = toUnits(lines).flatMap((u) => (u.acquisition === "trade" ? [u] : []));
-  const sellable = sellerCheck(deps.ctx, group.key.chainId, listed.map((u) => u.trade), listed.flatMap((u) => u.coupon ?? []));
+  const { trades: listed, coupons: discounts } = signedUnits(lines);
+  const sellable = sellerCheck(deps.ctx, group.key.chainId, listed, discounts);
   const check = sellable && ((sent?: AlreadySent) => sellable(sent ?? (authorized ? "authorized" : undefined)));
   const ctx: RailContext = check ? { ...deps.ctx, check } : deps.ctx;
   const keyId = group.keyId;
