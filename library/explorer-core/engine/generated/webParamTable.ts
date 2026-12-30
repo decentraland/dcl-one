@@ -192,7 +192,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "imposterSource",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Base url of the imposter store; absent = the default store. The realm-keyed path under it is the same as the default store's"
+    "doc": "Base url of the imposter store; absent = the default store. The path under it is the same as the default store's"
   },
   {
     "name": "bevyVariants",

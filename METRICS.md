@@ -234,12 +234,14 @@ observation. On Polygon this observation includes the finalized height.
 
 With timestamp sharing enabled,
 `catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
-one decision per batch. A `leader` starts a read, a `shared` follower reuses
-it, and a `bypass` lacks a complete key. A follower sends independently
-after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+one decision per batch. A `leader` starts a new read, a `shared` follower
+reuses all heights, a `partial` follower reuses some heights and requests
+the rest, and a `bypass` lacks a complete key. A `timeout` or a `closed`
+channel takes precedence over reuse when the follower must retry missing
+heights. Only the sender records RPC attempts.
 Group walks use `indexer="shared"`. Compare totals by network because the
 leader can vary across projections. Divide timeouts by all follower outcomes
-(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
+(`shared`, `partial`, `timeout`, `closed`) to measure the share that exhaust the wait.
 
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's
@@ -254,6 +256,18 @@ a series first appears before interpreting its rate.
 
 ```promql
 sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Hourly JSON-RPC calls** count every element in a batch under the same
+phase labels. A batch of 100 headers with two omitted replies and two single
+retries contributes three HTTP attempts and 102 calls. Failed attempts and
+cancellations after handoff count in both metrics. Use the same deployment
+and time window for comparison, after every replica emits both metrics.
+These counts measure attempted work. Provider billing can weight methods
+differently or exclude failed requests.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_calls_total[1h]))
 ```
 
 **Classified refusals per 100 attempts** helps locate retry pressure.
