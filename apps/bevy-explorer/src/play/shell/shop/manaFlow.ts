@@ -102,6 +102,12 @@ export const noManaSpent = (message: string): string => {
   const said = message.trim()
   return /no mana was spent/i.test(said) ? said : `${said}${/[.!?]$/.test(said) ? '' : '.'} No MANA was spent for it.`
 }
+/** A part of a checkout whose item is no longer available, after another part was bought. */
+export const GONE_PART = 'One of the items is no longer available, so it wasn’t bought.'
+/** The same once a credit was issued for it. */
+export const GONE_PART_HELD = `${GONE_PART} The Credits it held come back on their own.`
+/** How a MANA sale that didn't go is said once another part was bought. */
+export const manaPart = (ran: { message: string; gone?: true }): string => (ran.gone ? GONE_PART : noManaSpent(ran.message))
 /** A sale that can't be built for MANA, for one item or several. */
 const cannotPayMana = (quote: Quote): string =>
   quote.items.length === 1 ? "This item can't be bought with MANA right now. No MANA was spent." : "These items can't be bought with MANA right now. No MANA was spent."
@@ -201,7 +207,7 @@ export interface ManaQuoted {
  * closed dialog, already ended it. `cancelled`: closed on Authorize MANA, nothing of it went. `refused`: nothing of it
  * went, and it is back to reviewing; `retry` says how TRY AGAIN may follow.
  */
-type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null }
+type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null; gone?: true }
 
 /** One sale as the chain and the server read it now: its lines resolved, and its terms. */
 export type ManaSale = { resolved: Resolved; terms: ManaSaleTerms }
@@ -502,7 +508,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         return
       }
       // Nothing of this sale went; what came before stands, and what comes after never starts.
-      co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : noManaSpent(ran.message))
+      co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : manaPart(ran))
       move(run, ran.kind === 'cancelled' ? 'cancelled' : 'failed')
       break
     }
@@ -696,7 +702,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       settled(op, 'failed', {}, message, message)
       return { kind: 'settled' }
     }
-    return refused(message, result.status === 'skipped' ? 'cancelled' : 'failed')
+    const over = refused(message, result.status === 'skipped' ? 'cancelled' : 'failed')
+    return result.status === 'failed' && result.failure.gone && over.kind === 'refused' ? { ...over, gone: true } : over
   }
 
   /**

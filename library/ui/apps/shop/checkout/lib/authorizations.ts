@@ -324,6 +324,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       // for another gap, and a lost approve never keeps this account waiting.
       if (BigInt(pending.amount) === amount) {
         // A cancelled purchase sends nothing, not even again: the recorded approve stays as it is, to reconcile later.
+        await opts.check?.();
         if (!opts.review.live()) throw new GrantCancelledError();
         await resendPendingGrant(opts, pending, reader);
         return true;
@@ -348,6 +349,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       relayerUrl: opts.relayerUrl,
       fetchImpl: opts.fetchImpl,
       review: opts.review,
+      check: opts.check && (() => opts.check!()),
       // A replacement is signed only at the replaced one's own nonce, read as exactly that before the wallet is asked.
       ...(supersede ? { exactNonce: BigInt(supersede.nonce) } : {}),
       onSignedCall: ({ to, data, nonce }) => {

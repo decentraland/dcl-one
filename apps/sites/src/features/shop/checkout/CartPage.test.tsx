@@ -685,6 +685,8 @@ describe("the cart page", () => {
       const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
       await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
       expect(kept().map(({ kind }) => kind)).toEqual(["token", "token"]);
+      // One copy each: neither payment's receipt names what the other bought.
+      expect([...demo.chain.logs.values()].filter((logs) => logs.length > 1)).toEqual([]);
       expect(new Set(kept().map(({ tokenId }) => tokenId)).size).toBe(2);
     });
 

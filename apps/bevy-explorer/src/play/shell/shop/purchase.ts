@@ -96,8 +96,9 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { authorizeFailure, createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { authorizeFailure, createManaFlow, GONE_PART, GONE_PART_HELD, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
 import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
+import { listingCheck, SellerStoppedError, type ListingCheck } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
 import type { ShellCommerceAnalytics } from '@explorer-core/features/shop/commerceAnalytics'
 import { createPurchaseAnalytics } from './purchaseAnalytics'
@@ -2352,7 +2353,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       }
       if ('why' in prepared) {
         running = false
-        fail(op, prepared.why, again)
+        fail(op, prepared.why, prepared.ended ? undefined : again)
         return
       }
       split = prepared
@@ -2950,7 +2951,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             else fail(op, ran.message, ran.retry === 'cancelled' ? again : ran.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
             return
           }
-          co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : noManaSpent(ran.message))
+          co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : manaPart(ran))
           move(run, ran.kind === 'cancelled' ? 'cancelled' : 'failed')
           break
         }
@@ -2984,7 +2985,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             // The first part: nothing of the checkout was reserved or sent (an approval may remain, never a sale).
             setPart(buyer, planId, i, { state: 'cancelled' })
             cancelRest(buyer, planId, i + 1)
-            if (prepared !== 'stop') fail(op, prepared.why, again)
+            if (prepared !== 'stop') fail(op, prepared.why, prepared.ended ? undefined : again)
             return
           }
           split = prepared
@@ -3052,7 +3053,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
 
   /** A checkout's failure after part of it went out: what went stands, the rest didn't. */
-  const partly = (why: string, cart: boolean): string => `Part of this purchase went through, but not all of it: ${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
+  const partly = (why: string, cart: boolean): string => `${why.startsWith(GONE_PART) ? 'Part of your purchase went through. ' : 'Part of this purchase went through, but not all of it: '}${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
 
   /**
    * Credits and MANA together, before anything is reserved: the item's sale read again, its MANA price `P` (a mint's, or a
@@ -3070,7 +3071,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
      * what keeps that its approval may be asked for, right before it is (false: it isn't).
      */
     cart?: { part: QuotePart; terms: SplitQuote; priceWei: bigint; beforeApprove: () => boolean }
-  ): Promise<SplitRun | { why: string } | 'stop'> => {
+  ): Promise<SplitRun | { why: string; ended?: true } | 'stop'> => {
     const terms = cart?.terms ?? quote.split!
     const part = cart?.part ?? quote.parts[0]!
     show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
@@ -3097,8 +3098,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // The sale's external call, from the line as reviewed (its venue, price, coupon and buyer), built before any lock is
     // taken: the only one its signature may carry, and the one its execution must carry to count as this purchase.
     let call: { selector: Hex; data: Hex }
+    let check: ListingCheck | undefined
     try {
       const target = purchaseTargetFor(unit)
+      if (target.kind === 'trade') check = listingCheck({ reader: svc.reader(), buyer: quote.buyer }, chainId as ChainId, [target.trade], target.coupon ? [target.coupon] : [])
       call =
         target.kind === 'store'
           ? buildStoreBuyCalldata([target.mint.item], quote.buyer)
@@ -3131,7 +3134,15 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // unproven, holds this one (blockedNow below). The allowance is read again under it.
     let release: (() => void) | null = null
     if (!ready) {
-      release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, cart?.beforeApprove)
+      try {
+        // No step asks for an approval that can buy nothing.
+        await check?.()
+        if (op.state !== 'reviewing' || !slot.holds(op) || !current()) return 'stop'
+        release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, cart?.beforeApprove, check)
+      } catch (e) {
+        if (e instanceof SellerStoppedError) return { why: e.message, ended: true }
+        throw e
+      }
       if (!release) return 'stop'
     }
     if (op.state !== 'reviewing' || !slot.holds(op) || !current()) {
@@ -3181,7 +3192,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       claim.release()
       held()
     }
-    return { resolved: review.resolved, plan: { creditsCents: terms.creditsCents, confirmedWei: terms.manaWei, session: { walletKind: 'web3' } }, gapWei: gap, creditWei: credit, target: venue, selector: call.selector, callData: call.data, release: both, hold: { line: holdLine, attempt: claim.attempt } }
+    return { resolved: review.resolved, plan: { creditsCents: terms.creditsCents, confirmedWei: terms.manaWei, session: { walletKind: 'web3' }, authorized: !ready }, gapWei: gap, creditWei: credit, target: venue, selector: call.selector, callData: call.data, release: both, hold: { line: holdLine, attempt: claim.attempt } }
   }
 
   /**
@@ -3202,9 +3213,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     elsewhere: () => string | null,
     grantLock: string,
     /** Kept right before the approval may be asked for (a cart's plan): false, and nothing is asked. */
-    beforeApprove?: () => boolean
+    beforeApprove?: () => boolean,
+    /** Whether the listing still stands, read before each request: ended, the promise rejects with that reason. */
+    check?: ListingCheck
   ): Promise<(() => void) | null> =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       let answered = false
       let approving = false
       // Why the approval was held back under its lock (another split may still spend the allowance), if it was.
@@ -3299,6 +3312,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             auth,
             requiredWei: gap,
             exact: true,
+            check,
             provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent),
             account: quote.buyer,
             walletKind: quote.kind,
@@ -3323,6 +3337,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           // Not granted: the lock goes, for AUTHORIZE again or another window.
           held()
           if (answered) return
+          if (e instanceof SellerStoppedError) {
+            answered = true
+            reject(e)
+            return
+          }
           state = 'failed'
           // What held it back under the lock first, then the approval's own outcome (a cancel reads like a refusal to
           // isRejection), then what Authorize MANA says of the rest: the relay's own refusal or limit read as the relay's,
@@ -3591,7 +3610,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           return refused(feeFree ? (note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE) : NOT_SENT_LATER, NEVER_WENT, 'failed')
         }
         // A failed group handed nothing off, or its transaction reverted: either way this attempt is over.
-        return refused(result.failure.message, result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.message, result.failure.kind !== 'refused' ? 'failed' : null)
+        const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.gone ? (result.failure.creditsHeld ? GONE_PART_HELD : GONE_PART) : result.failure.message
+        return refused(result.failure.message, why, result.failure.kind !== 'refused' ? 'failed' : null)
       }
       case 'skipped':
         return refused("This purchase couldn't run. Nothing was charged.", 'the rest of it couldn’t run.', 'cancelled')
