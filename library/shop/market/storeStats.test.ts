@@ -354,6 +354,32 @@ describe('a collection with nothing left to sell', () => {
   })
 })
 
+describe('buildStoreStats when the sales could not be read', () => {
+  const unread = { rows: null, total: null, mints: null, catalogue: [item({ blockchainItemId: '1' })] }
+
+  it('should tell no figure as zero', () => {
+    const stats = build(unread)
+    expect([stats.sold, stats.mints, stats.resales, stats.earningsWei, stats.fetched, stats.royalties]).toEqual([null, null, null, null, null, null])
+    expect(stats.unattributed).toBe(0)
+    const [collection] = stats.collections
+    expect([collection!.sold, collection!.earningsWei, collection!.trend]).toEqual([null, null, null])
+    expect([collection!.items[0]!.sold, collection!.items[0]!.earnedWei]).toEqual([null, null])
+  })
+
+  it('should keep what the aggregate tells, where a collection it leaves out sold nothing', () => {
+    const summary = { total: 4, mints: 3, resales: 1, earnedWei: '7', earnedUsd: null, unpricedSales: 0, byCollection: [], byItem: [], royalties: { resales: 0, volumeWei: '0', royaltiesWei: null } }
+    const stats = build({ ...unread, summary: summary as never })
+    expect([stats.sold, stats.mints, stats.resales, stats.earningsWei]).toEqual([4, 3, 1, 7n])
+    const [collection] = stats.collections
+    expect([collection!.sold, collection!.earningsWei, collection!.trend, collection!.items[0]!.sold]).toEqual([0, 0n, null, null])
+  })
+
+  it('should not call every sale a resale when only the first sales are uncounted', () => {
+    const stats = build({ total: 5, mints: null })
+    expect([stats.sold, stats.mints, stats.resales]).toEqual([5, null, null])
+  })
+})
+
 describe('buildStoreStats with the server summary', () => {
   const summary = {
     total: 9_000,

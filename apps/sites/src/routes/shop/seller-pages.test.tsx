@@ -586,6 +586,134 @@ describe("My store", () => {
     expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
   });
 
+  describe("when the sales can't be read", () => {
+    const LIST = /^\/v1\/sales$/;
+    const SUMMARY = /^\/v1\/sales\/summary$/;
+    const DOWN = "We can't show your sales right now. Your collections and items are up to date.";
+    const SOME = "We can't show some of your sales figures right now. Your collections and items are up to date.";
+    let failing: RegExp[];
+    const open = (path = "/shop/my-store", who: "web2" | "web3" = "web3") => {
+      const answers = storeRoutes();
+      const out = (reads: RegExp): FakeRoute => ({
+        method: "GET",
+        path: reads,
+        reply: (request) =>
+          failing.includes(reads)
+            ? { status: 503, body: { error: "Service Unavailable", message: "sales", source: "sales-index" } }
+            : (answers.find((route) => String(route.path) === String(reads))!.reply as (r: typeof request) => { body: unknown })(request),
+      });
+      return mountShop({ path, who, routes: storeRoutes([out(LIST), out(SUMMARY), { method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [] } }) }]) });
+    };
+    const notice = async (text: string) => {
+      expect(await screen.findByTestId("store-sales-down")).toHaveTextContent(text);
+      // One notice, with the one way to try again.
+      expect(screen.getAllByRole("button", { name: "Try again" }).map((button) => button.parentElement!.parentElement!.textContent)).toEqual([`${text}Try again`]);
+      expect(screen.queryByTestId("shop-outage")).toBeNull();
+      expect(document.body.textContent).not.toMatch(/catching up|wallet/i);
+    };
+    const unknown = (tile: string) => {
+      expect(screen.getByTestId(tile)).toHaveTextContent("Not available right now");
+      expect(within(screen.getByTestId(tile)).getByTestId("store-unknown")).toBeInTheDocument();
+      expect(within(screen.getByTestId(tile)).queryByText(/^\d/)).toBeNull();
+    };
+
+    it.each(["web2", "web3"] as const)("keeps the store, and tells no figure as zero, for a %s account", async (who) => {
+      failing = [LIST, SUMMARY];
+      open("/shop/my-store", who);
+      await notice(DOWN);
+      for (const tile of ["store-tile-sold", "store-tile-earnings"]) unknown(tile);
+      expect(screen.getByTestId("store-tile-listed")).toHaveTextContent("1of 2");
+      for (const panel of ["store-chart-unavailable", "store-best-unavailable", "store-sales-unavailable"]) expect(screen.getByTestId(panel)).toHaveTextContent("Not available right now");
+      expect(screen.queryByTestId("store-chart-total")).toBeNull();
+      expect(screen.queryByText(/No sales|Nothing/)).toBeNull();
+
+      fireEvent.click(screen.getByTestId("store-tab-audience"));
+      await notice(DOWN);
+      for (const tile of ["store-tile-collectors", "store-tile-royalties"]) unknown(tile);
+      expect(screen.getByTestId("store-buyers-unavailable")).toBeInTheDocument();
+      expect(screen.queryByText(/Nobody has bought/)).toBeNull();
+
+      fireEvent.click(screen.getByTestId("store-tab-collections"));
+      await notice(DOWN);
+      expect(within(screen.getByTestId("store-collection-earned")).getByTestId("store-unknown")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Show the items in Neon Nights" }));
+      const rows = screen.getAllByTestId("store-item");
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(within(row).getByTestId("store-unknown")).toBeInTheDocument();
+      expect(within(rows.find((row) => row.textContent?.includes("Cyber Boots"))!).getByTestId("store-item-list")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("store-tab-discounts"));
+      expect(screen.queryByTestId("store-sales-down")).toBeNull();
+    });
+
+    it("reads them all again on Try again, with the store on screen meanwhile", async () => {
+      failing = [LIST, SUMMARY];
+      open();
+      await notice(DOWN);
+      const skeletons = vi.fn();
+      const watch = new MutationObserver(() => screen.queryByTestId("store-skeleton") && skeletons());
+      watch.observe(document.body, { childList: true, subtree: true });
+      onTestFinished(() => watch.disconnect());
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await notice(DOWN);
+      failing = [];
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.queryByTestId("store-sales-down")).toBeNull());
+      expect(screen.getByTestId("store-tile-sold")).toHaveTextContent("3");
+      expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+      expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
+      expect(skeletons).not.toHaveBeenCalled();
+    });
+
+    it("keeps what the list tells when only the summary fails", async () => {
+      failing = [SUMMARY];
+      open();
+      await notice(SOME);
+      expect(screen.getByTestId("store-sold")).toHaveTextContent("2");
+      expect(screen.getByTestId("store-chart-total")).toHaveTextContent("2");
+      expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+      fireEvent.click(screen.getByTestId("store-tab-audience"));
+      expect(screen.getByTestId("store-collectors")).toHaveTextContent("1");
+      unknown("store-tile-royalties");
+    });
+
+    it("keeps what the summary tells when only the list fails", async () => {
+      failing = [LIST];
+      open();
+      await notice(SOME);
+      expect(screen.getByTestId("store-sold")).toHaveTextContent("3");
+      expect(screen.getByTestId("store-earnings")).toHaveTextContent("10");
+      for (const panel of ["store-chart-unavailable", "store-best-unavailable", "store-sales-unavailable"]) expect(screen.getByTestId(panel)).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("store-tab-audience"));
+      unknown("store-tile-collectors");
+      expect(screen.getByTestId("store-royalties")).toHaveTextContent("3");
+    });
+
+    it("still replaces the page when the catalogue is what fails", async () => {
+      failing = [LIST, SUMMARY];
+      const before = globalThis.fetch;
+      globalThis.fetch = ((url: string, init?: RequestInit) => (String(url).includes("/builder-api/") ? Promise.resolve(new Response("{}", { status: 500 })) : before(url, init))) as typeof fetch;
+      open();
+      expect(await screen.findByTestId("shop-error", {}, { timeout: 5000 })).toHaveTextContent("We couldn't load your store.");
+      expect(screen.queryByTestId("store-sales-down")).toBeNull();
+      expect(screen.queryByTestId("store-tile-sold")).toBeNull();
+    });
+
+    it("keeps the collections in My Items' Creations too, with one notice", async () => {
+      primeRemoteFlags({ [MY_STORE_FLAG]: false });
+      failing = [LIST, SUMMARY];
+      open("/shop/my-items?section=creations");
+      await notice(DOWN);
+      for (const tile of ["store-tile-sold", "store-tile-earnings", "store-tile-collectors", "store-tile-resales"]) unknown(tile);
+      expect(screen.getByTestId("store-tile-listed")).toHaveTextContent("1");
+      const row = screen.getByRole("button", { name: "Neon Nights" }).closest("tr")!;
+      expect(within(row).getAllByTestId("store-unknown")).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+      expect(screen.getAllByTestId("store-item")).toHaveLength(2);
+      expect(within(screen.getByRole("region", { name: "Recent sales" })).getByText("Not available right now")).toBeInTheDocument();
+    });
+  });
+
   it("shows sales and MANA earnings, the collections with each item's Shop state, and lists an unlisted item for credits", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];

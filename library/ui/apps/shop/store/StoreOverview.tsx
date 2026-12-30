@@ -21,7 +21,8 @@ import {
   StoreEstimate,
   StoreTile,
   StoreTileAction,
-  StoreTileUnit
+  StoreTileUnit,
+  StoreUnknown
 } from './StoreFigures'
 import {
   StoreEmpty,
@@ -66,13 +67,15 @@ export function StoreTiles({
         label={t('myStore.tileSold')}
         testId="store-tile-sold"
         mark="🛍️"
-        value={<span data-testid="store-sold">{stats.sold.toLocaleString('en-US')}</span>}
+        value={<span data-testid="store-sold">{stats.sold == null ? <StoreUnknown /> : stats.sold.toLocaleString('en-US')}</span>}
         foot={
-          <>
+          stats.sold == null ? t('myStore.unavailable') : <>
             <StoreDelta delta={trend.sold} period={period} />
             {!hasDelta(trend.sold) &&
               (stats.sold === 0
                 ? t('myStore.tileSoldNone')
+                : stats.mints == null || stats.resales == null
+                  ? null
                 : stats.resales === 0
                   ? t('myStore.tileSoldFootMintsOnly', { mints: stats.mints })
                   : t('myStore.tileSoldFoot', { mints: stats.mints, resales: stats.resales }))}
@@ -86,11 +89,11 @@ export function StoreTiles({
         value={
           <span data-testid="store-earnings" className={styles.money}>
             <StoreAmount wei={stats.earningsWei} usd={stats.earningsUsd} />
-            <EarningsUnit />
+            {stats.earningsWei == null ? null : <EarningsUnit />}
           </span>
         }
         foot={
-          <>
+          stats.earningsWei == null ? t('myStore.unavailable') : <>
             <StoreDelta delta={earningsDelta} period={period} />
             {stats.partial ? (
               <>
@@ -202,13 +205,17 @@ export function StoreBestSellers({
       title={t('myStore.bestSellers')}
       titleId="store-best-h"
       sub={
-        <>
-          {t('myStore.bestSellersSub', { n: best.length })}
-          {stats.breakdownPartial ? ` · ${t('myStore.soldPartial', { n: stats.fetched.toLocaleString('en-US') })}` : ''}
-        </>
+        stats.fetched == null ? undefined : (
+          <>
+            {t('myStore.bestSellersSub', { n: best.length })}
+            {stats.breakdownPartial ? ` · ${t('myStore.soldPartial', { n: stats.fetched.toLocaleString('en-US') })}` : ''}
+          </>
+        )
       }
     >
-      {best.length === 0 ? (
+      {stats.fetched == null ? (
+        <StoreEmpty testId="store-best-unavailable">{t('myStore.unavailable')}</StoreEmpty>
+      ) : best.length === 0 ? (
         <StoreEmpty>{t('myStore.noBestSellers')}</StoreEmpty>
       ) : (
         <StoreFeed
@@ -298,8 +305,11 @@ export function StoreRecentSales({
   rows: SaleRow[]
   page: number
   pages: number
-  /** The host's read: still out with no page to show, failed with none, or ready (rows, or none in the period). */
-  status?: 'loading' | 'failed' | 'ready'
+  /**
+   * The host's read: still out with no page to show, failed with none, or ready (rows, or none in the period).
+   * `unavailable` is a failure the page already tells, with its own way to try again.
+   */
+  status?: 'loading' | 'failed' | 'unavailable' | 'ready'
   /** Asks the host to read the page again after a failure. */
   onRetry?: () => void
   onPage: (page: number) => void
@@ -335,6 +345,8 @@ export function StoreRecentSales({
     >
       {rows.length === 0 && status === 'loading' ? (
         <StoreEmpty testId="store-sales-loading">{t('myStore.salesLoading')}</StoreEmpty>
+      ) : rows.length === 0 && status === 'unavailable' ? (
+        <StoreEmpty testId="store-sales-unavailable">{t('myStore.unavailable')}</StoreEmpty>
       ) : rows.length === 0 && status === 'failed' ? (
         <Alert
           tone="error"
@@ -417,6 +429,26 @@ export function StoreRecentSales({
         }}
       />
     </StorePanel>
+  )
+}
+
+/**
+ * The one notice for sales that could not be read, over the figures they leave out. The rest of the store stays.
+ * `some`: part of the figures are still told.
+ */
+export function StoreSalesNotice({ some, onRetry }: { some: boolean; onRetry: () => void }) {
+  return (
+    <Alert
+      tone="warning"
+      data-testid="store-sales-down"
+      actions={
+        <Button size="sm" variant="secondary" onClick={onRetry}>
+          {t('myStore.retry')}
+        </Button>
+      }
+    >
+      {t(some ? 'myStore.salesDownSome' : 'myStore.salesDown')}
+    </Alert>
   )
 }
 

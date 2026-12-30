@@ -21,7 +21,7 @@ export {
   type StoreDiscountRow,
   type StoreDiscountStatus
 } from './StoreDiscounts'
-export { hasDelta, StoreAmount, StoreCurrencyContext, StoreDelta, StoreMana, StoreTile } from './StoreFigures'
+export { hasDelta, StoreAmount, StoreCurrencyContext, StoreDelta, StoreMana, StoreTile, StoreUnknown } from './StoreFigures'
 export {
   STORE_TABS,
   StoreCurrencySwitch,
@@ -31,7 +31,7 @@ export {
   type StoreLinkType,
   type StoreTab
 } from './StoreHeader'
-export { StoreBestSellers, StoreDuo, StoreRecentSales, StoreTiles, type StoreProfiles } from './StoreOverview'
+export { StoreBestSellers, StoreDuo, StoreRecentSales, StoreSalesNotice, StoreTiles, type StoreProfiles } from './StoreOverview'
 export { StoreEmpty, StoreNote } from './StorePanel'
 export { StoreSalesChart, niceTicks, type ChartSeries } from './StoreSalesChart'
 export { StoreSalesPanel, type StoreComparisonRead } from './StoreSalesPanel'

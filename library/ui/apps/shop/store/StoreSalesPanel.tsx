@@ -24,6 +24,7 @@ import { formatDay, formatSpan } from './format'
 import styles from './MyStore.module.css'
 
 const DAY_MS = 86_400_000
+const NO_ROWS: SaleRow[] = []
 
 type Metric = 'sales' | 'earnings'
 
@@ -48,7 +49,7 @@ export type StoreComparisonRead = { rows: SaleRow[]; truncated: boolean; isFetch
 
 export function StoreSalesPanel({
   range,
-  rows,
+  rows: read,
   truncated,
   fetching,
   collections,
@@ -60,7 +61,8 @@ export function StoreSalesPanel({
   onTrack = () => {}
 }: {
   range: ResolvedRange
-  rows: SaleRow[]
+  /** The period's sales; null when they could not be read, which draws no chart and no total. */
+  rows: SaleRow[] | null
   truncated: boolean
   fetching: boolean
   collections: StoreCollection[]
@@ -73,6 +75,7 @@ export function StoreSalesPanel({
   rateBook: RateBook
   onTrack?: (event: string, props?: Record<string, unknown>) => void
 }) {
+  const rows = read ?? NO_ROWS
   const [metric, setMetric] = useState<Metric>('sales')
   const [collection, setCollection] = useState<string>('all')
   const [item, setItem] = useState<string>('all')
@@ -147,7 +150,7 @@ export function StoreSalesPanel({
           </h2>
           <p className={styles.panelSub}>{t('myStore.chart.sub')}</p>
         </div>
-        <div className={styles.chartControls}>
+        {read ? <div className={styles.chartControls}>
           <div className={styles.segmented} role="group" aria-label={t('myStore.chart.metric')}>
             {(['sales', 'earnings'] as Metric[]).map(key => (
               <button
@@ -221,10 +224,10 @@ export function StoreSalesPanel({
             />
             </span>
           ) : null}
-        </div>
+        </div> : null}
       </div>
 
-      <div className={styles.totals}>
+      {read ? <div className={styles.totals}>
         <span className={styles.total} data-testid="store-chart-total">
           <b>
             {manaMark}
@@ -246,10 +249,14 @@ export function StoreSalesPanel({
             <span>{formatSpan(against.from, against.to)}</span>
           </span>
         ) : null}
-      </div>
+      </div> : null}
 
       <div className={styles.frame} data-fetching={fetching || comparison?.isFetching ? '' : undefined}>
-        {hasSales ? (
+        {!read ? (
+          <p className={styles.empty} data-testid="store-chart-unavailable">
+            {t('myStore.unavailable')}
+          </p>
+        ) : hasSales ? (
           <StoreSalesChart
             current={{
               label: t('myStore.chart.thisPeriod'),
@@ -282,11 +289,11 @@ export function StoreSalesPanel({
         )}
       </div>
 
-      {partial ? <p className={styles.note}>{t('myStore.chart.partial')}</p> : null}
+      {read && partial ? <p className={styles.note}>{t('myStore.chart.partial')}</p> : null}
       {unpriced > 0 && !fetching ? (
         <p className={styles.note}>{t('myStore.chart.unpriced', { count: unpriced })}</p>
       ) : null}
-      {unit !== 'day' ? (
+      {read && unit !== 'day' ? (
         <p className={styles.note}>{t(unit === 'week' ? 'myStore.chart.byWeek' : 'myStore.chart.byMonth')}</p>
       ) : null}
     </section>

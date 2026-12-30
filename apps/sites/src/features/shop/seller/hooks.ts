@@ -4,7 +4,7 @@
 // The seller pages' reads, as react-query hooks over the seller libraries. Builder reads are signed with
 // the session's own identity (the host's), never another account's.
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { type ShopSigner } from "@shop/api/signer";
@@ -59,6 +59,12 @@ const EMPTY_SAVES = new Map<string, number>();
 const PUBLIC_CATALOGUE_TIMEOUT_MS = 6_000;
 const EMPTY_ROWS: SaleRow[] = [];
 
+/** A read that failed and has nothing to show, also while it is tried again: it goes back to loading then, and the page must not. */
+const down = (query: { data: unknown; errorUpdateCount: number }): boolean => query.data === undefined && query.errorUpdateCount > 0;
+
+/** The reads the seller's sales figures come from, by the first entry of their keys. */
+const SALES_READS = new Set<unknown>(["store-sales", "store-sales-page", "store-sales-compare", "store-summary", "store-summary-previous", "store-mints", "store-royalties"]);
+
 /** A plain period as the range the reads take, pinned to today's day boundaries. */
 export function periodRange(period: StorePeriod, now = Date.now()): ResolvedRange {
   return resolveRange({ key: period }, now);
@@ -70,6 +76,7 @@ export function periodRange(period: StorePeriod, now = Date.now()): ResolvedRang
  */
 export function useStoreStats(address: string | null, range: ResolvedRange) {
   const signer = useSellerSigner();
+  const queryClient = useQueryClient();
   const { days, from, to: now } = range;
   const period = [from ?? null, now];
 
@@ -151,10 +158,10 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
   const stats = useMemo<StoreStats | null>(() => {
     if (!catalogue.data) return null;
     return buildStoreStats({
-      rows: sales.data?.rows ?? [],
-      total: sales.data?.total ?? 0,
+      rows: sales.data?.rows ?? null,
+      total: sales.data?.total ?? null,
       truncated: !!sales.data?.truncated,
-      mints: mints.data ?? 0,
+      mints: mints.data ?? null,
       summary: summary.data ?? null,
       catalogue: catalogue.data,
       saleState: saleState.data?.states ?? {},
@@ -168,12 +175,12 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
   const saleable = useMemo(() => toSaleableCollections(builderCatalogue.data ?? [], saleState.data?.states), [builderCatalogue.data, saleState.data]);
 
   const trend = useMemo(() => {
-    const rows = sales.data?.rows ?? [];
+    const rows = sales.data?.rows;
     const against = previous.data;
     return {
-      collectors: collectorsOf(rows),
-      buyers: topBuyers(rows),
-      quietDays: daysSinceLastSale(rows, now),
+      collectors: rows ? collectorsOf(rows) : null,
+      buyers: rows ? topBuyers(rows) : null,
+      quietDays: rows ? daysSinceLastSale(rows, now) : null,
       sold: against && summary.data ? deltaOf(summary.data.total, against.total) : null,
       earnings: against && summary.data ? deltaOfWei(weiOf(summary.data.earnedWei), weiOf(against.earnedWei)) : null,
       royalties: against && summary.data ? deltaOf(summary.data.royalties.resales, against.royalties.resales) : null,
@@ -184,8 +191,8 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     stats,
     trend,
     saves: saves.data ?? EMPTY_SAVES,
-    /** The period's own sales rows, for the chart: the same read the tables are built from. */
-    sales: { rows: sales.data?.rows ?? EMPTY_ROWS, truncated: !!sales.data?.truncated, isFetching: sales.isFetching },
+    /** The period's own sales rows, for the chart: the same read the tables are built from. Null when they could not be read. */
+    sales: { rows: sales.data?.rows ?? null, truncated: !!sales.data?.truncated, isFetching: sales.isFetching },
     /** The previous window's earnings in dollars, for the delta when the page is written in dollars. */
     previousEarnedUsd: previous.data?.earnedUsd != null ? Number(previous.data.earnedUsd) : null,
     saleable,
@@ -196,8 +203,13 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     needsSigner: !signer,
     // The summary counts, so the page does not declare itself ready on the row-derived fallback and then rewrite
     // every headline figure a beat later; its error does not, since the rows still make a working page.
-    isLoading: builderCatalogue.isLoading || (!!builderCatalogue.data && publicCatalogue.isPending) || sales.isLoading || summary.isLoading,
-    error: builderCatalogue.error ?? sales.error ?? null,
+    isLoading: builderCatalogue.isLoading || (!!builderCatalogue.data && publicCatalogue.isPending) || (sales.isLoading && !down(sales)) || (summary.isLoading && !down(summary)),
+    // Only the catalogue's: without the sales the collections and items still make a page, which says what it lacks.
+    error: builderCatalogue.error ?? null,
+    /** Which sales figures could not be read: all of them, or some. Null when none is missing. */
+    salesDown: down(sales) && down(summary) ? ("all" as const) : down(sales) || down(summary) ? ("some" as const) : null,
+    /** Reads the sales again, wherever this page shows them. */
+    refetchSales: () => void queryClient.refetchQueries({ type: "active", predicate: ({ queryKey }) => SALES_READS.has(queryKey[0]) && queryKey[1] === address }),
     refetch: () => {
       void builderCatalogue.refetch();
       void publicCatalogue.refetch();
@@ -235,6 +247,8 @@ export function useStoreSalesPage(address: string | null, range: ResolvedRange, 
     pages: Math.ceil(total / perPage),
     isPending: query.isPending,
     isError: query.isError,
+    /** It failed with no page to show, also while it is read again. */
+    down: down(query),
     refetch: () => void query.refetch(),
   };
 }
