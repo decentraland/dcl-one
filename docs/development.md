@@ -478,8 +478,14 @@ Marking a draft ready still runs Development and Explorer. On the first
 ready event, Development can reuse the previous draft's Web checks for the
 same PR and merge commit. The previous Development run, its gate and every
 expected Web job and test step must have passed on the first attempt. CI gate
-links to that run when Web is skipped. A new merge commit, missing evidence,
-a fork or the `ci:macos` label keeps normal scheduling. Choose **Re-run all
+links to that run when Web is skipped. If the same draft also passed all
+three Linux backend shards and their provisioned checks, the ready run can
+reuse the backend step. Both Clippy passes can be reused only when the
+same draft also passed the Clippy job with each expected step present once
+and successful. The ready run still checks formatting, unused dependencies,
+the ENet pin and provisioned auth stress. CI gate links to the original run.
+A new merge commit, missing evidence, a fork or the `ci:macos` label keeps
+normal scheduling. Choose **Re-run all
 jobs** to run the checks again. Smoke and the other jobs keep their usual
 selection.
 
@@ -505,7 +511,23 @@ jobs compile through a compiler cache (`sccache` on the GitHub cache) that
 holds what that entry does not: the results of the workspace crates, of
 dependencies the entry lacks and of the separate `rusty_enet` workspace.
 Without a restore, without the tool, or when its server
-does not start, they compile as before. A PR that changes a build or dev-stack input gets a
+does not start, they compile as before.
+
+On GitHub-hosted Linux x64, a successful Rust test shard on the first attempt
+of a push to `main` can save its debug build and tracked source times. The
+key separates shards and four-hour UTC windows. It also covers the checkout
+and compiler paths, Nix flake, Cargo configuration, Catalyst workspace
+manifest and lockfile, schema, shared database and library inputs, and
+timestamp helper. The scheduled cache sweep keeps the newest entry per shard.
+A push looks up the key without downloading the build.
+
+Same-repository PRs outside the ready-for-review event can restore an exact
+match into a temporary directory. Only unchanged tracked files recover
+their recorded times. Cargo still checks freshness, builds changed targets
+and runs the normal test selection. A miss leaves the dependency cache in
+place. This cache is separate from the check for an already tested draft.
+
+A PR that changes a build or dev-stack input gets a
 notice to add the `ci:macos` label: Cargo manifests and lockfiles, build
 scripts, toolchain files, `.cargo`, `library/vendor/rusty_enet`, Nix,
 `infra/dev`, the Makefile, the dev tooling and

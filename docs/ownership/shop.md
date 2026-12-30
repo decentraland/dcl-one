@@ -37,9 +37,9 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
-- Credits are the main payment option, and a card shows only its Credits price, except on the web Shop for an item on
-  Ethereum, which only its owners sell: it shows what the cheapest copy on sale costs, in MANA, to whoever its page
-  shows those copies to. Logged-in web3 wallets can also pay in MANA, offered on the item page and at checkout, and so
+- Credits are the main payment option, and a card shows only its Credits price, except for an item on Ethereum,
+  which only its owners sell: on the web Shop and in world it shows what the cheapest copy on sale costs, in MANA, to
+  whoever that Shop shows resales to. Logged-in web3 wallets can also pay in MANA, offered on the item page and at checkout, and so
   can a web2 (managed) account while it holds MANA on Polygon, where its in-app signer signs the relayed payment with
   no gas (`Session::pays_mana_on` in `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in
   `library/shop/model/settlement.ts` for what a buyer is shown, the same in the web Shop and the in-world Shop). The
