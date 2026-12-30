@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { OwnedToken } from "@shop/detail/api";
 import type { ManaWei } from "@shop/model/money";
+import { tokenKey } from "../store/cancelledOffers";
 
 type Change = { owner: string; at: number } & ({ kind: "listed"; wei: ManaWei; tradeId: string } | { kind: "gone" });
 type Token = { contractAddress: string; tokenId: string };
@@ -194,7 +195,7 @@ export function withConfirmed(row: OwnedToken, viewer: string | null): OwnedToke
  * The token's row with what was confirmed of it. While they differ the token is read again, more and more apart, and
  * `onAgreed` gets the first answer that has the change: from there on, what the reads say stands.
  */
-export function useConfirmed(row: OwnedToken | null, viewer: string | null, read: () => Promise<OwnedToken | null>, onAgreed: (row: OwnedToken) => void): { row: OwnedToken | null; changed: boolean } {
+export function useConfirmed(row: OwnedToken | null, viewer: string | null, read: (row: OwnedToken) => Promise<OwnedToken | null>, onAgreed: (row: OwnedToken) => void): { row: OwnedToken | null; changed: boolean } {
   const seen = useSyncExternalStore(subscribe, () => version, () => version);
   // `seen`: what was confirmed is read outside React.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -213,9 +214,12 @@ export function useConfirmed(row: OwnedToken | null, viewer: string | null, read
     let timer: ReturnType<typeof setTimeout>;
     const later = () => {
       timer = setTimeout(async () => {
-        const next = await calls.current.read().catch(() => null);
+        const asked = calls.current;
+        const next = asked.row && (await asked.read(asked.row).catch(() => null));
         if (!live) return;
-        if (next && withConfirmed(next, calls.current.viewer) === next) {
+        // An answer about another token, or for whoever was here before, says nothing of the one on screen.
+        const same = next && calls.current.row && tokenKey(next) === tokenKey(calls.current.row) && asked.viewer === calls.current.viewer;
+        if (same && withConfirmed(next, calls.current.viewer) === next) {
           forgetConfirmed(next);
           return calls.current.onAgreed(next);
         }

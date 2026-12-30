@@ -24,10 +24,10 @@ import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseVie
 import { pageRecords } from "../../market/ethereum/records";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought } from "../../market/lib/confirmed-sales";
+import { boughtHere, confirmBought, usePurchases } from "../../market/lib/confirmed-sales";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
-import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
+import { justSettled, readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
 
 export type EthereumPayListing = EthereumListing & {
   /** What the order asks, in MANA. A trade is its own price: this is then the page's reading of it. */
@@ -203,10 +203,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
 
   useLeaveHold(view.mustStayOpen);
   const complete = view.send?.kind === "complete";
-  // Whether this opening saw it on its way: one already done when it opened may be an earlier purchase, of a token that left
-  // the account since.
+  // Whether this opening saw it being sent. One found done, or after its outcome wasn't known, may be an earlier purchase, of
+  // a token that left the account since.
   const [followed, setFollowed] = useState(false);
-  if (!followed && (view.send?.kind === "sending" || view.send?.kind === "unconfirmed")) setFollowed(true);
+  if (!followed && view.send?.kind === "sending") setFollowed(true);
   // Once per purchase, with the dialog open or closed.
   const bought = useRef<string | null>(null);
   const { txHash } = view;
@@ -217,13 +217,18 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     if (account) {
       const [contractAddress, tokenId] = [token.contractAddress, token.tokenId];
-      const record = followed ? undefined : records.show(account).find(({ hash }) => hash === txHash);
-      const settledAt = followed ? undefined : (record?.settledAt ?? record?.sentAt ?? Date.now());
+      const record = records.show(account).find(({ hash }) => hash === txHash);
+      const settledAt = followed && record && justSettled(record, Date.now()) ? undefined : (record?.settledAt ?? record?.sentAt ?? Date.now());
       const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash: txHash, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId, settledAt);
       if (kept && txHash) readBoughtToken(qc, account, token);
     }
     onBought();
   }, [complete, qc, token, onBought, account, txHash, purchase, followed, records]);
+
+  // My items has it from the moment the purchase stands there, and still does once the server's list takes its place.
+  const standing = boughtHere(usePurchases(), token, account);
+  const [inMyItems, setInMyItems] = useState<string | null>(null);
+  if (complete && standing?.kind === "token" && standing.hash === txHash && inMyItems !== txHash) setInMyItems(txHash);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -315,7 +320,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
         onMyItems={onMyItems}
-        inMyItems={followed && txHash !== null}
+        inMyItems={txHash !== null && inMyItems === txHash}
         onClose={wait}
       />
     );

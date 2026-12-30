@@ -424,7 +424,7 @@ export default function ItemDetail() {
   const { row: token, changed: saleChanged } = useConfirmed(
     ownedQ.data ?? tokenQ.data ?? null,
     account ?? null,
-    () => fetchTokenById(contractAddress, routeTokenId!, shopReads()),
+    ({ chainId }) => fetchTokenById(contractAddress, routeTokenId!, shopReads(), chainId),
     (row) => {
       if (ownedKey) primeShopQuery(ownedKey, sameAddress(row.owner, account) ? row : null);
       primeShopQuery(["token", contractAddress, routeTokenId], row);
@@ -436,7 +436,7 @@ export default function ItemDetail() {
   // A LAND's page asks for its own (LandBranch).
   const landPage = isTokenRoute && (token?.category === "parcel" || token?.category === "estate");
   useArrivals(isTokenRoute && token && !landPage ? account : null, token, async () => {
-    const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads());
+    const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads(), token!.chainId);
     if (!row || tokenKey(row) !== tokenKey(token!) || !sameAddress(row.owner, account)) return false;
     if (ownedKey) primeShopQuery(ownedKey, row);
     primeShopQuery(["token", contractAddress, routeTokenId], row);

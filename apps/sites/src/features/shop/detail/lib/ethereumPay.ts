@@ -2,6 +2,8 @@
 // trade tied to the page's token, and what opening the dialog on a purchase already under way does.
 import type { ShopEthereumNoticeReason } from "@dcl/one-ui";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { UNCONFIRMED_AFTER_MS } from "../../market/ethereum/purchase";
+import type { SendRecord } from "../../market/ethereum/records";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 
 /** The listing the buyer pressed Buy on, as its page holds it. */
@@ -35,6 +37,16 @@ export function tradeFault(trade: Trade, listing: EthereumListing, quoted: boole
   if (price.assetType === TRADE_ASSET.ERC20) return null;
   return price.assetType === TRADE_ASSET.USD_PEGGED_MANA && quoted ? null : "not-in-mana";
 }
+
+/** How long after a purchase settled it is still one that just did. */
+const JUST_SETTLED_MS = 2 * 60_000;
+
+/**
+ * Whether a purchase the page saw being sent went through just now. A page that slept, or that learned it from another tab,
+ * finds one that may have been sold since: the chain has to say whose it is.
+ */
+export const justSettled = ({ sentAt, settledAt }: Pick<SendRecord, "sentAt" | "settledAt">, now: number): boolean =>
+  now - sentAt < UNCONFIRMED_AFTER_MS && now - (settledAt ?? now) < JUST_SETTLED_MS;
 
 /**
  * Whether opening the dialog reads its purchase again. The listing may have changed while the dialog was closed, so what

@@ -28,8 +28,8 @@ const hat = nft({ contractAddress: HAT, tokenId: "7" });
 const parcel = nft({ contractAddress: LAND, tokenId: "77", name: "Parcel 1,2", category: "parcel", chainId: 1, network: "ETHEREUM", itemId: null, data: { parcel: { x: "1", y: "2" } } });
 const old = nft({ contractAddress: HAT, tokenId: "1", name: "Old Hat", owner: me });
 
-/** What the server answers: the lists it has, whether the buyer owns what they bought, and what fails. */
-const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, asked: [] as Record<string, unknown>[] }));
+/** What the server answers: the lists it has (`more`: how many are on their other pages), whether the buyer owns what they bought, and what fails. */
+const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, more: 0, asked: [] as Record<string, unknown>[] }));
 vi.mock("@/data/lib/auth/shop-client", () => ({
   sitesShopClient: () => ({
     market: {
@@ -40,7 +40,8 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
         if (query.tokenId && !query.owner) return answer([hat, parcel].filter((row) => row.nft.tokenId === query.tokenId));
         if (query.tokenId || query.itemId || (query.category === "ens" && query.search)) return answer(server.arrived);
         if (server.down) throw new Error("down");
-        return answer(query.isLand ? server.list.filter((row) => (row as typeof hat).nft.category === "parcel") : query.category === "wearable" ? server.list.filter((row) => (row as typeof hat).nft.category === "wearable") : []);
+        const list = answer(query.isLand ? server.list.filter((row) => (row as typeof hat).nft.category === "parcel") : query.category === "wearable" ? server.list.filter((row) => (row as typeof hat).nft.category === "wearable") : []);
+        return { ...list, total: list.total + server.more };
       },
     },
   }),
@@ -54,7 +55,7 @@ let onChain: (method: string) => Promise<void> = async () => {};
 let restore = () => {};
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  Object.assign(server, { list: [old], arrived: [], down: false, asked: [] });
+  Object.assign(server, { list: [old], arrived: [], down: false, more: 0, asked: [] });
   receipt = { status: "0x1" };
   holder = null;
   onChain = async () => {};
@@ -254,13 +255,54 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
   });
 
-  it("should leave a list that has it on another page, once the server says so again and again", async () => {
+  const mine = nft({ contractAddress: HAT, tokenId: "7", owner: me });
+
+  it("should stay in a list that has everything and not it, however often the server says it has it", async () => {
     bought();
     open();
     await screen.findByText("Just bought");
-    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
-    await after(3_100 + 6_100 + 12_100);
+    server.arrived = [mine];
+    await after(90_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    server.list = [mine, old];
+    await after(30_100);
     expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should leave a list that can have it on another page, once three reads in a row leave it out", async () => {
+    server.more = 30;
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [mine];
+    await after(3_100 + 6_100);
+    // One that fails starts the count again.
+    server.down = true;
+    await after(12_100);
+    server.down = false;
+    await after(24_100 + 30_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    await after(30_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+
+  it.each([
+    ["its receipt is missing", () => void (receipt = null), null],
+    ["its receipt is there", () => {}, null],
+    ["it was undone", () => void (receipt = { status: "0x0" }), "bought-failed"],
+  ])("should end once the chain says otherwise, though the server still names the buyer, when %s", async (_when, how, notice) => {
+    bought();
+    holder = me;
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [mine];
+    how();
+    holder = OTHER;
+    await after(150_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryAllByTestId("bought-failed")).toHaveLength(notice ? 1 : 0);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
   });
 
   it("should go on with the others while one read never answers", async () => {

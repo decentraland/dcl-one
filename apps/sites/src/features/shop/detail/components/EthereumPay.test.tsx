@@ -685,7 +685,7 @@ describe("EthereumPay", () => {
     ])("should %s", (_what, followed) => {
       resetConfirmedForTests();
       const txHash = `0x${"c".repeat(64)}`;
-      const settledAt = Date.now() - 30 * 60_000;
+      const settledAt = Date.now() - (followed ? 5_000 : 30 * 60_000);
       const env = { chainId: 1, records: { show: () => [{ hash: txHash, sentAt: settledAt - 1, settledAt }] } } as unknown as Props["env"];
       const complete = () => show({ review: null, send: { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed", fee: 1n }] } as EthereumPurchaseView["send"], txHash });
       if (followed) show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } as EthereumPurchaseView["send"], txHash });

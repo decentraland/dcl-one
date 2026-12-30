@@ -25,27 +25,27 @@ const NODES_AGREE_MS = 2 * 60_000;
 /** How long before a purchase was seen done its copies may have been made. */
 const MINTED_BEFORE_MS = 10 * 60_000;
 
-/** How many times in a row the server's list has a token before a page that still doesn't show it is taken as right: it is on another page, or behind a filter. */
-const LISTS_BEHIND = 3;
+/** How many reads in a row have to leave a token out of a list whose filters or other pages can explain it. */
+const LISTS_WITHOUT = 3;
 
 type Token = { contractAddress: string; tokenId: string; chainId: number };
 
 const networkOf = (chainId: number) => (isEthereum(chainId as ChainId) ? "ETHEREUM" : "MATIC");
 
-/** Whether the server's list of the account's items has it. Throws when that can't be read. */
-async function hasArrived(p: Purchase): Promise<boolean> {
+/** What the server's list of the account's items has of it, with a token's category; null when nothing. Throws when that can't be read. */
+async function arrival(p: Purchase): Promise<{ category?: string } | null> {
   const { nfts } = shopClient().market;
   if (p.kind === "name") {
     const { data } = await nfts({ owner: p.account, category: "ens", search: p.name, first: 10 });
-    return data.some(({ nft }) => nft.name.toLowerCase() === p.name.toLowerCase());
+    return data.some(({ nft }) => nft.name.toLowerCase() === p.name.toLowerCase()) ? {} : null;
   }
   const its = { owner: p.account, contractAddress: p.contractAddress.toLowerCase(), network: networkOf(p.chainId) } as const;
   if (p.kind === "token") {
     const { data } = await nfts({ ...its, tokenId: p.tokenId, first: 1 });
-    return data.some(({ nft }) => tokenKey(nft) === tokenKey(p) && sameAddress(nft.owner, p.account));
+    return data.find(({ nft }) => tokenKey(nft) === tokenKey(p) && sameAddress(nft.owner, p.account))?.nft ?? null;
   }
   const { data } = await nfts({ ...its, itemId: p.itemId, sortBy: "newest", first: p.copies });
-  return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= p.at - MINTED_BEFORE_MS).length >= p.copies;
+  return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= p.at - MINTED_BEFORE_MS).length >= p.copies ? {} : null;
 }
 
 const ownerNow = (p: Purchase & Token) =>
@@ -65,16 +65,27 @@ async function readLists(qc: QueryClient, account: string): Promise<void> {
   await Promise.all([items, land].map((predicate) => qc.invalidateQueries({ predicate }, { throwOnError: true })));
 }
 
-/** Whether a list on screen shows the token. */
-function listed(qc: QueryClient, account: string, p: Purchase): boolean {
-  if (p.kind !== "token") return false;
+/**
+ * Where a token of `category` stands in the lists on screen: `shown`; `missing` from one that has everything, so it is behind;
+ * `elsewhere` when a filter or another page can explain it; `closed` when no list of its kind is on screen, or none was read.
+ */
+function inLists(qc: QueryClient, account: string, p: Token, category: string | undefined): "shown" | "missing" | "elsewhere" | "closed" {
+  const isLand = category === "parcel" || category === "estate";
   const { items, land } = listsOf(account);
-  return [items, land].some((predicate) =>
-    qc.getQueryCache().findAll({ predicate, type: "active" }).some(({ state }) => {
-      const page = state.data as { items?: Token[]; results?: NftResult[] } | undefined;
-      return [...(page?.items ?? []), ...(page?.results ?? []).map(({ nft }) => nft)].some((token) => tokenKey(token) === tokenKey(p));
-    }),
-  );
+  const its = (query: { queryKey: readonly unknown[] }) => (isLand ? land(query) && query.queryKey[4] === "owned" : items(query) && query.queryKey[2] === category);
+  let found: "missing" | "elsewhere" | "closed" = "closed";
+  for (const { queryKey, state } of qc.getQueryCache().findAll({ predicate: its, type: "active" })) {
+    const page = state.data as { items?: Token[]; results?: NftResult[]; total: number } | undefined;
+    if (!page) continue;
+    const tokens: Token[] = page.items ?? (page.results ?? []).map(({ nft }) => nft);
+    if (tokens.some((token) => tokenKey(token) === tokenKey(p))) return "shown";
+    // The filters and the page are what tells one list's key from another's (myAssetsKey, usePagedList).
+    const [status, rarities, subCategory, search, , network] = isLand ? [] : (queryKey.slice(3) as [string, string[], unknown, string, string, string]);
+    const filtered = !isLand && (status !== "all" || rarities!.length > 0 || !!subCategory || !!search || network !== "all");
+    if (!filtered && queryKey.at(-1) === 0 && tokens.length >= page.total) found = "missing";
+    else if (found === "closed") found = "elsewhere";
+  }
+  return found;
 }
 
 /**
@@ -102,23 +113,31 @@ export function useArrivals(account: string | null, only: Token | null = null, o
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const { receipts, arrived: rounds } = looks.current;
-    const look = async (p: Purchase): Promise<boolean> => {
+    const look = async (p: Purchase): Promise<{ category?: string } | null> => {
       const seenBought = p.kind === "token" && p.hash !== null;
       const [arrived, receipt, owner] = await Promise.all([
-        said(hasArrived(p)),
+        said(arrival(p)),
         seenBought ? said(lookAtReceipt(p.chainId as ChainId, p.hash!)) : null,
         seenBought ? said(ownerNow(p)) : null,
       ]);
-      if (!live || arrived) return !!arrived;
+      if (!live) return null;
       const theirs = owner !== null && sameAddress(owner, p.account);
       const { seen, without } = receipts.get(p.id) ?? { seen: false, without: 0 };
       // Its receipt was there and isn't: the network is taking its block back, and until then names the seller again.
       const takenBack = receipt === "waiting" && (seen || p.standing === "undone");
       const elsewhere = owner !== null && !theirs && Date.now() - p.at > NODES_AGREE_MS;
-      if (receipt === "reverted" && !theirs) updatePurchase(p.id, { standing: "failed" });
+      // What the chain says against it comes before a list that may be behind.
+      if (receipt === "reverted" && !theirs) {
+        updatePurchase(p.id, { standing: "failed" });
+        return null;
+      }
       // Sold or given away since, here or anywhere else: the purchase is over, whatever is known of its receipt.
-      else if (elsewhere && !takenBack) forgetPurchases([p.id]);
-      else if (theirs || receipt === "confirmed") {
+      if (elsewhere && !takenBack) {
+        forgetPurchases([p.id]);
+        return null;
+      }
+      if (arrived && !elsewhere) return arrived;
+      if (theirs || receipt === "confirmed") {
         receipts.set(p.id, { seen: seen || receipt === "confirmed", without: 0 });
         if (theirs || p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
       } else if (receipt === "waiting") {
@@ -126,7 +145,7 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         // One never seen says nothing: a wallet that raised the fee sent it under another hash.
         if (seen && (elsewhere || without + 1 >= LOOKS_WITHOUT) && p.standing === "done") updatePurchase(p.id, { standing: "undone" });
       }
-      return false;
+      return null;
     };
     const next = (wait: number) => {
       timer = setTimeout(async () => {
@@ -135,15 +154,18 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         const found = await Promise.all(open.map(look));
         if (!live) return;
         const arrived = open.filter((_, i) => found[i]);
+        for (const p of open) if (!arrived.includes(p)) rounds.delete(p.id);
         if (arrived.length > 0) {
           const [lists, page] = await Promise.all([said(readLists(qc, account).then(() => true)), only ? said(Promise.resolve(latest.current.onArrived?.())) : null]);
           if (!live) return;
           // Not before what is on screen has it: a list or a page that couldn't be read, or is still behind, would lose it.
           const shown = arrived.filter((p) => {
             if (only) return lists && page;
-            if (!lists) return false;
-            rounds.set(p.id, (rounds.get(p.id) ?? 0) + 1);
-            return listed(qc, account, p) || rounds.get(p.id)! >= LISTS_BEHIND;
+            // No row stands for what isn't a token yet: only the lists have to be read.
+            const at = !lists ? "closed" : p.kind === "token" ? inLists(qc, account, p, found[open.indexOf(p)]!.category) : "elsewhere";
+            const without = at === "elsewhere" ? (rounds.get(p.id) ?? 0) + 1 : 0;
+            rounds.set(p.id, without);
+            return at === "shown" || without >= LISTS_WITHOUT;
           });
           if (shown.length > 0) {
             for (const p of shown) rounds.delete(p.id);
@@ -151,8 +173,9 @@ export function useArrivals(account: string | null, only: Token | null = null, o
             return forgetPurchases(shown.map((p) => p.id));
           }
         }
-        for (const p of open) if (Date.now() >= p.until) updatePurchase(p.id, { late: true });
-        if (open.some((p) => Date.now() < p.until) || arrived.length > 0) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
+        // One the server has isn't late, though a list on screen may still be behind.
+        for (const p of open) if (Date.now() >= p.until && !arrived.includes(p)) updatePurchase(p.id, { late: true });
+        if (open.some((p) => Date.now() < p.until)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
       }, wait);
     };
     next(latest.current.purchases.some((p) => p.standing === "unchecked" || Date.now() >= p.until) ? 0 : FIRST_READ_MS);

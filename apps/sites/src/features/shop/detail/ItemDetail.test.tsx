@@ -2,6 +2,7 @@
 import "../test-setup";
 
 import { setShopClient } from "@shop/api/document-client";
+import { setRpcTransport } from "../market/lib/rpc";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -1555,6 +1556,62 @@ describe("the token route (one existing copy)", () => {
   describe("when the account bought it here and its reads still say its seller has it", () => {
     const bought = (account: string, chainId = 137) => confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId);
     const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
+
+    it("should not take the token of another chain at its address for it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      const twin = catalogFixtures.tokenNft();
+      let polls = 0;
+      let first = true;
+      const nfts = (url: URL) => {
+        const page = catalogFixtures.tokenNft();
+        if (url.searchParams.get("owner")) return { data: [], total: 0 };
+        // The page's first read is the token's; what is read after it, the other chain's, whatever was asked.
+        if (!first) polls++;
+        const row = first ? page : { ...twin, nft: { ...twin.nft, chainId: 1, network: "ETHEREUM" } };
+        first = false;
+        return { data: [row], total: 1 };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("payment-panel");
+      act(() => void bought(me));
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+      expect(polls).toBeGreaterThan(0);
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+    });
+
+    it("should offer it again once the chain names another owner, though the account's list still has it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      const nfts = (url: URL) => {
+        const probe = url.searchParams.get("owner") && url.searchParams.get("network");
+        const rows = probe ? [catalogFixtures.tokenNft(me, false)] : url.searchParams.get("owner") ? [] : [catalogFixtures.tokenNft()];
+        return { data: rows, total: rows.length };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      onTestFinished(
+        setRpcTransport(async (_chain, method) => {
+          if (method === "eth_getTransactionReceipt") return null;
+          if (method === "eth_call") return `0x${"0".repeat(24)}${"7".repeat(40)}`;
+          throw new Error("down");
+        }),
+      );
+      bought(me);
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(100_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect(screen.getByTestId("payment-panel")).toBeInTheDocument();
+    });
 
     it("should go on saying so while the page's own read is behind the account's list, and stop once it isn't", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });

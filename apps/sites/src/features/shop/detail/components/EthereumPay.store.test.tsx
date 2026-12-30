@@ -41,11 +41,21 @@ describe("when a new listing is opened of a token the account bought before", ()
   let settledAt: number;
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
   const after = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
-  const open = async () => {
+  const open = async (state = "complete") => {
     render(<EthereumPay open subject="This LAND" item={item} token={token} listing={listing} onClose={() => {}} onBought={() => {}} onMyItems={() => {}} env={env} />, { wrapper });
     await after(1_000);
-    expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "complete");
+    expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", state);
   };
+  /** What the account's records say of it, as this tab or another one leaves them. */
+  const record = (over: object) =>
+    env!.records.write(ACCOUNT, [{ purchase: purchaseKey({ kind: "legacy", order, item } as never, TEST_CHAIN), step: "buy", attempt: "a", hash: HASH, nonce: 3, maxFee: "1", sentAt: settledAt - 1, ...over } as never]);
+  /** The network knows it, and hasn't mined it. */
+  const onItsWay = () => {
+    chain.receipts.clear();
+    chain.known.add(HASH);
+    chain.minedNonce = 3n;
+  };
+  const said = () => screen.queryAllByText(/You can find it in My Items/).length;
   /** What a page that shows the token keeps asking, and what it holds of the purchase. */
   const page = () => renderHook(() => (useArrivals(ACCOUNT, token, async () => false), usePurchases()), { wrapper });
 
@@ -87,6 +97,37 @@ describe("when a new listing is opened of a token the account bought before", ()
     cleanup();
     await open();
     expect(renderHook(() => usePurchases()).result.current).toEqual([]);
+  });
+
+  it("should wait for the chain when another tab learned how it ended, while this one didn't know", async () => {
+    onItsWay();
+    record({});
+    await open("unconfirmed");
+    cleanup();
+    record({ outcome: "success", block: "1", settledAt });
+    await open();
+    expect(said()).toBe(0);
+    const { result } = page();
+    expect(result.current).toEqual([expect.objectContaining({ hash: HASH, at: settledAt, standing: "unchecked" })]);
+    await after(3_100);
+    expect(boughtHere(result.current, token, ACCOUNT)).toBeUndefined();
+    scriptSeller(chain, token.contractAddress, SELLER);
+    await after(60_000);
+    expect(result.current).toEqual([]);
+    expect(said()).toBe(0);
+  });
+
+  it("should show at once one that goes through while the dialog follows it", async () => {
+    onItsWay();
+    record({ sentAt: Date.now() });
+    await open("sending");
+    expect(said()).toBe(0);
+    chain.receipts.set(HASH, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+    chain.minedNonce = 4n;
+    await after(20_000);
+    expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "complete");
+    expect(boughtHere(page().result.current, token, ACCOUNT)).toMatchObject({ hash: HASH });
+    expect(said()).toBe(1);
   });
 
   it("should show it once the chain says it is still the account's", async () => {
