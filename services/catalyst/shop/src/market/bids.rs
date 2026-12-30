@@ -216,7 +216,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<BidFilters, InvalidPa
 const TRADES_BIDS_SQL: &str = "SELECT t.id::text AS id, t.contract AS trade_contract_address, t.signer AS bidder, \
         (EXTRACT(EPOCH FROM t.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM t.expires_at) * 1000)::bigint AS expires_at, \
         upper(t.network) AS network, t.chain_id::bigint AS chain_id, sent_erc20.amount::text AS price, sent.asset_type = 2 AS price_in_usd, recv_erc721.token_id, \
-        COALESCE(recv_item.item_id, div(TOKEN_NUM, SHIFT::numeric)::text) AS item_id, \
+        COALESCE(recv_item.item_id, ITEM_OF_COPY::text) AS item_id, \
         recv.contract_address, COALESCE(recv.extra, '') AS fingerprint, \
         (recv_erc721.token_id IS NOT NULL AND NOT LAND_CONTRACT) AS uses_nft_owner, \
         (recv_erc721.token_id IS NOT NULL AND LAND_CONTRACT) AS uses_land_owner, \
@@ -273,6 +273,14 @@ fn trades_bids_scope(extra: &str) -> String {
         )
         .replace("COUNTED", &super::trades::counted_sql("t.", "$2"))
         .replace("SERVED_CHAIN", &super::catalog::served_chain_sql("t"))
+        .replace(
+            "ITEM_OF_COPY",
+            &super::catalogue::item_of_copy_sql(
+                "lower(t.network)",
+                "recv.contract_address",
+                "TOKEN_NUM",
+            ),
+        )
         .replace("SHIFT", super::catalog::ITEM_ID_SHIFT)
         .replace(
             "TOKEN_NUM",
@@ -336,9 +344,10 @@ pub(super) async fn trades_rows(
         let p = next(&mut binds, v.to_lowercase());
         extra.push_str(&format!(" AND lower(b.token_id) = {p}"));
     }
+    let mut item = None;
     if let Some(v) = &f.item_id {
         let p = next(&mut binds, v.to_lowercase());
-        extra.push_str(&format!(" AND lower(b.item_id) = {p}"));
+        item = Some(format!("lower(b.item_id) = {p}"));
     }
     if let Some(v) = &f.status {
         let p = next(&mut binds, v.clone());
@@ -358,9 +367,13 @@ pub(super) async fn trades_rows(
         }
         q
     };
-    // Check ownership source coverage before seller and pagination.
+    // Check ownership source coverage before seller and pagination. An
+    // Ethereum copy without an item counts: its row may not be indexed yet.
+    let covers = item.as_ref().map_or(String::new(), |item| {
+        format!(" AND (b.item_id IS NULL OR {item})")
+    });
     let affected = |ownership_filter: &str| {
-        let scope = trades_bids_scope(&format!("{extra} AND {ownership_filter}"));
+        let scope = trades_bids_scope(&format!("{extra}{covers} AND {ownership_filter}"));
         query(format!("SELECT EXISTS ({scope}) AS affected"), &binds)
     };
     let (ethereum, matic) = super::catalog::served_chains();
@@ -421,6 +434,9 @@ pub(super) async fn trades_rows(
             .get::<bool, _>("affected")
     {
         readers::require_land_on(&mut *conn, state, ethereum).await?;
+    }
+    if let Some(item) = item {
+        extra.push_str(&format!(" AND {item}"));
     }
     if let Some(v) = &f.seller {
         let p = next(&mut binds, v.to_lowercase());

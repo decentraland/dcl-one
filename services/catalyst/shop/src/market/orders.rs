@@ -206,10 +206,19 @@ pub(crate) fn parse_open_by_items(
     Ok((items, per_contract))
 }
 
-const TRADE_ORDER_COLUMNS: &str = "u.id::text AS id, u.trade_contract AS marketplace_address, u.contract_address_sent AS nft_address, u.token_id, \
-        u.amount_received::text AS price, u.signer AS owner, u.beneficiary AS payee, \
-        (EXTRACT(EPOCH FROM u.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM u.expires_at) * 1000)::bigint AS expires_at, \
-        upper(u.network) AS network, u.chain_id::bigint AS chain_id, mod(u.token_id::numeric, SHIFT::numeric)::text AS issued_id";
+fn trade_order_columns() -> String {
+    format!(
+        "u.id::text AS id, u.trade_contract AS marketplace_address, u.contract_address_sent AS nft_address, u.token_id, \
+         u.amount_received::text AS price, u.signer AS owner, u.beneficiary AS payee, \
+         (EXTRACT(EPOCH FROM u.created_at) * 1000)::bigint AS created_at, (EXTRACT(EPOCH FROM u.expires_at) * 1000)::bigint AS expires_at, \
+         upper(u.network) AS network, u.chain_id::bigint AS chain_id, {} AS issued_id",
+        super::catalogue::issued_id_sql(
+            "lower(u.network)",
+            "u.contract_address_sent",
+            "u.token_id::numeric"
+        )
+    )
+}
 const TRADE_ORDER_CAP: i64 = 1000;
 const TRADE_ORDER_FROM: &str =
     "FROM unified_trades u WHERE u.type = 'public_nft_order' AND u.token_id IS NOT NULL";
@@ -236,7 +245,7 @@ fn stamp_owner_check(mut response: Response) -> Response {
 /// returns the same rows whatever plan reads them.
 fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
     let trades = unified_trades_cte("$1", "$2");
-    let columns = TRADE_ORDER_COLUMNS.replace("SHIFT", ITEM_ID_SHIFT);
+    let columns = trade_order_columns();
     let network_only = network.map(|p| format!(" AND lower(u.network) = {p}"));
     if extra.is_empty() || network_only.as_deref() == Some(extra) {
         // Process candidates in creation order and verify each before
@@ -277,7 +286,7 @@ fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
     }
 }
 
-/// An open v3 listing ([`TRADE_ORDER_COLUMNS`]' row) as an order: its id is the
+/// An open v3 listing ([`trade_order_columns`]' row) as an order: its id is the
 /// trade's, and `tradeId` names it so a client cancels that trade.
 pub(super) fn trade_row_order(r: &sqlx::postgres::PgRow) -> Order {
     let (network, _) = network_and_chain(&r.get::<String, _>("network"));
@@ -345,7 +354,7 @@ pub(super) async fn open_trade_orders_on<'e>(
                (SELECT * FROM unnest($3::text[], $4::text[], $5::text[], $6::text[]))) x \
          ORDER BY x.network, x.nft_address, x.token_id, {}",
         unified_trades_cte("$1", "$2"),
-        TRADE_ORDER_COLUMNS.replace("SHIFT", ITEM_ID_SHIFT),
+        trade_order_columns(),
         latest_trade_order_sql("x.created_at", "x.id", "x.price::numeric", "x.payee")
     );
     let column = |i: usize| {
@@ -853,7 +862,16 @@ fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>, Option<Strin
             return None;
         }
         let p = next(&mut binds, bare);
-        extra.push_str(&format!(" AND u.item_id = {p}::numeric"));
+        // The trade's own item key is the one a Polygon token ID encodes.
+        let item = match f.network {
+            Some(Network::Matic) => "u.item_id".to_string(),
+            _ => super::catalogue::item_of_copy_sql(
+                "lower(u.network)",
+                "u.contract_address_sent",
+                "u.token_id::numeric",
+            ),
+        };
+        extra.push_str(&format!(" AND {item} = {p}::numeric"));
     }
     let mut network = None;
     if let Some(n) = f.network {
@@ -1677,7 +1695,41 @@ pub async fn get_orders(
     }
 }
 
-/// The item id a collection token id encodes.
+/// The items of the Ethereum copies in `rows`, by contract and token ID.
+async fn ethereum_copy_items(
+    db: impl sqlx::PgExecutor<'_>,
+    rows: &[Keyed],
+) -> Result<HashMap<(String, String), String>, sqlx::Error> {
+    let (contracts, tokens): (Vec<&str>, Vec<&str>) = rows
+        .iter()
+        .filter(|k| k.order.network == Network::Ethereum)
+        .filter_map(|k| {
+            Some((
+                k.order.contract_address.as_str(),
+                k.order.token_id.as_deref()?,
+            ))
+        })
+        .unzip();
+    if tokens.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let found: Vec<(String, String, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT k.contract, k.token, {}::text
+             FROM unnest($1::text[], $2::text[]) k(contract, token)",
+            super::catalogue::item_of_copy_sql("'ethereum'", "k.contract", "k.token::numeric")
+        )))
+        .bind(contracts)
+        .bind(tokens)
+        .fetch_all(db)
+        .await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|(contract, token, item)| Some(((contract, token), item?)))
+        .collect())
+}
+
+/// The item id a Polygon collection token id encodes.
 pub fn item_of_token(token_id: &str) -> Option<String> {
     let token = alloy_primitives::U256::from_str_radix(token_id, 10).ok()?;
     Some((token >> 216u32).to_string())
@@ -1718,7 +1770,7 @@ async fn open_candidates(
              AND ({network_p}::text IS NULL OR lower(u.network) = {network_p})
          )",
         unified_trades_cte_of(&now_p, &since_p, Some(&contracts_p)),
-        TRADE_ORDER_COLUMNS.replace("SHIFT", ITEM_ID_SHIFT),
+        trade_order_columns(),
     );
     if let Some(limit) = legacy_limit {
         sql.push_str(&format!(
@@ -1790,7 +1842,16 @@ pub async fn open_orders_by_items(
         .iter()
         .map(|(c, i)| (c.to_ascii_lowercase(), i.clone()))
         .collect();
-    let per = if owned_items::walks_here(state) {
+    let cheapest = |per: HashMap<String, Vec<Keyed>>| -> Vec<Keyed> {
+        per.into_values()
+            .flat_map(|mut rows| {
+                sort_merged(&mut rows, Some(OrderSortBy::Cheapest));
+                rows.truncate(crate::market::casts::page(per_contract));
+                rows
+            })
+            .collect()
+    };
+    let (mut all, ethereum) = if owned_items::walks_here(state) {
         let land = contracts.iter().any(|c| is_land_registry(state, c));
         let mut read =
             book_snapshot(state, None, &contracts, land, true, BookRoute::OpenByItems).await?;
@@ -1806,8 +1867,12 @@ pub async fn open_orders_by_items(
         )
         .await
         .map_err(read_error)?;
+        let all = cheapest(per);
+        let ethereum = ethereum_copy_items(&mut *read.tx, &all)
+            .await
+            .map_err(read_error)?;
         read.tx.rollback().await.ok();
-        per
+        (all, ethereum)
     } else {
         readers::require_both_collections(state)?;
         let (mut tx, now) = trade_snapshot(state, &ChainNet::ALL).await?;
@@ -1831,20 +1896,23 @@ pub async fn open_orders_by_items(
             }
             per.entry(contract).or_default().extend(rows);
         }
-        per
+        let all = cheapest(per);
+        let ethereum = ethereum_copy_items(&state.pool, &all)
+            .await
+            .map_err(read_error)?;
+        (all, ethereum)
     };
-    let mut all: Vec<Keyed> = Vec::new();
-    for (contract, mut rows) in per {
-        sort_merged(&mut rows, Some(OrderSortBy::Cheapest));
-        rows.truncate(crate::market::casts::page(per_contract));
-        all.extend(rows.into_iter().filter(|k| {
-            k.order
-                .token_id
-                .as_deref()
-                .and_then(item_of_token)
-                .is_some_and(|item| wanted.contains(&(contract.clone(), item)))
-        }));
-    }
+    all.retain(|k| {
+        let Some(token) = k.order.token_id.as_deref() else {
+            return false;
+        };
+        let contract = k.order.contract_address.clone();
+        let item = match k.order.network {
+            Network::Matic => item_of_token(token),
+            Network::Ethereum => ethereum.get(&(contract.clone(), token.into())).cloned(),
+        };
+        item.is_some_and(|item| wanted.contains(&(contract, item)))
+    });
     all.sort_by(|a, b| {
         a.order
             .contract_address
@@ -2455,15 +2523,19 @@ mod tests {
             ("0xABC-7", "7"),
             (max_uint.as_str(), max_uint.as_str()),
         ] {
-            let f = parse_filters(&pairs(&[("contractAddress", "0xABC"), ("itemId", item_id)]))
-                .unwrap();
+            let f = parse_filters(&pairs(&[
+                ("contractAddress", "0xABC"),
+                ("itemId", item_id),
+                ("network", "MATIC"),
+            ]))
+            .unwrap();
             let (extra, binds, _) = trades_filters(&f).expect(item_id);
             assert!(
                 !extra.contains("u.item_id::text")
                     && extra.contains(" AND u.item_id = $4::numeric"),
                 "{item_id}: {extra}"
             );
-            assert_eq!(binds, vec!["0xabc".to_string(), expected_bind.to_string()]);
+            assert_eq!(binds, ["0xabc", expected_bind, "matic"]);
         }
 
         let too_long = "1".repeat(79);
