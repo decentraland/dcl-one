@@ -12,6 +12,9 @@ const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, record: "open
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
 const readProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
+const assignName = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/assign-name", async (original) => ({ ...(await original<object>()), assignName }));
+vi.mock("@/data/lib/auth/session", async (original) => ({ ...(await original<object>()), getIdentity: () => ({}) }));
 const check = vi.hoisted(() => vi.fn());
 const took = vi.hoisted(() => vi.fn());
 vi.mock("../lib/useNameRecord", () => ({ useNameRecord: () => ({ record: s.record, checking: false, check, took }) }));
@@ -73,6 +76,22 @@ describe("when the NAME's record is the account's", () => {
     expect(screen.queryByRole("button", { name: "Continue shopping" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
     expect(await screen.findByText(/will change/)).toHaveTextContent("Your avatar's name will change from Ada#1234 to nacho.");
+  });
+
+  it("should keep saying how that went when the record can't be read meanwhile", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    let end = (_result: string) => {};
+    assignName.mockReturnValueOnce(new Promise((resolve) => (end = resolve)));
+    taken();
+    const { again } = mount();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Assign" }));
+    s.record = "unread";
+    again({ review: null });
+    expect(screen.getAllByText("Changing your avatar's name…")).not.toHaveLength(0);
+    await act(async () => end("assigned"));
+    expect(await screen.findByTestId("assign-name-done")).toHaveTextContent("Your avatar's name is now nacho.");
   });
 
   it("should shop on without an avatar to put it on", async () => {
