@@ -2,7 +2,6 @@
 
 use std::{collections::VecDeque, marker::PhantomData, time::Duration};
 
-use dcl_types::TryRecvError;
 use system_bridge::SystemApi;
 use web_time::SystemTime;
 
@@ -89,6 +88,7 @@ pub use common::bounds_calc;
 pub mod gltf_resolver;
 pub mod initialize_scene;
 pub mod load_timing;
+pub mod movement_scene;
 pub mod permissions;
 pub mod portables;
 pub mod primary_entities;
@@ -130,6 +130,8 @@ pub struct SceneUpdates {
     /// movement controller). These scenes bypass the `scene_threads` limit
     /// but still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
+    /// The movement controller, while its late replies are taken. It then occupies no slot.
+    pub movement_scene: movement_scene::MovementScene,
 }
 
 impl SceneUpdates {
@@ -139,12 +141,18 @@ impl SceneUpdates {
 
     /// The scene the next loop pass would start, if any. Priority scenes bypass the
     /// thread limit (but still occupy slots, preventing non-priority scenes from
-    /// running). Non-priority scenes respect the limit.
+    /// running). Non-priority scenes respect the limit. The movement scene occupies no slot:
+    /// sent a tick in every frame and answering after the loop, it would keep the only one.
     fn next_scene_to_start(&self, scene_threads: usize) -> Option<Entity> {
+        if self.movement_scene.taking_late_reply {
+            return None;
+        }
         let &(ent, _) = self.scene_queue.front()?;
-        (self.jobs_in_flight.len() < scene_threads
-            || self.priority_scenes.values().any(|&e| e == ent))
-        .then_some(ent)
+        let movement_scene = self.movement_scene.entity;
+        let in_flight = self.jobs_in_flight.iter();
+        let slots_taken = in_flight.filter(|&&e| Some(e) != movement_scene).count();
+        (slots_taken < scene_threads || self.priority_scenes.values().any(|&e| e == ent))
+            .then_some(ent)
     }
 }
 
@@ -445,6 +453,7 @@ impl Plugin for SceneRunnerPlugin {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
+            movement_scene: default(),
         });
 
         app.add_event::<LoadSceneEvent>();
@@ -1329,6 +1338,7 @@ mod player_scenes_tests {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
+            movement_scene: default(),
         });
         world.init_resource::<Time>();
 
@@ -2264,8 +2274,8 @@ fn receive_scene_updates(
     mut told: Local<HashSet<std::sync::Arc<str>>>,
 ) {
     loop {
-        let maybe_completed_job = match updates.receiver().try_recv() {
-            Ok((scene_id, response)) => match response {
+        let maybe_completed_job = match updates.next_reply() {
+            Some((scene_id, response)) => match response {
                 SceneResponse::CrdtSnapshot(crdt) => {
                     // scene ids are the scene root entity
                     snapshot_events.write(CrdtSnapshotEvent {
@@ -2461,17 +2471,14 @@ fn receive_scene_updates(
                     None
                 }
             },
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                panic!("render thread receiver exploded");
-            }
+            None => return,
         };
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
         }
 
-        if Instant::now() > updates.loop_end_time {
+        if Instant::now() > updates.loop_end_time && !updates.movement_scene.taking_late_reply {
             return;
         }
     }

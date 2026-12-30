@@ -1,0 +1,232 @@
+use std::time::Duration;
+
+use bevy::{
+    diagnostic::FrameCountPlugin,
+    ecs::{schedule::Schedules, system::RunSystemOnce},
+    state::app::StatesPlugin,
+    time::TimePlugin,
+};
+use bevy_console::PrintConsoleLine;
+use common::{
+    inputs::InputMap,
+    rpc::RpcCallEvent,
+    structs::{CurrentRealm, PreviewMode},
+};
+use comms::{global_crdt::SceneRealms, SceneRoomConnection, ServerSceneRooms};
+use dcl_types::{
+    interface::CrdtStore, SceneCensus, SceneElapsedTime, SceneId, SceneResponse, SceneWake,
+};
+use input_manager::{CumulativeAxisData, InputPriorities};
+use ipfs::IpfsIoPlugin;
+use rapier3d_f64::prelude::ColliderBuilder;
+use scene_runner::{
+    renderer_context::SceneState, DeletedSceneEntities, SceneRunnerPlugin, SceneThreadHandle,
+};
+
+use super::*;
+
+const FRAME: u32 = 7;
+const START: Vec3 = Vec3::new(8.0, 0.0, -8.0);
+
+/// The scene runner and the movement plugin after a frame's `Update`: the movement scene has been
+/// sent the frame's tick, and the player still has the reply to the one before. `PostUpdate` holds
+/// what the movement plugin adds to it, and nothing else runs.
+fn app() -> (App, Entity, Entity) {
+    let mut app = App::new();
+    app.add_plugins((
+        IpfsIoPlugin {
+            preview: false,
+            starting_realm: None,
+            content_server_override: None,
+            num_slots: 1,
+        },
+        AssetPlugin::default(),
+        StatesPlugin,
+        FrameCountPlugin,
+        TimePlugin,
+    ))
+    .init_asset::<Image>()
+    .init_asset::<Shader>()
+    .init_asset::<Mesh>()
+    .add_plugins(SceneRunnerPlugin);
+    app.world_mut()
+        .resource_mut::<Schedules>()
+        .remove(PostUpdate);
+    app.add_plugins(AvatarMovementPlugin)
+        .init_resource::<AppConfig>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<CumulativeAxisData>()
+        .init_resource::<CurrentRealm>()
+        .init_resource::<EngineMovementControl>()
+        .init_resource::<InputMap>()
+        .init_resource::<InputPriorities>()
+        .init_resource::<PreviewMode>()
+        .init_resource::<SceneRealms>()
+        .init_resource::<SceneRoomConnection>()
+        .init_resource::<ServerSceneRooms>()
+        .insert_resource(FrameCount(FRAME))
+        .add_event::<PrintConsoleLine>()
+        .add_event::<RpcCallEvent>();
+    let world = app.world_mut();
+    world
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_millis(20));
+
+    let scene = world.spawn_empty().id();
+    let mut context = RendererSceneContext::new(
+        SceneId(scene),
+        String::new(),
+        String::new(),
+        true,
+        0,
+        String::new(),
+        IVec2::ZERO,
+        default(),
+        Vec::new(),
+        default(),
+        Vec::new(),
+        scene,
+        0.0,
+        false,
+        "",
+        false,
+        false,
+    );
+    context.state = SceneState::Live {
+        handle: SceneThreadHandle {
+            sender: tokio::sync::mpsc::unbounded_channel().0,
+            kill_guard: None,
+            wake: SceneWake::default(),
+        },
+        in_flight: true,
+    };
+    context.last_sent = 1.0;
+    context.last_update_frame = FRAME - 1;
+    let of_player = SceneEntity {
+        root: scene,
+        scene_id: SceneId(scene),
+        id: SceneEntityId::PLAYER,
+    };
+    let entity = world.spawn((of_player, AvatarMovement::default())).id();
+    context.associate_bevy_entity(SceneEntityId::PLAYER, entity);
+    let deleted = DeletedSceneEntities::default();
+    world.entity_mut(scene).insert((context, deleted));
+
+    let player = world
+        .spawn((
+            PrimaryUser::default(),
+            ActivePlayerComponent::<AvatarMovement> {
+                scene,
+                entity,
+                scene_last_update: FRAME - 1,
+                scene_start_tick: 0,
+                scene_is_portable: true,
+                initiated_at: 0.5,
+                component: default(),
+            },
+            AvatarDynamicState::default(),
+            GroundCollider::default(),
+            Transform::from_translation(START),
+            GlobalTransform::from_translation(START),
+        ))
+        .id();
+    world.insert_resource(PrimaryPlayerRes(player));
+    world.run_system_once(update_priority_scene).unwrap();
+    let mut updates = world.resource_mut::<SceneUpdates>();
+    assert_eq!(updates.movement_scene.entity, Some(scene));
+    updates.jobs_in_flight.insert(scene);
+    (app, scene, player)
+}
+
+/// The scene's reply arrives: it walks, with the sound of a step.
+fn reply(app: &mut App, scene: Entity) {
+    let movement = PbAvatarMovement {
+        velocity: Some(Vector3::world_vec_from_vec3(&Vec3::X)),
+        animation: Some(walk(Some(0.5), "step")),
+        ..default()
+    };
+    let mut data = Vec::new();
+    DclWriter::new(&mut data).write(&movement);
+    let mut crdt = CrdtStore::default();
+    crdt.force_update(
+        SceneComponentId::AVATAR_MOVEMENT,
+        CrdtType::LWW_ENT,
+        SceneEntityId::PLAYER,
+        Some(&mut DclReader::new(&data)),
+    );
+    let census = SceneCensus {
+        born: default(),
+        died: default(),
+    };
+    let time = SceneElapsedTime(1.0);
+    let reply = SceneResponse::Ok(census, crdt, time, Vec::new(), default());
+    let sender = app.world().resource::<SceneUpdates>().sender.clone();
+    assert!(sender.try_send((SceneId(scene), reply)).is_ok());
+}
+
+fn walk(seek: Option<f32>, sound: &str) -> MovementAnimation {
+    MovementAnimation {
+        src: "Walk.glb".to_owned(),
+        playback_time: seek,
+        sounds: vec![sound.to_owned()],
+        ..default()
+    }
+}
+
+#[test]
+fn a_reply_after_the_scene_loop_moves_the_player_in_its_frame() {
+    let (mut app, scene, player) = app();
+    reply(&mut app, scene);
+    app.world_mut().run_schedule(PostUpdate);
+    let moved = app.world().get::<Transform>(player).unwrap().translation - START;
+    assert!(moved.abs_diff_eq(Vec3::X * 0.02, 1e-4), "{moved}");
+}
+
+#[test]
+fn a_late_reply_replaced_before_its_animation_plays_leaves_its_sounds_and_seek() {
+    // the frame of the reply that is played next, its clip, and the seek and sounds that play
+    for (newer, src, seek, sounds) in [
+        (true, "Walk.glb", Some(0.5), "step land"),
+        (true, "Jump.glb", None, "step land"),
+        (false, "Walk.glb", None, "land"),
+    ] {
+        let (mut app, scene, player) = app();
+        reply(&mut app, scene);
+        app.world_mut().run_schedule(PostUpdate);
+
+        let world = app.world_mut();
+        world.resource_mut::<FrameCount>().0 += 1;
+        let mut active = world
+            .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap();
+        active.scene_last_update += u32::from(newer);
+        active.component.animation = Some(MovementAnimation {
+            src: src.to_owned(),
+            ..walk(None, "land")
+        });
+        world.run_system_once(add_unplayed_animation).unwrap();
+        let active = world.get::<ActivePlayerComponent<AvatarMovement>>(player);
+        let played = active.unwrap().component.animation.as_ref().unwrap();
+        assert_eq!(played.playback_time, seek);
+        assert_eq!(played.sounds.join(" "), sounds);
+    }
+}
+
+#[test]
+fn a_scene_whose_entities_have_colliders_keeps_to_the_loop() {
+    let (mut app, scene, _) = app();
+    let world = app.world_mut();
+    let entity = world.spawn_empty().id();
+    world.entity_mut(scene).insert(SceneColliderData::default());
+    // the floor of a scene's parcel, which a portable has too, belongs to no entity
+    for (index, owner, late) in [(0, None, Some(scene)), (1, Some(entity), None)] {
+        let id = ColliderId::new(SceneEntityId::ROOT, None, index);
+        let collider = ColliderBuilder::cuboid(1.0, 1.0, 1.0).build();
+        let mut colliders = world.get_mut::<SceneColliderData>(scene).unwrap();
+        colliders.set_collider(&id, collider, owner);
+        world.run_system_once(update_priority_scene).unwrap();
+        let updates = world.resource::<SceneUpdates>();
+        assert_eq!(updates.movement_scene.entity, late);
+    }
+}

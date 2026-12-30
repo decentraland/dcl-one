@@ -205,6 +205,27 @@ leave in the order they were queued.
 Everything downstream of the loop reads bevy components. A system that needs scene data never
 reads the CRDT store directly; it queries the component the `UpdateWorld` system wrote.
 
+### The movement scene
+
+The portable experience that moves the player often answers after the loop has ended. Left to the
+next loop, its reply would move the player a frame late, and the scene would get no tick in that
+frame, whose queue is built before the loop receives. So `take_late_reply`
+(`scene_runner/src/movement_scene.rs`) looks for the reply once more, at the start of
+`PlayerUpdate`, and never waits for it. It runs one pass of the loop's schedule that receives from
+that scene alone and sends nothing; what other scenes have sent waits for the next loop. So does a
+reply that misses the movement step too.
+
+`PostLoop` has run by then, so its part is done apart. `pick_late_reply` picks the player's
+movement and `end_walk_by_late_reply` ends a walk. The animation plays from the next frame's
+`PostLoop`, which keeps the late reply's sounds and seek if a newer reply has replaced it.
+
+The scene occupies none of the `scene_threads` slots: with a tick in every frame and a reply after
+the loop, it would keep the only one from the other scenes.
+
+A scene that is on parcels, or whose entities have colliders, keeps to the loop when it moves the
+player (`SceneUpdates::movement_scene` names no scene): its colliders move with its reply, and
+`ColliderUpdate` places them before a late one is taken.
+
 ## PostUpdate
 
 `PostUpdateSets` is the single index of every ordering point around the avatar, camera and
@@ -217,7 +238,7 @@ the scene lifecycle. `Broadcast` and `LodSelect` both follow `TransformPropagate
 | `EarlyTransformPropagate` | A first propagation so the sets below see current globals: bevy's `PropagateTransforms` schedule, which `TransformPropagate` runs again for what changed in between |
 | `EarlyBillboard` | Re-applies billboard rotations a scene transform write replaced, facing the previous frame's camera, so local transforms read below (a virtual camera parented to a billboard) are billboarded. Globals keep the scene's write until `TransformPropagate` |
 | `ColliderUpdate` | Collider transforms and the scene qbvh |
-| `PlayerUpdate` | Player movement and ground resolution |
+| `PlayerUpdate` | Player movement and ground resolution, by the [movement scene](#the-movement-scene)'s late reply if there is one |
 | `PlayerHold` | A run held to its parcels (`--bounds`) puts back on the set a player that something moved off it. Readers of the player's position this frame (its parcel report, the second floor pass, the jump marker) run after it |
 | `CameraUpdate` | Camera follow and modes. The camera's tween (`update_system_tween`) runs after it and before `InverseKinematics`: a scene camera's pose is written to the tween's target here, and the tween copies it to the camera in the same frame |
 | `InverseKinematics` | Foot and head IK, plus a propagate of the avatar subtree |

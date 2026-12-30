@@ -39,6 +39,7 @@ use ipfs::{
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
+    movement_scene::take_late_reply,
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
@@ -80,6 +81,7 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<CentralCollisions>();
         app.init_resource::<PenetrationBounds>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
+        app.init_resource::<UnplayedAnimation>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
 
@@ -94,6 +96,11 @@ impl Plugin for AvatarMovementPlugin {
                 update_priority_scene.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
+                add_unplayed_animation
+                    .after(
+                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                    )
+                    .before(update_scene_driven_animation),
                 update_scene_driven_animation
                     .after(
                         ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
@@ -109,6 +116,8 @@ impl Plugin for AvatarMovementPlugin {
         app.add_systems(
             PostUpdate,
             (
+                take_late_reply,
+                pick_late_reply,
                 apply_rotation,
                 apply_ground_collider_movement,
                 resolve_collisions,
@@ -156,13 +165,26 @@ fn update_locomotion_speeds(
 
 fn update_priority_scene(
     player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    colliders: Query<&SceneColliderData>,
     mut updates: ResMut<SceneUpdates>,
 ) {
-    let scene = player
+    let active = player
         .single()
         .ok()
+        .filter(|active| active.scene() != Entity::PLACEHOLDER);
+    let scene = active.map(|active| active.scene());
+
+    // A reply also moves the colliders of the scene's entities, which are placed before a late one is
+    // taken. So a scene that has any, or is on parcels, keeps to the loop.
+    updates.movement_scene.entity = active
+        .filter(|active| active.scene_is_portable)
         .map(|active| active.scene())
-        .filter(|&e| e != Entity::PLACEHOLDER);
+        .filter(|scene| {
+            colliders.get(*scene).ok().is_none_or(|colliders| {
+                let of_entity = |id: &ColliderId| colliders.get_collider_entity(id).is_some();
+                !colliders.iter().any(of_entity)
+            })
+        });
 
     match scene {
         Some(scene) => {
@@ -199,6 +221,59 @@ fn find_movement_scene_clips(
         if let Some(clips) = clips {
             commands.entity(entity).try_insert(clips);
         }
+    }
+}
+
+/// The scene and the animation of a late reply. `SceneSets::PostLoop` plays it a frame later, when a
+/// newer reply can have replaced it, and a clip's seek and sounds come in one reply only.
+#[derive(Resource, Default)]
+struct UnplayedAnimation(Option<(Entity, MovementAnimation)>);
+
+/// Picks the player's movement from the reply [`take_late_reply`] received: one newer than what
+/// `SceneSets::PostLoop` picked.
+fn pick_late_reply(
+    mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    movements: Query<Ref<AvatarMovement>>,
+    scenes: Query<&RendererSceneContext>,
+    mut unplayed: ResMut<UnplayedAnimation>,
+) {
+    let Ok(mut active) = player.single_mut() else {
+        return;
+    };
+    let (Ok(movement), Ok(context)) = (movements.get(active.entity), scenes.get(active.scene))
+    else {
+        return;
+    };
+    if context.last_update_frame == active.scene_last_update || !movement.is_changed() {
+        return;
+    }
+    active.scene_last_update = context.last_update_frame;
+    active.initiated_at = context.last_sent;
+    active.component = AvatarMovement::clone(&movement);
+    let animation = active.component.animation.clone();
+    unplayed.0 = animation.map(|animation| (active.scene, animation));
+}
+
+/// Adds to the animation of a reply received in the loop what the late one before it left unplayed:
+/// its sounds and, for the same clip, its seek.
+fn add_unplayed_animation(
+    mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut unplayed: ResMut<UnplayedAnimation>,
+    frame: Res<FrameCount>,
+) {
+    let (Some((scene, mut late)), Ok(mut active)) = (unplayed.0.take(), player.single_mut()) else {
+        return;
+    };
+    // with no newer reply the late one is still the player's, and plays whole
+    if active.scene != scene || active.scene_last_update != frame.0 {
+        return;
+    }
+    if let Some(animation) = active.component.animation.as_mut() {
+        if animation.src == late.src {
+            animation.playback_time = animation.playback_time.or(late.playback_time);
+        }
+        late.sounds.append(&mut animation.sounds);
+        animation.sounds = late.sounds;
     }
 }
 
@@ -2329,6 +2404,9 @@ mod tests {
         assert!(app.world().get::<LocalFilePathsClip>(player).is_none());
     }
 }
+
+#[cfg(test)]
+mod late_reply_tests;
 
 #[cfg(test)]
 mod scene_reach_tests;

@@ -40,7 +40,7 @@ use common::{
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
     runtime_analytics::LoadingEvent,
-    sets::SceneSets,
+    sets::{PostUpdateSets, SceneSets},
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing,
         PermissionType, PlayerAddress, PlayerBounds, PlayerTeleported, PreviewCommand, PreviewMode,
@@ -149,6 +149,10 @@ impl Plugin for RestrictedActionsPlugin {
                 ),
             )
                 .in_set(SceneSets::RestrictedActions),
+        );
+        app.add_systems(
+            PostUpdate,
+            end_walk_by_late_reply.after(PostUpdateSets::PlayerUpdate),
         );
         app.add_plugins(bounds::BoundsPlugin);
         app.add_plugins(SceneCreditsPlugin);
@@ -831,6 +835,37 @@ pub fn update_player_move(
                 commands.entity(entity).remove::<ActivePlayerMove>();
             }
         }
+    }
+}
+
+/// Ends a walk by a reply taken after the scene loop (`take_late_reply`), as `update_player_move`
+/// does by one the loop received. Left to the next frame, the scenes would be told of the walk's
+/// target again first, and the movement scene would start the walk anew.
+fn end_walk_by_late_reply(
+    mut commands: Commands,
+    mut player: Query<
+        (
+            Entity,
+            Option<&ActivePlayerMove>,
+            &mut ActivePlayerComponent<AvatarMovement>,
+        ),
+        With<PrimaryUser>,
+    >,
+    mut movement_info: ResMut<AvatarMovementInfo>,
+) {
+    let Ok((entity, active, mut movement)) = player.single_mut() else {
+        return;
+    };
+    // taken with no walk to end too: it would end one that starts before the scene's next reply
+    let movement = &mut movement.bypass_change_detection().component;
+    let (Some(success), Some(active)) = (movement.walk_success.take(), active) else {
+        return;
+    };
+    if matches!(active.kind, PlayerMoveKind::Walk { .. }) {
+        active.response.send(success);
+        movement_info.0.walk_target = None;
+        movement_info.0.walk_threshold = None;
+        commands.entity(entity).remove::<ActivePlayerMove>();
     }
 }
 
@@ -4020,6 +4055,45 @@ mod player_move_tests {
                     .resource_mut::<EngineMovementControl>()
                     .ignore_input_modifier = false;
             }
+        }
+    }
+
+    #[test]
+    fn a_late_success_ends_its_walk_and_not_the_next_one() {
+        let (mut app, player, _) = app();
+        app.add_systems(PostUpdate, end_walk_by_late_reply);
+        let start_walk = |app: &mut App| {
+            app.world_mut()
+                .send_event(RpcCallEvent::engine(walk(false)));
+            app.world_mut().run_schedule(Update);
+        };
+        let walking = |app: &App| {
+            let target = &app.world().resource::<AvatarMovementInfo>().0.walk_target;
+            let active = app.world().get::<ActivePlayerMove>(player).is_some();
+            assert_eq!(target.is_some(), active);
+            active
+        };
+        // the scene's reply after `Update`, with the success of a walk that is on or has ended
+        for on in [true, false] {
+            if on {
+                start_walk(&mut app);
+                assert!(walking(&app));
+            }
+            app.world_mut()
+                .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap()
+                .component
+                .walk_success = Some(true);
+            app.world_mut().run_schedule(PostUpdate);
+            assert!(!walking(&app), "ended before the scenes are told again");
+
+            // the reply to the next tick is late too
+            start_walk(&mut app);
+            assert!(walking(&app));
+            app.world_mut()
+                .entity_mut(player)
+                .remove::<ActivePlayerMove>();
+            app.world_mut().run_schedule(Update);
         }
     }
 
