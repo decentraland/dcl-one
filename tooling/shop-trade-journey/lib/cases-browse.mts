@@ -4,7 +4,7 @@ import { passLogin } from "./actor.mts";
 import { asItem, byEmail, fromStore, INBOX, mustSay, pick, SALES, TRANSAK, variants, waits, type Variant } from "./case.mts";
 import { lower, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { catalogue, itemUrl, shopApi, text, tokenUrl, type Item, type ItemRow } from "./shop.mts";
-import type { StepTools } from "./evidence.mts";
+import { Waiting, type StepTools } from "./evidence.mts";
 
 type NftRow = { nft: { name: string; contractAddress: string; tokenId: string; itemId?: string | null; owner: string } };
 /** What is on sale and the lists show: they leave out the emotes for two. */
@@ -13,6 +13,21 @@ const looks = { a: "looks around" };
 const anyone = { roles: looks, signedOut: ["a" as const] };
 const opens = (x: Person, c: Context, path: string) => x.page.goto(`${c.sites}/shop/${path}`);
 const main = (x: Person) => x.page.getByRole("main").first();
+
+/** A server-rendered grid makes no second catalogue request in the browser. Read its expected rows separately. */
+export async function filteredCatalogue(sites: string, page: number, rarity = "epic") {
+  const q = new URLSearchParams({ category: "wearable", network: "MATIC", rarity, first: "48", skip: String(page * 48), sortBy: "newest", includeSocialEmotes: "false" });
+  const result = await fetch(`${sites}/shop-api/v3/catalog/items?${q}`, { signal: AbortSignal.timeout(PAGE_MS), redirect: "error" });
+  if (!result.ok) throw new Error(`the filtered catalogue returned HTTP ${result.status}`);
+  return await result.json() as { data: (ItemRow & { rarity: string; network: string })[]; total: number };
+}
+
+export async function browseRarity(sites: string): Promise<string> {
+  for (const rarity of ["epic", "rare", "common", "uncommon", "legendary", "mythic", "unique"]) {
+    if ((await filteredCatalogue(sites, 0, rarity)).total >= 49) return rarity;
+  }
+  throw new Waiting("A second page needs 49 Polygon wearables of one rarity");
+}
 
 /** The cards of the list that is open, once it has any. */
 async function cards(x: Person): Promise<{ text: string; item: string }[]> {
@@ -163,6 +178,55 @@ const FINDS = variants("UC-35", "Find something in the Shop", [
         does("The cart has it", "then", async () => {
           await opens(c.a, c, "cart");
           await main(c.a).getByText(name).first().waitFor({ timeout: PAGE_MS });
+        }),
+      ];
+    },
+  },
+  {
+    v: "f", title: "several filters and the next page", ...anyone,
+    steps(c) {
+      let rarity: string;
+      let first: string;
+      const seen = new Set<string>();
+      const check = async (n: number, navigate: () => Promise<unknown>) => {
+        await navigate();
+        await c.a.page.waitForURL(url => Number(url.searchParams.get("page") ?? 1) === n + 1, { timeout: PAGE_MS });
+        const query = new URL(c.a.page.url()).searchParams;
+        for (const [field, value] of new URLSearchParams(first.split("?")[1])) {
+          if (query.get(field) !== value) throw new Error(`Page ${n + 1} lost the ${field} filter`);
+        }
+        const { data, total } = await filteredCatalogue(c.sites, n, rarity);
+        if (total <= 48) throw new Error(`Only ${total} matches. A second page needs at least 49`);
+        const expected = data.map(key);
+        const shown = await cards(c.a);
+        if (await count(c.a) !== total || shown.length !== Math.min(total - n * 48, 48) || shown.length !== expected.length) {
+          throw new Error(`Page ${n + 1} has ${shown.length} cards for ${total} matches`);
+        }
+        for (const [i, card] of shown.entries()) {
+          const row = data[i]!;
+          if (seen.has(card.item)) throw new Error(`“${card.text}” appears twice`);
+          if (card.item !== expected[i] || row.category !== "wearable" || row.rarity.toLowerCase() !== rarity || row.network !== "MATIC") {
+            throw new Error(`Card ${i + 1} shows “${card.text}” instead of the expected ${rarity} Polygon wearable “${row.name}”`);
+          }
+          seen.add(card.item);
+        }
+        return `${shown.length} of ${total} matching items on page ${n + 1}`;
+      };
+      return [
+        does("A opens Polygon wearables of one rarity, including those off sale", "when", async () => {
+          rarity = await browseRarity(c.sites);
+          first = "items?category=wearable&status=all&network=polygon&rarities=" + rarity;
+          return rarity + " — " + await check(0, () => opens(c.a, c, first));
+        }),
+        does("The next page keeps those filters and has different items", "then", () => check(1, () => main(c.a).getByRole("button", { name: /^Next( page)?$/i }).last().click())),
+        does("A narrows the price to an empty list and removes that filter", "then", async (s) => {
+          await opens(c.a, c, first + "&priceMin=999999999");
+          await c.a.page.getByTestId("browse-empty").waitFor({ timeout: PAGE_MS });
+          await s.shot("no matching items");
+          await c.a.page.getByTestId("filter-chips").getByRole("button", { name: /price/i }).click();
+          await cards(c.a);
+          const query = new URL(c.a.page.url()).searchParams;
+          if (query.has("priceMin") || query.has("page") || !query.get("rarities")?.includes(rarity) || query.get("network") !== "polygon" || query.get("category") !== "wearable") throw new Error("removing the price did not restore the first filtered page");
         }),
       ];
     },

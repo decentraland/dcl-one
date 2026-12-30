@@ -101,6 +101,14 @@ describe("renderReport", () => {
     assert.match(html, /data-from="1767225601000"/);
     assert.match(html, /<button data-at="1767225610000">0:09<\/button> A lists it/);
   });
+  it("shows step and total time even with observations disabled", () => {
+    for (const measuring of [true, false]) {
+      const html = renderReport(run({ startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-01T00:00:05Z", steps: [step()], measuring }));
+      assert.match(html, /Case time<\/b>5\.0 s/);
+      assert.match(html, /Step time 1\.5 s/);
+      assert.equal(html.includes("not measured"), !measuring);
+    }
+  });
   it("says when the Shop asked for a permission", () => assert.match(renderReport(run({ steps: [step({ permissions: 1 })] })), /The Shop asked for a permission/));
   it("opens with the use case, each line with its result", () => {
     assert.match(html, /<h1>UC-01\. Resale paid in MANA<\/h1>/);

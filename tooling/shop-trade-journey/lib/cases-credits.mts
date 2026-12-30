@@ -1,4 +1,6 @@
 // The catalogue's purchases with Credits: a new item, alone or with MANA for the rest. The cart takes its own from here.
+import { EMAIL_CANCELLED } from "./email-cancelled.mts";
+import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
 import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
@@ -7,7 +9,7 @@ import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, releas
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, buyButton, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
-import { fakeCredits, fakeRelay, seesCredits } from "./stage.mts";
+import { fakeCredits, fakeRelay, seesCredits, watchMana } from "./stage.mts";
 import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
 export const STAGED_CREDIT = "Staged: the site's answer when the page asks it for the Credits, so none are held.";
@@ -46,6 +48,7 @@ const buys = (c: Context, has: (got: (credits: number) => void) => Step, relayIs
         return bought.detail;
       },
     },
+    copyPage(c, c.a, () => token),
     creditsDown(c, c.a, () => had, () => price),
     owned(c, c.a, () => token),
   ];
@@ -148,6 +151,48 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
   },
   waits("f", "with a creator's discount", CREATOR, "The creator has a discount on the item", "A buys it with Credits", "A paid the discounted price"),
   byEmail("g", "a social account", "a social account the tests can use", ["A signs in with Google", "A buys the item with Credits", "A owns it, and its Credits went down by the price"]),
+  {
+    v: "h", title: "a web2 account with no MANA", email: true, roles: { a: "reviews a purchase with an email account" },
+    note: "The browser sees a funded Credits balance. The MANA read returns zero, then an error.",
+    steps(c) {
+      const review = (unread: boolean): Step => ({
+        name: unread ? "With an unreadable MANA balance, A can still use Credits without a wallet prompt"
+          : "With zero MANA, A sees Credits and no wallet prompt",
+        part: unread ? "then" : "when", actor: "A", onFailure: "goes on",
+        async run(s) {
+          const { page } = c.a;
+          let reads = 0;
+          const restore = await watchMana(c.a, 0n, async () => { reads++; return unread ? "error" : "balance"; });
+          try {
+            await page.goto(itemUrl(c.sites, c.item));
+            await appears(page, s, buyButton(page));
+            const main = page.getByRole("main").first();
+            await appears(page, s, main.locator(".shop-price__credits").first());
+            const prompt = /\b(wallet|metamask|walletconnect|coinbase|rabby)\b/i;
+            const check = (words: string) => {
+              const line = words.split("\n").find((line) => prompt.test(line));
+              if (line) throw new Error(`The account sees “${line.trim()}”`);
+            };
+            check(await main.innerText());
+            await buyButton(page).click();
+            const dialog = page.getByRole("dialog");
+            const cost = dialog.getByTestId("buy-modal-asset").locator(".shop-price__credits");
+            await appears(page, s, cost);
+            await appears(page, s, payButton(page));
+            await s.wait("the account's MANA read", async () => reads || undefined, PAGE_MS);
+            const mana = page.getByTestId("pay-with-mana");
+            if (await mana.waitFor({ timeout: 3000 }).then(() => true, () => false)) throw new Error("The purchase offers MANA");
+            check(await dialog.innerText());
+            if (!await payButton(page).isVisible() || !await cost.isVisible()) throw new Error("A cannot buy with Credits");
+            await s.shot(unread ? "Credits after the balance read failed" : "Credits with zero MANA");
+            return `${(await cost.innerText()).trim()} Credits`;
+          } finally { await restore(); }
+        },
+      });
+      return [holdsCredits(c, c.a, 100000), review(false), review(true)];
+    },
+  },
+  EMAIL_CANCELLED,
 ]);
 
 /** A has a part of the price, which only shows what these cases are about when that isn't all of it. */
@@ -207,6 +252,7 @@ export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credit
             return `Paid 1 Credit and ${formatEther(bought.spent)} MANA`;
           },
         },
+        copyPage(c, c.a, () => token),
         owned(c, c.a, () => token),
       ];
     },

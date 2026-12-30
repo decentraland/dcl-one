@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import type { Actor } from "./actor.mts";
+import { allSent, type Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { COVER_ADDRESSES, Evidence, Held, newFolder, pictured, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
-import { outcome, renderReport, type RunRecord } from "./report.mts";
+import { COVER_ADDRESSES, purchasePictures, Evidence, Held, newFolder, pictured, shopMessage, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
+import { outcome, renderReport, spendOf, totalGas, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
 const root = mkdtempSync(join(tmpdir(), "shop-evidence-"));
@@ -19,6 +19,10 @@ describe("COVER_ADDRESSES", () => {
   it("covers a whole address of a wallet or of the tests' inbox", () => {
     for (const text of [`to 0x${"a1".repeat(20)}`, "tests+buyer@example.com", "for <tests+a+b-1@example.com>.", `${"x".repeat(300)}+tag@example.com`]) assert.ok(whole.test(text), text);
     for (const text of [`0x${"0".repeat(40)}`, "0xa1a1…a1a1", "1 + 2 @ 3", "tests@example.com"]) assert.ok(!whole.test(text), text);
+  });
+  it("covers a signature, including compact values without a prefix", () => {
+    assert.ok(whole.test("ab".repeat(64)));
+    assert.ok(whole.test("0x" + "ef".repeat(65)));
   });
   it("reads a long text with no spaces at once", () => {
     const from = performance.now();
@@ -47,7 +51,7 @@ describe("toldFrom", () => {
 });
 
 describe("Evidence", () => {
-  const priced = (fee: number) => async (txs: { fee?: number }[]) => void txs.forEach((t) => (t.fee = fee));
+  const priced = (fee: number) => async (txs: { fee?: number | null }[]) => void txs.forEach((t) => (t.fee = fee));
   const spendy = (evidence: Evidence, name: string) => evidence.step(name, "Treasury", async (s) => s.sent(HASH, "the treasury"));
 
   it("prices each step's transactions and rewrites the report after it", async () => {
@@ -123,6 +127,19 @@ describe("Evidence", () => {
     await evidence.film(actors);
     return { evidence, actors, told: () => run.steps[0]!.shots.map((s) => `${s.window}: ${s.caption ?? "the end"}`) };
   };
+  it("stops a dialog or a probe at the first cut and names the refused request", async () => {
+    for (const kind of ["screen", "wait"]) {
+      const { actors, evidence } = await filmed("refused-" + kind, {});
+      let continued = false;
+      await assert.rejects(evidence.step("one", "A", async s => {
+        actors[0]!.cut.push("c.thirdweb.com/other (deny)");
+        if (kind === "screen") await s.screen();
+        else await s.wait("the wallet", async () => { continued = true; return true; }, 500);
+        continued = true;
+      }), /c\.thirdweb\.com\/other \(deny\)/);
+      assert.equal(continued, false);
+    }
+  });
   it("pictures the window that acts on the way, and both at the end", async () => {
     const { evidence, told } = await filmed("acting", {});
     await evidence.step("one", "B", (s) => s.shot("the form"));
@@ -215,6 +232,60 @@ describe("Evidence", () => {
     const { evidence, actors, decline } = await holding("cut");
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), void actors[0]!.cut.push("/transactions")), "ends", wantsBuy), /cut off/);
     assert.equal(outcome(evidence.run), "failed");
+  });
+  it("only keeps exact known Shop dialog sentences", () => {
+    const text = "It was stopped before anything was sent. Nothing was charged.";
+    assert.equal(shopMessage("the Shop said: " + text), text);
+    assert.equal(shopMessage(text + " secret"), "email-dialog");
+  });
+  it("pictures A and B in the Shop and excludes login and private screens on success and failure", async () => {
+    for (const fail of [true, false]) {
+      const { actors } = await filmed("fixture-" + fail, {});
+      const dir = newFolder(join(root, "private-" + fail));
+      const run = record(["one"]);
+      run.emailGuard = { aborted: [], denied: [], refused: [] };
+      const pictures: string[] = [];
+      let surface = "login";
+      run.windows = actors.map(a => ({ name: a.name, address: "", role: "" }));
+      const evidence = new Evidence(dir, run, priced(0), 0.2);
+      let captured = false;
+      const marker = "sensitive-marker";
+      const logs: unknown[] = [];
+      const log = console.log;
+      for (const a of actors) {
+        Object.assign(a.context, { tracing: { start: () => { captured = true; }, stop: async (o: unknown) => { if (o) captured = true; } }, close: async () => {} });
+        Object.assign(a.page, {
+          url: () => run.site + (surface === "login" ? "/auth/login" : "/shop"),
+          evaluate: async () => surface !== "private",
+          screenshot: async () => { pictures.push(a.name + "-" + surface); return Buffer.from("shop"); },
+          video: () => null,
+        });
+      }
+      try {
+        console.log = (...args) => { logs.push(args); };
+        await evidence.film(actors);
+        const work = evidence.step("one", "B", async s => {
+          s.note("A reviewed the offer");
+          await s.shot("login");
+          surface = "private";
+          await s.shot("private");
+          surface = "shop";
+          if (fail) throw new Error(marker);
+          return "A sees its offer";
+        });
+        if (fail) await assert.rejects(work);
+        else await work;
+        await evidence.close(r => { if (fail) r.late = marker; });
+      } finally { console.log = log; }
+      assert.equal(captured, false);
+      assert.ok(!JSON.stringify(logs).includes(marker));
+      assert.deepEqual(pictures.sort(), ["A-shop", "B-shop"]);
+      assert.equal(run.steps[0]!.shots.length, 2);
+      assert.ok(run.steps[0]!.notes.includes("A reviewed the offer"));
+      if (!fail) assert.equal(run.steps[0]!.detail, "A sees its offer");
+      assert.ok(!readdirSync(dir).some(f => /zip|webm/.test(f)));
+      for (const file of readdirSync(dir)) assert.ok(!readFileSync(join(dir, file), "utf8").includes(marker));
+    }
   });
   it("begins no trace of a window that is to have none", async () => {
     const { evidence, actors } = await filmed("no-trace", {});
@@ -466,8 +537,66 @@ describe("Evidence", () => {
       { name: "tidy", actor: "A", run: async () => void did.push("tidy") },
     ]);
     assert.deepEqual(did, ["back", "tidy"]);
+    assert.equal(totalGas(spendOf(evidence.run, [])), 0.1);
+    assert.equal(evidence.run.blocked, "read up to block 7");
     assert.deepEqual(evidence.run.steps.map((s) => [s.name, s.ok, s.tx.length]), [["one", true, 0], ["two", false, 0], ["back", false, 1], ["tidy", true, 0]]);
     assert.equal(outcome({ ...evidence.run, endedAt: "2026-12-29T10:00:00.000Z" }), "blocked");
+  });
+  it("keeps a cleanup failure through a later wait and the first reason through two waits", async () => {
+    for (const first of [new Error("could not cancel"), new Waiting("waiting for the listing")]) {
+      const evidence = new Evidence(newFolder(join(root, "cleanup-outcome")), record(["cancel", "restore"]), priced(0), 0.2);
+      await evidence.cleansUp([
+        { name: "cancel", actor: "A", run: async () => { throw first; } },
+        { name: "restore", actor: "B", run: async () => { throw new Waiting("waiting for the permission"); } },
+      ]);
+      assert.deepEqual(evidence.run.steps.map(s => s.error), [first.message, "waiting for the permission"]);
+      const waiting = first instanceof Waiting;
+      assert.equal(evidence.run.blocked, waiting ? first.message : "waiting for the permission");
+      assert.equal(outcome({ ...evidence.run, endedAt: "now" }), waiting ? "blocked" : "failed");
+    }
+  });
+  it("uses the cleanup step's stop and expected requests", async () => {
+    const { evidence, actors } = await filmed("cleanup-requests", {});
+    const a = actors[0]!;
+    evidence.run.planned.push({ name: "back", part: "after" });
+    await evidence.cleansUp([
+      { name: "one", actor: "A", asks: [wantsBuy], run: async () => { a.wallet.allows!({ what: "to buy" }); } },
+      { name: "back", actor: "A", stops: wantsBuy, run: async () => {
+        a.wallet.wanted.push({ asked: { what: "to buy" }, declined: true, answered: Promise.resolve() });
+      } },
+    ]);
+    assert.ok(evidence.run.steps[0]!.ok);
+    assert.ok(evidence.run.steps[1]!.stopped);
+    assert.equal(evidence.run.steps[1]!.detail, "asked to buy");
+  });
+  it("counts a relay answer during the final allSent wait exactly once, even without a receipt", async () => {
+    for (const mined of [true, false]) {
+      const { actors } = await filmed("late-relay", {});
+      const a = actors[0]!;
+      for (const actor of actors) {
+        Object.assign(actor.wallet, { lost: 0 });
+        Object.assign(actor.context, { close: async () => {}, tracing: { start: async () => {}, stop: async () => {} } });
+        Object.assign(actor.page, { video: () => null });
+      }
+      const run = record(["one"]);
+      run.windows = actors.map(x => ({ name: x.name, role: "", address: "" }));
+      const evidence = new Evidence(newFolder(join(root, "last-hash")), run, mined ? priced(0.1) : async () => {}, 0.2);
+      await evidence.film(actors);
+      const late = ("0x" + "ab".repeat(32)) as typeof HASH;
+      let arrive!: () => void;
+      a.relayed = [new Promise(resolve => { arrive = () => {
+        a.relay.push({ status: 200, hash: HASH }, { status: 200, hash: late });
+        resolve(late);
+      }; })];
+      await evidence.step("one", "A", async () => { a.relay.push({ status: 200, hash: HASH }); });
+      const sent = allSent(a, 1000);
+      arrive();
+      assert.deepEqual(await sent, [late]);
+      await evidence.close(r => { r.spend = spendOf(r, []); });
+      assert.deepEqual(run.steps[0]!.tx.map(t => t.hash), [HASH, late]);
+      assert.deepEqual(run.spend, [{ payer: "the relay", transactions: 2, gas: mined ? 0.2 : null }]);
+      assert.equal(totalGas(run.spend!), mined ? 0.2 : Infinity);
+    }
   });
   it("keeps no trace of a window that was shown what a key signed for real", async () => {
     const { evidence, actors } = await filmed("traces", {});
@@ -476,6 +605,26 @@ describe("Evidence", () => {
     untraced.add(actors[0]!.page);
     await evidence.close(() => {});
     assert.deepEqual([kept, evidence.run.windows.map((w) => w.trace)], [["A: dropped", "B: kept"], [undefined, "trace-B.zip"]]);
+  });
+  it("pictures isolated Shop and login screens, discarding a signature even if it appears during capture", async () => {
+    const { evidence, actors } = await filmed("isolated", {});
+    let at = "https://shop.example/shop", clear = true, change = false;
+    const frame = { evaluate: async () => clear };
+    const page = Object.assign(actors[0]!.page, {
+      url: () => at, frames: () => [frame],
+      screenshot: async () => { if (change) clear = false; return Buffer.of(); },
+    });
+    purchasePictures(page, "https://shop.example");
+    assert.ok(untraced.has(page));
+    const steps = ["login", "review", "cancel", "stopped", "changed", "visible", "elsewhere"];
+    evidence.run.planned.splice(0, evidence.run.planned.length, ...steps.map(name => ({ name, part: "when" as const })));
+    for (const name of steps) {
+      at = name === "login" ? "https://shop.example/auth/login" : name === "elsewhere" ? "https://other.example/shop" : "https://shop.example/shop/token/1";
+      change = name === "changed";
+      if (name === "elsewhere") clear = true;
+      await evidence.step(name, "A", async () => {});
+      assert.equal(evidence.run.steps.at(-1)!.shots.some(s => s.window === "A"), steps.indexOf(name) < 4, name);
+    }
   });
   it("keeps no picture of a window at a page that shows a private address, also when it gets there meanwhile", async () => {
     const { evidence, actors } = await filmed("private", {});

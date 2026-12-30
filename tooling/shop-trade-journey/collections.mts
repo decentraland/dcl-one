@@ -16,10 +16,11 @@ import { privateKeyToAccount } from "viem/accounts";
 import { leaked, openActor, signIn, type Actor } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
-import { addsItem, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
+import { creatorCollections } from "./lib/creator.mts";
+import { addsItem, seedModel, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
-import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
+import { amountFrom, clientAt, fundsOf, loopbackAnvil, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
 import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { modeOf, tooDear } from "./lib/mode.mts";
@@ -30,19 +31,12 @@ import { either, letsSpendMana, opensSales, publishes, sellsNew } from "./lib/st
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom } from "./lib/wallet.mts";
 
-const COLLECTIONS: NewCollection[] = [
-  // One to buy, one that nobody sells yet, and one dear enough for a discount to show in whole Credits.
-  { name: "E2E Hats", items: [{ name: "Hat on sale", credits: 1 }, { name: "Hat not on sale" }, { name: "Hat for discounts", credits: 10 }] },
-  // The Shop is never let to sell its items: a use case starts there.
-  { name: "E2E Hats Kept", items: [{ name: "Hat never on sale" }] },
-];
 /** What publishing an item costs on the testnet, in MANA, and the most that this lets the site take for one. */
 const FEE = 1;
 const MOST_FEE = 1.1;
 /** What the relay needs to pay for a publication, in POL, with some to spare. */
 const RELAY_POL = 0.6;
 const CREATOR = "Creator";
-const MODEL = new URL("../creators-e2e/fixtures/files/hat.glb", import.meta.url);
 
 type Setup = { site: Site; amoy: ChainClient; rpc?: string; keys: { treasury: Hex; creator: Hex }; email: string; maxPol: number; gas: boolean; runs: string };
 type Next = { name: string; part: Part; actor?: string; run: (s: StepTools) => Promise<string>; /** In order; without gas, the first of them ends the run. */ asks?: Stops[]; maybe?: Stops };
@@ -92,7 +86,7 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
             await page.getByTestId("item-row").or(page.getByTestId("collection-empty")).first().waitFor({ timeout: 60_000 });
             if (await rowOf(page, item.name).count()) continue;
             if (it.status !== "draft") throw new Error(`“${item.name}” is missing, and the collection is ${it.status} already`);
-            await addsItem(page, item, readFileSync(MODEL), s);
+            await addsItem(page, item, readFileSync(seedModel(item)), s);
             added.push(item.name);
           }
           return `${made ? "It is a new draft" : it.status === "draft" ? "It is a draft" : `It is ${it.status.replaceAll("_", " ")}`}${added.length ? `, now with ${added.map((n) => `“${n}”`).join(", ")}` : ", with all its items"}`;
@@ -237,9 +231,14 @@ async function main(): Promise<boolean> {
     site: await checkSite(remoteOrigin(env.E2E_REMOTE_ORIGIN)),
   };
   console.log(`${o.site.origin} at ${o.site.commit.slice(0, 10)}, settling on Amoy. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
+  const local = env.E2E_LOCAL_SHOP === "1";
+  if (local && (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(o.site.origin).hostname) ||
+      !await loopbackAnvil(o.amoy, AMOY.chain.id)))
+    throw new Error("The local collections need the loopback Shop and its Amoy fork");
+  const collections = creatorCollections(local);
   const runs: RunRecord[] = [];
-  if (!gas) runs.push(...(await Promise.all(COLLECTIONS.map((wanted) => makes(o, wanted)))));
-  else for (const wanted of COLLECTIONS) {
+  if (!gas) runs.push(...(await Promise.all(collections.map((wanted) => makes(o, wanted)))));
+  else for (const wanted of collections) {
     const left = o.site.payTo ? Number(formatEther(await o.amoy.getBalance({ address: o.site.payTo }))) : Infinity;
     if (left < RELAY_POL) throw new Error(`the relay has ${left.toFixed(3)} POL left, and this starts nothing with it under ${RELAY_POL}`);
     const dear = tooDear(await gweiNow(AMOY.chain.id, o.amoy), maxGwei);

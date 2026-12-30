@@ -3,7 +3,7 @@
 import { createPublicClient, createWalletClient, erc20Abi, formatEther, http, parseEther, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { feesFor } from "./fees.mts";
-import { placeOf, type Place } from "./places.mts";
+import { AMOY, SEPOLIA, placeOf, type Place } from "./places.mts";
 import type { Tx } from "./report.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
@@ -48,9 +48,35 @@ export function treasuryShortfall(treasury: Funds, plan: TopUp[], coin: Place["c
   return short.length ? short.join(" and ") : null;
 }
 
-export const clientAt = ({ chain }: Place, rpc?: string) => createPublicClient({ chain, transport: http(rpc ?? DEFAULT_RPC[chain.id]) });
+function localRpc(url: string) {
+  const { protocol, hostname } = new URL(url);
+  return (protocol === "http:" || protocol === "https:") && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+const rpcTransport = (url: string) => http(url, localRpc(url) ? { fetchOptions: { redirect: "error" } } : undefined);
+export const clientAt = ({ chain }: Place, rpc?: string) => createPublicClient({ chain, transport: rpcTransport(rpc ?? DEFAULT_RPC[chain.id]!) });
 /** Reads one testnet, which it names: what takes one knows from it where it is. */
 export type ChainClient = ReturnType<typeof clientAt>;
+
+export function rpcNodes(env: NodeJS.ProcessEnv) {
+  function node(place: Place, setting?: string) {
+    const rpc = setting ?? DEFAULT_RPC[place.chain.id]!;
+    return { rpc, chain: clientAt(place, rpc) };
+  }
+  return { Amoy: node(AMOY, env.E2E_RPC_AMOY), Sepolia: node(SEPOLIA, env.E2E_RPC_SEPOLIA) };
+}
+export type Nodes = ReturnType<typeof rpcNodes>;
+export const walletTransport = (nodes: Nodes) => (id: number) => rpcTransport(nodes[placeOf(id).name].rpc);
+
+export async function loopbackAnvil(chain: ChainClient, expected?: number): Promise<boolean> {
+  try {
+    if (!chain.transport.url || !localRpc(chain.transport.url)) return false;
+    const version = await chain.request({ method: "web3_clientVersion" }, { retryCount: 0 });
+    if (!/^anvil(?:\/|$)/i.test(version)) return false;
+    return expected === undefined || Number(await chain.request({ method: "eth_chainId" }, { retryCount: 0 })) === expected;
+  } catch {
+    return false;
+  }
+}
 
 /** The relay's balance around a run: read before it, and again after it only if that account did pay for `txs`. */
 export async function relayBalance(chain: ChainClient, account: Hex | null) {
@@ -76,7 +102,7 @@ export async function topUp(chain: ChainClient, key: Hex, plan: TopUp[], onSent:
   const account = privateKeyToAccount(key);
   const short = treasuryShortfall(await fundsOf(chain, account.address), plan, coin);
   if (short) throw new Error(`the treasury is short of ${short} on ${name}`);
-  const treasury = createWalletClient({ account, chain: at, transport: http(rpc ?? DEFAULT_RPC[at.id]) });
+  const treasury = createWalletClient({ account, chain: at, transport: rpcTransport(rpc ?? DEFAULT_RPC[at.id]!) });
   // One still waiting isn't in anyone's balance yet: this plan would send it twice.
   const [latest, pending] = await Promise.all([chain.getTransactionCount({ address: account.address }), chain.getTransactionCount({ address: account.address, blockTag: "pending" })]);
   if (pending > latest) throw new Error(`the treasury has a transaction still waiting on ${name}: run again once it is mined`);

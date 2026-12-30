@@ -2,7 +2,7 @@
 // for real, and the tidying after it.
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, parseEventLogs, type Hex } from "viem";
 import { allSent } from "./actor.mts";
-import { CALLS, contractName } from "./asked.mts";
+import { CALLS, contractName, COUPON_CALLS } from "./asked.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
 import { placeOf, SEPOLIA } from "./places.mts";
 import { plainError } from "./report.mts";
@@ -80,9 +80,9 @@ const named = (p: Permission) => `${contractName(p.for)} ${p.what === "MANA" ? "
 type Back = { said: string; left: string[] };
 /** Every permission of a wallet as it is now. The function it returns puts them all back, one that fails or not, and says
  * how many it had to. `late`: how many of what the wallet sent may still be mined, and change one. */
-export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"]): Promise<(late?: number) => Promise<Back>> {
+export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"], only?: Permission[]): Promise<(late?: number) => Promise<Back>> {
   const x = { name, address: wallet.address, wallet };
-  const list = all(c);
+  const list = only ?? all(c);
   const were = await Promise.all(list.map((p) => given(c, x, p)));
   return async (late = 0) => {
     let changed = 0;
@@ -91,6 +91,7 @@ export async function permissionsNow(c: Chain, name: string, wallet: Person["wal
       try {
         if ((await given(c, x, p)) === were[n]) continue;
         await give(c, x, p, were[n]!);
+        if (only && await given(c, x, p) !== were[n]) throw new Error("the permission did not return to its starting value");
         changed++;
       } catch (e) {
         left.push(`${name}'s permission for ${named(p)} may not be as it was: ${plainError(e)}`);
@@ -169,30 +170,73 @@ export function cancelCall(signer: Hex, { signature, message }: Pick<SignedTrade
   });
 }
 
-/** The calls that this run's own transactions made and that went through. One that isn't mined by now counts as not made. */
-async function callsMade(c: Context): Promise<string[]> {
-  const hashes = [c.a, c.b].flatMap((x) => (x.wallet ? [...x.wallet.sent, ...x.relay.flatMap((r) => (r.hash ? [r.hash] : []))] : []));
-  const made = await Promise.all(hashes.map(async (hash) => {
+/** The call that ends a discount, from what its creator signed. */
+export function endCall({ signature, message }: Pick<SignedTrade, "signature" | "message">): Hex {
+  const { checks: c, couponAddress, data } = message as { checks: Checks; couponAddress: Hex; data: Hex };
+  const checks = {
+    uses: BigInt(c.uses), expiration: BigInt(c.expiration), effective: BigInt(c.effective), salt: c.salt,
+    contractSignatureIndex: BigInt(c.contractSignatureIndex), signerSignatureIndex: BigInt(c.signerSignatureIndex),
+    allowedRoot: c.allowedRoot, allowedProof: [], externalChecks: c.externalChecks ?? [],
+  };
+  return encodeFunctionData({ abi: COUPON_CALLS, functionName: "cancelSignature", args: [[{ signature, checks, couponAddress, data, callerData: "0x" }]] });
+}
+/** Lets `minter` sell the new items of a collection that `x` made, or stops letting it. */
+export const opensSalesTo = (c: Chain, x: Sender, collection: string, minter: Hex, on: boolean): Promise<unknown> =>
+  call(c, x, collection, encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[minter], [on]] }));
+
+/** A 504 can name a transaction in its message. It only counts after its receipt and call are checked. */
+async function callsMade(c: Context, note: (text: string) => void) {
+  const hashes = new Map<Hex, boolean>();
+  for (const x of [c.a, c.b]) {
+    if (!x.wallet) continue;
+    for (const hash of x.wallet.sent) if (!hashes.has(hash)) hashes.set(hash, false);
+    for (const reply of x.relay) {
+      const timeout = reply.status === 504;
+      const named = timeout ? reply.message?.match(/\btransaction\s+(0x[\da-f]{64})\b/i)?.[1] : undefined;
+      const hash = reply.hash ?? (named as Hex | undefined);
+      if (hash) hashes.set(hash, timeout || !!hashes.get(hash));
+    }
+  }
+  const made = await Promise.all([...hashes].map(async ([hash, timeout]) => {
     try {
       const { status } = await c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
-      return status === "success" ? [(await c.chain.getTransaction({ hash })).input.toLowerCase()] : [];
+      if (status !== "success") {
+        if (timeout) note("The transaction named in the relay’s 504 reverted");
+        return [];
+      }
+      return [{ input: (await c.chain.getTransaction({ hash })).input.toLowerCase(), timeout }];
     } catch {
+      if (timeout) note("The outcome of the transaction named in the relay’s 504 is still unknown");
       return [];
     }
   }));
   return made.flat();
 }
-/** Cancels each listing and offer that `x` signed in the run and that nobody took or cancelled in it, whether or not the
+/** Cancels each listing, offer and discount that `x` signed in the run and that nobody took or cancelled in it, whether or not the
  * Shop has it. A listing of a token that moved is no longer shown, and would be good again if the token came back. `left`:
  * the ones it couldn't cancel. */
-export async function cancelLeftOpen(c: Context, x: Person): Promise<{ cancelled: number; left: string[] }> {
-  const made = x.wallet.signed.length ? await callsMade(c) : [];
+export async function cancelLeftOpen(c: Context, x: Person, note: (text: string) => void = () => {}): Promise<{ cancelled: number; left: string[] }> {
+  const open = [...x.wallet.signed.map((t) => ({ ...t, ends: () => cancelCall(x.address, t) })), ...x.wallet.discounts.map((t) => ({ ...t, ends: () => endCall(t) }))];
+  const made = open.length ? await callsMade(c, note) : [];
   const left: string[] = [];
   let cancelled = 0;
-  for (const trade of x.wallet.signed) {
-    if (made.some((input) => input.includes(trade.signature.slice(2).toLowerCase()))) continue;
+  for (const trade of open) {
+    const previous = made.find(({ input }) => input.includes(trade.signature.slice(2).toLowerCase()));
+    if (previous) {
+      if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
+      continue;
+    }
+    // Another buyer's receipt is absent from both wallets. A transfer alone does not consume the listing.
+    if (trade.usageKey && c.chain.chain.id === SEPOLIA.chain.id && trade.contract.toLowerCase() === SEPOLIA.marketplace.toLowerCase()) {
+      const used = await c.chain.readContract({ address: trade.contract, abi: parseAbi(["function signatureUses(bytes32) view returns (uint256)"]),
+        functionName: "signatureUses", args: [trade.usageKey] }).catch(() => undefined);
+      if (used === 1n) {
+        note("The marketplace confirms the public listing was used. No cancellation was sent.");
+        continue;
+      }
+    }
     try {
-      await call(c, x, trade.contract, cancelCall(x.address, trade));
+      await call(c, x, trade.contract, trade.ends());
       cancelled++;
     } catch (e) {
       left.push(`what ${x.name} was asked ${trade.what} may still be open: ${plainError(e)}`);

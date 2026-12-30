@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { stringToHex } from "viem";
-import { allSent, leaked, lockWallet, openActor, passLogin, relayFull, switchAccount } from "./actor.mts";
+import { allSent, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
 import { untraced } from "./evidence.mts";
 import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
 
@@ -10,7 +10,7 @@ const KEY = `0x${"11".repeat(32)}` as const;
 const SITE = "https://testnet.example.com";
 
 /** A window of a browser that opens nothing, and what became of each request its page made. */
-async function opened(holds: boolean) {
+async function opened(holds: boolean, singlePage = false) {
   type Route = { request: () => { method: () => string; url: () => string }; abort: () => void; fallback: () => void };
   const routes: { matches: (url: URL) => boolean; handler: (r: Route) => void }[] = [];
   type Source = { frame: { url: () => string }; page: { mainFrame: () => unknown } };
@@ -22,7 +22,7 @@ async function opened(holds: boolean) {
     setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
     route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
   };
-  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, holds });
+  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, holds, singlePage });
   const ask = (method: string, path: string) => {
     let end = "sent";
     for (const { matches, handler } of routes) if (matches(new URL(path, SITE))) handler({ request: () => ({ method: () => method, url: () => `${SITE}${path}` }), abort: () => void (end = "cut off"), fallback: () => {} });
@@ -42,10 +42,21 @@ async function opened(holds: boolean) {
       fails: () => heard.get("requestfailed")!(request),
     };
   };
-  return { actor, ask, from, relays };
+  return { actor, ask, from, relays, toWallet, page, main };
 }
 
 describe("who reaches a window's wallet", () => {
+  it("restricts an isolated purchase to the original page, its main frame and the site's own origin", async () => {
+    const { toWallet, page, main, from, actor } = await opened(true, true);
+    const frame = Object.assign(main, { url: (): string => SITE });
+    const ask = () => toWallet({ page, frame }, { method: "eth_chainId" });
+    assert.match(JSON.stringify(await ask()), /0x13882/);
+    await from(SITE);
+    await toWallet({ page, frame: { url: () => SITE } }, { method: "eth_chainId" });
+    frame.url = () => "https://other.example.test";
+    await ask();
+    assert.equal(actor.cut.length, 3);
+  });
   it("is the site's own page, and no frame or other site", async () => {
     const { from } = await opened(true);
     const refused = async (...who: Parameters<typeof from>) => JSON.stringify(await from(...who));
@@ -53,6 +64,24 @@ describe("who reaches a window's wallet", () => {
     assert.match(await refused(`${SITE}/preview`, false), /a frame of https:\/\/testnet\.example\.com is not the Shop's page/);
     assert.match(await refused("https://other.example.com/shop"), /https:\/\/other\.example\.com is not the Shop's page/);
     assert.match(await refused("about:blank"), /is not the Shop's page/);
+  });
+});
+
+describe("a private browser window", () => {
+  it("allows the engine worker only in the world and never records video or a trace", async () => {
+    for (const inWorld of [true, false]) {
+      const context = {
+        setDefaultNavigationTimeout() {}, exposeBinding() {}, route() {}, newPage: async () => ({ on() {} }), addInitScript: async () => ({}),
+      };
+      const browser = { newContext: async (o: { serviceWorkers?: string; recordVideo?: unknown }) => {
+        assert.equal(o.serviceWorkers, inWorld ? undefined : "block");
+        assert.equal(o.recordVideo, undefined);
+        return context;
+      } } as unknown as Browser;
+      const actor = await openActor(browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, privateWindow: true, inWorld, videoDir: "unused", holds: true });
+      const { untraced } = await import("./evidence.mts");
+      assert.ok(untraced.has(actor.page));
+    }
   });
 });
 
@@ -185,6 +214,41 @@ describe("passLogin", () => {
       await passLogin(actor, see).catch(() => {});
       assert.deepEqual([seen.slice(0, 2), actor.wallet.signsIn], [[undefined, true], undefined]);
     }
+  });
+  it("takes one automatic login on a returning wallet before the Sign in button, with no second press", async () => {
+    const { actor } = await opened(true);
+    const wallet = actor.wallet;
+    await wallet.request({ method: "eth_requestAccounts" });
+    wallet.allows = () => assert.fail("unexpected extra login");
+    const login = () => wallet.request({ method: "personal_sign", params: [stringToHex("Decentraland Login\nEphemeral address"), wallet.address] });
+    let pressed = 0;
+    actor.page = { ...loginPage(async () => { pressed++; }), goto: async () => {
+      await login();
+      await assert.rejects(login(), WalletRefusal);
+    } } as never;
+    let navigating = true;
+    Object.assign(actor.page, {
+      url: () => SITE + (navigating ? "/auth/login" : "/shop"),
+      getByRole: () => ({ first() { return this; }, isVisible: async () => false, waitFor: async () => {} }),
+      waitForTimeout: async () => { navigating = false; },
+    });
+    const notes: string[] = [];
+    const note = (how: string) => { notes.push(how); };
+    await signIn(actor, SITE, 1, { ...see, screen: async () => assert.fail("transient login page") }, true, note);
+    assert.deepEqual(notes, ["signed in automatically while the Shop reopened"]);
+    assert.equal(pressed, 0);
+    assert.equal(wallet.signsIn, undefined);
+    await assert.rejects(login(), WalletRefusal);
+    actor.page = { ...loginPage(), goto: async () => { throw new Error("gone"); } } as never;
+    await assert.rejects(signIn(actor, SITE, 1, see, true, note), /gone/);
+    actor.page = { ...loginPage(), goto: async () => { await assert.rejects(login(), WalletRefusal); } } as never;
+    await signIn(actor, SITE, 1, see, true);
+    const button = { first: () => button, click: async () => { pressed++; }, or: () => button, isVisible: async () => false, waitFor: async () => {} };
+    actor.page = { ...loginPage(login), goto: async () => {}, getByRole: () => button } as never;
+    await signIn(actor, SITE, 1, see, true, note);
+    assert.equal(notes.at(-1), "used the Sign in button");
+    assert.equal(pressed, 1);
+    assert.equal(wallet.signsIn, undefined);
   });
   it("waits for a login only until it ends, whether one came or not", async () => {
     const { actor } = await opened(true);

@@ -46,8 +46,8 @@ export const placeOf = (chainId: number | undefined): Place => {
 };
 /** Every contract that a wallet may send a transaction to there, with the run's own `collections`. */
 export const contractsAt = (p: Place, collections: readonly string[] = []): string[] => [p.mana, ...p.spenders, ...p.collections, ...collections];
-/** The contracts that A and B may send transactions to on each testnet, in a run about `item`. The masks aren't among the
- * collections, whose permissions a run that sends reads and puts back: only a run that holds every request may name them. */
-export const allowedTo = (item: string, gas: boolean): Record<number, string[]> => ({ [AMOY.chain.id]: contractsAt(AMOY, [item]), [SEPOLIA.chain.id]: contractsAt(SEPOLIA, gas ? [] : [SEPOLIA_MASKS]) });
+/** The contracts that A and B may send transactions to on each testnet, in a run about `item`. Paid mask cases restore their own collection permission.
+ * `more`: those of a creator, for its own wallet. */
+export const allowedTo = (item: string, gas: boolean, more: readonly string[] = [], masks = false): Record<number, string[]> => ({ [AMOY.chain.id]: contractsAt(AMOY, [item, ...more]), [SEPOLIA.chain.id]: contractsAt(SEPOLIA, gas && !masks ? [] : [SEPOLIA_MASKS]) });
 /** Whether each of its tokens is one of a kind, and a copy of no item. */
 export const isUnique = (contract: string): boolean => [...SEPOLIA.collections, SEPOLIA_MASKS].some((c) => c === contract.toLowerCase());

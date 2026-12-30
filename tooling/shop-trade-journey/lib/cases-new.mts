@@ -1,4 +1,5 @@
 // The catalogue's first area: a new item, bought from its creator.
+import { copyPage } from "./watch.mts";
 import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
@@ -6,9 +7,13 @@ import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, manaPermission
 import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { cardsPaused, ITEM_BY_CARD } from "./cases-card.mts";
 import { WITH_BOTH, WITH_CREDITS } from "./cases-credits.mts";
+import { COVER_EMAIL } from "./create.mts";
+import { noReceipts, tellsAt } from "./card.mts";
+import { about, asCreator, finds, listsInStore, OFF_SALE, ON_SALE, storePage, type Made } from "./creator.mts";
+import { nowOnSale } from "./notifications.mts";
 import { noGas } from "./given.mts";
-import { EMOTES, buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { buysNew, letsSpendMana, payment, STORE, whenRelayIsDown } from "./stops.mts";
+import { EMOTES, buyOne, CREATOR_NOTICE, lower, notified, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { buysNew, letsSpendMana, payment, sellsNew, STORE, whenRelayIsDown } from "./stops.mts";
 import { fakeRelay, OFFERS, realRelay, restage, stage, type Relayed } from "./stage.mts";
 
 /** `relayOnly`: the wallet may not pay when the relay takes nothing, which is what one of the variants is about. */
@@ -32,6 +37,7 @@ const FIRST = (c: Context, relayOnly = false, starts = () => {}, x = c.b): Step[
       },
     },
     bar.step,
+    copyPage(c, x, () => token),
     owned(c, x, () => token),
   ];
 };
@@ -54,6 +60,7 @@ const AGAIN = (c: Context, item: () => Item, shelf?: string): Step[] => {
       },
     },
     bar.step,
+    copyPage(c, c.a, () => token, item),
     owned(c, c.a, () => token, shelf),
   ];
 };
@@ -90,6 +97,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
             return bought.detail;
           },
         },
+        copyPage(c, c.a, () => token),
         owned(c, c.a, () => token),
       ];
     },
@@ -148,6 +156,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
               return `Paid ${c.price} MANA for one token`;
             },
           } satisfies Step,
+          copyPage(c, c.a, () => token),
           owned(c, c.a, () => token),
         ] : []),
       ];
@@ -155,36 +164,41 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
   },
   {
     v: "f", title: "A says no in the wallet, and can try again", roles: { a: one }, sends: "alone",
-    steps: (c) => [
-      manaPermission(c, c.a, STORE, "the Collection Store", true),
-      {
-        name: "A presses Buy, and rejects the signature", part: "when",
-        actor: "A",
-        asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
-        async run(s) {
-          await reviewItem(c.a.page, c.sites, c.item, "mana", s);
-          c.a.wallet.refuses = true;
-          await payButton(c.a.page).click({ timeout: PAGE_MS });
-          const words = await errorSaid(c.a, s);
-          await s.shot("what the Shop says");
-          return mustSay(words, /cancel|reject|declin/i);
+    steps(c) {
+      let token!: Token;
+      return [
+        manaPermission(c, c.a, STORE, "the Collection Store", true),
+        {
+          name: "A presses Buy, and rejects the signature", part: "when",
+          actor: "A",
+          asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
+          async run(s) {
+            await reviewItem(c.a.page, c.sites, c.item, "mana", s);
+            c.a.wallet.refuses = true;
+            await payButton(c.a.page).click({ timeout: PAGE_MS });
+            const words = await errorSaid(c.a, s);
+            await s.shot("what the Shop says");
+            return mustSay(words, /cancel|reject|declin/i);
+          },
         },
-      },
-      {
-        name: "A tries again, and the wallet is asked again", part: "then",
-        actor: "A",
-        stops: buysNew(c.a.address, [{ item: c.item, price: c.price }]),
-        async run(s) {
-          await c.a.page.getByTestId("buy-modal").getByRole("button", { name: /try again|retry/i }).click();
-          await appears(c.a.page, s, payButton(c.a.page));
-          await s.shot("the purchase, open again");
-          await purchase(c, s, 1, async () => {
-            await payButton(c.a.page).click();
-            await followPurchase(c.a.page, s);
-          });
+        {
+          name: "A tries again, and the wallet is asked again", part: "then",
+          actor: "A",
+          stops: buysNew(c.a.address, [{ item: c.item, price: c.price }]),
+          async run(s) {
+            await c.a.page.getByTestId("buy-modal").getByRole("button", { name: /try again|retry/i }).click();
+            await appears(c.a.page, s, payButton(c.a.page));
+            await s.shot("the purchase, open again");
+            const bought = await purchase(c, s, 1, async () => {
+              await payButton(c.a.page).click();
+              await followPurchase(c.a.page, s);
+            });
+            token = bought.minted[0]!;
+          },
         },
-      },
-    ],
+        copyPage(c, c.a, () => token),
+      ];
+    },
   },
   {
     v: "g", title: "not enough MANA", roles: { a: one },
@@ -342,6 +356,8 @@ const SHORT = variants("UC-04", "Not enough Credits, and no MANA to pay with", [
 const noBuy = async (x: Person) => {
   if (await buyButton(x.page).isVisible()) throw new Error("the page offers to buy it");
 };
+/** Long enough for the site to have seen an item off sale since someone asked about it. */
+const WATCH_MS = 150_000;
 const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
   {
     v: "a", title: "it isn't on sale", roles: { a: "looks at the item" },
@@ -403,7 +419,32 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
       },
     }],
   },
-  waits("c", "the creator's own item", CREATOR, "A created the item", "A opens its page", "The page doesn't offer to buy it"),
+  {
+    v: "c", title: "the creator's own item", roles: { a: "looks at the item that it made" }, ...asCreator(ON_SALE!), sends: undefined,
+    steps: (c) => {
+      let item!: Made;
+      return [
+        finds(c, ON_SALE!, i => item = i),
+        {
+          name: "A opens its page, and can't buy it", part: "then",
+          actor: "A",
+          async run(s) {
+            await c.a.page.goto(itemUrl(c.sites, item));
+            await c.a.page.getByTestId("payment-panel").or(c.a.page.getByTestId("detail-not-for-sale")).first().waitFor({ timeout: PAGE_MS });
+            // What it can be paid with comes after its price.
+            await c.a.page.waitForTimeout(3000);
+            if (!(await buyButton(c.a.page).isVisible())) return "The page offers no way to buy it";
+            await s.shot("the page, which offers to buy it");
+            await buyButton(c.a.page).click();
+            const said = c.a.page.getByRole("dialog").getByText(/your own (listing|item)/i).first();
+            await said.or(payButton(c.a.page)).first().waitFor({ timeout: PAGE_MS });
+            if (await payButton(c.a.page).count()) throw new Error("the page offers to buy it, and Buy can be pressed");
+            return `The page offers to buy it, and then says “${(await said.innerText()).trim()}”`;
+          },
+        },
+      ];
+    },
+  },
   {
     v: "d", title: "its price can't be checked", roles: { a: "looks at the item" },
     note: "Staged: the site's answer about prices fails.",
@@ -457,7 +498,49 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
       },
     }],
   },
-  waits("f", "A is told when it goes on sale", CREATOR, "A asked to be told about the item", "Its creator puts it on sale", "A gets the notification"),
+  needsGas({
+    v: "f", title: "someone asks to be told, and it goes on sale", roles: { a: "sells its collection", b: "asks to be told" }, ...asCreator(OFF_SALE!),
+    pending: async (sites, run) => (await asCreator(OFF_SALE!).pending!(sites, run)) ?? (await noReceipts()),
+    steps: (c) => {
+      let item!: Made;
+      let asked = 0;
+      return [
+        finds(c, OFF_SALE!, (i) => (item = i)),
+        {
+          name: "B asks on its page to be told when it is available", part: "when",
+          actor: "B",
+          async run(s) {
+            const { page } = c.b;
+            // The address is of the tests, and nothing that is pictured or filmed may show it.
+            await page.addInitScript(COVER_EMAIL);
+            await page.goto(itemUrl(c.sites, item));
+            const [form, waiting] = [page.getByTestId("notify"), page.getByTestId("notify-subscribed")];
+            await appears(page, s, form.or(waiting).first());
+            if (await waiting.isVisible()) throw new Error("the page says that B asked already, from an earlier run");
+            await form.getByRole("textbox").fill(tellsAt());
+            await s.shot("the email that B leaves");
+            await form.getByRole("button", { disabled: false }).click();
+            await waiting.or(form.getByRole("alert")).first().waitFor({ timeout: PAGE_MS });
+            if (!(await waiting.isVisible())) throw new Error(`the page says “${(await form.getByRole("alert").innerText()).trim()}”`);
+            asked = Date.now();
+            return `The page says “${await text(page, "notify-subscribed")}”`;
+          },
+        },
+        {
+          name: "A puts it on sale in My store, with one signature", part: "when",
+          actor: "A",
+          stops: about(() => item, (i) => sellsNew(i, 2, i.available)),
+          async run(s) {
+            // The site looks once a minute, and tells of what it saw off sale first.
+            await c.a.page.waitForTimeout(Math.max(0, asked + WATCH_MS - Date.now()));
+            return listsInStore(c, s, { name: item.name, credits: 2 });
+          },
+        },
+        storePage(c, { name: OFF_SALE!, credits: 2 }),
+        notified(c, c.b, "the item is available", () => nowOnSale(item)),
+      ];
+    },
+  }, `a pass that spends gas, and ${CREATOR}`),
   {
     v: "g", title: "a new item on Ethereum, which the Shop doesn't sell", roles: { a: "looks at the item" },
     steps: (c) => [{

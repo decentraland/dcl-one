@@ -144,6 +144,19 @@ describe("testnetWallet", () => {
     }
   });
 
+  it("rechecks the seller before each payment signature, including after approval", async () => {
+    const { calls, transport } = fakeRpc();
+    const w = testnetWallet({ key: KEY, transport });
+    let seller = true;
+    w.beforePayment = async () => { if (!seller) throw new Error("already taken"); };
+    const ask = () => w.request({ method: "eth_sendTransaction", params: [{ from: w.address, to: w.address, data: "0x" }] });
+    await ask();
+    seller = false;
+    await assert.rejects(ask(), /already taken/);
+    assert.equal(w.submissions, 1);
+    assert.equal(calls.filter(c => c.method === "eth_sendRawTransaction").length, 1);
+  });
+
   it("sends only to the contracts it is allowed, when given a list", async () => {
     const { calls, transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport, allowedTo: ["0x00000000000000000000000000000000000000AA"] });
@@ -185,6 +198,17 @@ describe("testnetWallet", () => {
     await assert.rejects(w.request({ method: "eth_signTypedData_v4", params: [w.address, typed(137)] }), WalletRefusal);
     await assert.rejects(w.request({ method: "personal_sign", params: ["0x00", "0x000000000000000000000000000000000000dEaD"] }), WalletRefusal);
     await assert.rejects(w.request({ method: "eth_sign", params: [w.address, "0x00"] }), WalletRefusal);
+  });
+
+  it("keeps the only submission and its hash when the page loses the reply", async () => {
+    const { calls, transport } = fakeRpc();
+    const w = testnetWallet({ key: KEY, transport });
+    w.dropNextReply = true;
+    const reply = await answer(w, { method: "eth_sendTransaction", params: [{ from: w.address, to: w.address }] });
+    assert.match(reply.error!.message, /connection was lost/);
+    assert.equal(reply.result, undefined);
+    assert.equal(calls.filter((call) => call.method === "eth_sendRawTransaction").length, 1);
+    assert.deepEqual([w.submissions, w.sent.length, w.lost, w.dropNextReply], [1, 1, 0, false]);
   });
 
   it("signs a transaction locally for the current testnet and broadcasts it there", async () => {

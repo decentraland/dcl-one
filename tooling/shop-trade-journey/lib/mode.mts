@@ -43,6 +43,8 @@ export function modeOf(args: string[]): Mode {
   const strange = rest.find((a) => a.startsWith("--") && a !== "--preflight");
   if (strange) throw new Error(`there is no ${strange.split("=")[0]}, or it came twice`);
   if (rest.includes("--preflight") && Object.keys(picks).length) throw new Error("--preflight runs no use case: leave the rest out");
+  if (gas && rest.some(id => /^UC-43[fgi]$/.test(id)))
+    throw new Error("Paying from an email account needs its own audited guard for this wearable case");
   return { gas, holds: !gas, atOnce: gas ? 1 : asked, plan, maxGwei, picks, names: rest };
 }
 
