@@ -11923,7 +11923,7 @@ Invariants:
   `/v1/trades/{id}` returns it. A Credits authorization or price for a named
   trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
   left for the chain to check. `POST /v1/purchase-offers` refuses the same two
-  from the verdict it already reads.
+  from the verdict it already reads, and a trade outside its dates.
 
 ## Shop open-trade listing legs
 
