@@ -715,6 +715,27 @@ pub(super) async fn fold(
     Ok(written)
 }
 
+/// Whether the venue's log already closes `listing`, inserted in the caller's
+/// open transaction: a nonce it was signed with is spent, or it was rented.
+/// Folds look at a listing only when a later event touches it, so none would
+/// close it.
+///
+/// Like the folds, it reads every stored event, published or not. The cursor
+/// lock holds the walk's next window back until the caller commits, and that
+/// window's fold sees the listing. Take it after the insert: the fold locks
+/// the listings' rows before the cursor.
+pub(super) async fn already_closed(
+    conn: &mut PgConnection,
+    chain: RentalsChain,
+    listing: uuid::Uuid,
+) -> Result<bool, sqlx::Error> {
+    plan_for_values(conn).await?;
+    lock_cursor(conn, chain).await?;
+    let verdicts =
+        changed_verdicts(conn, chain, chain.venue(), 0, Some((listing, i64::MAX))).await?;
+    Ok(!verdicts.is_empty())
+}
+
 /// The fold of one listing (the refresh route) over every indexed event of
 /// `venue`, as an incremental fold sees it: only an `open` or `executed`
 /// listing moves. Run only while the index is [`ready`].

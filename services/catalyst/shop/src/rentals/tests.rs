@@ -1984,6 +1984,133 @@ async fn an_extended_rent_in_custody_ends_after_all_of_its_days() {
     }
 }
 
+/// No fold would close such a listing until another event of its asset or
+/// lessor, and it would hold the asset's one open place.
+#[tokio::test]
+async fn a_listing_whose_nonce_is_spent_or_signature_used_is_refused_and_not_stored() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    publish_land(&pool).await;
+    let w = wallet();
+    let path = "/v1/rentals-listings";
+    let state = state_over(pool.clone(), Some(market()), true);
+    let mut listing = creation("42", "");
+    listing.signature = sign_listing(&w, &listing).await;
+    let post = |listing: RentalListingCreation| {
+        let (state, w) = (state.clone(), &w);
+        async move {
+            let headers = signed_headers(w, "post", path).await;
+            send(
+                router(state),
+                "POST",
+                path,
+                headers,
+                Some(creation_json(&listing)),
+            )
+            .await
+        }
+    };
+    transfer(&pool, LAND, "42", &w.address, 3, 1_700_000_000).await;
+    // The walk is past the publication, and the events below are too.
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id) VALUES ('rentals','ethereum',0,100,90,timezone('UTC',now()),true,1)")
+        .execute(&pool).await.unwrap();
+    let raise = |kind: &'static str,
+                 signer: Option<String>,
+                 token: Option<&'static str>,
+                 index: i32| {
+        let pool = &pool;
+        async move {
+            sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,new_index,tx_hash)
+                VALUES ('ethereum',95,(SELECT count(*) FROM shop.rental_event),1700000095,$1,$2,$3,$4::numeric,$5,$6,'0x01')")
+                .bind(RENTALS).bind(kind).bind(token.map(|_| LAND)).bind(token).bind(signer).bind(index)
+                .execute(pool).await.unwrap();
+        }
+    };
+    let clear = || async {
+        sqlx::query("DELETE FROM shop.rental_event")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let refused = |answer: (StatusCode, HeaderMap, Value), what: &str| {
+        assert_eq!(answer.0, StatusCode::BAD_REQUEST, "{what}: {}", answer.2);
+        let error = answer.2["error"].as_str().unwrap().to_string();
+        assert!(
+            error.contains("no longer accepts this signature"),
+            "{what}: {error}"
+        );
+    };
+    let me = || Some(w.address.clone());
+
+    // The listing is signed with the contract, signer and asset nonces 0, 1, 2.
+    raise("contract_index_updated", None, None, 1).await;
+    refused(post(listing.clone()).await, "contract nonce");
+    clear().await;
+    raise("signer_index_updated", me(), None, 2).await;
+    refused(post(listing.clone()).await, "signer nonce");
+    clear().await;
+    raise("asset_index_updated", me(), Some("42"), 3).await;
+    refused(post(listing.clone()).await, "asset nonce");
+    clear().await;
+    // Rented, and ended, before the lessor got the asset back.
+    sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,tx_hash)
+        VALUES ('ethereum',2,0,1600000000,$1,'rented',$2,42,$3,$4,1,1,lower($5),'0x02')")
+        .bind(RENTALS).bind(LAND).bind(&w.address).bind(ESTATE).bind(&listing.signature)
+        .execute(&pool).await.unwrap();
+    refused(post(listing.clone()).await, "used signature");
+    clear().await;
+    assert_eq!(counts(&pool, "42").await, (0, 0, 0, 0));
+
+    // A window committed while the request runs counts too.
+    let mut window = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM shop.chain_cursor WHERE indexer='rentals' FOR UPDATE",
+    )
+    .fetch_one(&mut *window)
+    .await
+    .unwrap();
+    let headers = signed_headers(&w, "post", path).await;
+    let (app, body) = (router(state.clone()), creation_json(&listing));
+    let create = tokio::spawn(async move { send(app, "POST", path, headers, Some(body)).await });
+    wait_for_blocked_request(&pool, pid).await;
+    sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,signer,new_index,tx_hash)
+        VALUES ('ethereum',101,0,1700000101,$1,'signer_index_updated',$2,2,'0x03')")
+        .bind(RENTALS).bind(&w.address).execute(&mut *window).await.unwrap();
+    window.commit().await.unwrap();
+    refused(create.await.unwrap(), "a concurrent window");
+    clear().await;
+    assert_eq!(counts(&pool, "42").await, (0, 0, 0, 0));
+
+    // Its own nonces, another lessor's and another asset's leave it valid.
+    raise("contract_index_updated", None, None, 0).await;
+    raise("signer_index_updated", me(), None, 1).await;
+    raise("signer_index_updated", Some(LESSOR.into()), None, 9).await;
+    raise("asset_index_updated", me(), Some("42"), 2).await;
+    raise("asset_index_updated", me(), Some("43"), 9).await;
+    raise("asset_index_updated", Some(LESSOR.into()), Some("42"), 9).await;
+    let (status, _, body) = post(listing).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // A lessor relisting an asset the contract still holds.
+    transfer(&pool, LAND, "43", RENTALS, 4, 1_700_000_000).await;
+    sqlx::query("UPDATE shop.chain_cursor SET folded_block=100 WHERE indexer='rentals'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,tx_hash)
+        VALUES ('ethereum',4,0,1700000000,$1,'rented',$2,43,$3,$4,1,1,'0x43','0x04')")
+        .bind(RENTALS).bind(LAND).bind(&w.address).bind(ESTATE).execute(&pool).await.unwrap();
+    let mut relisting = creation("43", "");
+    relisting.signature = sign_listing(&w, &relisting).await;
+    refused(post(relisting.clone()).await, "relisting");
+    assert_eq!(counts(&pool, "43").await, (0, 0, 0, 0));
+    relisting.nonces[2] = "9".into();
+    relisting.signature = sign_listing(&w, &relisting).await;
+    let (status, _, body) = post(relisting).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn post_rejects_custody_from_a_replaced_rentals_publication() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {

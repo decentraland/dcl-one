@@ -462,6 +462,13 @@ pub async fn create_rentals_listing(
 
     match inserted {
         Ok(listing) => {
+            let id =
+                uuid::Uuid::parse_str(&listing.id).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            if super::index::already_closed(&mut tx, chain, id).await? {
+                return Err(ApiError::bad_request(
+                    "The Rentals contract no longer accepts this signature: it was used, or one of its nonces was raised",
+                ));
+            }
             tx.commit().await?;
             crate::jobs::hint(
                 state.db.pool(),

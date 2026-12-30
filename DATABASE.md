@@ -10030,7 +10030,12 @@ authorize the direct owner and returns 401 when a third party owns the token.
 It checks the observed LAND revision in the insertion transaction. During a
 Rentals outage an existing open listing still returns 409. A listing by a lessor whose asset is in Rentals
 custody requires a published Rentals cursor and a rent at or after the LAND
-transfer into custody. PATCH rechecks a current custody observation when a
+transfer into custody. Create refuses with 400 a listing whose signature the
+Rentals log already used or whose nonces it already raised: no fold would
+close it until another event touched its asset or lessor. After the insert it
+takes the shared cursor lock and reads the one-listing verdict over every
+stored event, published or not, so the fold of any later window sees the row.
+PATCH rechecks a current custody observation when a
 later Rentals publication names the lessor, even if its first refresh already
 saved the transfer time. The status job reads the Rentals publication and
 the rent in its LAND snapshot. A dissolution write locks the asset and
@@ -10120,8 +10125,8 @@ Invariants:
   writes no listing. It records the Sepolia owner generation only when
   missing or changed and always checks ownership before commit. A rebuild, including a Sepolia owner
   generation's first fold, always runs the verdict query.
-- Every statement in the fold's transaction, and in the refresh route's
-  one-listing fold, is planned for its own values
+- Every statement in the fold's transaction, in the refresh route's
+  one-listing fold and in the create route's verdict is planned for its own values
   (`plan_cache_mode = force_custom_plan`). A statement prepared on a pooled
   connection may switch to a generic plan after its fifth execution there,
   and a generic plan cannot see the bounds: the probe above would read the
