@@ -54,8 +54,8 @@ use dcl_scene_authoring::prebuilt::{
     ChunkCheckError, RegistryManifest, SMART_REGISTRY_KEYS, verify_chunk_bytes,
 };
 use dcl_scene_authoring::{
-    COMPOSITE_FILE_MAX_BYTES, ContainmentError, SDK_BOOT, SceneFiles, entity_names,
-    entrypoint_code, find_composites, is_pruned_dir, write_loader_then_cleanup,
+    COMPOSITE_FILE_MAX_BYTES, ContainmentError, Levels, SDK_BOOT, SceneFiles, entity_names,
+    entrypoint_code, find_composites, has_level_modules, is_pruned_path, write_loader_then_cleanup,
 };
 use rolldown::Bundler;
 use rolldown::plugin::Plugin;
@@ -241,14 +241,18 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         all_composites(&scene, opts.ignore_composite)?,
     )?;
     write(&work.join("sdk-boot.js"), SDK_BOOT)?;
+    let levels = match opts.ignore_composite {
+        true => None,
+        false => loadable_levels(root, &scene, &mut warnings),
+    };
     // entrypoint::scripts, and its part of prebuilt::scene_needs_smart_chunk.
     let mut scripts = if opts.ignore_composite {
         Default::default()
     } else {
-        dcl_scene_authoring::scripts(&scene, &root.display().to_string())
+        dcl_scene_authoring::scripts(&scene, &root.display().to_string(), levels.as_ref())
     };
     let editor_scene = is_editor_scene(root);
-    let has_scripts = !scripts.is_empty();
+    let has_scripts = !scripts.is_empty() || levels.is_some();
     warnings.append(&mut scripts.skipped);
     let entrypoint = work.join("entrypoint.ts");
     write(
@@ -385,6 +389,16 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         unresolved,
         warnings,
     })
+}
+
+/// The scene's levels, unless its SDK can't load them (dcl-scene-cli `split::can_load_levels`).
+fn loadable_levels(root: &Path, scene: &SceneDir, warnings: &mut Vec<String>) -> Option<Levels> {
+    let is_supported = || {
+        let registry = std::fs::read_to_string(root.join(SDK_REGISTRY)).ok();
+        let manifest = registry.and_then(|raw| RegistryManifest::parse(&raw).ok());
+        manifest.is_some_and(|manifest| has_level_modules(&manifest))
+    };
+    dcl_scene_authoring::levels(scene).loadable(is_supported, warnings)
 }
 
 fn load_scene_json(root: &Path) -> Result<Value> {
@@ -796,8 +810,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, warnings: &mut Vec<Strin
         };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if file_type.is_dir() {
-            if !is_pruned_dir(&name) {
+            if !is_pruned_path(&rel) {
                 walk(root, &path, out, warnings);
             }
             continue;
@@ -805,11 +824,6 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, warnings: &mut Vec<Strin
         if file_type.is_symlink() && path.is_dir() {
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
         if name.ends_with(".composite")
             && !name.starts_with('.')
             && path.metadata().map(|m| m.len()).unwrap_or(0) > COMPOSITE_FILE_MAX_BYTES

@@ -21,9 +21,9 @@ use crate::credits::errors::ApiError;
 use crate::credits::packs::{MAX_PACK_QUANTITY, PackRow, parse_marketplace_source};
 use crate::shared::signed_fetch::AUTH_TIMESTAMP_HEADER;
 
-/// What an order lookup answers when the order has no record for this signer. The shop UI tells "no such order" from
-/// any other 404 (a gateway's route) by it (library/ui/apps/shop `credits/payments-stripe.ts`, `isOrderNotFound`), so the two
-/// must change together; `order_not_found_wire_body` pins it.
+/// The Shop client uses this body to distinguish a missing order for this signer from a gateway 404.
+/// Keep it in sync with `isOrderNotFound` in `library/ui/apps/shop/credits/payments-stripe.ts`.
+/// `order_not_found_wire_body` checks the response.
 const ORDER_NOT_FOUND: &str = "order not found";
 
 #[derive(Debug, Deserialize)]
@@ -174,7 +174,7 @@ pub async fn create_checkout(
             .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?
             .from_source(source);
 
-        let order_id = format!("ord_{}", random_32_hex());
+        let order_id = format!("ord_{}", random_32_hex()?);
         let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
         // Fixed here and saved with the purchase: a replay of this signed request sends the same form.
         let expires_at = std::time::SystemTime::now()
@@ -424,7 +424,7 @@ async fn resume(
 /// unauthenticated (a browser redirect), so nothing is taken on the
 /// client's word. For a pending order the session is expired at Stripe
 /// first, as `cancel` does: leaving the hosted page through its cancel link
-/// ends that checkout, whoever follows the link (the order id is 128-bit
+/// ends that checkout, whoever follows the link (the order id is 256-bit
 /// random). The session is then read back (also when the expire fails), and
 /// the order retired only when Stripe explicitly reports it expired and unpaid.
 /// A complete session may still be processing its payment. An order

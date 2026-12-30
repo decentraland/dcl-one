@@ -143,21 +143,19 @@ pub(super) async fn lock_carry(conn: &mut PgConnection, world: &str) -> Result<(
 /// decided last for the retired scenes that held `parcels` (all of a new
 /// identity's, only the gained ones of a kept one's), each on its own: of the
 /// last decision per parcel, whoever held it last, the newest, and a disable
-/// before an enable. `updated_at` is of the whole row, so a rating's own time
-/// and author come from its log row, if it has one, and a disable's time is
-/// `disabled_at`. An enable, and a rating without a log row, count at the
-/// latest from the scene's retirement: a decision on another field may have
-/// moved the row after it.
-/// That log row is the newest with the rating in force that is no later than
-/// the overlay row (a rating the scene did not take is logged too); its copy
-/// under `identity` keeps the time and the author for the next carry.
+/// before an enable. `updated_at` is of the whole row, so each counts from its
+/// own time: a disable or an enable from `disabled_at`, and a rating, with its
+/// author, from its log row, the newest one with the rating in force that the
+/// scene took. `identity` keeps both times for the next carry.
+/// Without its own time a decision counts from `updated_at`, or from the
+/// scene's retirement when that is earlier. A log row that does not say whether
+/// it was taken counts when it is no later than the overlay row.
 /// A rating older than the operator's rating of the whole world, timed the
 /// same way, does not carry over: a scene without one shows the world's.
 /// `set_by` and `updated_at` go together: the rating's when it is newer than
-/// the disable or enable, else that one's, with the time it counts from. An
-/// enable carried with a newer rating therefore counts from the rating's time
-/// in the next carry. A field already decided for `identity` stays, however
-/// old, and so does its row's pair when it is newer.
+/// the row the disable or enable comes from, else that row's. A field already
+/// decided for `identity` stays, however old, and so does its row's pair when
+/// it is newer.
 /// `$3` is unnested: as an `ANY` array a generic plan would compare every parcel
 /// with every parcel.
 async fn carry_moderation(
@@ -182,7 +180,7 @@ async fn carry_moderation(
          world AS ( \
            SELECT COALESCE(l.created_at, m.updated_at) AS rated_at FROM explore.place_moderation m \
            LEFT JOIN LATERAL (SELECT created_at FROM explore.place_content_ratings \
-                              WHERE entity_id = m.place_id AND update_rating = m.content_rating AND created_at <= m.updated_at \
+                              WHERE entity_id = m.place_id AND update_rating = m.content_rating AND (taken OR (taken IS NULL AND created_at <= m.updated_at)) \
                               ORDER BY created_at DESC LIMIT 1) l ON true \
            WHERE m.place_id = $2 AND m.content_rating IS NOT NULL), \
          rating AS ( \
@@ -190,19 +188,19 @@ async fn carry_moderation(
                   l.entity_type, l.original_rating, l.comment \
            FROM held h \
            LEFT JOIN LATERAL (SELECT * FROM explore.place_content_ratings \
-                              WHERE entity_id = h.place_id AND update_rating = h.content_rating AND created_at <= h.updated_at \
+                              WHERE entity_id = h.place_id AND update_rating = h.content_rating AND (taken OR (taken IS NULL AND created_at <= h.updated_at)) \
                               ORDER BY created_at DESC LIMIT 1) l ON true \
            WHERE h.content_rating IS NOT NULL AND (SELECT content_rating FROM own) IS NULL \
              AND NOT EXISTS (SELECT 1 FROM world WHERE rated_at > COALESCE(l.created_at, h.decided_at)) \
            ORDER BY rated_at DESC, h.retired_at DESC LIMIT 1), \
          logged AS ( \
-           INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at) \
-           SELECT gen_random_uuid(), $1, entity_type, original_rating, content_rating, rated_by, comment, rated_at \
+           INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at, taken) \
+           SELECT gen_random_uuid(), $1, entity_type, original_rating, content_rating, rated_by, comment, rated_at, true \
            FROM rating WHERE entity_type IS NOT NULL) \
          INSERT INTO explore.place_moderation AS m (place_id, disabled, content_rating, reason, set_by, updated_at, disabled_at) \
          SELECT $1, d.disabled, r.content_rating, d.reason, \
-                CASE WHEN r.rated_at > d.decided_at THEN r.rated_by ELSE COALESCE(d.set_by, r.rated_by) END, \
-                GREATEST(d.decided_at, r.rated_at), d.disabled_at \
+                CASE WHEN r.rated_at > GREATEST(d.decided_at, d.disabled_at) THEN r.rated_by ELSE COALESCE(d.set_by, r.rated_by) END, \
+                GREATEST(d.decided_at, d.disabled_at, r.rated_at), COALESCE(d.disabled_at, d.decided_at) \
          FROM disable d FULL JOIN rating r ON true \
          ON CONFLICT (place_id) DO UPDATE SET \
            disabled = COALESCE(m.disabled, EXCLUDED.disabled), \
@@ -365,7 +363,7 @@ mod tests {
         let decide = async |id: Uuid, disabled: bool, rating: Option<&str>| {
             sqlx::query(
                 "INSERT INTO explore.place_moderation (place_id, disabled, content_rating, highlighted, reason, set_by, disabled_at) \
-                 VALUES ($1, $2, $3, true, 'moderation', 'operator', CASE WHEN $2 THEN timezone('UTC', now()) END) \
+                 VALUES ($1, $2, $3, true, 'moderation', 'operator', timezone('UTC', now())) \
                  ON CONFLICT (place_id) DO UPDATE SET disabled = EXCLUDED.disabled, content_rating = COALESCE(EXCLUDED.content_rating, explore.place_moderation.content_rating), disabled_at = EXCLUDED.disabled_at",
             )
             .bind(id.to_string())
@@ -400,7 +398,7 @@ mod tests {
                 None,
                 Some("moderation".to_owned()),
                 "operator".to_owned(),
-                disabled,
+                true,
             ))
         };
 
@@ -565,7 +563,7 @@ mod tests {
         // author and time the row has.
         type Carried = (Option<bool>, Option<&'static str>, Option<&'static str>);
         type Case = (&'static str, Vec<(usize, Decision)>, Carried, usize);
-        let cases: [Case; 5] = [
+        let cases: [Case; 7] = [
             (
                 "a scene disabled after the other one was rated",
                 vec![(0, rate("E")), (1, rate("R")), (0, disable("moderation"))],
@@ -574,7 +572,7 @@ mod tests {
             ),
             (
                 "an enabled scene and a newer rated one",
-                vec![(0, enable), (1, rate("R"))],
+                vec![(0, enable.clone()), (1, rate("R"))],
                 (Some(false), None, Some("R")),
                 1,
             ),
@@ -599,6 +597,30 @@ mod tests {
                 ],
                 (Some(true), Some("moderation"), Some("R")),
                 2,
+            ),
+            (
+                "the same, disabled again for another reason",
+                vec![
+                    (0, rate("T")),
+                    (0, disable("moderation")),
+                    (1, rate("R")),
+                    (0, rate("T")),
+                    (0, disable("opt_out")),
+                ],
+                (Some(true), Some("opt_out"), Some("R")),
+                4,
+            ),
+            (
+                "the same, then enabled",
+                vec![
+                    (0, rate("T")),
+                    (0, disable("moderation")),
+                    (1, rate("R")),
+                    (0, rate("T")),
+                    (0, enable.clone()),
+                ],
+                (Some(false), None, Some("R")),
+                4,
             ),
             (
                 "a scene rated after the other one was disabled",
@@ -694,7 +716,7 @@ mod tests {
             Last,
             (Option<bool>, Option<&'static str>),
         );
-        let cases: [Case; 6] = [
+        let cases: [Case; 7] = [
             (
                 "the older one rated again",
                 [Some(rate("T")), None],
@@ -716,6 +738,12 @@ mod tests {
             (
                 "the older one enabled",
                 [Some(disabled(true)), None],
+                (0, disabled(false)),
+                (Some(false), None),
+            ),
+            (
+                "the older one enabled, the later one disabled before",
+                [None, Some(disabled(true))],
                 (0, disabled(false)),
                 (Some(false), None),
             ),
@@ -768,14 +796,15 @@ mod tests {
             }
             decide(&scenes[last.0], &last.1).await;
             let next = deploy("e3").await;
-            let got: (Option<bool>, Option<String>) = sqlx::query_as(
-                "SELECT disabled, content_rating FROM explore.place_moderation WHERE place_id = $1",
+            let got: (Option<bool>, Option<String>, bool) = sqlx::query_as(
+                "SELECT disabled, content_rating, updated_at >= COALESCE(disabled_at, updated_at) \
+                 FROM explore.place_moderation WHERE place_id = $1",
             )
             .bind(&next)
             .fetch_one(&pool)
             .await
             .unwrap();
-            if (got.0, got.1.as_deref()) != *expected {
+            if (got.0, got.1.as_deref()) != *expected || !got.2 {
                 wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
             }
         }
@@ -784,7 +813,8 @@ mod tests {
 
     /// Of a retired scene's rating and one of the whole world the newer holds,
     /// for a kept scene that gains the parcel and for a new one. A highlight of
-    /// the world does not make its rating newer, and a disable carries anyway.
+    /// the world does not make its rating newer, nor does one sent again that
+    /// the disabled world did not take, and a disable carries anyway.
     #[tokio::test]
     async fn a_newer_rating_of_the_whole_world_is_not_hidden() {
         use super::super::moderation::{Context, Decision, Target, apply_with};
@@ -820,18 +850,22 @@ mod tests {
             };
             let retired = deploy("e1", &["0,0"]).await;
             let rate = |code: &str| Decision::Rating(code.to_owned());
+            let disable = Decision::Disabled {
+                disabled: true,
+                reason: Some("moderation".to_owned()),
+            };
             if world_last {
                 decide(Target::Place(&retired), rate("T")).await;
                 decide(Target::World(&world), rate("R")).await;
             } else {
                 decide(Target::World(&world), rate("R")).await;
                 decide(Target::Place(&retired), rate("T")).await;
+                decide(Target::World(&world), disable.clone()).await;
+                let (place, again) = (Target::Place(&world), rate("R"));
+                let refused = apply_with(&pool, place, &again, "operator", Context::default());
+                assert!(!refused.await.unwrap().unwrap().written);
                 decide(Target::World(&world), Decision::Highlighted(true)).await;
             }
-            let disable = Decision::Disabled {
-                disabled: true,
-                reason: Some("moderation".to_owned()),
-            };
             decide(Target::Place(&retired), disable).await;
             let mut conn = pool.acquire().await.unwrap();
             let undeployed = retire_orphans(&mut conn, std::slice::from_ref(&world)).await;
@@ -981,33 +1015,92 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// An enable carried from a retired scene keeps the time it counts from, not
-    /// that of a later highlight there: a disable decided in between wins.
+    /// An enable counts from the time it was decided, not from that of a later
+    /// highlight or of a rating carried with it: a disable decided in between
+    /// wins. One stored without its time counts from the scene's retirement.
     #[tokio::test]
     async fn a_carried_enable_is_no_newer_than_it_was() {
         use super::super::moderation::{Decision, Target, apply};
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        let world = "carried.dcl.eth";
-        let first = stand(&pool, world, "e1", &["0,0", "0,1"]).await;
-        decide(&pool, first, Some(false), None).await;
-        undeploy(&pool, world).await;
-        let second = stand(&pool, world, "e2", &["0,0"]).await;
-        decide(&pool, second, Some(true), None).await;
-        undeploy(&pool, world).await;
-        let highlight = Decision::Highlighted(true);
-        let id = first.to_string();
-        let applied = apply(&pool, Target::Place(&id), &highlight, "operator").await;
-        assert!(applied.unwrap().is_some());
+        let highlight = async |id: Uuid| {
+            let (id, highlight) = (id.to_string(), Decision::Highlighted(true));
+            let applied = apply(&pool, Target::Place(&id), &highlight, "operator").await;
+            assert!(applied.unwrap().is_some());
+        };
+        let (retired, standing, rated) = ("highlighted once retired", "highlighted", "rated");
+        let mut wrong = Vec::new();
+        for timed in [true, false] {
+            for later in [retired, standing, rated] {
+                let world = format!("{}-{timed}.dcl.eth", later.replace(' ', "-"));
+                let first = stand(&pool, &world, "e1", &["0,0", "0,1"]).await;
+                decide(&pool, first, Some(false), None).await;
+                sqlx::query("UPDATE explore.place_moderation SET disabled_at = NULL WHERE place_id = $1 AND NOT $2")
+                    .bind(first.to_string())
+                    .bind(timed)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                undeploy(&pool, &world).await;
+                tokio::time::sleep(CLOCKS).await;
+                let second = stand(&pool, &world, "e2", &["0,0"]).await;
+                decide(&pool, second, Some(true), None).await;
+                undeploy(&pool, &world).await;
+                if later == retired {
+                    highlight(first).await;
+                }
+                let mut footprint = vec!["0,1"];
+                if later == rated {
+                    footprint.push("0,2");
+                    let other = stand(&pool, &world, "e3", &["0,2"]).await;
+                    decide(&pool, other, None, Some("R")).await;
+                    undeploy(&pool, &world).await;
+                }
 
-        let third = stand(&pool, world, "e3", &["0,1"]).await;
-        assert_eq!(decided(&pool, third).await, Some((Some(false), None, None)));
-        assert_eq!(stand(&pool, world, "e4", &["0,1", "0,0"]).await, third);
+                let third = stand(&pool, &world, "e4", &footprint).await;
+                let rating = (later == rated).then(|| "R".to_owned());
+                let enabled = Some((Some(false), None, rating.clone()));
+                assert_eq!(decided(&pool, third).await, enabled);
+                footprint.push("0,0");
+                assert_eq!(stand(&pool, &world, "e5", &footprint).await, third);
+                if later == standing {
+                    highlight(third).await;
+                }
+                undeploy(&pool, &world).await;
+                let next = stand(&pool, &world, "e6", &["0,0"]).await;
+                let got = decided(&pool, next).await;
+                if got != Some((Some(true), Some("moderation".to_owned()), rating)) {
+                    wrong.push(format!("{later}, with its time {timed}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A rating counts from its own time also when the row holds an earlier one,
+    /// as after a decision by a replica whose clock is behind.
+    #[tokio::test]
+    async fn a_rating_is_no_older_than_it_was() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "clocks.dcl.eth";
+        let older = stand(&pool, world, "e1", &["0,1"]).await;
+        decide(&pool, older, None, Some("T")).await;
         undeploy(&pool, world).await;
-        let next = stand(&pool, world, "e5", &["0,0"]).await;
-        let disabled = Some((Some(true), Some("moderation".to_owned()), None));
-        assert_eq!(decided(&pool, next).await, disabled);
+        tokio::time::sleep(CLOCKS).await;
+        let newer = stand(&pool, world, "e2", &["0,0"]).await;
+        decide(&pool, newer, None, Some("R")).await;
+        sqlx::query("UPDATE explore.place_moderation SET updated_at = updated_at - interval '1 hour' WHERE place_id = $1")
+            .bind(newer.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        undeploy(&pool, world).await;
+        let next = stand(&pool, world, "e3", &["0,0", "0,1"]).await;
+        let rated = Some((None, None, Some("R".to_owned())));
+        assert_eq!(decided(&pool, next).await, rated);
     }
 
     /// Retires every scene of `world`, as an undeploy does.
@@ -1152,9 +1245,11 @@ mod tests {
 
     /// What an operator decided for the kept scene stays, whether it is older or
     /// newer than the decision for the parcels it gains; the other field is
-    /// filled.
+    /// filled. The next scene on the gained parcel takes the newer one, also
+    /// when the kept scene was highlighted in between.
     #[tokio::test]
     async fn a_scene_that_gains_a_parcel_keeps_its_own_decisions() {
+        use super::super::moderation::{Decision, Target, apply};
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -1178,6 +1273,18 @@ mod tests {
                 }
                 assert_eq!(stand(&pool, &world, "e3", &["0,0", "0,1"]).await, kept);
                 assert_eq!(decided(&pool, kept).await, *expected, "{world}");
+
+                let (id, highlight) = (kept.to_string(), Decision::Highlighted(true));
+                let applied = apply(&pool, Target::Place(&id), &highlight, "operator").await;
+                assert!(applied.unwrap().is_some());
+                undeploy(&pool, &world).await;
+                let next = stand(&pool, &world, "e4", &["0,1"]).await;
+                let last = if older {
+                    fields(true, "R")
+                } else {
+                    expected.clone()
+                };
+                assert_eq!(decided(&pool, next).await, last, "after {world}");
             }
         }
     }

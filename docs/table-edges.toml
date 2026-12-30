@@ -1,5 +1,5 @@
 # The tables a backend module reaches in a schema another module owns, by shared SQL
-# (AGENTS.md "Ownership"), and the triggers that run one module's function in another
+# (docs/ownership/, indexed by AGENTS.md "Ownership"), and the triggers that run one module's function in another
 # module's write. tooling/table-edge-check.py reads the SQL of services/catalyst (the string
 # literals and .sql files of each module outside its tests) and the statements of the fresh
 # schema (schemas/NN_*.sql), and fails on an edge this file lacks and on a listed edge the
@@ -8,7 +8,7 @@
 # An edge here is a recorded fact, not an approval: it says the module names the table,
 # for a read or a write. Adding one is a design decision. Prefer the owner's interface
 # (a trait the lower layer owns, wired in src/serve_adapters.rs), and when shared SQL is
-# the right tool, add the edge with the AGENTS.md and DATABASE.md text that states its
+# the right tool, add the edge with the docs/ownership/ and DATABASE.md text that states its
 # columns in the same change.
 #
 # A table is any `schema.table` the files of schemas/ create (the fresh schema, its
@@ -81,7 +81,6 @@ chain_index = [
   "shop.third_party_registry_event",
 ]
 comms = [
-  "content.active_pointers",
   "content.deployments",
   "explore.place",
   "explore.place_indexed",
@@ -216,17 +215,15 @@ shared = [
   "social.user_bans",
 ]
 shop = [
-  "camera_reel.photo_events",
   "content.active_pointers",
   "content.deployments",
-  "explore.event",
-  "explore.mirror_state",
   "land_authz.authz_event",
   "land_authz.estate_land",
   "land_authz.index_cursor",
   "land_authz.token_name_rank",
   "land_authz.token_rank",
   "land_authz.token_right",
+  "meta.projection_revisions",
   "ops.admin_audit",
   "social.notifications",
   "social.subscriptions",
@@ -274,25 +271,25 @@ worlds = [
 # path"), or it reads a fact the owner publishes ("reads"). A pair of the first kind is a
 # table in the wrong schema, not a dependency.
 [upward]
-"builder -> shop" = "reads: the Polygon catalogue and its mirror state, for a collection's chain state (AGENTS.md, builder)"
+"builder -> shop" = "reads: the Polygon catalogue and its mirror state, for a collection's chain state (docs/ownership/builder.md)"
 "chain_index -> shop" = "keeps: the chain indexes write the catalogue, committee, third-party and curation repair tables that shop and builder read"
-"comms -> social" = "keeps: the gatekeeper's room, webhook, island, moderation, report, stream, voice and World password admission tables live in the social schema; it also locks social.communities for a community voice chat"
+"comms -> social" = "keeps: the gatekeeper's room, webhook, island, moderation, report, stream, voice and World password admission tables live in the social schema; it also locks social.communities for a community voice chat and reads there whether the community is still open"
 "comms -> worlds" = "reads: the world row an admission locks and the world scene a stream key binds to"
-"content -> social" = "triggers: each insert of a profile deployment runs Social's function that queues its profile image job, while a profile-images worker was seen in the last seven days (AGENTS.md, social)"
+"content -> social" = "triggers: each insert of a profile deployment runs Social's function that queues its profile image job, while a profile-images worker was seen in the last seven days (docs/ownership/social.md)"
 "content -> worlds" = "reads: a legacy thumbnail hash's blob, to serve it from /contents"
 "explore -> root" = "reads: the presence archive's latest visitors and occupancy for place visits; keeps: the file publication ledger of the asset-bundle and imposter mounts (ADR 2026-11-24 node volume layout)"
 "explore -> shop" = "reads: a collection item's name, image and supplies, for the OpenSea metadata resolver"
-"explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (AGENTS.md, explore); triggers: each write of a local event runs Social's community ranking functions"
-"explore -> worlds" = "reads: world scenes and their identities for place identities, whether this node hosts a world, and the world row that an operator's decision on a scene locks"
+"explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (docs/ownership/explore.md); triggers: each write of a local event runs Social's community ranking functions"
+"explore -> worlds" = "reads: world scenes and their identities for place identities, whether this node hosts a world, the names of the worlds it holds, and the world row that an operator's decision on a scene locks"
 "jobs -> root" = "keeps: the job lease fence row a fenced transaction checks"
 "land_authz -> shop" = "reads: LAND data names, to rank tokens by name; triggers: writes to its right and event tables run Shop's account listing capture, and a truncate of its right, event, estate or cursor table runs Shop's reset guard"
-"message_router -> social" = "reads: a community's members and state, for a packet's audience (AGENTS.md, comms)"
+"message_router -> social" = "reads: a community's members and state, for a packet's audience (docs/ownership/comms.md)"
 "price -> shop" = "keeps: the price snapshots, overrides and their audit in the economy schema"
 "shared -> explore" = "shared path: sign-in request relays and the feature-flag reader every area uses"
 "shared -> root" = "shared path: the admin audit writer and the fleet rate-limit buckets"
-"shared -> social" = "shared path: the notification writer (AGENTS.md) and the ban and community membership checks of shared::identity"
+"shared -> social" = "shared path: the notification writer (docs/ownership/social.md) and the ban and community membership checks of shared::identity"
 "shop -> root" = "writes: a credits grant's admin audit row in the grant's own statement"
-"social -> shop" = "reads: the badge processor's sales, items and index cursors (AGENTS.md, social)"
+"social -> shop" = "reads: the badge processor's sales, items and index cursors (docs/ownership/social.md)"
 "storage -> camera_reel" = "reads: withheld photo hashes, so the blob store refuses to serve them"
 "storage -> content" = "reads: the content deny list, so the blob store refuses to serve it"
 "storage -> root" = "keeps: the handoff pins that keep a blob alive while the gateway opens it after the API's answer"
@@ -322,4 +319,5 @@ worlds = [
   "land_authz.order_long_names",
   "land_authz.rank_land_name",
 ]
+"shop.moderated_assets" = ["meta.advance_projection_revision"]
 "worlds.world_scenes" = ["explore.clear_world_removal_admin_keys"]

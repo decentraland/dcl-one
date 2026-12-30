@@ -16,16 +16,11 @@
 //!   update changed it (a request for the visibility it already has records
 //!   nothing).
 //!
-//! Trial writers can record a terminal receipt in the publication transaction.
-//! Otherwise uploads schedule a best-effort `photo_taken` hint after commit.
-//! The Credits photo-goal handler reads `photo-taken` rows with a bounded
-//! cursor and periodic reconciliation for transactions that commit late.
 //! The test-only `read_after` helper checks the outbox's ordered read shape.
 //! The outbox keeps no per-consumer state.
 //! Rows older than [`RETENTION`] are deleted by the fleet-wide
 //! `camera-photo-events-retention` job ([`spawn_retention_job`]), so a
-//! consumer that falls further behind misses events. The Credits program
-//! also records its own receipt and progress transactionally.
+//! consumer that falls further behind misses events.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,25 +111,26 @@ pub fn photo_privacy_changed(
     })
 }
 
-/// Use publication time for Credits eligibility. The upload transaction can
-/// start before lock waits and blob storage, even in a different season.
+/// Use publication time. Lock waits and blob storage can take place
+/// long after the transaction started.
 pub(crate) async fn record<'e>(
     executor: impl PgExecutor<'e>,
     kind: &str,
     photo_id: Uuid,
     user_address: &str,
     payload: &Value,
-) -> Result<(i64, chrono::DateTime<chrono::Utc>, String), sqlx::Error> {
-    sqlx::query_as(
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
         "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload, created_at) \
-         VALUES ($1, $2, $3, $4, statement_timestamp()) RETURNING id, created_at, user_address",
+         VALUES ($1, $2, $3, $4, statement_timestamp())",
     )
     .bind(kind)
     .bind(photo_id)
     .bind(user_address.to_lowercase())
     .bind(sqlx::types::Json(payload))
-    .fetch_one(executor)
-    .await
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// Up to `limit` events with an id above `after_id`, in id order. An id is

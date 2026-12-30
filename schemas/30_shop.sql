@@ -122,6 +122,8 @@ CREATE TABLE shop.trade_assets (
     contract_address varchar(42) NOT NULL,
     beneficiary varchar(42),
     extra text,
+    -- Orders a trade's assets as their writer received them: the node stores an
+    -- asset a millisecond after the one before it, an import keeps its source's.
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
     CONSTRAINT trade_assets_id_contract_key UNIQUE (id, contract_address),
     CONSTRAINT trade_assets_asset_type_known CHECK (asset_type IN (1, 2, 3, 4))
@@ -461,8 +463,9 @@ CREATE TABLE shop.picks (
     CONSTRAINT picks_user_lowercase CHECK (user_address = lower(user_address))
 );
 
--- The per-list page (WHERE list_id ORDER BY created_at DESC).
-CREATE INDEX picks_list_id_idx ON shop.picks (list_id, created_at DESC);
+-- One user's picks of a list, and every pick of a list. All users share the
+-- default list.
+CREATE INDEX picks_list_id_idx ON shop.picks (list_id, user_address);
 
 -- The catalog's pick counts: GROUP BY item_id WHERE item_id = ANY($1).
 CREATE INDEX picks_item_idx ON shop.picks (item_id);
@@ -533,6 +536,41 @@ CREATE TABLE shop.moderation_flags (
 
 -- /admin/market/flags?kind= newest first.
 CREATE INDEX moderation_flags_kind_idx ON shop.moderation_flags (target_kind, flagged_at DESC);
+
+-- Operator flags on one asset (shop::market::moderation): a token, or a
+-- collection's item with every copy of it. No read shows an open position on
+-- one and no route helps to buy it; the stored listing summaries keep every
+-- position, so a cleared flag needs no rebuild.
+CREATE TABLE shop.moderated_assets (
+    network text NOT NULL,
+    contract_address character varying(42) NOT NULL,
+    kind text NOT NULL,
+    -- The token id, or the item's id in its collection.
+    asset_id numeric(78,0) NOT NULL,
+    -- An Ethereum item's copies carry this name, not the item's id.
+    wearable_id text,
+    reason text NOT NULL DEFAULT '',
+    flagged_by text NOT NULL,
+    flagged_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT moderated_assets_pkey PRIMARY KEY (network, contract_address, kind, asset_id),
+    CONSTRAINT moderated_assets_network_known CHECK (network IN ('ethereum', 'matic')),
+    CONSTRAINT moderated_assets_contract_known CHECK (contract_address ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT moderated_assets_kind_known CHECK (kind IN ('token', 'item')),
+    CONSTRAINT moderated_assets_wearable_named CHECK ((wearable_id IS NOT NULL) = (kind = 'item' AND network = 'ethereum'))
+);
+
+CREATE TRIGGER moderated_assets_revision_insert
+    AFTER INSERT ON shop.moderated_assets REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_update
+    AFTER UPDATE ON shop.moderated_assets REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_delete
+    AFTER DELETE ON shop.moderated_assets REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_truncate
+    AFTER TRUNCATE ON shop.moderated_assets
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
 
 CREATE TABLE shop.disputes (
     trade_hash text PRIMARY KEY,
@@ -17812,9 +17850,8 @@ CREATE TABLE shop.item_notify_requests (
     CONSTRAINT item_notify_requests_status_known CHECK (status IN ('pending', 'notified', 'unsubscribed'))
 );
 
--- The fan-out's keyset page: WHERE contract_address = $1 AND item_id = $2
--- AND status = 'pending' AND id > $after ORDER BY id LIMIT 100; and the
--- availability watcher's distinct pending items.
+-- The fan-out's pending requests of one item, and the availability watcher's
+-- distinct pending items.
 CREATE INDEX item_notify_requests_pending_idx ON shop.item_notify_requests (contract_address, item_id, id) WHERE status = 'pending';
 
 -- The per-mailbox cap on new requests (case and +tag folded):
@@ -20044,8 +20081,9 @@ CREATE INDEX trade_listing_legs_received_asset ON shop.trade_listing_legs (netwo
 -- write journals its trade (old and new) on every network. `asset` names a
 -- leg's id (old and new), journaled by its detail rows on every network.
 -- `nft` names a token key of `shop.nft`. The drain and the readers map
--- assets and keys to trades on their own snapshot, through current parentage
--- and the legs projected earlier. `rebuild` names a whole network (a
+-- entries to trades on their own snapshot: assets through their current parent
+-- and the legs projected earlier, keys through those legs alone, as a trade
+-- without legs has an entry of its own. `rebuild` names a whole network (a
 -- TRUNCATE, or a statement past 10,000 keys). `network` is lower-case.
 -- Consumed only by the drain that recomputes what it removed; while an entry
 -- is visible its trade is read live, and a `rebuild` (or more than 10,000

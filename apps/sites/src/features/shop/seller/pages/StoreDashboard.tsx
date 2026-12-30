@@ -30,6 +30,7 @@ import {
   StoreRecentSales,
   StoreRewardOwners,
   StoreRoyalties,
+  StoreSalesNotice,
   StoreSalesPanel,
   StoreSkeleton,
   StoreTabsBar,
@@ -47,6 +48,7 @@ import { t } from "@shop/discovery/intl";
 import { shopPath } from "@shop/route-pages";
 import { usdBy, usdOfWei, type StoreCurrency } from "@shop/market/manaUsd";
 import { TopOwnersUnavailableError, type TopOwnersSort } from "@shop/market/storeAudience";
+import type { SaleRow } from "@shop/market/sales";
 import { deltaOf, type Buyer } from "@shop/market/storeMetrics";
 import { resolveRange, type CompareMode, type StoreRange } from "@shop/market/storeRange";
 import type { StoreCollection, StoreItem } from "@shop/market/storeStats";
@@ -64,6 +66,7 @@ import { useCreatorSales, useManaUsdRates, useStore, useStoreComparison, useStor
 import { endSale, isSaleCapped, liveSaleStatus, type CreatorSale } from "../lib/coupons";
 import "./sellerpages.css";
 
+const NO_SALES: SaleRow[] = [];
 const SALES_PER_PAGE = 5;
 const OWNERS_PER_PAGE = 5;
 const ROYALTIES_PER_PAGE = 5;
@@ -167,7 +170,7 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
       onEnded={onEnded}
       errorText={(error) => (error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined)}
       onConfirm={async () => {
-        if (!provider) throw new Error("Sign in with your wallet to end the discount.");
+        if (!provider) throw new Error("The discount can't be ended from this account.");
         try {
           await endSale({ provider, review: attempts.begin(), sale });
         } catch (error) {
@@ -294,12 +297,12 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   const itemUsd = useMemo(
     () =>
       preview
-        ? new Map((stats?.collections ?? []).flatMap((c) => c.items.map((i) => [i.key.toLowerCase(), usdOfWei(i.earnedWei, MOCK_TODAY_RATE)] as const)))
+        ? new Map((stats?.collections ?? []).flatMap((c) => c.items.map((i) => [i.key.toLowerCase(), usdOfWei(i.earnedWei ?? 0n, MOCK_TODAY_RATE)] as const)))
         : // First sales only, like the MANA figure beside it: a resale moves a copy that already sold.
-          usdBy(live.sales.rows, rateBook, (row) => (row.itemId === null || row.type !== "mint" ? null : `${row.contractAddress.toLowerCase()}-${row.itemId}`)).totals,
+          usdBy(live.sales.rows ?? NO_SALES, rateBook, (row) => (row.itemId === null || row.type !== "mint" ? null : `${row.contractAddress.toLowerCase()}-${row.itemId}`)).totals,
     [preview, stats, live.sales.rows, rateBook],
   );
-  const buyerTotals = useMemo(() => usdBy(live.sales.rows, rateBook, (row) => row.buyer.toLowerCase()).totals, [live.sales.rows, rateBook]);
+  const buyerTotals = useMemo(() => usdBy(live.sales.rows ?? NO_SALES, rateBook, (row) => row.buyer.toLowerCase()).totals, [live.sales.rows, rateBook]);
   const buyerUsd = (buyer: Buyer) => (preview ? usdOfWei(buyer.spentWei, MOCK_TODAY_RATE) : (buyerTotals.get(buyer.address.toLowerCase()) ?? null));
   // In dollars the delta compares dollars: a flat month in MANA can be a bad one in dollars, and the reverse.
   const earningsDelta =
@@ -370,7 +373,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
     return href ? [{ type, href }] : [];
   });
   const items = (stats?.collections ?? []).reduce((n, c) => n + c.items.length, 0);
-  const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError;
+  const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError ? ownersRead.error : null;
   const salePick = saleable.find((c) => c.contractAddress === saleCollection) ?? (saleable.length === 1 ? saleable[0] : undefined);
   // `?discount=<collection>` (the link a discount announcement carries) opens the flow on that collection once it has
   // loaded, behind the same switch as every other way in, then leaves the URL so a refresh does not reopen it.
@@ -466,6 +469,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
               <StoreSkeleton />
             ) : (
               <>
+                {live.salesDown ? <StoreSalesNotice down={live.salesDown} retrying={live.salesRetrying} onRetry={live.refetchSales} /> : null}
                 {shows("overview") ? (
                   <>
                     <StoreTiles
@@ -495,7 +499,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                         page={salesPage}
                         pages={preview ? 1 : sales.pages}
                         onPage={setSalesPage}
-                        status={preview ? "ready" : sales.isError ? "failed" : sales.isPending ? "loading" : "ready"}
+                        status={preview ? "ready" : live.salesDown && sales.down ? "unavailable" : sales.isError ? "failed" : sales.isPending ? "loading" : "ready"}
                         onRetry={sales.refetch}
                         collections={stats.collections}
                         profiles={profiles}
@@ -575,10 +579,11 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                       />
                     ) : null}
                     <StoreBuyers buyers={trend.buyers} profiles={profiles} onShown={setBuyersShown} buyerUsd={buyerUsd} accountHref={accountHref} />
-                    {/* Hidden when the read fails for any reason other than size: a panel that only says "unavailable" is noise. */}
+                    {/* Hidden when the read fails for good: a panel that only says "failed" is noise. */}
                     {owners || ownersUnavailable ? (
                       <StoreOwners
                         owners={owners}
+                        tooLarge={ownersUnavailable?.tooLarge}
                         sort={ownerSort}
                         onSort={(next) => {
                           setOwnerSort(next);

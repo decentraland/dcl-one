@@ -14,8 +14,9 @@ running two clients did.
 | Part | What it is |
 |---|---|
 | Protocol bots (`pulse`, `archipelago`, `gatekeeper`, `livekit`) | Thin clients. They sign, connect and send whatever a scenario tells them to, valid or not, and keep a view of what the server told them. They have no policy of their own: no reconnect, no pacing, no backoff. |
-| Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
-| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots are its observers. |
+| Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), give it the conditions of a real network (`Path`, see [Networks](#networks)) and hold that path on command (`hold`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
+| Cases (`cases`) | Reads the shared case file: networks, movement scripts and references by name. |
+| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks pair two explorers. |
 | Oracles (`oracle`, `livekit::RoomService`) | The servers' own word: Prometheus metrics, the statistics routes, LiveKit's room service. |
 | Engine (`engine`) | Runs scenarios, repeats races with seeds, waits on conditions with deadlines, and reports. |
 
@@ -155,7 +156,7 @@ itself. Neither the gatekeeper client nor the room-service client follows a redi
 |---|---|---|
 | `pulse` | `pulse-smoke` (`smoke`), `pulse-refusal-codes` (`refusals`), `pulse-auth-timeout` (`refusals`, `slow`), `pulse-rate-limits` (`limits`), `pulse-same-wallet-race` (`races`), `pulse-handshake-swarm` (`limits`, `swarm`), `pulse-churn` (`churn`), `pulse-realm-round-trip` (`realms`), `pulse-emote-lifecycle` (`emotes`), `pulse-resync-requests` (`resync`), `pulse-stall-and-resume` (`faults`, `slow`), `pulse-scene-listener` (`listeners`), `pulse-handshake-clock` (`refusals`, `probe`: fails unless a handshake signed at this machine's now gets in; measures how far the server's clock is behind or ahead, read across its 60 s window), `pulse-crowd` (`crowd`), `crowd-visit` (`crowd`, `visit`), `pulse-webtransport-bursts` (`webtransport`, `slow`), `pulse-silent-peer`, `pulse-silent-peer-120ms-round-trip`, `pulse-silent-peer-300ms-round-trip` (`faults`, `timeouts`, `slow`), `pulse-graceful-stop` (`restart`) | Pulse. All but the last five run on either transport (`--transport`): `pulse-webtransport-bursts` runs on WebTransport, the ENet peer scenarios on ENet. `crowd-visit` also needs a visit plan and the API (the realm description), see below; `pulse-graceful-stop` needs `pulse_restart_command`. |
 | `connections` | `connect-full-stack` (`connect`), `second-device-takeover` (`session`, `races`: Pulse ends the older device; the archipelago keeps one socket per session key and leaves the older socket open), `stale-socket-reconnect` (`session`, `faults`), `assignment-order` (`assignment`, `races`), `mints-under-churn` (`gatekeeper`, `races`), `ban-eviction` (`moderation`, `slow`), `stationary-credentials` (`restart`, `slow`), `livekit-same-identity` (`livekit`), `crowd-discovery` (`crowd`) | The API; LiveKit for the room joins, which are left out, with a note, without a LiveKit client |
-| `explorer` | `explorer-uplink-stall` (`battle`, `faults`), `explorer-out-of-grid` (`battle`), `explorer-past-the-east-edge` (`battle`), `explorer-sleep-wake` (`battle`, `faults`), `explorer-port-unreachable` (`battle`, `faults`), `explorer-two-devices` (`races`), `explorer-resync` (`faults`). Probes: `explorer-replaced-by-another-device`, `explorer-replaces-another-device` (`probe`, `races`), `explorer-long-uplink-stall`, `explorer-reconnect-outside-grid` (`probe`, `faults`). The uplink over a slow path: `explorer-uplink-cadence` (`uplink`), `explorer-walk-800ms-round-trip`, `explorer-walk-1200ms-round-trip`, `explorer-walk-lossy-link`, `explorer-queued-stall-1200ms-round-trip`, `explorer-queued-stall-2000ms-round-trip` (`uplink`, `faults`) | The API and a headless explorer build |
+| `explorer` | `explorer-uplink-stall` (`battle`, `faults`), `explorer-out-of-grid` (`battle`), `explorer-past-the-east-edge` (`battle`), `explorer-sleep-wake` (`battle`, `faults`), `explorer-port-unreachable` (`battle`, `faults`), `explorer-two-devices` (`races`), `explorer-resync` (`faults`). Probes: `explorer-replaced-by-another-device`, `explorer-replaces-another-device` (`probe`, `races`), `explorer-long-uplink-stall`, `explorer-reconnect-outside-grid` (`probe`, `faults`). The uplink over a slow path: `explorer-uplink-cadence` (`uplink`), `explorer-walk-800ms-round-trip`, `explorer-walk-1200ms-round-trip`, `explorer-walk-lossy-link`, `explorer-queued-stall-1200ms-round-trip`, `explorer-queued-stall-2000ms-round-trip` (`uplink`, `faults`). By name only: `explorer-replication-clean`, `explorer-replication-100ms-jitter`, `explorer-replication-150ms-jitter` | The API and a headless explorer build |
 
 **Crowds.** `pulse-crowd` and `crowd-discovery` put 20 players in one place at once. Their size
 comes from `CE2E_CROWD_PLAYERS` (2 to 100), and `CE2E_CROWD_ROOM_PLAYERS` says how many of
@@ -273,6 +274,27 @@ same size, nor a silence a long frame made from one the gate made: the readout s
 `explorer-uplink-cadence` checks the measure itself, walking and then standing still once the last
 leg has ended.
 
+### Live movement and bandwidth
+
+The two-client benchmark scenarios measure rendered movement against the sender's own path and
+record client-facing Pulse bandwidth over ENet. They run only when named, so ordinary test suites
+keep their existing duration.
+
+- `explorer-replication-clean` uses a clean link.
+- `explorer-replication-100ms-jitter` applies 100 ± 20 ms of sender uplink delay.
+- `explorer-replication-150ms-jitter` applies 150 ± 30 ms of sender uplink delay.
+
+Each scenario starts two headless clients with a fresh profile, puts them in the same private realm,
+walks eight 24 m legs at 6 m/s and measures five seconds of idle traffic. The seed determines a
+uniform bounded non-reordering delay on the sender's uplink. The downlink is clean. The report note
+`replication` contains P50/P95/P99 velocity-change error and position error, fitted lag, sample
+counts and rates, and per-client/direction UDP and IP bytes and bitrates for both phases.
+The scenario also writes `replication-trace.json` and a redacted `replication-console.json` to the repeat's work directory.
+
+See [the reproducible benchmark runbook](REPLICATION_BENCHMARK.md) for a small local fixture,
+stack file, A/B commands and report comparison. Use repeat runs to measure variability before drawing
+a conclusion from individual percentiles.
+
 ### What the explorer answers
 
 The headless explorer's console is the scenarios' view into the client. These are the commands
@@ -285,7 +307,9 @@ they use and the shape of each answer:
 | `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `scene`, `private_chat`, `pulse`) and a `state` (`connected`, `connecting`, `not_connected`, `identity_conflict`, …) |
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players`, and `withoutSceneSlot`, the players no scene sees because every scene slot is taken |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
-| `/connected_players`, `/player_position`, `/get_user_data` | Text |
+| `/connected_players`, `/get_user_data` | Text |
+| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age`, `timeline.lead_ms` (null until the subject plays) and `timeline.drawn_secs`, the engine's real time of the frame that drew `position` |
+| `/player_position` | Sender world coordinates as `(x, y, z)` text |
 
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.
@@ -305,6 +329,41 @@ the problems it guards. Three rules keep scenarios worth having:
 
 The crate's own tests need no stack: they start a Pulse server in the test process
 (`tests/support`) and run the Pulse scenarios, the bots and the fault link against it.
+
+## Networks
+
+`Fault::Path` takes a `LinkProfile`: the conditions of one direction, with the names and meanings
+of a hop in the shared case file (`local-harness/replication/cases.json` in the explorer's
+workspace). `Cases::load` reads that file from a path it is given, and `Cases::case` finds a case
+by name. An unknown field, an unknown case and conditions that mean nothing are errors that say
+what is wrong.
+
+| Field | What it does |
+|---|---|
+| `delay_ms`, `jitter_ms` | Each packet's delay, off by the jitter. |
+| `jitter` | `uniform` (the default): up to `jitter_ms` either way, and packets overtake each other. `fifo`: the same draw, and none overtakes. `nr`: a Gaussian of that standard deviation cut at three, and none overtakes. |
+| `loss_pct`, `burst` | The share lost, and the mean number of packets a loss lasts (Gilbert-Elliott). |
+| `reorder_pct`, `reorder_ms` | The share held back that much longer, so later packets overtake them. |
+| `duplicate_pct` | The share that crosses twice, each copy with a delay of its own. |
+| `tail` | `pct` of the packets take a further exponential delay of `mean_ms`, cut at `max_ms`. |
+| `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`, for up to a day or 144,000 stalls after the profile is set. |
+| `rate_kbps`, `queue_ms` | A bottleneck that passes packets one after another at this rate, IP and UDP headers counted. A packet that would wait longer than `queue_ms` for it is lost. |
+
+A stall and a `hold` lose nothing. A packet sent meanwhile, or still waiting for the bottleneck,
+sets out as the block ends and takes its delay. A stall, which the profile places in advance, also
+keeps a packet on its way that would arrive meanwhile until it ends, and a packet waits again for a
+stall that has begun by the time it would arrive. A `hold` starts on command, as a relay's does:
+what is on its way when it starts arrives when it is due, even meanwhile. So a block delays a
+packet by no more than its own length, and reorders nothing by itself. A path loses what is on it for a flow that is half-opened or cut, as a
+`Queue` does. `Fault::Stall` is the other thing, an outage
+that drops what it gets. The two directions draw from streams of their own, and a profile draws the
+same fates for the same seed whatever passed before it was set. Conditions count from the moment
+the profile is set, and its packets may overtake those sent under the profile before, whatever the
+jitter; `hold` starts a given time after the call.
+
+`tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
+profiles must show, and what a stream shows under repeated holds, computed from these definitions. The relay's model is tested against it on a
+virtual clock. The Explorer's `link_sim.rs` has its own tests and does not read this fixture.
 
 ## Limits
 

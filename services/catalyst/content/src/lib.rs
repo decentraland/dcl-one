@@ -34,6 +34,7 @@ pub mod collections_v1;
 mod connection;
 pub use crate::shared::{cors, nul_guard, query_params};
 pub mod entity;
+pub mod entity_limits;
 pub mod errors;
 pub mod formatters;
 pub mod metrics;
@@ -528,6 +529,17 @@ impl SyncStatus {
     /// Whether the sync state can serve content according to the realm's /about.
     pub fn is_ready(&self) -> bool {
         about::content_is_healthy(self.state_name())
+    }
+
+    /// Whether players may enter over this content: it follows its peers, or it
+    /// has followed them before (the stored frontier) and is catching up, as
+    /// every new sync leader does.
+    pub fn admits_entry(&self) -> bool {
+        match self.state() {
+            SyncState::Syncing | SyncState::PartiallySynced { .. } => true,
+            SyncState::Bootstrapping => self.sync_frontier_ms().is_some(),
+            SyncState::Failed => false,
+        }
     }
 
     /// Set when the process serves unsynced while `SYNC_SOURCE` names a peer

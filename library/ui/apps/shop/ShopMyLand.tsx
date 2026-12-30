@@ -3,7 +3,7 @@
 // what its tenant can do with it. Not in the design: a second rental, one that ended and no LAND at all. The steps are
 // the same for every LAND, so only the first card lists them; ended rentals follow under their own heading; with none,
 // the panel is the item page's empty state. The caller owns the LAND, the dates' text and the links.
-import type { ComponentProps, MouseEventHandler, ReactNode } from 'react'
+import type { MouseEventHandler, ReactNode } from 'react'
 
 import { Button } from '../../components/Button/Button'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
@@ -13,7 +13,6 @@ import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { GeneralExternalLink, GeneralMapPin } from '../../foundations/icons/general'
 import { ShopOpenFilters } from './ShopFilterBar'
-import { ShopPagedGrid } from './ShopPagedGrid'
 import styles from './ShopMyLand.module.css'
 
 /** The design system's general/arrow-right at 20px, heavier and taller than the library's general/right-arrow. */
@@ -96,9 +95,13 @@ function NoLand({ title, subtitle, action, link, testId }: { title: string; subt
   )
 }
 
-/** My LANDs: the account's LAND as the LAND page's cards (`children`), a page at a time. */
-export function ShopOwnedLands(props: Omit<ComponentProps<typeof ShopPagedGrid>, 'className' | 'skeletons'>) {
-  return <ShopPagedGrid {...props} className={styles.grid} skeletons={4} />
+/** My LANDs: the account's LAND as the LAND page's cards (`children`). */
+export function ShopOwnedLands({ children }: { children: ReactNode }) {
+  return (
+    <div className={styles.grid} data-testid="grid">
+      {children}
+    </div>
+  )
 }
 
 /** My LANDs with none in it: the way to the LAND on sale. */

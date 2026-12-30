@@ -57,22 +57,24 @@ gizmoManager.attachToSpawnPoint(node, index, (i, p) => positionChangeRef.current
 
 ### 3. Undo/redo didn't capture spawn area changes
 
-**Problem:** `StateManager` classifies Scene component changes as `SCENE_UPDATE`. `UndoRedoProvider.canHandle()` only accepted `COMPOSITE_UPDATE` — so spawn area edits were never captured. Additionally, `CompositeProvider` didn't save after Scene changes, causing stale `prevValue` on consecutive edits.
+**Problem:** `StateManager` classifies Scene component changes as `SCENE_UPDATE`. `UndoRedoProvider.canHandle()` only accepted `COMPOSITE_UPDATE` — so spawn area edits were never captured. Additionally, `CompositeProvider` didn't save after Scene changes, so they didn't reach the saved composite on their own.
 
 **Fix — 4 files:**
 
 | File | Change |
 | --- | --- |
 | `undo-redo-provider.ts` | Added `SCENE_UPDATE` to `canHandle()` and `processOperation()` |
-| `composite-provider.ts` | Added `SCENE_UPDATE` to `canHandle()` so composite dumps after each Scene change |
+| `composite-provider.ts` | Added `SCENE_UPDATE` to `canHandle()` so a Scene change is saved to the composite |
 | `scene-provider.ts` | Added `syncFromEngine(engine)` — reads current Scene from engine, saves to `scene.json` |
 | `rpc-methods.ts` | Calls `sceneProvider.syncFromEngine()` after every undo/redo |
+
+The value an undo step goes back to (`prevValue`) doesn't depend on that save. `StateManager` remembers what each component holds and puts the value from before the edit on the operation (`previousValue`), so a wrong undo value is not an autosave problem.
 
 **Data flow after fix:**
 
 ```
 Undo Ctrl+Z
-  → undoRedoProvider._undo() restores prevValue
+  → undoRedoProvider.undo() restores prevValue
   → CRDT propagates to renderer engine
   → putSceneComponent → spawnPointManager.updateFromSceneComponent() → 3D visuals update
   → useComponentValue detects change → PlayerInspector UI updates

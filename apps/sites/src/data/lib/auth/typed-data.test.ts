@@ -98,7 +98,7 @@ describe("unified signTypedData router", () => {
 
     await expect(
       signTypedData(META_TX, "0x2222222222222222222222222222222222222222"),
-    ).rejects.toThrow(/wallet/i);
+    ).rejects.toThrow("Your sign-in has ended. Sign in again.");
     expect(f).toHaveBeenCalledTimes(1);
     expect(window.ethereum?.request).not.toHaveBeenCalled();
   });

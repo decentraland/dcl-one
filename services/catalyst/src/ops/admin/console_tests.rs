@@ -106,7 +106,7 @@ fn assert_refused_in(status: StatusCode, body: &Value, switch: &str, key: &str) 
 async fn every_console_route_is_403_without_a_session_and_502_without_its_module() {
     let admin = PrivateKeySigner::random();
     let app = app(lazy_pool(), true, Domains::default(), &wallet(&admin)).await;
-    assert_eq!(CONSOLE_ROUTES.len(), 84);
+    assert_eq!(CONSOLE_ROUTES.len(), 83);
     for path in CONSOLE_ROUTES {
         let (status, _, body) = send(&app, "POST", path, &[], Some(json!({}))).await;
         assert_eq!(
@@ -130,7 +130,7 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
     let full = json!({
         "address": random_address(), "wallet": random_address(), "id": "x", "badge_id": "b", "world_name": "w.dcl.eth",
         "scene": "s", "name": "s", "image_id": "i", "collection_id": "c", "item_id": "i", "entity_id": "e", "network": "n",
-        "token": "mana", "vs": "usd", "position": "1,1", "enabled": "true",
+        "token": "mana", "vs": "usd", "contract": "c", "kind": "item", "asset": "1", "position": "1,1", "enabled": "true",
         "place_id": "p", "world_id": "w", "event_id": "e", "highlighted": "true", "content_rating": "T"
     });
     let create =
@@ -553,6 +553,107 @@ async fn price_overrides_take_the_price_bearer_and_the_data_switch() {
     cleanup(&pool, &actor).await;
 }
 
+#[tokio::test]
+async fn asset_flags_take_the_market_bearer_and_the_data_switch() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    const CONTRACT: &str = "0x00000000000000000000000000000000000000f1";
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+         VALUES ('matic', $1, 7, $1, 1, 1, 1, 0, 1)",
+    )
+    .bind(CONTRACT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let market = |writes: bool, token: Option<&str>| {
+        let settings = crate::shop::market::Settings {
+            data_writes_enabled: writes,
+            market: crate::shop::market::MarketSettings {
+                admin_token: token.map(str::to_string),
+                ..Default::default()
+            },
+            ..crate::shop::market::Settings::for_tests()
+        };
+        Domains {
+            market: Some(Arc::new(crate::shop::market::MarketplaceState::new(
+                pool.clone(),
+                Outbound::for_tests(),
+                settings,
+            ))),
+            ..Default::default()
+        }
+    };
+    let flags = || async {
+        sqlx::query_scalar::<_, String>("SELECT reason FROM shop.moderated_assets")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let asset = json!({ "network": "matic", "contract": CONTRACT, "kind": "token", "asset": "7", "reason": "reported" });
+    let set = "/admin/api/market/asset-flag-set";
+
+    let (app, _, cookie) = console(&pool, true, market(false, Some(TOKEN))).await;
+    let (status, body) = post(&app, &cookie, set, asset.clone()).await;
+    assert_refused(status, &body, "DATA_WRITES_ENABLED");
+    let (app, _, cookie) = console(&pool, true, market(true, None)).await;
+    let (status, body) = post(&app, &cookie, set, asset.clone()).await;
+    assert_eq!(
+        (status, body["body"]["error"].as_str()),
+        (
+            StatusCode::FORBIDDEN,
+            Some("market-admin-token-not-configured")
+        )
+    );
+    assert!(flags().await.is_empty(), "a refused call flags nothing");
+
+    let (app, actor, cookie) = console(&pool, true, market(true, Some(TOKEN))).await;
+    let (_, _, page) = send(&app, "GET", "/admin/data", &[("cookie", &cookie)], None).await;
+    assert!(
+        page.as_str()
+            .unwrap_or_default()
+            .contains("An Estate is an asset of its own"),
+        "the card says that an Estate has its own flag"
+    );
+    let (status, body) = post(&app, &cookie, set, asset.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(flags().await, ["reported"]);
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/market/asset-flag-list",
+        json!({ "contract": CONTRACT }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["body"]["data"][0]["asset_id"], "7", "{body}");
+    let (status, body) = post(&app, &cookie, "/admin/api/market/asset-flag-clear", asset).await;
+    assert_eq!(
+        (status, body["body"]["removed"].as_bool()),
+        (StatusCode::OK, Some(true)),
+        "{body}"
+    );
+    assert!(flags().await.is_empty());
+    let target = format!("matic/{CONTRACT}/token/7");
+    let row = |action: &str, target: Option<&str>| {
+        (
+            "market".to_string(),
+            action.to_string(),
+            target.map(str::to_string),
+            "ok".to_string(),
+        )
+    };
+    assert_eq!(
+        console_rows(&pool, &actor).await,
+        vec![
+            row("asset.flag.clear", Some(&target)),
+            row("asset.flag.list", None),
+            row("asset.flag.set", Some(&target)),
+        ]
+    );
+}
+
 async fn social_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Domains {
     let token = token.map(str::to_string);
     let comms = crate::comms::gatekeeper::Settings {
@@ -885,6 +986,59 @@ async fn social_calls_follow_the_social_gate_and_name_the_wallet_as_moderator() 
         .await
         .ok();
     cleanup(&pool, &actor).await;
+}
+
+/// A page that goes away while a broadcast runs: the broadcast is stored and
+/// recorded.
+#[tokio::test]
+async fn a_call_whose_page_goes_away_is_recorded() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (app, actor, cookie) =
+        console(&pool, true, social_domains(&pool, true, Some(TOKEN)).await).await;
+    let mut lock = pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE social.notifications IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let body = json!({ "type": "badge_granted", "metadata": "{}", "addresses": random_address() });
+    let page = tokio::spawn({
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move { post(&app, &cookie, "/admin/api/notifications/broadcast", body).await }
+    });
+    let waits =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))";
+    let until = async |sql: &'static str| {
+        for _ in 0..500 {
+            let met: bool = sqlx::query_scalar(sql)
+                .bind(holder)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if met {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    };
+    assert!(until(waits).await, "the broadcast waits on the lock");
+    page.abort();
+    assert!(page.await.unwrap_err().is_cancelled());
+    lock.rollback().await.unwrap();
+    let recorded = "SELECT $1 > 0 AND EXISTS (SELECT 1 FROM ops.admin_audit WHERE action = 'notifications.broadcast')";
+    assert!(until(recorded).await, "the broadcast is recorded");
+    let rows = console_rows(&pool, &actor).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].1.as_str(), rows[0].3.as_str()),
+        ("notifications.broadcast", "ok")
+    );
 }
 
 async fn worlds_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Domains {
@@ -1291,24 +1445,45 @@ async fn creator_calls_follow_the_create_gate() {
         StatusCode::BAD_REQUEST,
         "the builder's status rule: {body}"
     );
+    // The page sends its list as `item_ids`, an array.
+    for (name, ids) in [
+        ("itemIds", json!([item])),
+        ("item_ids", json!([item])),
+        ("item_ids", json!(item)),
+    ] {
+        let (status, body) = post(
+            &app,
+            &cookie,
+            "/admin/api/builder/items-status",
+            json!({ "collection_id": collection, name: ids, "status": "approved" }),
+        )
+        .await;
+        assert!(
+            matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+            ),
+            "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
+        );
+    }
     let (status, body) = post(
         &app,
         &cookie,
         "/admin/api/builder/items-status",
-        json!({ "collection_id": collection, "itemIds": [item], "status": "approved" }),
+        json!({ "collection_id": collection, "item_ids": [item, 5], "status": "approved" }),
     )
     .await;
-    assert!(
-        matches!(
-            status,
-            StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
-        ),
-        "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a list with something else in it: {body}"
     );
     let rows = console_rows(&pool, &actor).await;
     assert_eq!(
         rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
         vec![
+            "builder.items.status",
+            "builder.items.status",
             "builder.items.status",
             "builder.item.status",
             "camera-reel.image.review",
@@ -2365,7 +2540,7 @@ async fn place_reports_are_listed_and_settled_behind_the_console_switch() {
     .await;
     assert_refused(status, &body, "OPS_WRITES_ENABLED");
 
-    let (app, _, cookie) = console(&pool, true, domains()).await;
+    let (app, operator, cookie) = console(&pool, true, domains()).await;
     let (status, body) = post(
         &app,
         &cookie,
@@ -2385,11 +2560,27 @@ async fn place_reports_are_listed_and_settled_behind_the_console_switch() {
     assert_eq!(
         (
             body["body"]["data"]["status"].as_str(),
-            body["body"]["data"]["resolution"].as_str()
+            body["body"]["data"]["resolution"].as_str(),
+            body["body"]["data"]["resolved_by"].as_str()
         ),
-        (Some("resolved"), Some("removed")),
+        (Some("resolved"), Some("removed"), Some(operator.as_str())),
         "{body}"
     );
+    // The session settles it, whoever the body names, and nobody an open one.
+    for (patch, by) in [
+        (
+            json!({ "status": "dismissed", "resolved_by": "Jane" }),
+            Some(operator.as_str()),
+        ),
+        (json!({ "status": "open" }), None),
+        (json!({ "status": "open", "resolved_by": "Jane" }), None),
+    ] {
+        let mut request = patch;
+        request["id"] = json!(id.to_string());
+        let (status, body) = post(&app, &cookie, "/admin/api/places/report-resolve", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["data"]["resolved_by"].as_str(), by, "{body}");
+    }
 }
 
 #[tokio::test]

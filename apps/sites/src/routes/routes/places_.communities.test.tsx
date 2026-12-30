@@ -68,6 +68,24 @@ describe("when a visitor opens the community directory", () => {
     expect(new URL(fetch.mock.calls[1]![0]).searchParams.get("offset")).toBe("100");
   });
 
+  it.each([
+    ["every community there is, past the 200 it lists", 345, "345 communities"],
+    ["one community", 1, "1 community"],
+    ["nothing for none", 0, ""],
+  ])("should announce %s", async (_what, total, status) => {
+    const rows = Array.from({ length: Math.min(total, 200) }, (_, index) => community(`Club${index}`, index));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get("offset"));
+      return page(rows.slice(offset, offset + 100), total);
+    }));
+    const server = new QueryClient(QUERY_CLIENT_CONFIG);
+    await server.fetchQuery(communityDirectoryQuery(""));
+    show({ dehydratedState: dehydrate(server) });
+    server.clear();
+    expect(screen.getByRole("status").textContent).toBe(status);
+    expect(document.querySelectorAll('ul[aria-label="Communities"] > li')).toHaveLength(rows.length);
+  });
+
   it("should search the public directory and restore it on clear", async () => {
     const user = userEvent.setup();
     const fetch = vi.fn().mockResolvedValueOnce(page([community("Music", 42)])).mockImplementation(async () => page([]));

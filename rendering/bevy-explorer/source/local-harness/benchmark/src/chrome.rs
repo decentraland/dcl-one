@@ -121,6 +121,8 @@ pub fn arguments(settings: &Settings, url: &str) -> Vec<String> {
         "--disable-features=CalculateNativeWinOcclusion,LocalNetworkAccessChecks",
         // No audio gesture gate: nobody clicks.
         "--autoplay-policy=no-user-gesture-required",
+        // The page still plays its audio; the laptop's speakers stay silent.
+        "--mute-audio",
         // The GPU the desktop client renders on: wgpu picks the high-performance adapter
         // natively, while Chrome's WebGPU picks the low-power one on a laptop with two GPUs, where
         // the same build runs many times slower (METRICS.md has the numbers). No-op with one GPU.
@@ -257,6 +259,7 @@ mod tests {
             "--disable-renderer-backgrounding",
             "--disable-backgrounding-occluded-windows",
             "--autoplay-policy=no-user-gesture-required",
+            "--mute-audio",
             "--start-maximized",
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "{wanted}");

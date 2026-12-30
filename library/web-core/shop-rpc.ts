@@ -79,6 +79,41 @@ export class RpcError extends Error {
   }
 }
 
+/** The newest block, on each chain, that a receipt told this page a transaction mined in. */
+const mined = new Map<number, bigint>();
+
+/** Keeps the block a receipt names, as a node ("0x…") or a client (a bigint) says it; anything else says nothing. */
+export function noteMined(chainId: number, blockNumber: unknown): void {
+  const block = typeof blockNumber === "bigint" ? blockNumber : quantity(blockNumber);
+  if (block !== null && block > (mined.get(chainId) ?? -1n)) mined.set(chainId, block);
+}
+
+/**
+ * The block a read on `chainId` must have reached to tell what the transactions this page saw mined did; undefined before
+ * the first one. The RPC answers from many nodes, and one still before that block tells the state from before them.
+ */
+export const minedThrough = (chainId: number): bigint | undefined => mined.get(chainId);
+
+/** The newest block, on each chain, that a node told this page it has. */
+const heads = new Map<number, bigint>();
+
+/** Keeps `block` as one the chain has reached: a decision made after it was seen reads none from before it (`seenThrough`). */
+export function noteHead(chainId: number, block: bigint): void {
+  if (block > (heads.get(chainId) ?? -1n)) heads.set(chainId, block);
+}
+
+/** The newest block of `chainId` this page knows of, from a node's head or a receipt; 0n before the first one. */
+export function seenThrough(chainId: number): bigint {
+  const [head, receipt] = [heads.get(chainId) ?? 0n, mined.get(chainId) ?? 0n];
+  return head > receipt ? head : receipt;
+}
+
+/** Another test's chain says nothing of this one's. `receipts`: nor do the blocks its receipts named. */
+export function resetHeadsForTests({ receipts = false } = {}): void {
+  heads.clear();
+  if (receipts) mined.clear();
+}
+
 type RpcResponse = { result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
 let nextId = 1;
@@ -139,6 +174,7 @@ export function createRpcReader<Chain extends number>({ url, fetchImpl: transpor
       const blockNumber = quantity(raw.blockNumber);
       const own = typeof raw.transactionHash === "string" && raw.transactionHash.toLowerCase() === txHash.toLowerCase();
       if (!own || blockNumber === null || (status !== 0n && status !== 1n)) throw new RpcError(`RPC eth_getTransactionReceipt answered no receipt of ${txHash}`);
+      noteMined(chainId, blockNumber);
       return { transactionHash: raw.transactionHash as Hex, status: status === 1n ? "success" : "reverted", blockNumber };
     },
     async balance(chainId, address, signal) {

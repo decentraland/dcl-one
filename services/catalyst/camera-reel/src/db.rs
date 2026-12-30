@@ -271,19 +271,8 @@ pub struct ImagePage {
     pub next: Option<Option<Cursor>>,
 }
 
-/// An optional consumer that commits its receipt with a newly published photo.
-/// Arguments after the connection are the photo, event, normalized owner and event time.
-pub type PhotoReceipt = fn(
-    &mut sqlx::PgConnection,
-    Uuid,
-    i64,
-    String,
-    NaiveDateTime,
-) -> futures::future::BoxFuture<'_, Result<(), sqlx::Error>>;
-
 #[derive(Clone)]
 pub struct Database {
-    photo_receipt: Option<PhotoReceipt>,
     pool: PgPool,
     api_url: String,
     world_places: Cache<String, Vec<String>>,
@@ -311,25 +300,11 @@ impl Database {
     ) -> Self {
         Self {
             pool,
-            photo_receipt: None,
             api_url: api_url.into(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
                 .build(),
-        }
-    }
-
-    /// Install before starting either uploads or ranking repair.
-    pub fn attach_photo_receipt(&mut self, receipt: PhotoReceipt) {
-        self.photo_receipt = Some(receipt);
-    }
-
-    /// Trial publication has already recorded a terminal receipt. Other uploads
-    /// can prompt a pass after commit. Lost hints are covered by the scan.
-    pub(crate) fn wake_photo_goals(&self) {
-        if self.photo_receipt.is_none() {
-            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_GOALS);
         }
     }
 
@@ -637,7 +612,7 @@ impl Database {
         })
     }
 
-    /// Blob I/O finishes before this transaction. The marker, local receipt,
+    /// Blob I/O finishes before this transaction. The marker,
     /// all attached communities' counters and the `photo-taken` event
     /// ([`crate::events`]) either commit together or remain due.
     pub async fn publish_ranking(&self, id: Uuid) -> Result<(), sqlx::Error> {
@@ -696,12 +671,8 @@ impl Database {
                 &metadata,
                 occurred_at.and_utc().timestamp(),
             );
-            let (event, created, address) =
-                crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
-                    .await?;
-            if let Some(receipt) = self.photo_receipt {
-                receipt(conn, id, event, address, created.naive_utc()).await?;
-            }
+            crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
+                .await?;
             return Ok(true);
         }
         Ok(false)
@@ -729,8 +700,9 @@ impl Database {
     /// how many images the owner has left, then records the hashes nothing
     /// else publishes in `withheld_blobs` (`WITHHELD_DELETED`). `None` is "no
     /// such image"; `deleted == false` is an ownership mismatch, with nothing
-    /// removed. The blobs are never unlinked: the store is shared (module
-    /// docs); the withheld record is what keeps them off every route.
+    /// removed. No blob is unlinked here: the store is shared (module docs).
+    /// The withheld record keeps them off every route, and the collector
+    /// removes those nothing names.
     pub async fn delete_image_owned(
         &self,
         id: &str,
@@ -946,7 +918,10 @@ impl Database {
     /// of listing visibility, memoised with the configured TTL. Durable scene
     /// identities govern eligibility through their live deployment binding;
     /// eligible catalogue aliases retain their original spelling. The world's
-    /// aggregate catalogue row is not a scene.
+    /// aggregate catalogue row is not a scene, but Places gives its id, the
+    /// name, to the clients that ask for a world, and they store it as a
+    /// photo's place. So the name joins the ids while the world has an enabled
+    /// scene. A disabled or blocked world has no ids at all.
     pub async fn world_place_ids(&self, world_name: &str) -> Result<Vec<String>, sqlx::Error> {
         // Cache identity follows the exact request, independently of the
         // case-insensitive catalogue lookup.
@@ -963,6 +938,12 @@ impl Database {
                 FROM explore.place_indexed c
                 LEFT JOIN explore.place_moderation m ON m.place_id = c.id
                 WHERE c.world IS TRUE AND lower(c.world_name) = $1
+            ), unavailable_world AS (
+                SELECT 1 FROM catalogue c WHERE c.disabled AND c.id = $1
+                UNION ALL
+                SELECT 1 FROM explore.place_moderation m WHERE m.disabled AND m.place_id = $1
+                UNION ALL
+                SELECT 1 FROM worlds.worlds w WHERE w.blocked_since IS NOT NULL AND w.name = $1
             ), eligible_scenes AS (
                 SELECT p.identity
                 FROM explore.world_scene_place p
@@ -970,26 +951,32 @@ impl Database {
                   ON s.world_name = p.world_name AND s.entity_id = p.entity_id
                 JOIN worlds.worlds w ON w.name = p.world_name
                 LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text
-                LEFT JOIN explore.place_moderation wm ON wm.place_id = w.name
-                WHERE p.world_name = $1 AND p.active AND w.blocked_since IS NULL
-                  AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
+                WHERE p.world_name = $1 AND p.active
+                  AND NOT COALESCE(m.disabled, false)
                   AND NOT EXISTS (
                       SELECT 1 FROM catalogue c
-                      WHERE c.disabled AND (c.id = $1 OR c.identity = p.identity)
+                      WHERE c.disabled AND c.identity = p.identity
                   )
+            ), scenes AS (
+                SELECT c.id FROM catalogue c
+                WHERE NOT c.disabled AND c.id <> $1
+                  AND (
+                      NOT EXISTS (
+                          SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
+                      )
+                  )
+                UNION
+                SELECT identity::text AS id FROM eligible_scenes
             )
-            SELECT c.id FROM catalogue c
-            WHERE NOT c.disabled AND c.id <> $1
-              AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
-                  )
-                  OR EXISTS (
-                      SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
-                  )
-              )
+            SELECT id FROM scenes
+            WHERE NOT EXISTS (SELECT 1 FROM unavailable_world)
             UNION
-            SELECT identity::text AS id FROM eligible_scenes
+            SELECT $1::text AS id
+            WHERE EXISTS (SELECT 1 FROM scenes)
+              AND NOT EXISTS (SELECT 1 FROM unavailable_world)
             ORDER BY id"#,
         )
         .bind(world_name.to_lowercase())

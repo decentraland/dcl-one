@@ -181,10 +181,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   64 a frame, for the reflections, the ambient and the stars' cloud cover: its refresh smears
   scrolling cloud and its texels soften the disc's edge, which those uses do not show. The
   strips ship at 1024 by 128, a quarter of their authored 4096 by 512 (about 2.8
-  texels a degree around the sky, against 11): the wasm build resizes any image over 1024 to fit
-  (`reduce_image_sizes`), so larger files would only add to the download and to startup, and
-  the clouds look right at that size on web. Native uses the same files; it is not released, so
-  its sharper strips are not worth a second set.
+  texels a degree around the sky, against 11). The clouds look right at that size on web,
+  and larger strips would add to the download and startup time. Native uses the same files.
+  It is unreleased, so the sharper strips are not worth a second set.
 - **The stylized sky is the sky for every scene, `PBSkybox` ones included.** Unity switches a
   sky that a scene controls (any `PBSun`, `PBSkybox` or fog) to its Legacy look; here the
   scene's values override the StylizedV1 lookup instead, and a scene with none sees the preset.
@@ -549,6 +548,34 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
+  `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
+  in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
+  camera, as in unity-explorer; all three fields apply while it plays. A stereo sound is mixed to
+  one channel first, so that what only one side holds is heard wherever the player is. Without
+  `spatial` the sound is the same everywhere in the scene and keeps its two channels. Where the two
+  clients differ:
+  - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
+    only change.
+  - A spatial player on an entity without a Transform is heard from its place in the scene, the
+    scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
+  - As every positioned sound here does, it rises on the side it is on, up to √2 when fully to that
+    side, and fades to the centre inside half a metre.
+  - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
+    a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
+    default one is silent to the user, and a camera beside it holds it at its full volume.
+  - On the web, panning needs the page's audio context, which plays a source loaded without CORS
+    as silence. A video, and an audio stream that is spatial when it is created, load with CORS
+    from the start. Don't load every stream with CORS: one whose server sends no CORS headers
+    would fall silent.
+    - A stream made spatial later is loaded again with CORS, from the same position. A paused or
+      ended one is loaded again when it next plays. The scene's audio events report that load.
+    - When the load with CORS fails, the stream plays without it, with its distance fade and no
+      panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
+      only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
+      its copy of the first load.
+    - CORS is tried again when the stream reopens after a failure.
+  - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
 - **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
   scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
   audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
@@ -740,11 +767,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,
@@ -771,7 +799,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   moderator cannot delete another member's. Anyone who sees the list likes and unlikes, one
   request at a time for each announcement, and the count changes once the service answers. The
   author shows a verified mark or their #tag, and the official mark when the post comes marked
-  `isOfficial` by the social API. A post or a delete reads the first page again. Every failure is
+  `isOfficial` by the social API. A post or a delete reads the first page again. The same text sent again
+  after a failure keeps its `Idempotency-Key`, and this node's social API stores one post for it. The page
+  remembers only the last announcement that has not gone through, and only until the list's first page shows it.
+  After that, or once another text or community was sent in between, the same text gets a new key. Every failure is
   toasted with unity-explorer's four texts. A member who sees no announcements reads "No
   Announcements here yet!". A private community's announcements are not read for someone who
   isn't a member (the service refuses them); their tab stays empty. Differences: POST stays off
@@ -909,15 +940,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
   shows no mark: it has its blocking notice. The text is not adapted for preview and local
   scenes, which are exempt from unloading.
+- **Pending realm changes.** The realm system accepts the newest request before applying
+  queued results. Each request carries its own parcel and spawn point until its realm is
+  published, so an earlier result cannot place the player at the next destination. A later
+  teleport within the current realm keeps its own landing through a pending realm change.
+  A login change supersedes a pending World request even when the worker has queued its
+  result, because admission and the comms secret belong to that login. A superseded request
+  keeps the previous realm available, leaves any lobby hold in place and reports a refusal.
+  Boot loads its initial realm separately.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
-  (`common::platform_ban`) and, while a platform ban is known, refuses every request ("You are
-  banned from Decentraland"), so the lobby's pick, a link held for the
-  terms and an in-world realm change all stay where they are and nothing loads or connects. A ban
-  learnt while a change waits on world access (a world's password prompt) stops it with the same
-  answer; one learnt after the realm's own fetch has started does not stop that change. The
-  HUD reads the same ban from one stream: before the world it covers the lobby, welcome page,
-  picker or loader with a blocking notice that a sign-out or a "not banned" answer closes, and a
-  ban answered during the first entry keeps it open over the world (B1); a refused in-world
+  (`common::platform_ban`) and refuses every request while a platform ban is known
+  ("You are banned from Decentraland"). Learning of a ban before publication also refuses
+  a pending request, whether it is waiting for a World password, fetching the destination
+  or waiting for the engine to apply its result. This covers lobby picks, links held for
+  the terms and in-world travel. The HUD reads the same ban from one stream.
+  Before first entry the HUD covers the lobby, welcome page, picker or loader with a
+  blocking notice that a sign-out or a "not banned" answer closes. If the ban arrives
+  before the first realm change is applied, the hold stays in place. If the change already
+  landed, the notice can stay over the world during first entry (B1). A refused in-world
   travel shows the same notice, dismissible, and the player stays put (B5). A ban learnt after the
   first world entry opens nothing until a travel is refused or the player clicks the ban's
   notification: the click has the engine check again, and the blocking notice opens only while
@@ -1622,6 +1662,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: the calendar never steps before today.** unity-explorer steps back by the days
   shown and locks the arrow only on today itself, so after the highlighted events come or go,
   or past midnight, it reaches earlier days. Here a step back stops at today.
+- **Events page: a repeating event is on each of its dates.** Upstream shows it under its next
+  date only, in the calendar and in the day view. Here each date has its card, as on the website,
+  and the detail opens on the date pressed. The reminder is the event's, so it shows on
+  every one. A day view of today also lists the events live since an earlier day, as its column.
+  The service sends ten dates of an event. The bridge scene works out the later ones of a daily or
+  weekly rule; an event with another rule keeps its ten. The read has only an end, and this node's
+  service answers it with at most 500 events, by their next start: with more before that end, the
+  ones that start last are missing.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and
@@ -1971,8 +2019,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     those heights most of the entities in range on open land would be bushes: about 49,000 at
     parcel 100,100 with the Landscape Distance at 1000 m, against about 3,000 with the impostors
     off. The trees' own heights are above the floor, so they switch where Unity's do.
-  - The impostors draw with boimp's own impostor material, the one the scene impostors use,
-    extended with the models' sky light, read four texels at a time and blended at their edges, so
+  - The impostors draw with the scene imposters' material, boimp's own extended with the sky light
+    of a live scene's surfaces (`scene_material::ImposterLight`), read four texels at a time and
+    blended at their edges, so
     they draw in the sorted transparent pass and write no depth: ambient occlusion sees what stands
     behind them, and depth of field focuses on them at the depth of the surface they were baked
     from, not of the box they are drawn on. They cast no shadows, and receive the sun's softened
@@ -2521,8 +2570,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     climbing it (next bullet; `slideResync` in `vertical.ts`).
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
-    frame: the velocity it applied and the one the avatar moved at, since the transform the
-    scene is sent misses a slow move on most ticks (`updateSlope` in `slope.ts`). A stuck
+    frame: the velocity it applied and the one the avatar moved at (`updateSlope` in
+    `slope.ts`). A stuck
     avatar presses down the face at 0.3 m/s, so it slides again once the faces let it go.
     unity-explorer counts a move of at most 3.2 mm in a frame, which depends on the frame rate,
     and its gravity always asks for a frame of speed down the face. Here a slide the faces hold
@@ -2614,8 +2663,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
   previous realm. Here the 2 minutes restart whenever the loading moves forward (a scene model
   loaded, or the next stage began), so a slow connection that keeps loading never sees the
-  dialog, and any loading screen that stops, in-world teleports included, shows it. The loading
-  carries on behind it: a loading that moves again, or finishes, closes the dialog. Continue (the
+  dialog. A World password prompt or a platform ban blocking first entry stops the timer.
+  When the prompt closes or the ban lifts the player gets a fresh two minutes. A World trip
+  sent by welcome and refused by the ban retries on lift unless the player picked another
+  destination or signed out. Other stalls, including in-world teleports, show the dialog.
+  Loading continues behind it. Progress or completion closes the dialog. Continue (the
   web only) drops the place from the address and loads the page again, still signed in, so it
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
@@ -2754,6 +2806,34 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
   instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
   distance: walking up to a billboard, it faces the player until they pass it.
+- **A web crash that memory caused says so, and nothing warns before it.** The crash screen reads
+  "The world ran out of memory" when the browser's error says it as the frames stop, when the
+  engine's allocator was refused memory (`src/memory.rs`), or when the graphics card refused a
+  texture or buffer before the errors that stopped the picture (`deploy/web/engine/boot.js`). The
+  Explorer Error's text starts with which memory ran out, and its source is that of the error that
+  told of it, if one did, even when a panic or a stall came after. A refusal that was survived names
+  a later crash too, for as long as the page lives: nothing says when its effect ends. The player's
+  advice is the same either way, but the Explorer Error keeps the two apart: `confirmed` when the
+  error that stopped the engine tells of the memory, else `suspected`, with the time since the
+  refusal and whose memory it was (`crates/analytics/README.md`). The first
+  panic, trap, or error that says memory ran out, that the frames did not outlive is what stopped them,
+  and what comes after it does not change the cause. So the engine's refusal names a stall or a
+  trap, but not a panic that came first. A hidden tab draws no frames unless Run in Background is on,
+  so there an early memory
+  error can name a later, unrelated crash. The graphics card's refusal names a flood of GPU errors
+  or a lost device, but not a stall. A lost device with no refusal before it stays an ordinary crash
+  unless its own message says memory, since the browser does not reliably say why it was lost. It
+  also explains the errors around it, such as a refused buffer, but not a panic or a trap that came
+  before it: the engine had already died of that. A browser that refuses the engine
+  its memory at start-up is not covered: the engine has not started, and the page shows its start-up
+  error.
+  No notice comes earlier because nothing the page can read moves before such a death. The memory
+  tiers (`MemoryPressure`) compare the engine's live allocations with 4 GiB: Warning starts at
+  2,867 MiB, and the web readings on record peak at 734 MiB. WebGPU tells neither how much
+  graphics memory there is nor how much is used, and a browser that ends the whole tab leaves no
+  page to say anything. Reopen with a reading that rises before a real death.
+  unity-explorer has no counterpart: it has no browser client, its memory budget only drives what
+  it loads and unloads, and its one player-facing check is of the machine's specs before it starts.
 
 ## Deliberate choices that look like mistakes
 
@@ -2782,10 +2862,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   lantern meshes to their lower-detail versions.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
-- **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
-  tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
-  sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.
-  Turning the tint off restores the original shaders.
+- **The imposter debug tint swaps materials.** Explorer owns the requested tile identity, so
+  while `/debug_imposters` is on each tile's mesh draws a copy of its imposter's material tinted
+  with that tile's colour, and a tile drawn from a larger one's bake shows its own colour.
+  Turning the tint off puts the shared materials back and drops the copies.
 - **Fog does not hide the loading edge.** The fog is the sky preset's: one exponential density
   (0.0005 per metre) and a colour by time of day, as the Unity client renders it. It does not
   thicken with a shorter scene load distance, so the edge of the loaded scenes shows through it,

@@ -485,8 +485,7 @@ mod tests {
             trade.sent[0].token_id = Some(format!("4{n}"));
             listings::test_support::sign(&mut trade, &marketplace);
             let now = chrono::Utc::now().naive_utc();
-            let mut listing = iso.begin().await.unwrap();
-            listings::refuse_duplicate_open(&mut listing, &trade, "MATIC", None, now)
+            let mut listing = listings::begin_trade(&iso, None, &trade, "MATIC", None, now)
                 .await
                 .unwrap();
 

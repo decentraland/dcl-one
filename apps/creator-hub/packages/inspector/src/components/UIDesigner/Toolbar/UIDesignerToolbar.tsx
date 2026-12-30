@@ -23,6 +23,7 @@ import {
   UNDO_ALT,
   useHotkey,
 } from '../../../hooks/useHotkey';
+import { useLevelTabs } from '../../Levels';
 import { redoCode, undoCode, useCodeState } from '../code/store';
 import { ToolbarButton } from '../../Toolbar/ToolbarButton';
 import { Tools } from './Tools';
@@ -49,12 +50,17 @@ const UIDesignerToolbar = withSdk(({ sdk }) => {
   useHotkey([UNDO, UNDO_ALT], handleUndo);
   useHotkey([REDO, REDO_2, REDO_ALT, REDO_ALT_2], handleRedo);
 
+  const levelTabs = useLevelTabs();
   const handlePlay = useCallback(() => {
-    dispatch(setSceneRunIntent({ running: true }));
-    dispatch(togglePanel({ panel: PanelName.UI_DESIGNER, enabled: false }));
-    void getSceneClient()?.setUiDesignerMode(false).catch(console.error);
-    sceneRun?.setRunning(true);
-  }, [dispatch, sceneRun]);
+    const play = () => {
+      dispatch(setSceneRunIntent({ running: true }));
+      dispatch(togglePanel({ panel: PanelName.UI_DESIGNER, enabled: false }));
+      void getSceneClient()?.setUiDesignerMode(false).catch(console.error);
+      sceneRun?.setRunning(true);
+    };
+    if (levelTabs) levelTabs.leaveToPlay(play);
+    else play();
+  }, [dispatch, sceneRun, levelTabs]);
   const handlePause = useCallback(() => {
     dispatch(setSceneRunIntent({ running: false }));
     sceneRun?.setRunning(false);

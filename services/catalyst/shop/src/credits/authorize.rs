@@ -19,7 +19,8 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::metrics::{self, Pledge};
 use super::store::{Credits, now};
-use crate::types::UsdCents;
+use crate::market::moderation;
+use crate::types::{AssetId, UsdCents};
 
 /// Upstream's live-intent ceiling per wallet: complete or cancel a purchase
 /// before starting another once this many credits are outstanding.
@@ -72,11 +73,17 @@ pub struct NewGroup<'a> {
     pub quoted_cents: i64,
     pub charged_cents: i64,
     pub amount_wei: &'a str,
+    /// The part of `amount_wei` that is the purchase's
+    /// (`CreditSizing::purchase_share`); `None` leaves the row without one,
+    /// and its first use settles at the charge alone.
+    pub purchase_wei: Option<&'a str>,
     pub oracle_rate: &'a str,
     pub oracle_decimals: i16,
     pub source: Option<&'a str>,
     pub expires_at: NaiveDateTime,
     pub lines: &'a [GroupLine],
+    /// Every token and item the credit may pay for, all of a bundle's.
+    pub assets: &'a [AssetId],
 }
 
 /// A pledge one purchase may hold only once, which a fresh request takes
@@ -86,13 +93,15 @@ pub struct NewGroup<'a> {
 /// `settles_wei` the call pulls, and outlives `live_until`, the call it
 /// co-signs; one that does not is retired and a fresh pledge reserved. Taking
 /// it binds it to `request_digest`, so the relay carries the call the client
-/// holds now; a request that already has a pledge of its own is answered
+/// holds now, and raises its purchase's share to `purchase_wei`, this call's,
+/// when that is higher (never above its signed value); a request that already has a pledge of its own is answered
 /// before this, and a request whose pledge is already in flight is refused
 /// rather than given a second credit.
 pub struct PledgeReuse<'a> {
     pub sale_kind: &'a str,
     pub asset_contract: &'a str,
     pub settles_wei: &'a str,
+    pub purchase_wei: &'a str,
     pub live_until: NaiveDateTime,
     pub request_digest: &'a str,
 }
@@ -185,7 +194,8 @@ impl Credits {
     /// snapshot, the idempotency probe, the outstanding pledged sum, the
     /// live-credit count and the conditional INSERT as one statement; the
     /// lines follow in the same transaction. `Ok(Err(refusal))` is a refusal
-    /// with the figures the wire answers.
+    /// with the figures the wire answers. A new credit for a flagged asset
+    /// (`market::moderation`) is a 403; one already reserved replays.
     pub async fn reserve_credit_group(
         &self,
         g: &NewGroup<'_>,
@@ -239,10 +249,11 @@ impl Credits {
                  INSERT INTO credits.authorizations \
                      (id, address, usd_cents, amount_wei, trade_id, contract_address, item_id, source, status, \
                       expires_at, idempotency_key, chain_id, contract, credit_hash, quoted_cents, oracle_rate, oracle_decimals, \
-                      request_digest, signature_withheld) \
+                      request_digest, signature_withheld, purchase_wei) \
                  SELECT $1::text, $2::text, $3::bigint, $4::numeric, $5::text, $6::text, $7::text, $8::text, 'authorized', \
                         $9::timestamp, $10::text, NULLIF($12::bigint, 0), NULLIF($13::text, ''), NULLIF($14::text, ''), \
-                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean \
+                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean, \
+                        $21::numeric \
                  FROM live l \
                  WHERE NOT EXISTS (SELECT 1 FROM prior) AND $3::bigint <= $11::bigint - l.held AND l.n < $18::bigint \
                  RETURNING id \
@@ -272,6 +283,7 @@ impl Credits {
         .bind(MAX_LIVE_CREDITS_PER_WALLET)
         .bind(request_digest)
         .bind(withholds_signature(g.lines))
+        .bind(g.purchase_wei)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -307,6 +319,13 @@ impl Credits {
                     required_cents: g.charged_cents,
                 }
             }));
+        }
+        if let Err(refusal) = moderation::refuse(&mut tx, g.assets.iter().copied()).await {
+            tx.rollback().await?;
+            return Err(match refusal {
+                moderation::Refusal::Flagged => ApiError::forbidden(refusal.to_string()),
+                moderation::Refusal::Unchecked(error) => error.into(),
+            });
         }
         for (position, line) in (0i32..).zip(g.lines.iter()) {
             sqlx::query(
@@ -426,12 +445,16 @@ impl Credits {
             metrics::pledges(Pledge::Retired, 1);
             return Ok(None);
         }
+        // A row without a share keeps none: its first use settles at the charge.
         let bound = sqlx::query(
-            "UPDATE credits.authorizations SET request_digest = $2 \
+            "UPDATE credits.authorizations SET request_digest = $2, \
+                    purchase_wei = CASE WHEN purchase_wei IS NULL THEN NULL \
+                                        ELSE GREATEST(purchase_wei, LEAST(amount_wei, $3::numeric)) END \
              WHERE id = $1 AND status = 'authorized' AND submitted_tx_hash IS NULL",
         )
         .bind(&id)
         .bind(reuse.request_digest)
+        .bind(reuse.purchase_wei)
         .execute(&mut **tx)
         .await?
         .rows_affected();
@@ -539,12 +562,6 @@ impl Credits {
             ids: rows.iter().map(|r| r.get("id")).collect(),
             latest_expiry: latest,
         })
-    }
-
-    /// The closure pass's name for [`Self::retire_intents`]: the count.
-    pub async fn release_intents(&self, salts: &[String], address: &str) -> Result<u64, ApiError> {
-        let retired = self.retire_intents(salts, address).await?.retired;
-        Ok(u64::try_from(retired).unwrap_or(0))
     }
 
     /// Stamps the transaction the caller reported submitting `salts` in, on

@@ -26,6 +26,12 @@ pixels and output media types;
 enabling the same format names alone does not establish equivalent behavior.
 The bounded world-place cache uses Moka with explicit capacity and expiry.
 
+A World gallery also lists the photos whose place is the World's name. Places
+answers a World lookup with the name as its id, and the Explorers store it. The
+reference contract resolves the name to scene ids alone, so it returns none of
+those photos; this is a deliberate difference. A disabled or blocked World lists
+no photos at all, not even those of its enabled scenes.
+
 Storage remains the shared immutable blob store. A photo row retains its
 filename and accepted MIME, so two aliases for identical bytes can retain
 different declared media types. Public URLs concatenate the configured base
@@ -36,13 +42,6 @@ transactions on one hash are serialized in the database, and their in-process
 denylist projections in the handlers; blob I/O runs outside both.
 
 Photo events and their consumers use the existing database and job registry.
-The Credits photo worker commits its receipt, progress, locally signed MANA
-grant and Social notification together. Receipts are the acknowledgement;
-a bounded scan round is only a scheduling aid and must revisit failed or
-late-committing events even while new events arrive. Seasonal MANA grants are
-separate from the paid USD wallet and its settlement path. Credits reads feature
-flags with its own configured audience rather than borrowing another domain's
-remote answer. No active season, signing key or financial balance is seeded.
 
 ## Consequences
 

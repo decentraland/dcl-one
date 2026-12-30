@@ -325,7 +325,7 @@ impl PlacesComponent {
         let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM worlds.worlds w LEFT JOIN explore.place_moderation m ON m.place_id = w.name WHERE w.name = $1 AND w.blocked_since IS NULL AND w.show_in_places AND NOT COALESCE(m.disabled, false) AND {PARENT_VISIBILITY} AND (w.mirror_source IS NULL OR {copied_world_parent}))"
         ))).bind(&world).fetch_one(&self.pool).await?;
-        if exists {
+        if exists && !self.refused_worlds().await?.contains(&world) {
             Ok(())
         } else {
             Err(ApiError::not_found(format!("Not found world \"{world}\"")))
@@ -502,6 +502,158 @@ mod tests {
             .await
             .unwrap();
         (admin, pool, database)
+    }
+
+    /// A rule for World names that refuses the ones it holds.
+    struct Refuses(parking_lot::Mutex<Vec<&'static str>>);
+
+    impl super::super::world_names::WorldNames for Refuses {
+        fn refused(&self, mut names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>> {
+            names.retain(|name| self.0.lock().contains(&name.as_str()));
+            Box::pin(std::future::ready(names))
+        }
+    }
+
+    /// The lists, the search and a World's own pages leave the World out while
+    /// its name is refused, and answer as before once it is allowed again.
+    #[tokio::test]
+    async fn a_world_is_shown_only_while_its_name_is_allowed() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let raw = |world: &str| json!({"world": true, "world_name": world, "owner": "0xaa", "image": "https://content.example/a.png", "positions": ["0,0"]});
+        let mut scenes = Vec::new();
+        for world in ["harbour.dcl.eth", "meadow.dcl.eth"] {
+            sqlx::query("INSERT INTO worlds.worlds (name, categories) VALUES ($1, '{game}')")
+                .bind(world)
+                .execute(&pool)
+                .await
+                .unwrap();
+            scenes.push(deploy(&pool, world, world, &["0,0"]).await);
+            sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw) VALUES ($1, $1, true, '0,0', 'Lantern', $2)")
+                .bind(world).bind(raw(world)).execute(&pool).await.unwrap();
+        }
+        // A World this node knows by its catalogue row alone.
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, categories, raw) VALUES ('copied.dcl.eth', '0,0', 'Lantern', '{game}', $1)")
+            .bind(raw("Copied.dcl.eth")).execute(&pool).await.unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let names = Arc::new(Refuses(Default::default()));
+        state.places.set_world_names(names.clone());
+        let app = crate::router(state.clone());
+        let [harbour, meadow] = [&scenes[0], &scenes[1]];
+        // Each list with its total, and how many of it stay.
+        let lists = [
+            ("/api/worlds".to_string(), 3, 1),
+            ("/api/worlds?search=lantern".to_string(), 3, 1),
+            ("/api/destinations".to_string(), 3, 1),
+            ("/api/destinations?search=lantern".to_string(), 3, 1),
+            ("/v1/destinations".to_string(), 3, 1),
+            ("/api/worlds?names=harbour.dcl.eth".to_string(), 1, 0),
+            ("/api/places?names=harbour.dcl.eth".to_string(), 1, 0),
+            ("/api/places?names=meadow.dcl.eth".to_string(), 1, 1),
+            ("/api/worlds?offset=5".to_string(), 3, 1),
+        ];
+        let pages = [
+            ("/api/worlds/harbour.dcl.eth".to_string(), false),
+            ("/api/worlds/harbour.dcl.eth/scenes".to_string(), false),
+            (format!("/api/places/{harbour}"), false),
+            (format!("/v1/destinations/{harbour}"), false),
+            ("/v1/destinations/copied.dcl.eth".to_string(), false),
+            ("/api/worlds/meadow.dcl.eth".to_string(), true),
+            ("/api/worlds/meadow.dcl.eth/scenes".to_string(), true),
+            (format!("/api/places/{meadow}"), true),
+        ];
+        let read = async || {
+            let mut totals = Vec::new();
+            for (url, ..) in &lists {
+                totals.push(get(&app, url).await);
+            }
+            let mut shown = Vec::new();
+            for (url, _) in &pages {
+                shown.push(get(&app, url).await);
+            }
+            let listed = state.places.world_names().await.unwrap();
+            let status = state.places.find_by_ids_status(&scenes).await.unwrap();
+            let status: Vec<bool> = status.iter().map(|scene| scene.disabled).collect();
+            (totals, shown, listed, status)
+        };
+        use super::super::world_names::{REFUSED_WORLDS_MAX_AGE, REFUSED_WORLDS_TTL};
+        let known = &state.places.refused.known;
+        // The last answer stands while the rule is asked again.
+        let ask_again = async |refused: Vec<&'static str>| {
+            let last = state.places.refused_worlds().await.unwrap();
+            let count = refused.len();
+            *names.0.lock() = refused;
+            known.backdate(&(), REFUSED_WORLDS_TTL);
+            assert_eq!(state.places.refused_worlds().await.unwrap(), last);
+            let asked = async {
+                while state.places.refused_worlds().await.unwrap().len() != count {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), asked)
+                .await
+                .expect("the rule is asked again");
+        };
+
+        let before = read().await;
+        for ((url, total, _), (_, body)) in lists.iter().zip(&before.0) {
+            assert_eq!(body["total"], *total, "{url}: {body}");
+        }
+        for ((url, _), (status, body)) in pages.iter().zip(&before.1) {
+            assert_eq!(*status, StatusCode::OK, "{url}: {body}");
+        }
+        assert_eq!(before.2.len(), 3);
+
+        ask_again(vec!["harbour.dcl.eth", "copied.dcl.eth"]).await;
+        let (totals, shown, listed, _) = read().await;
+        for ((url, _, total), (_, body)) in lists.iter().zip(&totals) {
+            assert_eq!(body["total"], *total, "{url}: {body}");
+        }
+        for ((url, stays), (status, body)) in pages.iter().zip(&shown) {
+            let expected = if *stays {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            assert_eq!(*status, expected, "{url}: {body}");
+        }
+        assert_eq!(listed, ["meadow.dcl.eth"]);
+        let disabled = async |id: &String| {
+            let ids = std::slice::from_ref(id);
+            state.places.find_by_ids_status(ids).await.unwrap()[0].disabled
+        };
+        assert_eq!(
+            (disabled(harbour).await, disabled(meadow).await),
+            (true, false)
+        );
+        let categories = async || {
+            let mut counts = Vec::new();
+            for place in [harbour, meadow, "copied.dcl.eth"] {
+                let found = state.places.categories_for_place(place).await;
+                counts.push(found.unwrap().len());
+            }
+            counts
+        };
+        assert_eq!(categories().await, [0, 1, 0]);
+
+        ask_again(vec![]).await;
+        assert_eq!(read().await, before);
+        assert_eq!(categories().await, [1, 1, 1]);
+
+        // After a quiet minute the first request waits for the answer.
+        *names.0.lock() = vec!["harbour.dcl.eth"];
+        known.backdate(&(), REFUSED_WORLDS_MAX_AGE);
+        let refused = state.places.refused_worlds().await.unwrap();
+        assert_eq!(*refused, ["harbour.dcl.eth"]);
+        // When it cannot be read, the last one stands.
+        known.backdate(&(), REFUSED_WORLDS_MAX_AGE);
+        pool.close().await;
+        assert_eq!(state.places.refused_worlds().await.unwrap(), refused);
     }
 
     #[tokio::test]

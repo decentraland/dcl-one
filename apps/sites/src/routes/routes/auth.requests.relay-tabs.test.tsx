@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 // Two pages of one browser open on the same relayed tip, as two tabs would be: they share the browser's storage and its
 // Web Locks (a fake one here, since jsdom has none), and the node's auth API and relayer.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { encodeFunctionData } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -65,6 +67,12 @@ vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(
 vi.mock("@/data/lib/auth/walletconnect", () => ({ hasWalletConnect: () => false, pairWalletConnectForApproval: vi.fn() }));
 
 import AuthRequestRoute from "./auth.requests.$id";
+
+/** The page's own query cache, as the root gives each tab. */
+function withQueries() {
+  const queries = new QueryClient();
+  return ({ children }: { children: ReactNode }) => <QueryClientProvider client={queries}>{children}</QueryClientProvider>;
+}
 
 const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
 const ACCOUNT = "0x1234567890abcdef1234567890abcdef12345678";
@@ -215,7 +223,7 @@ function openPage() {
   const Stub = createRoutesStub([
     { id: "request", path: "/auth/requests/:id", Component: AuthRequestRoute, loader: (() => loaded) as LoaderFunction },
   ]);
-  const view = render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />);
+  const view = render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />, { wrapper: withQueries() });
   // `unmount` is the reader navigating away inside the app: the document, and what it holds, stays.
   return Object.assign(within(view.container), { unmount: view.unmount });
 }

@@ -71,7 +71,7 @@ describe("representations-match (M-15)", () => {
 
   it("reads quantized positions as metres", async () => {
     const floats = await validate(await separate("lower_body", await pants(), await pants(0.1)), { checks: ["representations-match"] });
-    const quantized = await syntheticGlb({ standing: true, scale: 0.85, offset: [0, 0.1, 0], quantizedPositions: true });
+    const quantized = await syntheticGlb({ standing: true, scale: 0.85, offset: [0, 0.1, 0], quantizedPositions: "normalized" });
     const result = await validate(await separate("lower_body", await pants(), quantized), { checks: ["representations-match"] });
     assert.equal(status(result, "representations-match"), "passed");
     assert.equal(result.checks[0].measured, floats.checks[0].measured);

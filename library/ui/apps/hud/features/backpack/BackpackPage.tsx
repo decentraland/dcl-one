@@ -29,6 +29,7 @@ import { COLOR_LABEL, COLOR_PRESETS, COLOR_TARGET } from '@explorer-core/feature
 import { isCompatible } from '@explorer-core/engine/bodyShape'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
 import { catalystThumbUrl } from '@explorer-core/lib/identity'
@@ -201,6 +202,29 @@ function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: bo
         </Button>
       )}
     />
+  )
+}
+
+/** In place of a list whose read failed, which is not known to be empty. */
+function FailedList({ kind, onRetry }: { kind: 'wearables' | 'emotes' | 'outfits'; onRetry?: () => void }): React.JSX.Element {
+  return (
+    <EmptyState
+      className={styles.emptyState}
+      variant="inline"
+      tone="error"
+      title={`Couldn't load your ${kind}`}
+      subtitle="Please try again in a moment."
+      actions={[{ label: 'Retry', onClick: () => onRetry?.() }]}
+    />
+  )
+}
+
+/** One skeleton tile for each slot of a page. */
+function SkeletonGrid(): React.JSX.Element {
+  return (
+    <div className={styles.grid} aria-busy="true">
+      {Array.from({ length: PAGE_SIZE }, (_, i) => <Skeleton tone="sweep" key={i} className={styles.skeleton} />)}
+    </div>
   )
 }
 
@@ -532,9 +556,11 @@ export function BackpackPage({
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
   const emoteItems = useMemo(
-    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
-    [emotes.list, query, collectiblesOnly, sortBy, sortDir]
+    () => orderEmotes((emotes.loading ? [] : emotes.list).filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    [emotes.list, emotes.loading, query, collectiblesOnly, sortBy, sortDir]
   )
+  // A failed read still brings the base emotes, which everyone has: the page then says that the others are missing.
+  const noEmotesRead = emotes.failed && emoteItems.length === 0
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
 
@@ -580,11 +606,13 @@ export function BackpackPage({
   useEffect(() => {
     if (!showingOutfits) backpack.dismissOutfitError()
   }, [showingOutfits, backpack.dismissOutfitError])
+  // again once a Retry asks for them, for the pictures of the outfits it brings
+  const picturingOutfits = showingOutfits && !backpack.outfitsFailed
   useEffect(() => {
-    if (!showingOutfits) return
+    if (!picturingOutfits) return
     backpack.showOutfits(true)
     return () => backpack.showOutfits(false)
-  }, [showingOutfits, backpack.showOutfits])
+  }, [picturingOutfits, backpack.showOutfits])
   // An outfit shown but not equipped leaves the avatar with the Saved Outfits.
   const outfitsWereShown = useRef(false)
   useEffect(() => {
@@ -608,7 +636,7 @@ export function BackpackPage({
   const toggleEquip = (w: Wearable): void => {
     if (w.equipped && REQUIRED_CATEGORIES.has(w.category)) return
     const next = w.equipped
-      ? backpack.equipped.filter((x) => x.urn !== w.urn).map((x) => x.urn)
+      ? backpack.equipped.filter((x) => !isWornItem(x.urn, w.urn)).map((x) => x.urn)
       : equipSetWith(w)
     backpack.equip(next)
     backpack.preview(null)
@@ -630,11 +658,11 @@ export function BackpackPage({
   }
   // An outfit matches the current look when its wearable set equals the equipped set. The equipped
   // set holds bare item urns; an outfit may carry token/deployed urns, so compare with the same
-  // item-urn matcher used for equipping (u === urn or u startsWith `${urn}:`).
+  // item-urn matcher used for equipping.
   const outfitMatchesEquipped = (outfit: Outfit): boolean => {
     const eq = backpack.equipped
     if (eq.length === 0 || outfit.wearables.length !== eq.length) return false
-    return eq.every((w) => outfit.wearables.some((u) => u === w.urn || u.startsWith(`${w.urn}:`)))
+    return eq.every((w) => outfit.wearables.some((u) => isWornItem(u, w.urn)))
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
@@ -747,14 +775,15 @@ export function BackpackPage({
                   className={`${styles.outfits} ${styles.slideFromRight}`}
                   role="region"
                   aria-label="Saved outfits"
-                  aria-busy={!backpack.outfitsLoaded}
+                  aria-busy={!backpack.outfitsLoaded && !backpack.outfitsFailed}
                 >
                   {backpack.warnAboutClearingExtraOutfits && (
                     <p className={styles.outfitNotice}>
                       Without a NAME, deleting any outfit in the second row clears the entire row.
                     </p>
                   )}
-                  {[0, 1].map((row) => (
+                  {backpack.outfitsFailed && <FailedList kind="outfits" onRetry={backpack.retryOutfits} />}
+                  {!backpack.outfitsFailed && [0, 1].map((row) => (
                     row === 1 && backpack.outfitSlots <= FREE_SLOTS ? <NameBanner key="banner" /> : (
                       <div key={row} className={styles.outfitRow}>
                         {Array.from({ length: FREE_SLOTS }, (_, k) => {
@@ -842,18 +871,9 @@ export function BackpackPage({
                     )}
                   </div>}
                   {backpack.loading ? (
-                    <div className={styles.grid} aria-busy="true">
-                      {Array.from({ length: PAGE_SIZE }, (_, i) => <Skeleton tone="sweep" key={i} className={styles.skeleton} />)}
-                    </div>
+                    <SkeletonGrid />
                   ) : backpack.failed ? (
-                    <EmptyState
-                      className={styles.emptyState}
-                      variant="inline"
-                      tone="error"
-                      title="Couldn't load your wearables"
-                      subtitle="Please try again in a moment."
-                      actions={[{ label: 'Retry', onClick: backpack.retry }]}
-                    />
+                    <FailedList kind="wearables" onRetry={backpack.retry} />
                   ) : pageItems.length === 0 ? (
                     <EmptyResults kind="wearable" search={searchDebounced !== ''} />
                   ) : (
@@ -919,7 +939,7 @@ export function BackpackPage({
                   })}
                 </div>
                 <div className={`${styles.gridArea} ${styles.gridAreaEmotes}`}>
-                  <div className={styles.breadcrumb}>
+                  {!noEmotesRead && <div className={styles.breadcrumb}>
                     <Chip
                       label={`Emote ${emoteSlot}`}
                       icon={<span className={styles.chipDeck} style={{ backgroundImage: `url(${emotesDeck})` }}>{emoteSlot}</span>}
@@ -932,8 +952,12 @@ export function BackpackPage({
                         <Chip label={query} selected onClear={() => setQuery('')} clearLabel={`Clear "${query}"`} />
                       </>
                     )}
-                  </div>
-                  {emoteItems.length === 0 ? (
+                  </div>}
+                  {emotes.loading ? (
+                    <SkeletonGrid />
+                  ) : noEmotesRead ? (
+                    <FailedList kind="emotes" onRetry={emotes.retry} />
+                  ) : emoteItems.length === 0 ? (
                     <EmptyResults kind="emote" search={emotes.list.length > 0} />
                   ) : (
                     <div className={styles.grid}>
@@ -962,7 +986,16 @@ export function BackpackPage({
                       ))}
                     </div>
                   )}
-                  <Pager className={styles.pager} page={safeEmotePage} count={emotePageCount} onChange={setEmotePage} />
+                  {emotes.failed && !noEmotesRead ? (
+                    <div className={`${styles.pager} ${styles.restFailed}`} role="alert">
+                      <span>Couldn't load your other emotes</span>
+                      <Button variant="secondaryDark" size="md" onClick={() => emotes.retry?.()}>
+                        Retry
+                      </Button>
+                    </div>
+                  ) : (
+                    !emotes.loading && <Pager className={styles.pager} page={safeEmotePage} count={emotePageCount} onChange={setEmotePage} />
+                  )}
                 </div>
               </div>
             )}
