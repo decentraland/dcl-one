@@ -148,7 +148,7 @@ export function ShopCatalogueManaAmount({
 /** How a card stands, said in the price's place as its Not for sale is. */
 export function ShopCardStatus({ label }: { label: string }) {
   return (
-    <span className={`${styles.price} shop-price`} data-kind="not-for-sale" data-testid="card-status">
+    <span className={`${styles.price} ${styles.status} shop-price`} data-kind="not-for-sale" data-testid="card-status">
       {label}
     </span>
   )
