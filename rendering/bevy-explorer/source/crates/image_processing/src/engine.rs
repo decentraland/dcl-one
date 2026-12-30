@@ -548,6 +548,9 @@ fn pipe_events(
                         if let (Some(h_replace_img), Some(h_img)) =
                             (h_replace.clone(), h_item.clone())
                         {
+                            if loaded_compressed(&images, h_img.id()) {
+                                continue;
+                            }
                             let Some(img) = images.get(&h_replace_img) else {
                                 continue;
                             };
@@ -567,6 +570,12 @@ fn pipe_events(
         debug!("replaced {} imgs", imgs_replaced);
         stats.swapped += imgs_replaced;
     }
+}
+
+/// Whether the original has compressed pixels, as an embedded KTX2 does. The processed copy's come
+/// from the same transcode, so a swap would only upload them again, to a texture that isn't shared.
+fn loaded_compressed(images: &Assets<Image>, original: AssetId<Image>) -> bool {
+    images.get(original).is_some_and(Image::is_compressed)
 }
 
 /// The satellite tile fetch's wait for response headers, and for each body chunk after them.
@@ -671,5 +680,29 @@ async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<
             Some(None) => return Ok(body),
             None => return Err("satellite tile download stalled".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::render::render_resource::TextureFormat;
+
+    #[test]
+    fn only_an_original_with_compressed_pixels_keeps_them() {
+        let mut images = Assets::<Image>::default();
+        let mut add = |format| {
+            let mut image = Image::default();
+            image.texture_descriptor.format = format;
+            // a render-only image has given up its pixels by the time its copy arrives
+            image.data = None;
+            images.add(image)
+        };
+        let transcoded = add(TextureFormat::Bc7RgbaUnormSrgb);
+        let png = add(TextureFormat::Rgba8UnormSrgb);
+
+        assert!(loaded_compressed(&images, transcoded.id()));
+        assert!(!loaded_compressed(&images, png.id()));
+        assert!(!loaded_compressed(&images, AssetId::default()));
     }
 }

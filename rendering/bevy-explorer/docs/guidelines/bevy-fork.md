@@ -78,6 +78,19 @@ across workers:
 
 ## GPU upload and render assets
 
+- On the web, embedded glTF images with the same BC7 pixels share one GPU texture. It covers
+  render-only (`RenderAssetUsages::RENDER_WORLD`), sampled, block-aligned 2D images with one level
+  and one layer, of at least `MIN_BC7_BYTES`. The glTF loader hashes the pixels (BLAKE3) into
+  `Image::bc7_digest` and removes `COPY_DST` from the declared usage, which the in-place reuse
+  branch in `GpuImage::prepare_asset` requires; wgpu adds it back for the first upload. Clear
+  `bc7_digest` before replacing the pixels: debug builds check it at upload. The renderer finds a
+  live texture by size, format and digest; views and samplers stay per image. Its index holds up to
+  `MAX_BC7_INDEX_ENTRIES` weak references, drops the expired ones first, and takes no new entry
+  while all are live. The copy that `image_processing` swaps in on a first visit isn't shared: its
+  file loads with the default usage, so the loader gives it no digest. An image that loads
+  compressed, such as an embedded KTX2, isn't swapped and stays shared.
+  `render/bc7_uploads_avoided` and `render/bc7_bytes_avoided` count the uploads skipped since
+  startup.
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures
@@ -87,7 +100,8 @@ across workers:
 - `Material2dPlugin` prepares its materials after `GpuImage`, as `MaterialPlugin` does, so a
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
-  a texture without `COPY_DST` is re-created even at an unchanged size.
+  a texture without `COPY_DST` is re-created even at an unchanged size, unless its BC7 pixels are
+  already on the GPU.
 - **Throwaway** (Bevy 0.19): stock 0.16 creates two clustered lighting buffers per view every
   frame. `prepare_clusters` reuses the view's bindings and clears both lists and counts.
   Each storage buffer keeps its peak capacity and uploads its peak byte count
@@ -230,7 +244,7 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
-  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy
+  `bevy_transform`, `bevy_text`, `bevy_pbr`, `bevy_render`) run in the explorer's CI ("Test the patched Bevy
   crates"): they are git dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
@@ -239,6 +253,7 @@ across workers:
   bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes`,
   and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  `-p bevy_render --lib`, run the same way, covers image upload and needs a GPU adapter.
   For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
   visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
