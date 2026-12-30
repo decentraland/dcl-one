@@ -74,7 +74,6 @@ describe.skipIf(!FORK)("a relayed transfer on the deployed collections, on a for
       chainId: 137,
       tokenId: tokenId.toString(),
       to,
-      relayOnly: true,
     });
 
   beforeAll(async () => {

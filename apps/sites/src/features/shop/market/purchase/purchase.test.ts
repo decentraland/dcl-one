@@ -1314,8 +1314,8 @@ describe("what is at the address a token goes to", () => {
 });
 
 describe("a relayed transfer that fails", () => {
-  const send = (wallet: ReturnType<typeof fakeWallet>, relayOnly = false) =>
-    transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: FRIEND, relayOnly, wait: noWait });
+  const send = (wallet: ReturnType<typeof fakeWallet>) =>
+    transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: FRIEND, wait: noWait });
   const relay = (answer: () => Response | Promise<Response>) => {
     const before = globalThis.fetch;
     globalThis.fetch = (async () => answer()) as typeof fetch;
@@ -1325,12 +1325,10 @@ describe("a relayed transfer that fails", () => {
   };
   const refusal = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
 
-  it("asks the wallet to send it once the relay says that it sent nothing, and never a signer that sends nothing", async () => {
+  it("never goes on to the wallet by itself, though the relay says that it sent nothing", async () => {
     const wallet = relay(refusal);
-    await send(wallet);
-    expect(wallet.sent).toHaveLength(1);
-    await expect(send(wallet, true)).rejects.toBeInstanceOf(MetaTransactionError);
-    expect(wallet.sent).toHaveLength(1);
+    await expect(send(wallet)).rejects.toBeInstanceOf(MetaTransactionError);
+    expect(wallet.sent).toHaveLength(0);
   });
 
   it.each<[string, () => Response | Promise<Response>]>([
@@ -1343,7 +1341,6 @@ describe("a relayed transfer that fails", () => {
   ])("sends nothing more after %s, which doesn't say whether it went out", async (_what, answer) => {
     const wallet = relay(answer);
     await expect(send(wallet)).rejects.toBeInstanceOf(OutcomeUnknownError);
-    await expect(send(wallet, true)).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(wallet.sent).toHaveLength(0);
   });
 });

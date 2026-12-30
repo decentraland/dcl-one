@@ -212,7 +212,6 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
         to: recipient,
         collection: relayed,
         gasless: !paid,
-        relayOnly: true,
         wait,
         onSubmitted: (hash) => {
           sent = hash;
