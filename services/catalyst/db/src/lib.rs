@@ -141,6 +141,15 @@ where
 /// `application_name`; outside one, both reset to the values set here. A
 /// connection that fails it is closed and replaced, as a failed ping was.
 pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, PoolError> {
+    connect_pool_inner(url, settings, &[], None).await
+}
+
+async fn connect_pool_inner(
+    url: &str,
+    settings: &PoolSettings,
+    extra_options: &[(&str, &str)],
+    hold: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+) -> Result<PgPool, PoolError> {
     let statement_timeout = settings.statement_timeout_ms.to_string();
     let mut options: Vec<(&str, &str)> = vec![
         ("statement_timeout", statement_timeout.as_str()),
@@ -152,6 +161,7 @@ pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, 
         ("client_connection_check_interval", "10000"),
     ];
     options.extend(SESSION_OPTIONS.iter().copied());
+    options.extend(extra_options.iter().copied());
     let connect_opts: PgConnectOptions = url
         .parse::<PgConnectOptions>()
         .map_err(PoolError::InvalidUrl)?
@@ -174,7 +184,8 @@ pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, 
             })
         })
         .test_before_acquire(false)
-        .before_acquire(|conn, _meta| {
+        .before_acquire(move |conn, _meta| {
+            let _ = &hold;
             Box::pin(async move { read_scope::prepare(conn, false).await.map(|()| true) })
         });
 
@@ -456,6 +467,80 @@ pub mod scratch {
 
     static URL: OnceCell<Option<String>> = OnceCell::const_new();
 
+    #[cfg(any(test, feature = "test-support"))]
+    struct IdleIsolatedDb {
+        base: String,
+        prefix: String,
+        name: String,
+        clean_xid: i64,
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    static IDLE_ISOLATED: Mutex<Vec<IdleIsolatedDb>> = Mutex::new(Vec::new());
+
+    #[cfg(any(test, feature = "test-support"))]
+    struct IsolatedLease {
+        base: String,
+        prefix: String,
+        name: String,
+        clean_xid: std::sync::atomic::AtomicI64,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    impl IsolatedLease {
+        fn new(base: String, prefix: String, name: String) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                base,
+                prefix,
+                name,
+                clean_xid: std::sync::atomic::AtomicI64::new(0),
+                armed: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        fn arm(&self, clean_xid: i64) {
+            self.clean_xid
+                .store(clean_xid, std::sync::atomic::Ordering::Relaxed);
+            self.armed.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    impl Drop for IsolatedLease {
+        fn drop(&mut self) {
+            if self.armed.load(std::sync::atomic::Ordering::Acquire) {
+                IDLE_ISOLATED.lock().push(IdleIsolatedDb {
+                    base: std::mem::take(&mut self.base),
+                    prefix: std::mem::take(&mut self.prefix),
+                    name: std::mem::take(&mut self.name),
+                    clean_xid: self.clean_xid.load(std::sync::atomic::Ordering::Relaxed),
+                });
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    struct SeededTable {
+        schema: String,
+        name: String,
+        row_count: i64,
+        snapshot_json: Option<String>,
+        has_always_identity: bool,
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    struct PoolTemplate {
+        schema_fingerprint: String,
+        seeded: Vec<SeededTable>,
+        seeded_set: std::collections::HashSet<(String, String)>,
+        seeded_check_query: Option<String>,
+        reset_sequences_sql: Option<String>,
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    static POOL_TEMPLATE: OnceCell<PoolTemplate> = OnceCell::const_new();
+
     pub(super) fn prefix_for_run(run: Option<&str>) -> Result<String, &'static str> {
         match run {
             None => Ok("catalyst_test_lib_".to_string()),
@@ -507,20 +592,473 @@ pub mod scratch {
 
     /// A fresh database for a test that reads or rewrites whole tables.
     /// It follows the shared database's process-based cleanup lifecycle.
+    ///
+    /// Databases returned by finished tests are recycled within the same
+    /// process via a metadata-only `ALTER DATABASE ... RENAME TO` (giving every
+    /// test a fresh database name and atomically proving zero lingering
+    /// sessions) plus a fast reset of only tables with allocated pages, touched
+    /// sequences, and any modified seeded rows. If DDL, prepared transactions,
+    /// or an unrecoverable seeded-table change occurred, the dirty database is
+    /// dropped and a fresh clone is created from the template.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn isolated_pool(max_connections: u32) -> Option<PgPool> {
-        let url = create().await?;
-        Some(
-            connect_pool(
-                &url,
-                &PoolSettings {
-                    max_connections,
-                    ..Default::default()
-                },
-            )
+        isolated_pool_with_options(max_connections, &[]).await
+    }
+
+    /// Like [`isolated_pool`], with extra PostgreSQL startup session options
+    /// (for example `&[("synchronous_commit", "off")]`) attached directly to
+    /// the leased pool so callers do not need to close and replace it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn isolated_pool_with_options(
+        max_connections: u32,
+        extra_options: &[(&str, &str)],
+    ) -> Option<PgPool> {
+        let base = std::env::var("CATALYST_TEST_DATABASE_URL").ok()?;
+        let prefix = run_prefix();
+        let settings = PoolSettings {
+            max_connections,
+            ..Default::default()
+        };
+
+        if let Some(pool_tpl) = POOL_TEMPLATE.get() {
+            let mut deferred = Vec::new();
+            let mut recycled = None;
+            while let Some(idle) = pop_idle_isolated(&base, &prefix) {
+                match try_recycle_isolated(idle, &settings, extra_options, pool_tpl).await {
+                    RecycleOutcome::Ready(pool) => {
+                        recycled = Some(pool);
+                        break;
+                    }
+                    RecycleOutcome::Busy(idle) => deferred.push(idle),
+                    RecycleOutcome::Discarded => {}
+                }
+            }
+            if !deferred.is_empty() {
+                IDLE_ISOLATED.lock().extend(deferred);
+            }
+            if let Some(pool) = recycled {
+                return Some(pool);
+            }
+        }
+
+        let (admin, name, url) = create_database(None, Schema::Full, false).await?;
+        let lease = IsolatedLease::new(base, prefix, name.clone());
+        let hold: std::sync::Arc<dyn std::any::Any + Send + Sync> = lease.clone();
+        let pool = connect_pool_inner(&url, &settings, extra_options, Some(hold))
             .await
-            .expect("connecting to the isolated test database"),
+            .expect("connecting to the isolated test database");
+        if POOL_TEMPLATE.get().is_none() {
+            let _ = POOL_TEMPLATE
+                .get_or_init(|| capture_pool_template(&pool))
+                .await;
+        }
+        if let Err(error) = reset_federation_identity(&pool).await {
+            pool.close().await;
+            let cleanup = drop_database_force(&admin, &name).await;
+            admin.close().await;
+            panic!("initializing {name}: {error}; cleanup: {cleanup:?}");
+        }
+        if let Ok(clean_xid) = current_snapshot_xid(&pool).await {
+            lease.arm(clean_xid);
+        }
+        admin.close().await;
+        eprintln!("lib tests: scratch database {name}");
+        Some(pool)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    enum RecycleOutcome {
+        Ready(PgPool),
+        Busy(IdleIsolatedDb),
+        Discarded,
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn current_snapshot_xid(pool: &PgPool) -> sqlx::Result<i64> {
+        sqlx::query_scalar(
+            "SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::bigint & 4294967295)",
         )
+        .fetch_one(pool)
+        .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn pop_idle_isolated(base: &str, prefix: &str) -> Option<IdleIsolatedDb> {
+        let mut idle = IDLE_ISOLATED.lock();
+        let pos = idle
+            .iter()
+            .rposition(|entry| entry.base == base && entry.prefix == prefix)?;
+        Some(idle.swap_remove(pos))
+    }
+
+    fn fresh_scratch_name(prefix: &str, tag: Option<&str>) -> String {
+        let tag = tag.map(|t| format!("{t}_")).unwrap_or_default();
+        let name = format!(
+            "{prefix}{}_{tag}{}",
+            std::process::id(),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        // PostgreSQL truncates longer identifiers, and the URL would then name
+        // a database that does not exist.
+        assert!(name.len() <= 63, "test database name {name} is too long");
+        name
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn try_recycle_isolated(
+        idle: IdleIsolatedDb,
+        settings: &PoolSettings,
+        extra_options: &[(&str, &str)],
+        pool_tpl: &PoolTemplate,
+    ) -> RecycleOutcome {
+        use sqlx::Connection;
+        let opts: PgConnectOptions = idle
+            .base
+            .parse()
+            .expect("CATALYST_TEST_DATABASE_URL must be a postgres DSN");
+        let Ok(mut admin) = sqlx::PgConnection::connect_with(&opts.database("postgres")).await
+        else {
+            return RecycleOutcome::Busy(idle);
+        };
+        let new_name = fresh_scratch_name(&idle.prefix, None);
+        let rename_sql = format!("ALTER DATABASE \"{}\" RENAME TO \"{new_name}\"", idle.name);
+        let mut renamed = false;
+        let mut still_busy = false;
+        for delay_ms in [0u64, 5, 10, 20, 40] {
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            match sqlx::query(sqlx::AssertSqlSafe(rename_sql.clone()))
+                .execute(&mut admin)
+                .await
+            {
+                Ok(_) => {
+                    renamed = true;
+                    still_busy = false;
+                    break;
+                }
+                Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55006") => {
+                    still_busy = true;
+                }
+                Err(_) => {
+                    still_busy = false;
+                    break;
+                }
+            }
+        }
+        if !renamed {
+            let _ = admin.close().await;
+            return if still_busy {
+                RecycleOutcome::Busy(idle)
+            } else {
+                RecycleOutcome::Discarded
+            };
+        }
+        let mut url =
+            url::Url::parse(&idle.base).expect("CATALYST_TEST_DATABASE_URL must be a URL");
+        url.set_path(&format!("/{new_name}"));
+        let url_str = url.to_string();
+        let lease = IsolatedLease::new(idle.base, idle.prefix, new_name.clone());
+        let hold: std::sync::Arc<dyn std::any::Any + Send + Sync> = lease.clone();
+        let Ok(pool) = connect_pool_inner(&url_str, settings, extra_options, Some(hold)).await
+        else {
+            let _ = drop_database(&mut admin, &new_name).await;
+            let _ = admin.close().await;
+            return RecycleOutcome::Discarded;
+        };
+        match reset_pooled_db(&pool, pool_tpl, idle.clean_xid).await {
+            Ok(true) => {
+                if let Ok(next_xid) = current_snapshot_xid(&pool).await {
+                    lease.arm(next_xid);
+                }
+                let _ = admin.close().await;
+                RecycleOutcome::Ready(pool)
+            }
+            Ok(false) | Err(_) => {
+                pool.close().await;
+                let _ = drop_database(&mut admin, &new_name).await;
+                let _ = admin.close().await;
+                RecycleOutcome::Discarded
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn query_schema_fingerprint<'e, E>(executor: E) -> sqlx::Result<String>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        sqlx::query_scalar(
+            "SELECT concat_ws('|',
+                (SELECT coalesce(md5(string_agg(nspname, '|' ORDER BY nspname)), '')
+                 FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', n.nspname, c.relname, c.oid, c.relkind, c.relpersistence, c.relrowsecurity, coalesce(c.reloptions::text, '')),
+                    '|' ORDER BY c.oid
+                 )), '')
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.atttypmod, a.attnotnull, coalesce(pg_get_expr(d.adbin, d.adrelid), '')),
+                    '|' ORDER BY a.attrelid, a.attnum
+                 )), '')
+                 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND a.attnum > 0 AND NOT a.attisdropped),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', k.oid, k.conname, k.contype),
+                    '|' ORDER BY k.oid
+                 )), '')
+                 FROM pg_constraint k JOIN pg_namespace n ON n.oid = k.connamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', t.oid, t.tgname, t.tgenabled),
+                    '|' ORDER BY t.oid
+                 )), '')
+                 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND NOT t.tgisinternal),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', p.oid, p.proname, p.prosecdef, p.provolatile, coalesce(p.proconfig::text, ''), md5(p.prosrc)),
+                    '|' ORDER BY p.oid
+                 )), '')
+                 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', r.ev_class, r.rulename, md5(pg_get_ruledef(r.oid))),
+                    '|' ORDER BY r.oid
+                 )), '')
+                 FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', ty.oid, ty.typname, ty.typtype, coalesce((SELECT string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = ty.oid), '')),
+                    '|' ORDER BY ty.oid
+                 )), '')
+                 FROM pg_type ty JOIN pg_namespace n ON n.oid = ty.typnamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND ty.typtype IN ('e', 'd', 'c')),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', sq.seqrelid, sq.seqstart, sq.seqincrement, sq.seqmin, sq.seqmax, sq.seqcache, sq.seqcycle),
+                    '|' ORDER BY sq.seqrelid
+                 )), '')
+                 FROM pg_sequence sq JOIN pg_class c ON c.oid = sq.seqrelid
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'),
+                (SELECT coalesce(md5(string_agg(
+                    concat_ws(':', po.polrelid, po.polname, po.polcmd),
+                    '|' ORDER BY po.oid
+                 )), '')
+                 FROM pg_policy po),
+                (SELECT coalesce(string_agg(extname, ',' ORDER BY extname), '') FROM pg_extension),
+                (SELECT coalesce(string_agg(concat_ws(':', s.setrole, c), ',' ORDER BY s.setrole, c), '')
+                 FROM pg_db_role_setting s, unnest(s.setconfig) c
+                 WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())),
+                (SELECT concat_ws(':', identity, version, applied_at::text) FROM meta.schema WHERE id = 1),
+                (SELECT coalesce(md5(string_agg(concat_ws(':', step, sha256), '|' ORDER BY step)), '') FROM meta.schema_steps)
+            )",
+        )
+        .fetch_one(executor)
+        .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn capture_pool_template(pool: &PgPool) -> PoolTemplate {
+        let schema_fingerprint = query_schema_fingerprint(pool)
+            .await
+            .expect("reading scratch template schema fingerprint");
+        let seeded_names: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT n.nspname, c.relname,
+                    EXISTS (
+                        SELECT 1 FROM pg_attribute a
+                        WHERE a.attrelid = c.oid AND a.attidentity = 'a' AND NOT a.attisdropped
+                    )
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'r'
+               AND n.nspname !~ '^pg_'
+               AND n.nspname <> 'information_schema'
+               AND NOT (n.nspname = 'meta' AND c.relname IN ('schema', 'schema_steps'))
+               AND NOT (n.nspname = 'social' AND c.relname = 'fed_instance_identity')
+               AND pg_relation_size(c.oid) > 0
+             ORDER BY n.nspname, c.relname",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("listing seeded template tables");
+        let mut seeded = Vec::with_capacity(seeded_names.len());
+        let mut seeded_set = std::collections::HashSet::with_capacity(seeded_names.len());
+        let mut check_parts = Vec::with_capacity(seeded_names.len());
+        for (schema, name, has_always_identity) in seeded_names {
+            let ident = format!("\"{schema}\".\"{name}\"");
+            let row_count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {ident}")))
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or_else(|e| panic!("counting seeded table {schema}.{name}: {e}"));
+            if row_count == 0 {
+                continue;
+            }
+            let snapshot_json = if row_count <= 200 {
+                let json: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb)::text FROM {ident} t"
+                )))
+                .fetch_one(pool)
+                .await
+                .unwrap_or_else(|e| panic!("snapshotting seeded table {schema}.{name}: {e}"));
+                Some(json)
+            } else {
+                None
+            };
+            check_parts.push(format!(
+                "SELECT '{schema}.{name}'::text AS tbl, count(*) AS cnt, coalesce(max(xmin::text::bigint), 0) AS mx FROM {ident}"
+            ));
+            seeded_set.insert((schema.clone(), name.clone()));
+            seeded.push(SeededTable {
+                schema,
+                name,
+                row_count,
+                snapshot_json,
+                has_always_identity,
+            });
+        }
+        let seeded_check_query = (!check_parts.is_empty()).then(|| check_parts.join(" UNION ALL "));
+        let seqs: Vec<(String, String, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT schemaname, sequencename, start_value, last_value
+             FROM pg_sequences
+             WHERE schemaname !~ '^pg_'
+               AND schemaname <> 'information_schema'
+               AND schemaname <> 'meta'
+             ORDER BY schemaname, sequencename",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("reading initial template sequences");
+        let reset_sequences_sql = (!seqs.is_empty()).then(|| {
+            let values: Vec<String> = seqs
+                .into_iter()
+                .map(|(schema, name, start_value, last_value)| {
+                    let (val, is_called) = match last_value {
+                        Some(v) => (v, true),
+                        None => (start_value, false),
+                    };
+                    format!("('\"{schema}\".\"{name}\"', {val}::bigint, {is_called})")
+                })
+                .collect();
+            format!(
+                "SELECT setval(s.seq::regclass, s.val, s.is_called) FROM (VALUES {}) AS s(seq, val, is_called)",
+                values.join(", ")
+            )
+        });
+        PoolTemplate {
+            schema_fingerprint,
+            seeded,
+            seeded_set,
+            seeded_check_query,
+            reset_sequences_sql,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn reset_pooled_db(
+        pool: &PgPool,
+        tpl: &PoolTemplate,
+        clean_xid: i64,
+    ) -> sqlx::Result<bool> {
+        let mut tx = pool.begin().await?;
+        let has_prepared: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database = current_database())",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_prepared {
+            return Ok(false);
+        }
+        if query_schema_fingerprint(&mut *tx).await? != tpl.schema_fingerprint {
+            return Ok(false);
+        }
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        let non_empty: Vec<(String, String)> = sqlx::query_as(
+            "SELECT n.nspname, c.relname
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'r'
+               AND n.nspname !~ '^pg_'
+               AND n.nspname <> 'information_schema'
+               AND NOT (n.nspname = 'meta' AND c.relname IN ('schema', 'schema_steps'))
+               AND NOT (n.nspname = 'social' AND c.relname = 'fed_instance_identity')
+               AND pg_relation_size(c.oid) > 0",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let to_truncate: Vec<String> = non_empty
+            .into_iter()
+            .filter(|pair| !tpl.seeded_set.contains(pair))
+            .map(|(s, t)| format!("\"{s}\".\"{t}\""))
+            .collect();
+        if !to_truncate.is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "TRUNCATE TABLE {} RESTART IDENTITY CASCADE",
+                to_truncate.join(", ")
+            )))
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(query) = &tpl.seeded_check_query {
+            let current: HashMap<String, (i64, i64)> =
+                sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(query.clone()))
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .map(|(tbl, cnt, mx)| (tbl, (cnt, mx)))
+                    .collect();
+            for s in &tpl.seeded {
+                let key = format!("{}.{}", s.schema, s.name);
+                let dirty = current
+                    .get(&key)
+                    .is_none_or(|&(cnt, mx)| cnt != s.row_count || mx >= clean_xid);
+                if dirty {
+                    let Some(snapshot) = &s.snapshot_json else {
+                        return Ok(false);
+                    };
+                    let ident = format!("\"{}\".\"{}\"", s.schema, s.name);
+                    // DELETE (not TRUNCATE CASCADE) under replica mode leaves FK child
+                    // seeded tables (such as social.badge_tiers) untouched.
+                    sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {ident}")))
+                        .execute(&mut *tx)
+                        .await?;
+                    let overriding = if s.has_always_identity {
+                        " OVERRIDING SYSTEM VALUE"
+                    } else {
+                        ""
+                    };
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "INSERT INTO {ident}{overriding} SELECT * FROM jsonb_populate_recordset(NULL::{ident}, $1::jsonb)"
+                    )))
+                    .bind(snapshot)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        if let Some(sql) = &tpl.reset_sequences_sql {
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("DELETE FROM social.fed_instance_identity")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO social.fed_instance_identity (only_row, peer_id) VALUES (true, 'instance-' || gen_random_uuid())",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let _ = sqlx::query("SELECT pg_stat_reset()").execute(pool).await;
+        Ok(true)
     }
 
     /// What an [`OwnedDatabase`] starts with.
@@ -556,7 +1094,7 @@ pub mod scratch {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
                 "test database tag {tag:?} holds only letters, digits, _ and -"
             );
-            let (admin, name, url) = create_database(Some(tag), schema).await?;
+            let (admin, name, url) = create_database(Some(tag), schema, false).await?;
             let pool = connect_pool(
                 &url,
                 &PoolSettings {
@@ -566,6 +1104,14 @@ pub mod scratch {
             )
             .await
             .unwrap_or_else(|e| panic!("connecting to {name}: {e}"));
+            if schema == Schema::Full
+                && let Err(error) = reset_federation_identity(&pool).await
+            {
+                pool.close().await;
+                let cleanup = drop_database_force(&admin, &name).await;
+                admin.close().await;
+                panic!("initializing {name}: {error}; cleanup: {cleanup:?}");
+            }
             Some(Self {
                 pool,
                 url,
@@ -594,7 +1140,7 @@ pub mod scratch {
     }
 
     async fn create() -> Option<String> {
-        let (admin, name, url) = create_database(None, Schema::Full).await?;
+        let (admin, name, url) = create_database(None, Schema::Full, true).await?;
         admin.close().await;
         eprintln!("lib tests: scratch database {name}");
         Some(url)
@@ -602,11 +1148,12 @@ pub mod scratch {
 
     /// Creates a `<run prefix><pid>[_<tag>]_<rand>` database, empty or
     /// cloned from the schema template, after sweeping its run's dead
-    /// processes' ones; returns the admin pool (on the cluster's `postgres`
-    /// database), its name and its URL.
+    /// processes' ones once per process; returns the admin pool (on the
+    /// cluster's `postgres` database), its name and its URL.
     async fn create_database(
         tag: Option<&str>,
         schema: Schema,
+        reset_identity: bool,
     ) -> Option<(PgPool, String, String)> {
         let base = std::env::var("CATALYST_TEST_DATABASE_URL").ok()?;
         let prefix = run_prefix();
@@ -621,17 +1168,9 @@ pub mod scratch {
                 panic!("connecting to the postgres database of the test cluster: {e}")
             });
         sweep_dead(&admin, &prefix).await;
-        let tag = tag.map(|t| format!("{t}_")).unwrap_or_default();
-        let name = format!(
-            "{prefix}{}_{tag}{}",
-            std::process::id(),
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        );
-        // PostgreSQL truncates longer identifiers, and the URL would then name
-        // a database that does not exist.
-        assert!(name.len() <= 63, "test database name {name} is too long");
+        let name = fresh_scratch_name(&prefix, tag);
         match schema {
-            Schema::Full => create_with_schema(&admin, &name).await,
+            Schema::Full => create_with_schema(&admin, &name, reset_identity).await,
             Schema::Blank => {
                 sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
                     .execute(&admin)
@@ -649,10 +1188,10 @@ pub mod scratch {
     /// per cluster. Clones run concurrently, unlike applies.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn create_database_with_schema(admin: &PgPool, name: &str) {
-        create_with_schema(admin, name).await;
+        create_with_schema(admin, name, true).await;
     }
 
-    async fn create_with_schema(admin: &PgPool, name: &str) {
+    async fn create_with_schema(admin: &PgPool, name: &str, reset_identity: bool) {
         let opts = admin.connect_options();
         let mut template = TEMPLATE.get_or_init(|| ensure_template(&opts)).await;
         let rebuilt;
@@ -671,17 +1210,41 @@ pub mod scratch {
             }
             Err(e) => panic!("CREATE DATABASE {name} from {}: {e}", template.name),
         }
-        if let Err(error) = initialize_clone(admin, name, template).await {
-            let cleanup = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
-            )))
-            .execute(admin)
-            .await;
+        if let Err(error) = initialize_clone(admin, name, template, reset_identity).await {
+            let cleanup = drop_database_force(admin, name).await;
             panic!("initializing {name}: {error}; cleanup: {cleanup:?}");
         }
     }
 
-    async fn initialize_clone(admin: &PgPool, name: &str, template: &Template) -> sqlx::Result<()> {
+    async fn drop_database_force(
+        admin: &PgPool,
+        name: &str,
+    ) -> sqlx::Result<sqlx::postgres::PgQueryResult> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
+        )))
+        .execute(admin)
+        .await
+    }
+
+    async fn reset_federation_identity<'e, E>(executor: E) -> sqlx::Result<()>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        sqlx::query(
+            "UPDATE social.fed_instance_identity SET peer_id = 'instance-' || gen_random_uuid()",
+        )
+        .execute(executor)
+        .await
+        .map(drop)
+    }
+
+    async fn initialize_clone(
+        admin: &PgPool,
+        name: &str,
+        template: &Template,
+        reset_identity: bool,
+    ) -> sqlx::Result<()> {
         // A clone needs its own database settings and federation identity.
         for setting in &template.settings {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -690,16 +1253,15 @@ pub mod scratch {
             .execute(admin)
             .await?;
         }
-        use sqlx::Connection;
-        let opts = admin.connect_options();
-        let mut conn =
-            sqlx::PgConnection::connect_with(&opts.as_ref().clone().database(name)).await?;
-        sqlx::query(
-            "UPDATE social.fed_instance_identity SET peer_id = 'instance-' || gen_random_uuid()",
-        )
-        .execute(&mut conn)
-        .await?;
-        conn.close().await
+        if reset_identity {
+            use sqlx::Connection;
+            let opts = admin.connect_options();
+            let mut conn =
+                sqlx::PgConnection::connect_with(&opts.as_ref().clone().database(name)).await?;
+            reset_federation_identity(&mut conn).await?;
+            conn.close().await?;
+        }
+        Ok(())
     }
 
     async fn clone_template(admin: &PgPool, name: &str, template: &Template) -> sqlx::Result<()> {
@@ -1306,6 +1868,221 @@ mod tests {
         assert_eq!(value, None);
         first.close().await;
         second.close().await;
+    }
+
+    #[tokio::test]
+    async fn pool_drop_releases_before_acquire_guard() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Flag(Arc<AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = Arc::new(Flag(Arc::clone(&dropped)));
+        let opts: PgConnectOptions = "postgres://u@127.0.0.1:1/db".parse().unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_conn, _meta| {
+                let _ = &guard;
+                Box::pin(async move { Ok(true) })
+            })
+            .connect_lazy_with(opts);
+        let cloned = pool.clone();
+        drop(pool);
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "guard must stay alive while any PgPool clone exists"
+        );
+        drop(cloned);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "dropping the last PgPool clone must drop the before_acquire guard"
+        );
+    }
+
+    #[tokio::test]
+    async fn isolated_pool_recycles_cleanly_with_fresh_name_and_restored_state() {
+        let Some(first) = scratch::isolated_pool(1).await else {
+            return;
+        };
+        let first_db: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&first)
+            .await
+            .unwrap();
+        let first_peer: String =
+            sqlx::query_scalar("SELECT peer_id FROM social.fed_instance_identity")
+                .fetch_one(&first)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO content.system_properties(key,value) VALUES ('recycle_probe','dirty')",
+        )
+        .execute(&first)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO meta.projection_revisions(name, revision) VALUES ('recycle_probe', 99)",
+        )
+        .execute(&first)
+        .await
+        .unwrap();
+        let seq_val: i64 =
+            sqlx::query_scalar("SELECT setval('ops.imposter_bake_claims', 500, false)")
+                .fetch_one(&first)
+                .await
+                .unwrap();
+        assert_eq!(seq_val, 500);
+        // Modifying a parent seeded table must restore it without wiping FK child seeded rows.
+        let tiers_before: i64 = sqlx::query_scalar("SELECT count(*) FROM social.badge_tiers")
+            .fetch_one(&first)
+            .await
+            .unwrap();
+        assert!(tiers_before > 0);
+        sqlx::query("UPDATE social.badge_definitions SET description = 'dirty' WHERE id = (SELECT id FROM social.badge_definitions LIMIT 1)")
+            .execute(&first)
+            .await
+            .unwrap();
+        first.close().await;
+        drop(first);
+
+        let second = scratch::isolated_pool(1).await.unwrap();
+        let second_db: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&second)
+            .await
+            .unwrap();
+        let second_peer: String =
+            sqlx::query_scalar("SELECT peer_id FROM social.fed_instance_identity")
+                .fetch_one(&second)
+                .await
+                .unwrap();
+        assert_ne!(
+            first_db, second_db,
+            "recycled database must still get a unique database name"
+        );
+        assert_ne!(
+            first_peer, second_peer,
+            "recycled database must mint a fresh federation identity"
+        );
+        let prop: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM content.system_properties WHERE key = 'recycle_probe'",
+        )
+        .fetch_optional(&second)
+        .await
+        .unwrap();
+        assert_eq!(prop, None, "mutated seeded table must be restored");
+        let repair_ver: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM content.system_properties WHERE key = 'deleter_repair_version'",
+        )
+        .fetch_optional(&second)
+        .await
+        .unwrap();
+        assert_eq!(
+            repair_ver.as_deref(),
+            Some("3"),
+            "template seed rows must be preserved"
+        );
+        let tiers_after: i64 = sqlx::query_scalar("SELECT count(*) FROM social.badge_tiers")
+            .fetch_one(&second)
+            .await
+            .unwrap();
+        assert_eq!(
+            tiers_after, tiers_before,
+            "restoring a dirty parent seeded table must preserve FK child seeded rows"
+        );
+        let rev: Option<i64> = sqlx::query_scalar(
+            "SELECT revision FROM meta.projection_revisions WHERE name = 'recycle_probe'",
+        )
+        .fetch_optional(&second)
+        .await
+        .unwrap();
+        assert_eq!(rev, None, "non-seeded tables must be truncated");
+        let seq_next: i64 = sqlx::query_scalar("SELECT nextval('ops.imposter_bake_claims')")
+            .fetch_one(&second)
+            .await
+            .unwrap();
+        assert_eq!(seq_next, 1, "sequences reset even after setval(..., false)");
+        second.close().await;
+    }
+
+    #[tokio::test]
+    async fn isolated_pool_discards_database_after_ddl_mutation() {
+        let Some(first) = scratch::isolated_pool(1).await else {
+            return;
+        };
+        sqlx::query("CREATE TABLE content._ddl_recycle_probe (id int)")
+            .execute(&first)
+            .await
+            .unwrap();
+        first.close().await;
+        drop(first);
+
+        let second = scratch::isolated_pool(1).await.unwrap();
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('content._ddl_recycle_probe')::text")
+                .fetch_one(&second)
+                .await
+                .unwrap();
+        assert_eq!(
+            leaked, None,
+            "DDL mutation must discard the dirty database instead of recycling it"
+        );
+        second.close().await;
+    }
+
+    #[tokio::test]
+    async fn isolated_pool_discards_database_after_table_rename_and_preserves_seeded_sequences() {
+        let Some(first) = scratch::isolated_pool(1).await else {
+            return;
+        };
+        // Inserting into a template-seeded identity table advances its sequence;
+        // renaming a table mutates relname while keeping pg_class count and OIDs.
+        sqlx::query("INSERT INTO shop.trades_count_deltas (mirrored, local) VALUES (1, 0)")
+            .execute(&first)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE shop.chain_cursor RENAME TO chain_cursor_gone")
+            .execute(&first)
+            .await
+            .unwrap();
+        first.close().await;
+        drop(first);
+
+        let second = scratch::isolated_pool(1).await.unwrap();
+        let cursor_exists: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('shop.chain_cursor')::text")
+                .fetch_one(&second)
+                .await
+                .unwrap();
+        assert!(
+            cursor_exists.is_some(),
+            "table rename must discard the dirty database instead of recycling it"
+        );
+        // After clean recycle of `second`, inserting into seeded identity/serial
+        // tables must not collide with template seed row id = 1.
+        sqlx::query("INSERT INTO shop.trades_count_deltas (mirrored, local) VALUES (2, 0)")
+            .execute(&second)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.community_ranking_dirty (rebuild) VALUES (true)")
+            .execute(&second)
+            .await
+            .unwrap();
+        second.close().await;
+        drop(second);
+
+        let third = scratch::isolated_pool(1).await.unwrap();
+        sqlx::query("INSERT INTO shop.trades_count_deltas (mirrored, local) VALUES (3, 0)")
+            .execute(&third)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.community_ranking_dirty (rebuild) VALUES (true)")
+            .execute(&third)
+            .await
+            .unwrap();
+        third.close().await;
     }
 
     #[tokio::test]
