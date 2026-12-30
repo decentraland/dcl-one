@@ -1928,14 +1928,40 @@ async fn an_extended_rent_in_custody_ends_after_all_of_its_days() {
     let path = "/v1/rentals-listings";
     let now = chrono::Utc::now().timestamp();
     // One day, rented 25 hours ago. An older rent's days count for neither.
-    for (token, block, extended, expected) in [
-        ("51", 3, false, StatusCode::CREATED),
-        ("52", 4, true, StatusCode::CONFLICT),
+    let (old, day) = ((4, now - 900_000, 30, false), (5, now - 90_000, 1, false));
+    let extension = |block, ago| (block, now - ago, 1, true);
+    for (token, block, rents, expected) in [
+        ("51", 3, vec![old, day], StatusCode::CREATED),
+        (
+            "52",
+            4,
+            vec![old, day, extension(6, 88_000)],
+            StatusCode::CONFLICT,
+        ),
+        // Two extensions: three days, 49 hours of them gone.
+        (
+            "53",
+            5,
+            vec![
+                (5, now - 176_400, 1, false),
+                extension(6, 176_000),
+                extension(7, 175_000),
+            ],
+            StatusCode::CONFLICT,
+        ),
+        // A new rent after an extended one counts its own day alone.
+        (
+            "54",
+            6,
+            vec![
+                (4, now - 900_000, 30, false),
+                extension(5, 890_000),
+                (6, now - 90_000, 1, false),
+            ],
+            StatusCode::CREATED,
+        ),
     ] {
-        let mut rents = vec![(4, now - 900_000, 30, false), (5, now - 90_000, 1, false)];
-        if extended {
-            rents.push((6, now - 88_000, 1, true));
-        }
+        let of = rents.len();
         transfer(&pool, LAND, token, RENTALS, block, now - 900_000).await;
         for (block, time, days, extension) in rents {
             sqlx::query("INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,signer,tenant,rental_days,price_per_day,is_extension,signature,tx_hash)
@@ -1954,7 +1980,7 @@ async fn an_extended_rent_in_custody_ends_after_all_of_its_days() {
             Some(creation_json(&listing)),
         )
         .await;
-        assert_eq!(status, expected, "extended {extended}: {body}");
+        assert_eq!(status, expected, "LAND {token}, {of} rents: {body}");
     }
 }
 
