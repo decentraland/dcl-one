@@ -2,10 +2,11 @@
 // The dialog and its button. What is published, and when it is refused, is tested in data/lib/catalyst/assign-name.test.ts.
 import "../test-setup";
 import type { ComponentProps } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useProfileIdentity } from "@/data/lib/auth/use-profile-name";
 import type { AssignNameResult } from "@/data/lib/catalyst/assign-name";
 import { ShopHarness as Harness } from "../land/testkit-react";
 
@@ -18,9 +19,10 @@ const ShopHarness = (props: ComponentProps<typeof Harness>) => (
   </QueryClientProvider>
 );
 
-const did = vi.hoisted(() => ({ read: vi.fn(), assign: vi.fn(), identity: vi.fn() }));
+const did = vi.hoisted(() => ({ header: vi.fn(), read: vi.fn(), assign: vi.fn(), identity: vi.fn() }));
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile: did.read }));
 vi.mock("@/data/lib/catalyst/assign-name", async (original) => ({ ...(await original<object>()), assignName: did.assign }));
+vi.mock("@/data/lib/catalyst/social/profile", async (original) => ({ ...(await original<object>()), fetchProfile: did.header }));
 vi.mock("@/data/lib/auth/session", async (original) => ({ ...(await original<object>()), getIdentity: did.identity }));
 const { useAssignName } = await import("./AssignName");
 
@@ -104,6 +106,40 @@ describe("the Assign to avatar dialog", () => {
     expect(did.assign.mock.calls).toEqual([[SESSION, BUYER, "Nacho", "p1"]]);
     await press("Done");
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("shows the NAME in the page's header at once", async () => {
+    did.header.mockResolvedValue({ name: "Ada", hasClaimedName: false, ethAddress: BUYER });
+    did.assign.mockResolvedValueOnce("assigned");
+    const Header = () => <header>{useProfileIdentity(BUYER, true).name}</header>;
+    render(
+      <ShopHarness session="web2" account={BUYER} host={{ onSignIn }}>
+        <Header />
+        <Bought />
+      </ShopHarness>,
+    );
+    expect(await screen.findByText("Ada")).toBeInTheDocument();
+    await press("Assign to avatar");
+    await press("Assign");
+    await screen.findByTestId("assign-name-done");
+    expect(await screen.findByText("Nacho", { selector: "header" })).toBeInTheDocument();
+  });
+
+  it("keeps the question and the focus when the buyer comes back to the tab", async () => {
+    show();
+    await press("Assign to avatar");
+    const button = await screen.findByRole("button", { name: "Assign" });
+    button.focus();
+    did.read.mockClear().mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    focusManager.setFocused(undefined);
+    expect(did.read).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Assign" })).toBe(button);
+    expect(button).toHaveFocus();
   });
 
   it("sends once, and can't be closed meanwhile", async () => {
