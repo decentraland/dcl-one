@@ -30,8 +30,11 @@ function warningText({ other }: Exit, byEmail: boolean, check: Checks): string {
   return `We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again.${check === "order" ? " If the last try also goes through, it could remove a newer listing of this item too." : ""}`;
 }
 
-/** `onRetry`: the same action again, for the sign-in and the wallet that were warned. `onEnds`: another one is here now. */
-export function TryAgainBody({ testId, exit, chainId, check, onClose, onRetry, onEnds, children }: { testId: string; exit: Exit; chainId: ChainId; check: Checks; onClose: () => void; onRetry: () => void; onEnds: () => void; children: ReactNode }) {
+/**
+ * `onRetry`: the same action again, for the sign-in and the wallet that were warned. `onEnds`: another one is here now.
+ * `stopped`: why it can't be done again now, which leaves only Close; what the warning says of the earlier one still holds.
+ */
+export function TryAgainBody({ testId, exit, chainId, check, onClose, onRetry, onEnds, stopped, children }: { testId: string; exit: Exit; chainId: ChainId; check: Checks; onClose: () => void; onRetry: () => void; onEnds: () => void; stopped?: ReactNode; children: ReactNode }) {
   const { account } = useShopWallet();
   const byEmail = useRelaysOnly();
   const provider = useShopProvider({ managed: byEmail });
@@ -57,13 +60,16 @@ export function TryAgainBody({ testId, exit, chainId, check, onClose, onRetry, o
           </span>
         ))}
       </DialogWarning>
+      {stopped}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
           Close
         </DialogButton>
-        <DialogButton variant="primary" onClick={() => (same() ? onRetry() : ends.current())}>
-          Try again
-        </DialogButton>
+        {stopped ? null : (
+          <DialogButton variant="primary" onClick={() => (same() ? onRetry() : ends.current())}>
+            Try again
+          </DialogButton>
+        )}
       </DialogCtas>
     </DialogBody>
   );

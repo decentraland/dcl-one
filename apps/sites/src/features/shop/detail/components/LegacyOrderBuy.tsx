@@ -453,7 +453,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {phase.kind === "warned" ? (
-        <TryAgainBody testId="order-warned" check="wait" exit={phase.exit} chainId={chainId} onClose={close} onRetry={() => void buy(undefined, undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+        <TryAgainBody testId="order-warned" check="wait" exit={phase.exit} chainId={chainId} onClose={close} onRetry={() => void buy(undefined, undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })} stopped={changed || blocked || stopped ? stops : null}>
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
         </TryAgainBody>
       ) : null}

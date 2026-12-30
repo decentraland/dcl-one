@@ -522,6 +522,34 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     expect(vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.review.exit)).toEqual([undefined, exit]);
   });
 
+  it.each<[string, { changed?: boolean; gone?: boolean; reported?: boolean }, string]>([
+    ["isn't on sale any more", { gone: true }, "This listing is no longer available. Refresh the page to see it as it is now."],
+    ["was reported, on sale or not", { gone: true, reported: true }, "This item was reported as stolen. It can't be bought, sold or rented here."],
+    ["changed", { changed: true }, "This listing changed. Close and review it again."],
+  ])("only closes, saying why, when the token %s under the warning of an earlier approval", async (_, now, why) => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onStep?.("approval");
+      throw new EarlierMayRunError(undefined, false, undefined, { call: "0x1", open: ["1"], revision: "r" });
+    });
+    const demo = buyerDemo();
+    const page = (now: { changed?: boolean; gone?: boolean; reported?: boolean }) => (
+      <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+        <LegacyOrderBuy name="Vintage Jacket" contractAddress={BOOK.collection} tokenId="42" order={ORDER} quoted={null} onClose={() => {}} {...now} />
+      </DemoShell>
+    );
+    const { rerender } = render(page({}));
+    await act(async () => fireEvent.click(await buyButton()));
+    await screen.findByTestId("order-warned");
+    const asks = vi.spyOn(demo.wallet, "request");
+    rerender(page(now));
+    const warned = screen.getByTestId("order-warned");
+    expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through");
+    expect(warned).toHaveTextContent(why);
+    expect(within(warned).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+    expect(asks.mock.calls.filter(([{ method }]) => /^eth_sign|^eth_send/.test(method))).toEqual([]);
+  });
+
   it("never offers to buy again while an earlier purchase may still run", async () => {
     vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
       opts.onStep?.("sale");
