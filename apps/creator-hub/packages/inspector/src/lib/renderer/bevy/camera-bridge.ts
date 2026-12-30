@@ -46,7 +46,7 @@ export interface CameraBridge {
   /** Move the editor camera to a scene-local pose in that many seconds (0 = at once). */
   fly(position: BusVec3, target: BusVec3, seconds: number): void;
   /**
-   * Put the floor under an open blueprint, or for a picture a backdrop of one color behind it.
+   * Put the floor under an open level, or for a picture a backdrop of one color behind it.
    * Take both away for the scene.
    */
   setStageShown(shown: boolean, backdrop?: string): void;

@@ -23,7 +23,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
   const { Transform, TransformConfig } = sdk.components;
   const entity = entities.find(entity => Transform.has(entity)) || entities[0];
 
-  // Where the top of an open blueprint stands is each copy's own, and not part of it.
+  // Where the top of an open level stands is each copy's own, and not part of it.
   const isPlacedByCopies = isTop(sdk.engine, entity);
 
   const hasTransform = useHasComponent(entity, Transform);

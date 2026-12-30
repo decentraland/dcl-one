@@ -568,9 +568,9 @@ export function EditorPage() {
     if (aiDraftPrompt !== null && aiChatEnabled) setAiOpen(true);
   }, [aiDraftPrompt?.nonce, aiChatEnabled]);
 
-  // Blueprints need the inspector to save the scene: the realm saves with the inspector of the
+  // Levels need the inspector to save the scene: the realm saves with the inspector of the
   // scene's own SDK, which may not know them. Switching them replaces the realm.
-  const editorSaves = !!settings.experimentalBlueprints;
+  const editorSaves = !!settings.experimentalLevels;
   useEffect(() => {
     setRealmGaveUp(false);
     setBevyRealm(null);
@@ -724,19 +724,18 @@ export function EditorPage() {
     [settings, updateAppSettings],
   );
 
-  // Play and Publish use what is saved, so a blueprint that is being edited comes first.
-  const settleBlueprint = useCallback(
+  // Play and Publish use what is saved, so a level that is being edited comes first.
+  const settleLevel = useCallback(
     async () =>
-      !settings.experimentalBlueprints ||
-      ((await iframeRef.current?.scene.settleBlueprint()) ?? true),
-    [settings.experimentalBlueprints],
+      !settings.experimentalLevels || ((await iframeRef.current?.scene.settleLevel()) ?? true),
+    [settings.experimentalLevels],
   );
 
   const handleShowMobileQR = useCallback(async () => {
     if (!project) return;
 
     previewSplitButtonRef.current?.close();
-    if (!(await settleBlueprint())) return;
+    if (!(await settleLevel())) return;
 
     try {
       const data = await getMobileQR(settings.previewOptions);
@@ -752,16 +751,16 @@ export function EditorPage() {
         ),
       );
     }
-  }, [project, settleBlueprint, getMobileQR, settings.previewOptions, dispatch]);
+  }, [project, settleLevel, getMobileQR, settings.previewOptions, dispatch]);
 
   const handleCloseMobileQR = useCallback(() => {
     setMobileQRData(null);
   }, []);
 
   const handleOpenPreview = useCallback(async () => {
-    if (!(await settleBlueprint())) return;
+    if (!(await settleLevel())) return;
     await handleActionWithWarningCheck(handleOpenPreviewWithErrorHandling);
-  }, [settleBlueprint, handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
+  }, [settleLevel, handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
 
   // The thumbnail comes from a screenshot over the scene RPC — Babylon captures
   // its canvas, Bevy captures via its engine's `/screenshot` command. Both are
@@ -772,13 +771,13 @@ export function EditorPage() {
   }, [saveAndGetThumbnail]);
 
   const handlePublishScene = useCallback(async () => {
-    if (!(await settleBlueprint())) return;
+    if (!(await settleLevel())) return;
     saveThumbnailIfSupported();
     await handleOpenPublishModal();
-  }, [settleBlueprint, saveThumbnailIfSupported, handleOpenPublishModal]);
+  }, [settleLevel, saveThumbnailIfSupported, handleOpenPublishModal]);
 
   const handleDeployWorld = useCallback(async () => {
-    if (!project || !(await settleBlueprint())) return;
+    if (!project || !(await settleLevel())) return;
     saveThumbnailIfSupported();
     try {
       const worldName = getProjectWorldName(project);
@@ -793,17 +792,10 @@ export function EditorPage() {
     } catch {
       openModal('publish', 'deploy');
     }
-  }, [
-    project,
-    settleBlueprint,
-    saveThumbnailIfSupported,
-    publishScene,
-    executeDeployment,
-    openModal,
-  ]);
+  }, [project, settleLevel, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
 
   const handleDeployLand = useCallback(async () => {
-    if (!project || !(await settleBlueprint())) return;
+    if (!project || !(await settleLevel())) return;
     saveThumbnailIfSupported();
     try {
       await publishScene({ target: config.get('PEER_URL') });
@@ -811,14 +803,7 @@ export function EditorPage() {
     } catch {
       openModal('publish', 'deploy');
     }
-  }, [
-    project,
-    settleBlueprint,
-    saveThumbnailIfSupported,
-    publishScene,
-    executeDeployment,
-    openModal,
-  ]);
+  }, [project, settleLevel, saveThumbnailIfSupported, publishScene, executeDeployment, openModal]);
 
   const publishOptions = useMemo(
     () =>
@@ -845,7 +830,7 @@ export function EditorPage() {
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
     experimentalTools: [
       ...(settings.experimentalTerrain ? ['dcl.terrain'] : []),
-      ...(settings.experimentalBlueprints ? ['dcl.blueprints'] : []),
+      ...(settings.experimentalLevels ? ['dcl.levels'] : []),
       ...(settings.experimentalBlocks ? ['dcl.blocks'] : []),
     ],
   });

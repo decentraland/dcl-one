@@ -78,22 +78,22 @@
   --tree-icon: url(./icons/camera-target.svg);
 }
 
-/* A copy of a blueprint, and what it is called. */
+/* A copy of a level, and what it is called. */
 .Hierarchy .copy-icon {
-  color: var(--blueprint);
+  color: var(--level);
 }
 
 .Hierarchy .selectable-area:has(> .copy-icon) {
-  color: var(--blueprint-text);
+  color: var(--level-text);
 }
 
 /* What is in a copy keeps its text, with a tinted icon. */
 .Hierarchy .tree-icon.part-icon {
-  color: var(--blueprint-muted);
+  color: var(--level-muted);
 }
 
 .Hierarchy span.tree-icon.part-icon {
-  background-color: var(--blueprint-muted);
+  background-color: var(--level-muted);
   background-image: none;
   mask: var(--tree-icon) center / 16px 16px no-repeat;
 }

@@ -11,7 +11,7 @@ import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata
 import { BevySceneContext } from '../../renderer/bevy/BevySceneContext';
 import { onSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
 import { onSmartItemUpdateRequest } from '../../logic/smart-item-update-requests';
-import { setUnsavedBlueprint } from '../../logic/unsaved-blueprint';
+import { setUnsavedLevel } from '../../logic/unsaved-level';
 import { onRiggedModelsForgotten } from '../../logic/rigged-model-cache';
 import { SceneClient } from './client';
 import { MAX_ENTITY_NAME_LENGTH } from './entity-args';
@@ -345,17 +345,17 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
-  it('should relay the question about an unsaved blueprint, and its answer', async () => {
-    expect(await host.request('has_unsaved_blueprint', {})).toBe(false);
-    expect(await host.request('is_blueprint_shown', {})).toBe(false);
-    const off = setUnsavedBlueprint({
+  it('should relay the question about an unsaved level, and its answer', async () => {
+    expect(await host.request('has_unsaved_level', {})).toBe(false);
+    expect(await host.request('is_level_shown', {})).toBe(false);
+    const off = setUnsavedLevel({
       isShown: () => true,
       isUnsaved: () => true,
       ask: async () => false,
     });
-    expect(await host.request('is_blueprint_shown', {})).toBe(true);
-    expect(await host.request('has_unsaved_blueprint', {})).toBe(true);
-    expect(await host.request('ask_to_save_blueprint', {})).toBe(false);
+    expect(await host.request('is_level_shown', {})).toBe(true);
+    expect(await host.request('has_unsaved_level', {})).toBe(true);
+    expect(await host.request('ask_to_save_level', {})).toBe(false);
     off();
   });
 

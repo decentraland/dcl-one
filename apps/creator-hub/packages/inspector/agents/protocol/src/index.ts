@@ -351,10 +351,10 @@ export type PageToScene =
   // tweens the fly-camera to a fixed default standoff looking at it.
   | { kind: 'reset-camera'; position: BusVec3 }
   // Move the editor camera to a scene-local position, looking at `target`, in that
-  // many seconds (0 = at once). Opening a blueprint and going back to the scene fly.
+  // many seconds (0 = at once). Opening a level and going back to the scene fly.
   | { kind: 'fly-camera'; position: BusVec3; target: BusVec3; seconds: number }
-  // Show an open blueprint alone (`true`) or the scene (`false`). The host tells the
-  // engine; the agent puts a floor with a grid under it, or for a picture of the blueprint
+  // Show an open level alone (`true`) or the scene (`false`). The host tells the
+  // engine; the agent puts a floor with a grid under it, or for a picture of the level
   // nothing but a `backdrop` of one color ('#rrggbb') behind it.
   // Re-sent on `editor-ready`.
   | { kind: 'set-stage'; shown: boolean; backdrop?: string }

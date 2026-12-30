@@ -73,7 +73,7 @@ export interface EventSubscriber<Events extends Record<string, unknown>> {
 export type PickModifiers = {
   /** Multi-select intent (Shift or Ctrl held at pick time). */
   multi: boolean;
-  /** To reach what is inside a copy of a blueprint, instead of the whole copy. */
+  /** To reach what is inside a copy of a level, instead of the whole copy. */
   alt?: boolean;
 };
 
@@ -107,7 +107,7 @@ export type RendererEvents = {
   /** The user clicked twice, on what the `pick` around it says. */
   doubleClick: void;
 
-  /** The user asked to open the blueprint of this copy. The inspector emits it from the two above. */
+  /** The user asked to open the level of this copy. The inspector emits it from the two above. */
   openCopy: { entity: Entity };
 
   /**
@@ -630,11 +630,11 @@ export type ToolInstanceSet = {
   instances: ReadonlyMap<number, ToolTransform>;
 };
 
-/** An open blueprint, whose engine gets what the creator does in the viewport while it is shown. */
+/** An open level, whose engine gets what the creator does in the viewport while it is shown. */
 export type Stage = {
   /** The entity that all the others are under. */
   root: Entity;
-  /** The top of the blueprint, whose place is not part of it. */
+  /** The top of the level, whose place is not part of it. */
   top: Entity;
   sdk: Pick<SdkContextValue, 'engine' | 'operations' | 'components'>;
   /** For a picture: the color ('#rrggbb') of all that is behind it. There is no floor then. */
@@ -724,7 +724,7 @@ export interface IRenderer {
   getEntityAnimations(entity: Entity): Promise<RendererAnimation[]>;
 
   /**
-   * Shows an open blueprint and nothing else, or the scene for null. What is on the stage and not
+   * Shows an open level and nothing else, or the scene for null. What is on the stage and not
    * shown stays out of view. See `lib/sdk/stage.ts`. Resolves once it is drawn, and rejects when
    * the viewport can't do it or takes too long.
    */

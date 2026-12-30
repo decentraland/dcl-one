@@ -67,9 +67,9 @@ describe('isSceneContentPath', () => {
 describe('isEditorWritablePath', () => {
   it.each([
     'assets/scene/main.composite',
-    '.editor/blueprints/2bdfa0ae-445b.json',
-    '.editor/blueprints/2bdfa0ae-445b.jpg',
-    '.editor\\blueprints\\2bdfa0ae-445b.json',
+    '.editor/levels/2bdfa0ae-445b.json',
+    '.editor/levels/2bdfa0ae-445b.jpg',
+    '.editor\\levels\\2bdfa0ae-445b.json',
   ])('allows %s', path => {
     expect(isEditorWritablePath(path)).toBe(true);
   });
@@ -77,17 +77,17 @@ describe('isEditorWritablePath', () => {
   it.each([
     'package.json',
     '.editor/project.json',
-    '.editor/blueprints',
-    '.editor/blueprints/run.js',
-    '.editor/blueprints/.hidden.json',
-    '.editor/blueprints/../project.json',
-    '.editor/blueprints/sub/door.json',
-    '.editor/blueprints/door.json/../../project.json',
-    '.editor/blueprints/door.json:stream',
-    '.editor/blueprints/door.json\n',
-    './.editor/blueprints/door.json',
-    'assets/.editor/blueprints/door.json',
-    '.vscode/blueprints/settings.json',
+    '.editor/levels',
+    '.editor/levels/run.js',
+    '.editor/levels/.hidden.json',
+    '.editor/levels/../project.json',
+    '.editor/levels/sub/door.json',
+    '.editor/levels/door.json/../../project.json',
+    '.editor/levels/door.json:stream',
+    '.editor/levels/door.json\n',
+    './.editor/levels/door.json',
+    'assets/.editor/levels/door.json',
+    '.vscode/levels/settings.json',
   ])('refuses %s', path => {
     expect(isEditorWritablePath(path)).toBe(false);
   });

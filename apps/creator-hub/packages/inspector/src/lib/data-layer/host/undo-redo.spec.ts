@@ -168,7 +168,7 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
   it('should undo files and the edit that was said to follow them in one step', async () => {
     const { inspectorEngine, dataLayerEngine, inspectorOperations, dataLayer, tick } = context;
     await settleAutosave();
-    const path = 'assets/blueprints/door/blueprint.json';
+    const path = 'assets/levels/door/level.json';
     await dataLayer.importAsset({
       content: new Map([[path, new Uint8Array([1])]]),
       basePath: '',
@@ -188,7 +188,7 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
     await tick();
 
     expect(getTransform(dataLayerEngine).has(entity)).toBe(false);
-    const { files } = await dataLayer.getFilesSizes({ path: 'assets/blueprints', ignore: [] });
+    const { files } = await dataLayer.getFilesSizes({ path: 'assets/levels', ignore: [] });
     expect(files).toEqual([]);
   });
 });

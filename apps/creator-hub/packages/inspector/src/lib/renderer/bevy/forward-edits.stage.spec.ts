@@ -55,7 +55,7 @@ function openViewport(engine: { isBroken?: boolean; isAway?: boolean } = {}) {
   };
 }
 
-describe('the viewport while a blueprint is open', () => {
+describe('the viewport while a level is open', () => {
   it('should only have what is shown in view', async () => {
     const { bridge, parents, sent, add, stage, update } = openViewport();
     const house = add(600 as Entity);
@@ -63,7 +63,7 @@ describe('the viewport while a blueprint is open', () => {
     const gate = stage();
     const tower = stage();
     await update();
-    // Nobody looks at a blueprint yet.
+    // Nobody looks at a level yet.
     expect([...parents.keys()]).toEqual([house, door]);
 
     const views = () => sent.filter(command => command.startsWith('editor_isolate'));
@@ -72,7 +72,7 @@ describe('the viewport while a blueprint is open', () => {
     expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, 0, PARKED]);
     expect(parents.get(door)).toBe(house);
     expect(views()).toEqual([`editor_isolate ${gate}`]);
-    // The scene is not touched, and the blueprint is in place before it is shown.
+    // The scene is not touched, and the level is in place before it is shown.
     expect(sent.some(command => command.includes(` ${house}`))).toBe(false);
     expect(sent.at(-1)).toBe(`editor_isolate ${gate}`);
 
@@ -203,7 +203,7 @@ describe('the viewport while a blueprint is open', () => {
       sent.length = 0;
       return { ...viewport, gate, isUsed };
     };
-    /** Everything the engine was told about a part of a blueprint, or about where they are kept. */
+    /** Everything the engine was told about a part of a level, or about where they are kept. */
     const getStaged = (sent: string[]) =>
       sent.filter(command => command.split(' ').some(arg => Number(arg) >= 0x8000));
 
@@ -213,7 +213,7 @@ describe('the viewport while a blueprint is open', () => {
       expect(bridge.takeStage()).toBe(false);
     });
 
-    it('should not ask for it when no blueprint was shown', async () => {
+    it('should not ask for it when no level was shown', async () => {
       const { bridge, stage, update } = openViewport();
       stage();
       await update();
@@ -237,7 +237,7 @@ describe('the viewport while a blueprint is open', () => {
       expect(bridge.takeStage()).toBe(true);
     });
 
-    it('should leave the open blueprints out of the scene that was loaded', async () => {
+    it('should leave the open levels out of the scene that was loaded', async () => {
       const { context, bridge, sent, gate, stage, update } = await openAndLeave();
       bridge.reconcileAfterReload();
       bridge.setSceneFrozen(false);

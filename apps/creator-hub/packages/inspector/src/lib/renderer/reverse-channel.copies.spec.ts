@@ -14,7 +14,7 @@ vi.mock('../logic/config', async importOriginal => {
     ...rest,
     getConfig: () => ({
       ...getConfig(),
-      experimentalTools: mocks.isEnabled ? ['dcl.blueprints'] : [],
+      experimentalTools: mocks.isEnabled ? ['dcl.levels'] : [],
     }),
   };
 });
@@ -26,8 +26,8 @@ function setUp() {
   const door = operations.addChild(ROOT, 'Door');
   const handle = operations.addChild(door, 'Handle');
   const rock = operations.addChild(ROOT, 'Rock');
-  components.BlueprintInstance.create(door, {
-    blueprint: 'door',
+  components.LevelInstance.create(door, {
+    level: 'door',
     revision: '1',
     parts: [
       { part: 512, entity: door },
@@ -53,7 +53,7 @@ function setUp() {
   return { events, operations, door, handle, rock, opened, click, disconnect };
 }
 
-describe('clicking a copy of a blueprint', () => {
+describe('clicking a copy of a level', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mocks.isEnabled = true;
@@ -70,7 +70,7 @@ describe('clicking a copy of a blueprint', () => {
     expect(operations.getSelectedEntities()).toEqual([handle]);
   });
 
-  it('should select the part while blueprints are off', () => {
+  it('should select the part while levels are off', () => {
     mocks.isEnabled = false;
     const { click, operations, handle } = setUp();
     click(handle);

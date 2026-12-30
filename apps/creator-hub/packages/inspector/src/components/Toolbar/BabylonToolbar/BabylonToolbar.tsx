@@ -28,7 +28,7 @@ import {
   UNDO_ALT,
   useHotkey,
 } from '../../../hooks/useHotkey';
-import { useBlueprintTabs } from '../../Blueprints/context';
+import { useLevelTabs } from '../../Levels/context';
 import { EditorToolButtons } from '../../EditorTools';
 import { Gizmos } from '../Gizmos';
 import { Preferences } from '../Preferences';
@@ -49,8 +49,8 @@ const BabylonToolbar = withSdk(({ sdk }) => {
   const sceneInfoContent = useAppSelector(selectSceneInfo).content;
   const dispatch = useAppDispatch();
   const [uiState, updateUIState] = useInspectorUIState();
-  // An open blueprint has a save button of its own, and nothing of the scene's.
-  const isDocument = !!useBlueprintTabs()?.document;
+  // An open level has a save button of its own, and nothing of the scene's.
+  const isDocument = !!useLevelTabs()?.document;
 
   const showSceneInfoButton = !!sceneInfoContent;
   const isSceneInfoPanelOpen = !!uiState?.sceneInfoPanelVisible;

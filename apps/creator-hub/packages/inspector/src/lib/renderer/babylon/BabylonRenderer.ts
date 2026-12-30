@@ -166,7 +166,7 @@ export class BabylonRenderer implements IRenderer {
     }));
   }
 
-  /** Set when it is mounted, as it also moves the edits to the open blueprint. */
+  /** Set when it is mounted, as it also moves the edits to the open level. */
   showStage?: IRenderer['showStage'];
 
   async getBounds(entity: Entity): Promise<Bounds | null> {

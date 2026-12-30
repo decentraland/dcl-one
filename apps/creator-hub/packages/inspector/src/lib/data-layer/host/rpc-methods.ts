@@ -4,7 +4,7 @@ import type { DataLayerRpcServer, FileSystemInterface } from '../types';
 import { readPreferencesFromFile, serializeInspectorPreferences } from '../../logic/preferences/io';
 import type { AssetData } from '../../logic/catalog';
 import type { InspectorPreferences } from '../../logic/preferences/types';
-import { isBlueprintPath } from '../../sdk/blueprints/format';
+import { isLevelPath } from '../../sdk/levels/format';
 import { EditorComponentNames } from '../../sdk/components/types';
 import {
   getRelativeResourcePath,
@@ -101,11 +101,10 @@ async function isListed(fs: FileSystemInterface, filePath: string): Promise<bool
 }
 
 /**
- * Whether the undo in an open blueprint can take the file back. One that it added, such as a model,
- * can be in the saved blueprint and its copies by then, which that undo doesn't change.
+ * Whether the undo in an open level can take the file back. One that it added, such as a model,
+ * can be in the saved level and its copies by then, which that undo doesn't change.
  */
-const isOwnFile = ({ path, prevValue }: FileOperation) =>
-  prevValue !== null || isBlueprintPath(path);
+const isOwnFile = ({ path, prevValue }: FileOperation) => prevValue !== null || isLevelPath(path);
 
 /** `document`: the engine holds something else than the scene, which this keeps. */
 export async function initRpcMethods(

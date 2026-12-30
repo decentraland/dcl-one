@@ -168,7 +168,7 @@ export type BlocksState = {
     smooth: number | null;
   } | null;
   usage: Budget;
-  /** What the scene may hold, or null in a blueprint, which has no parcels of its own. */
+  /** What the scene may hold, or null in an open level, which has no parcels of its own. */
   budget: Budget | null;
   sceneImages: string[];
   /** The colours the scene's blocks have, the most used first. */

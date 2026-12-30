@@ -29,11 +29,11 @@ const COMPONENT_REGISTRY = {
   'inspector::CustomAsset': [{ assetId: Schemas.String }],
   // The catalog item an entity was placed from, and the version of it that the entity has.
   'inspector::SmartItem': [{ assetId: Schemas.String, version: Schemas.Int }],
-  // On the top entity of a copy of a blueprint. An override is a property, by its path in the
-  // component, that keeps the copy's value when the blueprint changes.
-  'inspector::BlueprintInstance': [
+  // On the top entity of a copy of a level. An override is a property, by its path in the
+  // component, that keeps the copy's value when the level changes.
+  'inspector::LevelInstance': [
     {
-      blueprint: Schemas.String,
+      level: Schemas.String,
       revision: Schemas.String,
       parts: Schemas.Array(Schemas.Map({ part: Schemas.Int, entity: Schemas.Entity })),
       overrides: Schemas.Array(

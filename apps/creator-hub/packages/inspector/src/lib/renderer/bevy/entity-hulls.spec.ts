@@ -122,7 +122,7 @@ describe('createEntityHulls', () => {
     });
   });
 
-  it('should leave out what an open blueprint takes the place of', async () => {
+  it('should leave out what an open level takes the place of', async () => {
     context.Transform.create(item);
     setModel(item, 'a.gltf');
     expect((await create().read()).size).toBe(1);

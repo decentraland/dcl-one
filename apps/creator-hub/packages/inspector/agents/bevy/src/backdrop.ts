@@ -3,11 +3,11 @@ import type { Entity } from '@dcl/sdk/ecs';
 import { Color3, Color4, Vector3 } from '@dcl/sdk/math';
 
 /**
- * One colour behind an open blueprint, for a picture of it. The plain colour of the engine is
+ * One colour behind an open level, for a picture of it. The plain colour of the engine is
  * nearly black, on which the dark parts of a model would not show.
  */
 
-/** Behind everything a blueprint can have, and wide enough for any window. */
+/** Behind everything a level can have, and wide enough for any window. */
 const DISTANCE = 20_000;
 const SIZE = 200_000;
 

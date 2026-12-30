@@ -159,10 +159,10 @@ describe('scanForUnusedAssets', () => {
     });
   });
 
-  describe('when the scene has blueprints', () => {
-    const blueprint = 'assets/blueprints/door/blueprint.json';
+  describe('when the scene has levels', () => {
+    const level = 'assets/levels/door/level.json';
     const door = 'assets/scene/door.png';
-    const all = [blueprint, door, 'assets/scene/spare.png'].map(path => ({ path, size: 1 }));
+    const all = [level, door, 'assets/scene/spare.png'].map(path => ({ path, size: 1 }));
     const scan = (success: boolean) => {
       const content = new TextEncoder().encode(JSON.stringify({ src: door }));
       const getFilesSizes = async () => ({ files: [] });
@@ -178,7 +178,7 @@ describe('scanForUnusedAssets', () => {
     });
 
     it('should fail when one cannot be read, so its files are not offered for deletion', async () => {
-      await expect(scan(false)).rejects.toThrow(blueprint);
+      await expect(scan(false)).rejects.toThrow(level);
     });
   });
 

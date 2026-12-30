@@ -85,8 +85,8 @@ export const useEditor = () => {
   );
 
   const saveAndGetThumbnail = useCallback(async (rpcInfo: RPCInfo) => {
-    // The picture of a scene is not that of a blueprint that is open over it.
-    if (await rpcInfo.scene.isBlueprintShown()) return;
+    // The picture of a scene is not that of a level that is open over it.
+    if (await rpcInfo.scene.isLevelShown()) return;
     const thumbnail = await generateThumbnail(rpcInfo);
     if (thumbnail) {
       const data = { path: rpcInfo.project.path, thumbnail: stripBase64ImagePrefix(thumbnail) };

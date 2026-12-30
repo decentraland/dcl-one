@@ -62,15 +62,13 @@ export function isSceneContentPath(relativePath: string): boolean {
 }
 
 /**
- * The one place in a dot folder where the Inspector keeps files: for a blueprint of the scene, the
+ * The one place in a dot folder where the Inspector keeps files: for a level of the scene, the
  * edits that are not saved yet and the picture on its card. The whole path is spelled out here, so
  * nothing else in `.editor` can be reached this way.
  */
-const BLUEPRINT_DATA_PATH = /^\.editor\/blueprints\/[\w-]+\.(json|jpg)$/;
+const LEVEL_DATA_PATH = /^\.editor\/levels\/[\w-]+\.(json|jpg)$/;
 
 /** Whether the Inspector may create, change or delete the file. See {@link isSceneContentPath}. */
 export function isEditorWritablePath(relativePath: string): boolean {
-  return (
-    isSceneContentPath(relativePath) || BLUEPRINT_DATA_PATH.test(relativePath.replace(/\\/g, '/'))
-  );
+  return isSceneContentPath(relativePath) || LEVEL_DATA_PATH.test(relativePath.replace(/\\/g, '/'));
 }

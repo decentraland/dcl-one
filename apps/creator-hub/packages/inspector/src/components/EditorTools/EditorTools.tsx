@@ -12,17 +12,17 @@ import type { EditorTool } from '../../lib/tools/types';
 import { cx } from '../../lib/utils/cx';
 import { useAppSelector } from '../../redux/hooks';
 import { getSceneRunIntent } from '../../redux/ui';
-import { useBlueprintTabs } from '../Blueprints';
+import { useLevelTabs } from '../Levels';
 import { ToolbarButton } from '../Toolbar/ToolbarButton';
 import { ToolButton, ToolGroup } from '../Toolbar/ToolButton';
 
 /** The host fixes the experimental tools for the editor's lifetime (a change reloads it). */
 export function useEditorTools(): EditorTool[] {
-  const isDocument = !!useBlueprintTabs()?.document;
+  const isDocument = !!useLevelTabs()?.document;
   return useMemo(
     () =>
       getEnabledEditorTools(getConfig().experimentalTools).filter(
-        tool => !isDocument || tool.worksInBlueprints,
+        tool => !isDocument || tool.worksInLevels,
       ),
     [isDocument],
   );

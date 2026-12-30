@@ -13,7 +13,7 @@ import {
   resetEntityIdFloor,
   parseMaxLiveEntityId,
 } from '../../sdk/entity-id-floor';
-import { getSelectedCopy } from '../../sdk/blueprints';
+import { getSelectedCopy } from '../../sdk/levels';
 import { isStaged } from '../../sdk/stage';
 import { snapManager } from '../../babylon/decentraland/snap-manager';
 import { connectStagedReverseChannel } from '../reverse-channel';
@@ -315,7 +315,7 @@ export function registerBevyRenderer(): void {
         });
         forwardBridge
           .showStage(bevy.context.stage?.root ?? null)
-          .catch(error => console.warn('[bevy] could not show the open blueprint:', error));
+          .catch(error => console.warn('[bevy] could not show the open level:', error));
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged
         // by the reverse-channel, not written to the CRDT). Push each straight to
@@ -852,7 +852,7 @@ export function registerBevyRenderer(): void {
         const wasShown = !!bevy.context.stage;
         bevy.context.setStage(stage);
         syncSpawnMarkers();
-        // The player is in the scene, so its camera doesn't see an open blueprint.
+        // The player is in the scene, so its camera doesn't see an open level.
         if (stage && !wasShown) cameraOfScene = bevy.editorCamera.getMode();
         if (stage) bevy.editorCamera.setMode('free');
         cameraBridge.setStageShown(!!stage, stage?.backdrop);

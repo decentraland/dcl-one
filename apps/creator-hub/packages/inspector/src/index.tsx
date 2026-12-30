@@ -6,7 +6,7 @@ import { Buffer as MaybeBuffer } from 'buffer';
 
 import { store } from './redux/store';
 import { App } from './components/App';
-import { BlueprintsProvider } from './components/Blueprints';
+import { LevelsProvider } from './components/Levels';
 import { SdkProvider } from './components/SdkProvider';
 
 import './theme/base.css';
@@ -21,9 +21,9 @@ root.render(
   <DndProvider backend={HTML5Backend}>
     <Provider store={store}>
       <SdkProvider>
-        <BlueprintsProvider>
+        <LevelsProvider>
           <App />
-        </BlueprintsProvider>
+        </LevelsProvider>
       </SdkProvider>
     </Provider>
   </DndProvider>,

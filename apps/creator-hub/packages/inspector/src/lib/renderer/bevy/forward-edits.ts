@@ -218,7 +218,7 @@ const SCENE_SETTLED_POLL_MS = 250;
  */
 const SCENE_SETTLED_LIMIT_MS = 60_000;
 
-/** How long a blueprint may take to be drawn whole before it is on screen without the rest. */
+/** How long a level may take to be drawn whole before it is on screen without the rest. */
 const STAGE_LIMIT_MS = 5000;
 /** How long the engine may take to answer. It says itself when the models took too long. */
 const STAGE_ANSWER_LIMIT_MS = STAGE_LIMIT_MS + 2000;
@@ -265,8 +265,8 @@ export interface ForwardEditBridge {
    */
   showStage(root: Entity | null): Promise<void>;
   /**
-   * True when the engine's scene can have parts of blueprints, none of them on screen, and is to be
-   * loaded again before it runs. No more of them are sent until a blueprint is shown again.
+   * True when the engine's scene can have parts of levels, none of them on screen, and is to be
+   * loaded again before it runs. No more of them are sent until a level is shown again.
    */
   takeStage(): boolean;
   /** Re-read the engine's copy of the scene (entities its code created, its root
@@ -441,7 +441,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         armed = true;
         // Everything the load burst brought in exists in the engine already (it
         // loaded the same composite), so the arm replays must not `/new_entity` it —
-        // that collides ("id N already live"), same as after a reload. A blueprint that is
+        // that collides ("id N already live"), same as after a reload. A level that is
         // open by then is in no composite, so the engine still has to get it.
         for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
           if (isStaged(entity)) forwardNewEntity(entity);
@@ -693,14 +693,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     if (engineScene.visibility.has(entity)) runtimeVisibility.set(entity, visible);
   };
 
-  // The stage (see lib/sdk/stage.ts): an open blueprint is drawn by the engine that runs the
-  // scene, where its copy is, and `/editor_isolate` shows it alone. The other open blueprints go
+  // The stage (see lib/sdk/stage.ts): an open level is drawn by the engine that runs the
+  // scene, where its copy is, and `/editor_isolate` shows it alone. The other open levels go
   // under one entity that is far below and has no size, which also takes their lights and
   // colliders along, and come back without loading anything.
   type Placed = { parent?: unknown };
   let stageRoot: Entity | null = null;
   // The scene's code sees whatever is in the engine, and what was once there leaves it only when the
-  // scene is loaded again. So nothing of the stage goes there until a blueprint is shown, nor
+  // scene is loaded again. So nothing of the stage goes there until a level is shown, nor
   // after the scene was loaded to run.
   let hasStage = false;
   const isLeftOut = (entity: Entity) => isStaged(entity) && !hasStage;
@@ -765,7 +765,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   /** How often the scene was loaded again, each of which empties the stage and fills it anew. */
   let reloads = 0;
 
-  /** Shows a blueprint alone. Resolves once the engine shows its models, or takes too long. */
+  /** Shows a level alone. Resolves once the engine shows its models, or takes too long. */
   const drawStage = async (root: Entity) => {
     const deadline = Date.now() + STAGE_LIMIT_MS;
     const reloadsBefore = reloads;

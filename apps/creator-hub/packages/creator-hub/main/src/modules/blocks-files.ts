@@ -7,8 +7,8 @@ import log from 'electron-log/main';
 
 const BLOCKS_DIR = 'assets/blocks';
 const MAIN_COMPOSITE = 'assets/scene/main.composite';
-/** The edits of blueprints that were not saved, which the editor brings back. */
-const DRAFTS_DIR = '.editor/blueprints';
+/** The edits of levels that were not saved, which the editor brings back. */
+const DRAFTS_DIR = '.editor/levels';
 const BLOCKS_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|composite)$/i;
 const COMPOSITE_FILE = /(\.|(^|\/))composite(\.json)?$/i;
@@ -89,7 +89,7 @@ function draftFiles(dir: string): string[] {
 }
 
 /**
- * Delete the unused files. Only while no undo history can bring one back. What an unsaved blueprint
+ * Delete the unused files. Only while no undo history can bring one back. What an unsaved level
  * names stays, though a deploy leaves it out.
  */
 export function deleteUnusedBlocksFiles(dir: string): void {

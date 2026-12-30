@@ -3,7 +3,7 @@ import { Transform as TransformEngine } from '@dcl/ecs';
 import { createEntityContainer } from '@dcl/ecs/dist/engine/entity';
 
 /**
- * The entities that are on screen without being in the scene: the parts of the blueprints open in
+ * The entities that are on screen without being in the scene: the parts of the levels open in
  * tabs. One engine draws them together with the scene, so no number can be in both. They get the
  * upper half of the numbers, which only a scene with over 32,000 entities reaches.
  */
@@ -32,7 +32,7 @@ export const isSceneEntity = (entity: Entity): boolean => !isStaged(entity);
 function allocate(): Entity {
   const known = free.shift();
   if (known !== undefined) return known;
-  if (next > LAST) throw new Error('Too much is open. Close a blueprint and try again');
+  if (next > LAST) throw new Error('Too much is open. Close a level and try again');
   return next++ as Entity;
 }
 
@@ -68,7 +68,7 @@ export function createStageContainer(onAdd: (entity: Entity) => void): IEntityCo
   };
 }
 
-/** The entity that holds everything in the engine of an open blueprint. */
+/** The entity that holds everything in the engine of an open level. */
 const tops = new WeakMap<IEngine, Entity>();
 
 export const setTop = (engine: IEngine, top: Entity) => void tops.set(engine, top);

@@ -12,7 +12,7 @@ import {
 import { type WithSdkProps, withSdk } from '../../../hoc/withSdk';
 import { useChange } from '../../../hooks/sdk/useChange';
 import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
-import { canRearrange } from '../../../lib/sdk/blueprints';
+import { canRearrange } from '../../../lib/sdk/levels';
 import { CAMERA, PLAYER, ROOT } from '../../../lib/sdk/tree';
 import { type SdkContextEvents, type SdkContextValue } from '../../../lib/sdk/context';
 import { getAssetByModel } from '../../../lib/logic/catalog';
@@ -21,7 +21,7 @@ import { useAppSelector } from '../../../redux/hooks';
 import { selectCustomAssets } from '../../../redux/app';
 
 import { Edit as EditInput } from '../../Tree/Edit';
-import { CopyDetails, useIsBlueprint } from '../../Blueprints';
+import { CopyDetails, useIsLevel } from '../../Levels';
 import CustomAssetIcon from '../../Icons/CustomAsset';
 import { Dropdown } from '../../ui';
 
@@ -56,7 +56,7 @@ export default React.memo(
     const { addComponent, getAvailableComponents } = useEntityComponent();
     const [label, setLabel] = useState<string | null>();
     const [editMode, setEditMode] = useState(false);
-    const isBlueprint = useIsBlueprint(entity);
+    const isLevel = useIsLevel(entity);
     const [instanceOf, setInstanceOf] = useState<string | null>(null);
     const customAssets = useAppSelector(selectCustomAssets);
 
@@ -411,10 +411,10 @@ export default React.memo(
             >
               {instanceOf ? (
                 <CustomAssetIcon />
-              ) : isBlueprint ? (
+              ) : isLevel ? (
                 <EditorNodeTypePrefab
                   size={16}
-                  color="var(--blueprint)"
+                  color="var(--level)"
                 />
               ) : (
                 // The glyph sits in the middle of a 24px box; crop the box so it fills 16px.

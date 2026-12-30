@@ -62,7 +62,7 @@ describe('SceneRpcClient errors', () => {
   });
 });
 
-describe('SceneRpcClient settleBlueprint', () => {
+describe('SceneRpcClient settleLevel', () => {
   let client: SceneRpcClient;
   let inspector: RPC<string, any, any>;
 
@@ -81,34 +81,34 @@ describe('SceneRpcClient settleBlueprint', () => {
   });
 
   it('should go on when no inspector answers', async () => {
-    inspector.handle('has_unsaved_blueprint', () => new Promise(() => undefined));
-    const settled = client.settleBlueprint();
+    inspector.handle('has_unsaved_level', () => new Promise(() => undefined));
+    const settled = client.settleLevel();
     await vi.advanceTimersByTimeAsync(5000);
     expect(await settled).toBe(true);
   });
 
-  it('should know whether the viewport shows a blueprint', async () => {
-    inspector.handle('is_blueprint_shown', async () => true);
-    expect(await client.isBlueprintShown()).toBe(true);
+  it('should know whether the viewport shows a level', async () => {
+    inspector.handle('is_level_shown', async () => true);
+    expect(await client.isLevelShown()).toBe(true);
   });
 
   it('should ask nothing while everything is saved', async () => {
     const ask = vi.fn(async () => false);
-    inspector.handle('has_unsaved_blueprint', async () => false);
-    inspector.handle('ask_to_save_blueprint', ask);
-    expect(await client.settleBlueprint()).toBe(true);
+    inspector.handle('has_unsaved_level', async () => false);
+    inspector.handle('ask_to_save_level', ask);
+    expect(await client.settleLevel()).toBe(true);
     expect(ask).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
     'should wait for the creator for as long as it takes: %s',
     async answer => {
-      inspector.handle('has_unsaved_blueprint', async () => true);
+      inspector.handle('has_unsaved_level', async () => true);
       inspector.handle(
-        'ask_to_save_blueprint',
+        'ask_to_save_level',
         () => new Promise(resolve => setTimeout(() => resolve(answer), 10 * 60_000)),
       );
-      const settled = client.settleBlueprint();
+      const settled = client.settleLevel();
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       expect(await settled).toBe(answer);
     },

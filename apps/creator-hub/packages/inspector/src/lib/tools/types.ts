@@ -146,10 +146,10 @@ export interface EditorTool<State = any, Action = any> {
   /** Shown only when the host lists the tool in `experimentalTools` (Creator Hub's Experimental settings). */
   experimental?: boolean;
   /**
-   * Whether it also works in an open blueprint, which has no parcels, so `scene.layout` rejects.
+   * Whether it also works in an open level, which has no parcels, so `scene.layout` rejects.
    * An undo there leaves the files that the tool added, so an edit has to write new ones.
    */
-  worksInBlueprints?: boolean;
+  worksInLevels?: boolean;
   activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
   /** A way in from a selected entity's model: a button that opens the tool on that entity. */
   editModel?: {

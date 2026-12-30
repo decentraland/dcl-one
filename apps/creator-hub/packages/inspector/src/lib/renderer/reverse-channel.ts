@@ -4,8 +4,8 @@ import { Quaternion, Vector3 } from '@dcl/ecs-math';
 
 import type { createOperations } from '../sdk/operations';
 import type { EditorComponents, SdkComponents } from '../sdk/components';
-import { findCopy } from '../sdk/blueprints/copies';
-import { areBlueprintsEnabled } from '../sdk/blueprints/switch';
+import { findCopy } from '../sdk/levels/copies';
+import { areLevelsEnabled } from '../sdk/levels/switch';
 import { isTop } from '../sdk/stage';
 import { getAncestors, getNodes, isAncestor, mapNodes } from '../sdk/nodes';
 import {
@@ -84,7 +84,7 @@ export interface ReverseChannelOptions {
 }
 
 /**
- * The handler of the scene, which gives way to one for the open blueprint while that is shown: its
+ * The handler of the scene, which gives way to one for the open level while that is shown: its
  * edits and its selection are its own.
  */
 export function connectStagedReverseChannel(
@@ -166,7 +166,7 @@ export function connectReverseChannel(
           options.onPickUnauthored?.(target.entity);
           break;
         }
-        const copy = areBlueprintsEnabled() ? findCopy(engine, target.entity) : null;
+        const copy = areLevelsEnabled() ? findCopy(engine, target.entity) : null;
         const entity = copy && !modifiers.alt ? copy.top : target.entity;
         if (!isSelectable(target.entity) || !isSelectable(entity)) {
           // It counts as empty space, except to a multi-select click: that one meant to
@@ -203,7 +203,7 @@ export function connectReverseChannel(
   function applyAreaSelect({ entities, mode }: RendererEvents['areaSelect']) {
     const authored = new Set(getNodes(engine).map(node => node.entity));
     // One selected from the tree, or locked since, can still be taken out of the selection.
-    const whole = areBlueprintsEnabled()
+    const whole = areLevelsEnabled()
       ? new Set(entities.map(entity => findCopy(engine, entity)?.top ?? entity))
       : entities;
     const affected = [...whole].filter(
@@ -265,7 +265,7 @@ export function connectReverseChannel(
       scale?: { x: number; y: number; z: number };
     },
   ): TransformType {
-    // Where the top of an open blueprint stands is each copy's own.
+    // Where the top of an open level stands is each copy's own.
     const isPlaced = !isTop(engine, entity);
     const position = isPlaced && t.position ? snapPositionValue(t.position) : undefined;
     const rotation =

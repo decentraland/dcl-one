@@ -1,7 +1,7 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 import { EntityState, Transform as TransformEngine } from '@dcl/ecs';
 
-import { canHoldChildren, canRearrange } from '../../sdk/blueprints';
+import { canHoldChildren, canRearrange } from '../../sdk/levels';
 
 /** The longest entity name a scene tool accepts. */
 export const MAX_ENTITY_NAME_LENGTH = 100;
@@ -72,7 +72,7 @@ export function resolveComponent(engine: IEngine, nameOrId: string) {
 export function requireRearrangeable(engine: IEngine, entity: Entity): Entity {
   if (canRearrange(engine, entity)) return entity;
   throw new Error(
-    `Entity ${entity} is a part of a blueprint copy, which has the parts of its blueprint. Unlink the copy in the editor first.`,
+    `Entity ${entity} is a part of a copy of a level, which has the parts of that level. Unlink the copy in the editor first.`,
   );
 }
 
@@ -80,7 +80,7 @@ export function requireRearrangeable(engine: IEngine, entity: Entity): Entity {
 export function requireRoomForChildren(engine: IEngine, entity: Entity): Entity {
   if (canHoldChildren(engine, entity)) return entity;
   throw new Error(
-    `Entity ${entity} is in a blueprint copy, which has the parts of its blueprint. Add to another entity, or unlink the copy in the editor first.`,
+    `Entity ${entity} is in a copy of a level, which has the parts of that level. Add to another entity, or unlink the copy in the editor first.`,
   );
 }
 

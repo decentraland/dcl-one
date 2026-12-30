@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   sceneRunning: false,
   sceneInfoPanelVisible: false,
   setRunning: vi.fn(),
-  blueprintTabs: null as { leaveToPlay: (play: () => void) => void } | null,
+  levelTabs: null as { leaveToPlay: (play: () => void) => void } | null,
 }));
 
 vi.mock('../../../redux/hooks', () => ({
@@ -41,7 +41,7 @@ vi.mock('../code/store', () => ({
   useCodeState: () => ({ canUndo: true, canRedo: false }),
 }));
 
-vi.mock('../../Blueprints', () => ({ useBlueprintTabs: () => mocks.blueprintTabs }));
+vi.mock('../../Levels', () => ({ useLevelTabs: () => mocks.levelTabs }));
 
 vi.mock('../../../lib/rpc/scene', () => ({ getSceneClient: () => null }));
 
@@ -100,16 +100,16 @@ describe('UI Designer toolbar', () => {
     });
   });
 
-  describe('when the scene is run with a blueprint on screen', () => {
+  describe('when the scene is run with a level on screen', () => {
     it('should go back to the scene first', () => {
       let play = () => {};
-      mocks.blueprintTabs = { leaveToPlay: next => (play = next) };
+      mocks.levelTabs = { leaveToPlay: next => (play = next) };
       render(<UIDesignerToolbar />);
       fireEvent.click(screen.getByRole('button', { name: 'Run scene' }));
       expect(mocks.setRunning).not.toHaveBeenCalled();
       play();
       expect(mocks.setRunning).toHaveBeenCalledWith(true);
-      mocks.blueprintTabs = null;
+      mocks.levelTabs = null;
     });
   });
 });

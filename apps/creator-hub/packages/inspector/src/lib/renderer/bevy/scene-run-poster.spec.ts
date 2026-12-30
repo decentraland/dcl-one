@@ -73,21 +73,21 @@ describe('createSceneRunPoster', () => {
     });
   });
 
-  describe('when the scene is run after a blueprint was shown in it', () => {
+  describe('when the scene is run after a level was shown in it', () => {
     beforeEach(() => {
       vi.spyOn(console, 'info').mockImplementation(() => {});
       options.takeStage.mockReturnValue(true);
       createSceneRunPoster(options)(true);
     });
 
-    it('should run the scene once it is loaded without the blueprint', () => {
+    it('should run the scene once it is loaded without the level', () => {
       expect(options.reset).toHaveBeenCalled();
       expect(options.requestRunning).toHaveBeenCalledWith(true);
       expect(options.postRunning).not.toHaveBeenCalled();
     });
   });
 
-  describe('when the scene is paused with a blueprint in it', () => {
+  describe('when the scene is paused with a level in it', () => {
     it('should leave the scene as it is', () => {
       options.takeStage.mockReturnValue(true);
       createSceneRunPoster(options)(false);

@@ -11,7 +11,7 @@ import {
   ROOT,
 } from '../../lib/sdk/tree';
 import { debounce } from '../../lib/utils/debounce';
-import { canHoldChildren, canRearrange } from '../../lib/sdk/blueprints';
+import { canHoldChildren, canRearrange } from '../../lib/sdk/levels';
 import { getRoot } from '../../lib/sdk/nodes';
 import type { DropType } from '../../components/Tree/utils';
 import { useChange } from './useChange';

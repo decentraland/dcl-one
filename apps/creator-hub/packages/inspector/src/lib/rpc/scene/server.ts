@@ -19,11 +19,7 @@ import * as debugLogStore from '../../logic/debug-log-store';
 import * as mobileDebugStore from '../../logic/mobile-debug-store';
 import { publishSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
 import { requestSmartItemUpdate } from '../../logic/smart-item-update-requests';
-import {
-  askToSaveBlueprint,
-  hasUnsavedBlueprint,
-  isBlueprintShown,
-} from '../../logic/unsaved-blueprint';
+import { askToSaveLevel, hasUnsavedLevel, isLevelShown } from '../../logic/unsaved-level';
 import { setFeatureFlags } from '../../../redux/feature-flags';
 import { type EnumEntity } from '../../sdk/enum-entity';
 import {
@@ -126,9 +122,9 @@ enum Method {
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
   UPDATE_SMART_ITEMS = 'update_smart_items',
-  IS_BLUEPRINT_SHOWN = 'is_blueprint_shown',
-  HAS_UNSAVED_BLUEPRINT = 'has_unsaved_blueprint',
-  ASK_TO_SAVE_BLUEPRINT = 'ask_to_save_blueprint',
+  IS_LEVEL_SHOWN = 'is_level_shown',
+  HAS_UNSAVED_LEVEL = 'has_unsaved_level',
+  ASK_TO_SAVE_LEVEL = 'ask_to_save_level',
   SET_RECORDING = 'set_recording',
 }
 
@@ -196,9 +192,9 @@ type Params = {
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
   [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
-  [Method.IS_BLUEPRINT_SHOWN]: Record<string, never>;
-  [Method.HAS_UNSAVED_BLUEPRINT]: Record<string, never>;
-  [Method.ASK_TO_SAVE_BLUEPRINT]: Record<string, never>;
+  [Method.IS_LEVEL_SHOWN]: Record<string, never>;
+  [Method.HAS_UNSAVED_LEVEL]: Record<string, never>;
+  [Method.ASK_TO_SAVE_LEVEL]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -245,9 +241,9 @@ type Result = {
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
   [Method.UPDATE_SMART_ITEMS]: void;
-  [Method.IS_BLUEPRINT_SHOWN]: boolean;
-  [Method.HAS_UNSAVED_BLUEPRINT]: boolean;
-  [Method.ASK_TO_SAVE_BLUEPRINT]: boolean;
+  [Method.IS_LEVEL_SHOWN]: boolean;
+  [Method.HAS_UNSAVED_LEVEL]: boolean;
+  [Method.ASK_TO_SAVE_LEVEL]: boolean;
   [Method.SET_RECORDING]: { ok: true };
 };
 
@@ -439,9 +435,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
     this.handle('update_smart_items', async () => requestSmartItemUpdate());
 
     // Two calls, as the second one is answered only once the creator does.
-    this.handle('is_blueprint_shown', async () => isBlueprintShown());
-    this.handle('has_unsaved_blueprint', async () => hasUnsavedBlueprint());
-    this.handle('ask_to_save_blueprint', async () => askToSaveBlueprint());
+    this.handle('is_level_shown', async () => isLevelShown());
+    this.handle('has_unsaved_level', async () => hasUnsavedLevel());
+    this.handle('ask_to_save_level', async () => askToSaveLevel());
 
     // The 3D viewport's screen rect (inspector-window coords), so the host can crop a
     // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
