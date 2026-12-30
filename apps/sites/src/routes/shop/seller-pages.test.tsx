@@ -1850,18 +1850,31 @@ describe("Discounts, issuance and the listing import", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
-    it.each<[string, React.ReactElement, () => Promise<void>]>([
+    const EMAIL_WRITES: [string, React.ReactElement, () => Promise<void>][] = [
       ["the copies", <IssueModal item={publishable} onClose={() => {}} />, issue],
       ["the collection's permission", <PrimaryListModal item={publishable} onClose={() => {}} />, async () => {
         fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
         await press("Enable & put on sale");
       }],
-    ])("tells an email account to try again later, with no wallet nor fee to pay, for %s", async (_, dialog, ask) => {
-      const { wallet, relay } = await open(dialog, refuse({ code: "high_congestion", message: "gas price 900 gwei is over the cap", not_sent: true }), { who: "web2", minter: false });
-      await ask();
-      expect((await screen.findByRole("alert")).textContent).toBe("This can't be done right now, and nothing was sent. Try again later.");
-      expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
-      expect([relay.posts, wallet.sent.length]).toEqual([1, 0]);
+    ];
+    describe.each(EMAIL_WRITES)("tells an email account, for %s,", (_, dialog, ask) => {
+      it.each([
+        ["doesn't cover it", { code: "high_congestion", message: "gas price 900 gwei is over the cap", not_sent: true }, 503],
+        ["says that it would fail", { code: "invalid_transaction", message: "execution reverted", not_sent: true }, 400],
+      ])("to try again later, with no wallet nor fee to pay, when the relay %s", async (_why, body, status) => {
+        const { wallet, relay } = await open(dialog, refuse(body, status), { who: "web2", minter: false });
+        await ask();
+        expect((await screen.findByRole("alert")).textContent).toBe("This can't be done right now, and nothing was sent. Try again later.");
+        expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+        expect([relay.posts, wallet.sent.length]).toEqual([1, 0]);
+      });
+
+      it("that it can't tell when the relay doesn't say that it sent nothing", async () => {
+        const { wallet } = await open(dialog, refuse({ code: "invalid_transaction", message: "execution reverted" }, 400), { who: "web2", minter: false });
+        await ask();
+        expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm whether the transaction went through.");
+        expect(wallet.sent).toHaveLength(0);
+      });
     });
 
     it("asks before the wallet pays to let the Shop sell a collection, and signs the listing after it", async () => {

@@ -227,8 +227,7 @@ const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxP
 /** The relay sent nothing, for reasons of its own. */
 const NOT_COVERED = "This can't be done right now, and nothing was sent. Try again later.";
 
-/** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
-/** `relaysOnly`: for an email account, which reads the relay's refusals in words of its own. */
+/** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. `relaysOnly`: an email account's. */
 export function writeFailureText(error: unknown, relaysOnly = false): string {
   if (unanswered(error)) {
     return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", error instanceof OutcomeUnknownError ? error.wait : relayWaitText(error)].filter(Boolean).join(" ");
@@ -237,7 +236,7 @@ export function writeFailureText(error: unknown, relaysOnly = false): string {
   if (limit) return limit;
   // The relay's own words are for operators. Where its owner may pay instead, the dialog offers that before this is read.
   if (error instanceof MetaTransactionError && payInstead(error)) return NOT_COVERED;
-  if (!relaysOnly && error instanceof MetaTransactionError && relayRejectsCall(error)) return `${CANT_COMPLETE} Nothing was sent.`;
+  if (error instanceof MetaTransactionError && relayRejectsCall(error)) return relaysOnly ? NOT_COVERED : `${CANT_COMPLETE} Nothing was sent.`;
   if (declined(error)) return "The request was declined. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";

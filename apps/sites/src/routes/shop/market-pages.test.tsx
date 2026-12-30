@@ -2451,6 +2451,19 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
           expect(m.wallet.sent).toHaveLength(0);
         });
+
+        it.each([
+          ["to try again later when it says that it would fail", { code: "invalid_transaction", message: "execution reverted", not_sent: true }, /^This can't be done right now, and nothing was sent\. Try again later\.$/],
+          ["that it can't tell when it doesn't say that it sent nothing", { code: "invalid_transaction", message: "execution reverted" }, /^We couldn't confirm whether the transaction went through\./],
+        ])("tells an email account %s", async (_, body, says) => {
+          const m = await start();
+          act(() => m.setHost({ walletKind: "managed" }));
+          answers(body, 400);
+          press("Authorize");
+          expect((await within(complete()).findByRole("alert")).textContent).toMatch(says);
+          expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+          expect(m.wallet.sent).toHaveLength(0);
+        });
       });
 
       it("goes straight to the signature when they are authorized already", async () => {
