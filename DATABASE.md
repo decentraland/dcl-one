@@ -294,6 +294,7 @@ area's schema is an edge in `[edges]` like any other.
 | `presence.snapshots` | `presence.expire_visitors` takes the same totals lock and calls `explore.refresh_visits` for up to 100 due totals | each insert statement |
 | `presence.scene_visitor` | `presence.forget_visitors` calls `explore.refresh_visits`, taking the totals lock if a removed visit was still active | each delete statement, including snapshot cascades |
 | `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
+| `content.deployments` | `social.profile_deployed` | each inserted profile row ("Profile image jobs workload") |
 | `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
 | `shop.land_data` | `land_authz.lock_name_rank_writer`, `land_authz.order_long_names` | each statement |

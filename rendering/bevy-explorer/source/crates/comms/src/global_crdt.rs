@@ -1,4 +1,4 @@
-use std::{f32::consts::TAU, sync::Arc};
+use std::{f32::consts::TAU, sync::Arc, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::{
@@ -13,8 +13,8 @@ use common::{
     rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
-        EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        EmoteMask, GlobalCrdtMessage, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress,
+        PlayerLanguage, PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
         EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
@@ -83,6 +83,18 @@ impl PlayerIdAllocator {
             .push(SceneEntityId::new(id.id, id.generation.wrapping_add(1)));
     }
 
+    /// The delete of the last player each free id had.
+    fn left(&self) -> Vec<GlobalCrdtMessage> {
+        let left = self.free.iter().filter_map(|next| {
+            let generation = next.generation.checked_sub(1)?;
+            Some(GlobalCrdtMessage {
+                data: delete_entity(&SceneEntityId::new(next.id, generation)),
+                localizer: Localizer::None,
+            })
+        });
+        left.collect()
+    }
+
     /// How many ids are held: issued and not freed.
     fn in_use(&self) -> usize {
         usize::from(self.next_fresh) - self.free.len()
@@ -129,6 +141,13 @@ impl Plugin for GlobalCrdtPlugin {
         app.init_resource::<VoiceMessageStreams>();
 
         app.add_event::<EmoteLifecycleEvent>();
+        app.add_event::<SceneMissedGlobalUpdates>();
+        app.add_systems(
+            Update,
+            send_missed_updates
+                .run_if(on_event::<SceneMissedGlobalUpdates>)
+                .in_set(common::sets::SceneSets::Input),
+        );
         app.add_systems(
             Update,
             (
@@ -175,6 +194,38 @@ impl Plugin for GlobalCrdtPlugin {
         app.add_event::<ProfileEvent>();
         app.add_event::<ChatEvent>();
         app.add_event::<ReactionEvent>();
+    }
+}
+
+/// The scene with this hash lost updates of its crdt context.
+#[derive(Event)]
+pub struct SceneMissedGlobalUpdates(pub Arc<str>);
+
+/// A context sends no two snapshots closer than this, however many of its scenes ask. Shorter than
+/// the second a scene waits before it asks again, so that one is answered.
+const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Answers the scenes that lost updates, once for each context: every scene of a context reads
+/// the same channel.
+fn send_missed_updates(
+    mut missed: EventReader<SceneMissedGlobalUpdates>,
+    contexts: Res<CrdtContexts>,
+    time: Res<Time>,
+    mut states: Query<&mut GlobalCrdtState>,
+) {
+    let missed: HashSet<Entity> = missed
+        .read()
+        .filter_map(|SceneMissedGlobalUpdates(hash)| contexts.try_for_scene_hash(hash))
+        .collect();
+    let now = time.elapsed();
+    let mut states = states.iter_many_mut(missed);
+    while let Some(mut state) = states.fetch_next() {
+        let sent = state.snapshot_sent;
+        if sent.is_none_or(|sent| now.saturating_sub(sent) >= SNAPSHOT_INTERVAL) {
+            state.snapshot_sent = Some(now);
+            debug!("a scene missed updates: sending its context a snapshot");
+            state.send_snapshot();
+        }
     }
 }
 
@@ -346,6 +397,8 @@ pub struct GlobalCrdtState {
     /// Whether refusing a player past [`MAX_PLAYERS_WITHOUT_SCENE_SLOT`] was logged since no
     /// player last waited for a slot.
     player_cap_reported: bool,
+    /// When the last snapshot was sent.
+    snapshot_sent: Option<Duration>,
     store: CrdtStore,
     lookup: BiMap<Address, Entity>,
     pub(crate) realm_bounds: (IVec2, IVec2),
@@ -366,6 +419,7 @@ impl GlobalCrdtState {
             next_arrival: 0,
             slots_exhaustion_reported: false,
             player_cap_reported: false,
+            snapshot_sent: None,
             store: Default::default(),
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
@@ -499,6 +553,26 @@ impl GlobalCrdtState {
         }
 
         (store, self.int_sender.subscribe())
+    }
+
+    /// Send who left and all that the context holds, in its place among the updates. It names who
+    /// left, so a scene that reads it late, or again, loses no one who came since.
+    fn send_snapshot(&self) {
+        let mut messages = self.allocator.left();
+        for (component_id, state) in &self.store.lww {
+            let localizer = self
+                .localizers
+                .get(component_id)
+                .unwrap_or(&Localizer::None);
+            messages.extend(state.last_write.iter().map(|(id, entry)| {
+                let value = entry.is_some.then_some(entry.data.as_slice());
+                GlobalCrdtMessage {
+                    data: put_component(id, component_id, &entry.timestamp, value),
+                    localizer: localizer.clone(),
+                }
+            }));
+        }
+        self.send_update(GlobalCrdtStateUpdate::Snapshot(messages), "snapshot");
     }
 
     pub fn set_bounds(&mut self, min: IVec2, max: IVec2) {
@@ -3094,6 +3168,78 @@ mod tests {
         app.world_mut().despawn(gone);
         app.update();
         assert!(foreign_players(&mut app).is_empty());
+    }
+
+    // Both scenes read the one channel of their context, so one snapshot answers both, and one
+    // that asks again at once waits for the next.
+    #[test]
+    fn scenes_that_missed_updates_are_sent_who_left_and_what_their_context_holds() {
+        let mut app = App::new();
+        app.add_event::<SceneMissedGlobalUpdates>()
+            .init_resource::<Time>()
+            .add_systems(Update, send_missed_updates);
+        let mut state = GlobalCrdtState::new(None);
+        let [gone, player] = [(); 2].map(|()| state.allocator.alloc().unwrap());
+        for id in [gone, player] {
+            state.write_player_identity(id, Address::ZERO, false);
+        }
+        let pose = DclTransformAndParent {
+            parent: SceneEntityId::WORLD_ORIGIN,
+            ..Default::default()
+        };
+        state.update_crdt(
+            SceneComponentId::TRANSFORM,
+            CrdtType::LWW_ANY,
+            player,
+            &pose,
+        );
+        state.delete_entity(gone);
+        state.allocator.free(gone);
+        let mut updates = state.subscribe(Vec3::ZERO).1;
+        let context = app.world_mut().spawn(state).id();
+        app.insert_resource(CrdtContexts(HashMap::from_iter([
+            ("a".to_owned(), context),
+            ("b".to_owned(), context),
+        ])));
+
+        let ask = |app: &mut App, after: Duration| {
+            app.world_mut().resource_mut::<Time>().advance_by(after);
+            for hash in ["a", "b"] {
+                app.world_mut()
+                    .send_event(SceneMissedGlobalUpdates(hash.into()));
+            }
+            app.update();
+        };
+        ask(&mut app, Duration::ZERO);
+
+        let Ok(GlobalCrdtStateUpdate::Snapshot(messages)) = updates.try_recv() else {
+            panic!("expected a snapshot");
+        };
+        assert!(updates.try_recv().is_err(), "one for the context");
+        ask(&mut app, SNAPSHOT_INTERVAL / 2);
+        assert!(updates.try_recv().is_err(), "none so soon");
+        ask(&mut app, SNAPSHOT_INTERVAL / 2);
+        assert!(updates.try_recv().is_ok(), "asked again later");
+
+        assert_eq!(messages[0].data, delete_entity(&gone));
+        let mut held: Vec<_> = messages[1..]
+            .iter()
+            .map(|message| {
+                let mut header = DclReader::new(&message.data[8..16]);
+                let id: SceneEntityId = header.read().unwrap();
+                let component: SceneComponentId = header.read().unwrap();
+                let localized = matches!(message.localizer, Localizer::Transform);
+                (component.0, id, localized)
+            })
+            .collect();
+        held.sort_by_key(|(component, ..)| *component);
+        assert_eq!(
+            held,
+            [
+                (SceneComponentId::TRANSFORM.0, player, true),
+                (SceneComponentId::PLAYER_IDENTITY_DATA.0, player, false),
+            ]
+        );
     }
 
     /// The addresses scenes know players by: the `PlayerIdentityData` of every scene entity
