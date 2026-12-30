@@ -14,6 +14,8 @@ export enum Method {
   RMDIR = 'rmdir',
   LIST = 'list',
   STAT = 'stat',
+  MOVE = 'move',
+  TRASH = 'trash',
 }
 
 export type Params = {
@@ -44,6 +46,13 @@ export type Params = {
   [Method.STAT]: {
     path: string;
   };
+  [Method.MOVE]: {
+    from: string;
+    to: string;
+  };
+  [Method.TRASH]: {
+    path: string;
+  };
 };
 
 export type Result = {
@@ -60,6 +69,8 @@ export type Result = {
   [Method.STAT]: {
     size: number;
   };
+  [Method.MOVE]: void;
+  [Method.TRASH]: void;
 };
 
 export class StorageRPC extends RPC<Method, Params, Result> {
@@ -82,9 +93,9 @@ export class StorageRPC extends RPC<Method, Params, Result> {
     const debouncedWrite = debounceByKey(writeFile, 1000, ({ path }) => path);
 
     this.handle('write_file', async writeParams => {
-      // Check if the file is a .crdt or .composite file
+      // What a shared level brings along isn't the open scene, and gets moved right after.
       const isCrdtOrComposite =
-        writeParams.path.endsWith('.crdt') || writeParams.path.endsWith('.composite');
+        /\.(crdt|composite)$/.test(writeParams.path) && !writeParams.path.startsWith('my-levels/');
 
       if (isCrdtOrComposite && delaySceneWrites) {
         return debouncedWrite(writeParams);
@@ -133,6 +144,17 @@ export class StorageRPC extends RPC<Method, Params, Result> {
       const filePath = await getPath(path, params.project);
       const stats = await fs.stat(filePath);
       return { size: stats.size };
+    });
+
+    this.handle('move', async ({ from, to }) => {
+      await fs.rename(
+        await getWritablePath(from, params.project),
+        await getWritablePath(to, params.project),
+      );
+    });
+
+    this.handle('trash', async ({ path }) => {
+      await fs.trash(await getWritablePath(path, params.project));
     });
   }
 }

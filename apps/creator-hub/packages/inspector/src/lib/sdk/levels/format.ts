@@ -5,7 +5,7 @@ import { withAssetDir } from '../../data-layer/host/fs-utils';
 /** Every level has a folder of its own here, with this file in it. */
 export const LEVELS_DIR = withAssetDir('levels');
 /** Never a name that ends in `.composite`: a scene build loads all of those. */
-const FILE_NAME = 'level.json';
+export const FILE_NAME = 'level.json';
 const FORMAT = 1;
 /** Entities below this one are the scene's root, the player and others that scenes share. */
 export const FIRST_PART = 512;
@@ -110,14 +110,17 @@ export const isLevelPath = (path: string) =>
 /** Folders that builds, or the ignore list of a published scene, leave out. */
 const LEFT_OUT = ['bin', 'dist', 'export', 'thumbnails', 'dclcontext', 'dockerfile', 'sdk-skills'];
 
+/** A name for a folder, which every system can have. */
+export const toSlug = (name: string) =>
+  name
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'level';
+
 /** A path for a new level, in a folder that none of `taken` is in. */
 export function getNewLevelPath(name: string, taken: readonly string[]): string {
-  const slug =
-    name
-      .normalize('NFKD')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'level';
+  const slug = toSlug(name);
   const used = new Set(taken.map(path => path.toLowerCase()));
   for (const folder of LEFT_OUT) used.add(`${LEVELS_DIR}/${folder}/${FILE_NAME}`);
   for (let count = 1; ; count++) {

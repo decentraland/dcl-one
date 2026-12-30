@@ -149,3 +149,9 @@ export function copyLevel(level: Level, changes: Partial<Pick<Level, 'id' | 'nam
   getNames(next.engine).createOrReplace(TOP_PART as Entity, { value: next.name });
   return saveLevel(next);
 }
+
+/** What is in the engine of the level now, as its file has it. */
+export function toFile({ id, name, nextPart, engine }: Level): LevelFile {
+  const { content } = saveLevel({ id, name, path: '', nextPart, engine });
+  return parseLevelFile(new TextDecoder().decode(content));
+}

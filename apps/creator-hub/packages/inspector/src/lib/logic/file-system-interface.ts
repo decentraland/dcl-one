@@ -47,6 +47,12 @@ export function createFileSystemInterface(storage: Storage): FileSystemInterface
     async stat(filePath: string): Promise<{ size: number }> {
       return storage.stat(normalizePath(filePath));
     },
+    async move(from: string, to: string): Promise<void> {
+      return storage.move(normalizePath(from), normalizePath(to));
+    },
+    async trash(path: string): Promise<void> {
+      return storage.trash(normalizePath(path));
+    },
     cwd(): string {
       return 'scene';
     },

@@ -1,0 +1,264 @@
+import { Transform } from '@dcl/ecs';
+
+import type { FileSystemInterface } from '../../../data-layer/types';
+import { hashBytes } from '../../../utils/hash';
+import { isSafeResourcePath } from '../../../utils/path-utils';
+import type { LevelFile } from '../format';
+import { FILE_NAME, parseLevelFile, toSlug } from '../format';
+import type { Level } from '../level';
+import { copyLevel, openLevel, saveLevel } from '../level';
+import type { LevelPackage } from './package';
+
+/** The host leads this folder to one that all scenes of the user share. */
+export const LIBRARY_DIR = 'my-levels';
+const PICTURE_NAME = 'picture.jpg';
+const MANIFEST_NAME = 'files.json';
+const FILES_DIR = 'files';
+const LEVELS_DIR = 'levels';
+
+/**
+ * A level is written in a folder of the first kind and then moved to its place, and the version it
+ * takes the place of waits in one of the second. No level has a folder with such a name.
+ */
+const NEW_PREFIX = '~new-';
+const OLD_PREFIX = '~old-';
+/** What another window left behind. A younger one can still be at work. */
+const LEFTOVER_AGE_MS = 60 * 60 * 1000;
+
+type LibraryFs = FileSystemInterface & Required<Pick<FileSystemInterface, 'move' | 'trash'>>;
+
+/** Whether the host has the folder, and what it takes to change it safely. */
+export const hasLibrary = (fs: FileSystemInterface | undefined): fs is LibraryFs =>
+  !!fs?.move && !!fs.trash;
+
+/** A level that all scenes can get, as it is in its folder. */
+export type MyLevel = {
+  id: string;
+  name: string;
+  folder: string;
+  /** How many entities a copy has. */
+  parts: number;
+  file: LevelFile;
+  /** The levels that came along with it. */
+  inner: LevelFile[];
+  /** The hash of each file, by its path in the folder of the files. */
+  hashes: ReadonlyMap<string, string>;
+};
+
+export type MyLevels = {
+  levels: ReadonlyMap<string, MyLevel>;
+  /** The folders that can't be used, with the reason. */
+  problems: { folder: string; message: string }[];
+};
+
+const encode = (text: string) => Buffer.from(new TextEncoder().encode(text));
+// The host hands over plain bytes, whose `toString` is not their text.
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+const countParts = ({ composite }: LevelFile) =>
+  Object.keys(composite.components.find(({ name }) => name === Transform.componentName)?.data ?? {})
+    .length;
+
+const toSafeName = (id: string) => id.replace(/[^\w-]/g, '_');
+
+const getTemporaryName = (prefix: string) =>
+  `${prefix}${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+
+const isLeftover = (name: string) => {
+  const time = Number(/^~(?:new|old)-(\d+)-/.exec(name)?.[1]);
+  return time > 0 && Date.now() - time > LEFTOVER_AGE_MS;
+};
+
+function parseManifest(text: string): Map<string, string> {
+  const { files } = JSON.parse(text) as { files: Record<string, string> };
+  const hashes = new Map(Object.entries(files));
+  for (const path of hashes.keys()) {
+    if (!isSafeResourcePath(path)) throw new Error(`"${path}" is not in its folder`);
+  }
+  return hashes;
+}
+
+export type LevelStore = ReturnType<typeof createStore>;
+
+/** The levels of the user on disk. Another window can change them at any time. */
+export function createStore(fs: LibraryFs) {
+  const pathOf = (...names: string[]) => [LIBRARY_DIR, ...names].join('/');
+
+  const list = async (path: string) => {
+    try {
+      return await fs.readdir(path);
+    } catch (error) {
+      if (!(await fs.existFile(path))) return [];
+      throw error;
+    }
+  };
+
+  const removeTree = async (path: string) => {
+    for (const { name, isDirectory } of await list(path)) {
+      if (isDirectory) await removeTree(`${path}/${name}`);
+      else await fs.rm(`${path}/${name}`);
+    }
+    await fs.rmdir(path);
+  };
+  /** What stays behind is not listed, and gone later. */
+  const tidy = async (folder: string) => {
+    const path = pathOf(folder);
+    try {
+      if (!(await fs.existFile(path))) return;
+      // The host deletes no hidden files, such as the ones that a file manager makes.
+      await removeTree(path).catch(() => fs.trash(path));
+    } catch (error) {
+      console.warn(`Failed to delete "${folder}" of My levels:`, error);
+    }
+  };
+
+  const readFolder = async (folder: string): Promise<MyLevel> => {
+    const file = parseLevelFile(decode(await fs.readFile(pathOf(folder, FILE_NAME))));
+    const hashes = parseManifest(decode(await fs.readFile(pathOf(folder, MANIFEST_NAME))));
+    const inner = await Promise.all(
+      (await list(pathOf(folder, LEVELS_DIR)))
+        .filter(({ isDirectory }) => isDirectory)
+        .map(async ({ name }) =>
+          parseLevelFile(decode(await fs.readFile(pathOf(folder, LEVELS_DIR, name, FILE_NAME)))),
+        ),
+    );
+    return { id: file.id, name: file.name, folder, parts: countParts(file), file, inner, hashes };
+  };
+
+  const read = async (): Promise<MyLevels> => {
+    const levels = new Map<string, MyLevel>();
+    const problems: MyLevels['problems'] = [];
+    const folders = (await list(LIBRARY_DIR))
+      .filter(({ isDirectory, name }) => isDirectory && !name.startsWith('.'))
+      .map(({ name }) => name)
+      .sort();
+    const isOld = (name: string) => name.startsWith(OLD_PREFIX);
+    const current = folders.filter(name => !name.startsWith(NEW_PREFIX) && !isOld(name));
+    const results = await Promise.allSettled(current.map(readFolder));
+    for (const [index, folder] of current.entries()) {
+      try {
+        const result = results[index];
+        if (result.status === 'rejected') throw result.reason;
+        const level = result.value;
+        const other = levels.get(level.id);
+        if (other) throw new Error(`"${other.folder}" has the same id`);
+        levels.set(level.id, level);
+      } catch (error) {
+        console.error(`Failed to read "${folder}" of My levels:`, error);
+        problems.push({ folder, message: error instanceof Error ? error.message : `${error}` });
+      }
+    }
+    // The editor can have closed after an old version was moved away and before the new one came.
+    for (const folder of folders.filter(isOld).reverse()) {
+      const level = await readFolder(folder).catch(() => null);
+      if (level && !levels.has(level.id)) levels.set(level.id, level);
+      else if (isLeftover(folder)) await tidy(folder);
+    }
+    for (const folder of folders) {
+      if (folder.startsWith(NEW_PREFIX) && isLeftover(folder)) await tidy(folder);
+    }
+    return { levels, problems };
+  };
+
+  const writeContents = async (
+    folder: string,
+    { levels, main, files }: Pick<LevelPackage, 'levels' | 'main' | 'files'>,
+    pictures: ReadonlyMap<string, Uint8Array>,
+  ) => {
+    const write = (content: Uint8Array | string, ...names: string[]) =>
+      fs.writeFile(
+        pathOf(folder, ...names),
+        typeof content === 'string' ? encode(content) : (content as Buffer),
+      );
+    const hashes: Record<string, string> = {};
+    for (const [path, content] of files) {
+      hashes[path] = await hashBytes(content);
+      await write(content, FILES_DIR, path);
+    }
+    for (const level of levels) {
+      const names = level === main ? [] : [LEVELS_DIR, toSafeName(level.id)];
+      const picture = pictures.get(level.id);
+      if (picture) await write(picture, ...names, PICTURE_NAME);
+      if (level !== main) await write(saveLevel(level).content, ...names, FILE_NAME);
+    }
+    await write(JSON.stringify({ files: hashes }, null, 2), MANIFEST_NAME);
+    await write(saveLevel(main).content, FILE_NAME);
+  };
+
+  /** Moves a finished folder to the first name for the level that is free. */
+  const settle = async (from: string, name: string) => {
+    const slug = toSlug(name);
+    for (let count = 1; ; count++) {
+      const folder = count === 1 ? slug : `${slug}-${count}`;
+      if (await fs.existFile(pathOf(folder))) continue;
+      try {
+        await fs.move(pathOf(from), pathOf(folder));
+        return folder;
+      } catch (error) {
+        // Another window can have taken the name just now.
+        if (!(await fs.existFile(pathOf(folder)))) throw error;
+      }
+    }
+  };
+
+  return {
+    read,
+
+    /**
+     * Writes a level with all it needs, whole or not at all. It takes the place of the one with the
+     * same id, unless `isNew`: then that one stays, which another window wrote just now.
+     */
+    async write(
+      content: Pick<LevelPackage, 'levels' | 'main' | 'files'>,
+      pictures: ReadonlyMap<string, Uint8Array>,
+      { isNew = false }: { isNew?: boolean } = {},
+    ): Promise<void> {
+      const folder = getTemporaryName(NEW_PREFIX);
+      try {
+        await writeContents(folder, content, pictures);
+        const before = (await read()).levels.get(content.main.id);
+        if (before && isNew) return await tidy(folder);
+        if (!before) return void (await settle(folder, content.main.name));
+        const old = getTemporaryName(OLD_PREFIX);
+        await fs.move(pathOf(before.folder), pathOf(old));
+        try {
+          await settle(folder, content.main.name);
+        } catch (error) {
+          await fs.move(pathOf(old), pathOf(before.folder));
+          throw error;
+        }
+        await tidy(old);
+      } catch (error) {
+        await tidy(folder);
+        throw error;
+      }
+    },
+
+    async rename({ folder, file }: MyLevel, name: string): Promise<void> {
+      const { content } = copyLevel(openLevel('', file), { name });
+      const next = pathOf(folder, `${NEW_PREFIX}${FILE_NAME}`);
+      await fs.writeFile(next, content as Buffer);
+      await fs.move(next, pathOf(folder, FILE_NAME));
+    },
+
+    /** Moves it to the trash of the system. */
+    remove: ({ folder }: Pick<MyLevel, 'folder'>) => fs.trash(pathOf(folder)),
+
+    /** The level and the ones that came along, each after the ones it has copies of. */
+    openLevels: ({ file, inner }: MyLevel): { main: Level; levels: Map<string, Level> } => {
+      const main = openLevel('', file);
+      const others = inner.map(item => openLevel('', item));
+      return { main, levels: new Map([...others, main].map(level => [level.id, level])) };
+    },
+
+    readFile: async ({ folder, hashes }: MyLevel, path: string): Promise<Uint8Array | null> =>
+      hashes.has(path) ? await fs.readFile(pathOf(folder, FILES_DIR, path)) : null,
+
+    /** The picture of the level, or of one that came along with it. */
+    async readPicture({ folder, id }: MyLevel, of = id): Promise<Uint8Array | null> {
+      const names = of === id ? [] : [LEVELS_DIR, toSafeName(of)];
+      const path = pathOf(folder, ...names, PICTURE_NAME);
+      return (await fs.existFile(path)) ? await fs.readFile(path) : null;
+    },
+  };
+}

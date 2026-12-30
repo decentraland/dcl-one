@@ -9,4 +9,8 @@ export interface Storage {
   rmdir(path: string): Promise<void>;
   list(path: string): Promise<{ name: string; isDirectory: boolean }[]>;
   stat(path: string): Promise<{ size: number }>;
+  /** Moves a file or folder. Replaces a file, and refuses a folder that has something in it. */
+  move(from: string, to: string): Promise<void>;
+  /** Moves a file or folder to where the user can get it back, when there is such a place. */
+  trash(path: string): Promise<void>;
 }

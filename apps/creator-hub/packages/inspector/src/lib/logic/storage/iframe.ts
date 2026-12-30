@@ -11,6 +11,8 @@ export enum Method {
   RMDIR = 'rmdir',
   LIST = 'list',
   STAT = 'stat',
+  MOVE = 'move',
+  TRASH = 'trash',
 }
 
 export type Params = {
@@ -22,6 +24,8 @@ export type Params = {
   [Method.EXISTS]: { path: string };
   [Method.LIST]: { path: string };
   [Method.STAT]: { path: string };
+  [Method.MOVE]: { from: string; to: string };
+  [Method.TRASH]: { path: string };
 };
 
 export type Result = {
@@ -33,6 +37,8 @@ export type Result = {
   [Method.EXISTS]: boolean;
   [Method.LIST]: { name: string; isDirectory: boolean }[];
   [Method.STAT]: { size: number };
+  [Method.MOVE]: void;
+  [Method.TRASH]: void;
 };
 
 export const id = 'IframeStorage';
@@ -72,6 +78,14 @@ export class Client extends RPC<Method, Params, Result> {
 
   stat(path: string) {
     return this.request('stat', { path });
+  }
+
+  move(from: string, to: string) {
+    return this.request('move', { from, to });
+  }
+
+  trash(path: string) {
+    return this.request('trash', { path });
   }
 }
 
