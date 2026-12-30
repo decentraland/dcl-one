@@ -674,6 +674,10 @@
         {
           "name": "shopApi.ts",
           "kind": "regular"
+        },
+        {
+          "name": "shopEvent.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -8028,10 +8032,6 @@
         },
         {
           "name": "shopEthereumFunds.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "shopEvent.ts",
           "kind": "regular"
         },
         {
@@ -15541,6 +15541,10 @@
       "sha256": "6e48af060d4b95ef0e438a835bbd699ca640cfbdd7c7f34d556a8234e91b8a13"
     },
     {
+      "path": "library/explorer-core/features/shop/shopEvent.ts",
+      "sha256": "64abc1eec034a12326c08335dc29d1ae60b2dcec5d548410dc343dc407adba06"
+    },
+    {
       "path": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
       "sha256": "08ec08ed1d402ec3254458f1a5fa1abba9f2aa64697995a98b69d8d9d31e74e0"
     },
@@ -17854,7 +17858,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "2f847672c929a4412b9892d43640325f2226cc1fd3bd9f89088ac38b3815accd"
+      "sha256": "197755a17b64e41b6ae60649bb09e775829badbceb765cd20251f745b01b7371"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
@@ -19566,7 +19570,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "sha256": "8da61ff54e1facce23568ede53365a25093447161898909bbc0229dd170046d0"
+      "sha256": "b7f3acf5e059674550c023ae6282e74afd6cb5eb74d4d7dc624982900e2ed82c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -21135,10 +21139,6 @@
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
       "sha256": "970a8ec75e59b48cece9d593dc02d72b3f62f62a9fefc2eea0625a2e4fd963a0"
-    },
-    {
-      "path": "library/ui/apps/shop/shopEvent.ts",
-      "sha256": "64abc1eec034a12326c08335dc29d1ae60b2dcec5d548410dc343dc407adba06"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",
@@ -32574,32 +32574,32 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "to": "library/explorer-core/lib/shell.ts",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "to": "library/explorer-core/lib/shell.ts",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "to": "library/explorer-core/lib/shell.ts",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "to": "library/ui/apps/shop/shopEvent.ts",
+      "to": "library/explorer-core/lib/shell.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "to": "library/ui/apps/shop/shopEvent.ts",
+      "to": "library/explorer-core/lib/shell.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "to": "library/ui/apps/shop/shopEvent.ts",
+      "to": "library/explorer-core/lib/shell.ts",
       "kind": "test:runtime"
     },
     {
@@ -59679,6 +59679,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
       "to": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
       "kind": "native:runtime"
     },
@@ -59705,21 +59720,6 @@
     {
       "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "to": "library/ui/apps/shop/shopEvent.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "to": "library/ui/apps/shop/shopEvent.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/test/hosted/backpackAfterPurchase.test.tsx",
-      "to": "library/ui/apps/shop/shopEvent.ts",
       "kind": "test:runtime"
     },
     {
@@ -100299,6 +100299,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/features/shop/shopEvent.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
       "kind": "type"
     },
@@ -104195,11 +104200,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/shopEvent.ts",
       "kind": "type"
     },
     {

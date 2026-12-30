@@ -12,7 +12,7 @@
 import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from '@shop/cart/lines'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH } from '@shop/names/name'
 import { ShellError } from '@explorer-core/lib/shellReply'
-import { SHOP_EVENT, SHOP_PROTOCOL } from './shopEvent'
+import { SHOP_EVENT, SHOP_PROTOCOL } from '@explorer-core/features/shop/shopEvent'
 
 // The line rules are the Shop core's (@shop/cart/lines); this protocol names them as it always has.
 export { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine }

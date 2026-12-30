@@ -1,7 +1,7 @@
 import { act } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Emote, SceneToPage, Wearable } from '@explorer-core/engine/protocol'
-import { SHOP_EVENT, SHOP_PROTOCOL } from '../../../shop/shopEvent'
+import { SHOP_EVENT, SHOP_PROTOCOL } from '@explorer-core/features/shop/shopEvent'
 import { BOUGHT_FOR_MS } from '../../features/backpack/boughtRefresh'
 import { enterAsGuest, renderSession, type Harness } from '../harness'
 

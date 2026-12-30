@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { inShell, onShellMessage } from '@explorer-core/lib/shell'
-import { SHOP_EVENT, SHOP_PROTOCOL } from '../../../shop/shopEvent'
+import { SHOP_EVENT, SHOP_PROTOCOL } from '@explorer-core/features/shop/shopEvent'
 
 /** How long after a purchase the Backpack still reads again for it. */
 export const BOUGHT_FOR_MS = 10 * 60_000
