@@ -91,6 +91,10 @@ pub struct LateReplies {
     held: VecDeque<(SceneId, SceneResponse)>,
     /// The scene a pass receives from alone.
     pub(crate) only: Option<Entity>,
+    /// The pass receives an answer that missed the frame before, which it counts to: this frame's
+    /// own answer is then a later one to whatever asks if the scene has answered since
+    /// (`RendererSceneContext::last_update_frame`: the movement pick, continuous raycasts).
+    pub(crate) earlier: bool,
     /// A reply was received after `SceneSets::PostLoop` picked the frame's movement.
     pub received_after_pick: bool,
     /// How a walk ended, from a reply received after `SceneSets::RestrictedActions` looked for it.
@@ -228,11 +232,14 @@ pub fn receive_earlier_reply(world: &mut World) {
         return;
     }
     let mut schedule = std::mem::take(&mut world.resource_mut::<SceneLoopSchedule>().schedule);
-    world.resource_mut::<SceneUpdates>().late.only = Some(scene);
+    let late = &mut world.resource_mut::<SceneUpdates>().late;
+    late.only = Some(scene);
+    late.earlier = true;
     schedule.run(world);
     world.resource_mut::<SceneLoopSchedule>().schedule = schedule;
     let late = &mut world.resource_mut::<SceneUpdates>().late;
     late.only = None;
+    late.earlier = false;
     // the column is for the answer to this frame's own tick
     late.trace.set(Field::Received, 0.0);
 }

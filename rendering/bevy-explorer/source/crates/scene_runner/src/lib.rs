@@ -2416,7 +2416,9 @@ fn receive_scene_updates(
                                 history.record_received(&crdt, context.last_update_dt);
                             }
                             context.total_runtime = runtime.0;
-                            context.last_update_frame = frame.0;
+                            context.last_update_frame =
+                                frame.0.wrapping_sub(updates.late.earlier.into());
+                            context.last_answered = context.last_sent;
                             // extend (not assign) so renderer-side births (the inspector's /new_entity
                             // adds the freshly-allocated ids straight to `nascent`) aren't clobbered by
                             // the scene's reported births. `nascent` is drained every lifecycle pass, so

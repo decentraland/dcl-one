@@ -211,6 +211,27 @@ fn an_answer_that_missed_its_frame_is_taken_before_the_next_ones_queue() {
 }
 
 #[test]
+fn a_frame_with_an_earlier_answer_and_its_own_tells_them_apart() {
+    let mut app = app(LateReplyMode::PollEarly, SLOW_FPS);
+    let scene = movement_scene(&mut app);
+    app.world_mut().resource_mut::<FrameCount>().0 = 7;
+    let last = |app: &App| {
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        (context.last_update_frame, context.last_answered)
+    };
+    send_tick(&mut app, scene, -1.0);
+    answer(&app, scene, Duration::ZERO).join().unwrap();
+    receive_earlier_reply(app.world_mut());
+    assert_eq!(last(&app), (6, -1.0));
+    // this frame's tick is sent: the movement picked so far is still the earlier one's
+    send_tick(&mut app, scene, 0.0);
+    assert_eq!(last(&app), (6, -1.0));
+    answer(&app, scene, Duration::ZERO).join().unwrap();
+    collect_late_reply(app.world_mut());
+    assert_eq!(last(&app), (7, 0.0));
+}
+
+#[test]
 fn a_scene_that_never_answers_holds_one_frame_for_the_bound() {
     // 50 fps: 5 ms
     let mut app = app(LateReplyMode::Step, 50);

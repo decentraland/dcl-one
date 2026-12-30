@@ -481,7 +481,7 @@ pub struct ActivePlayerComponent<C: Component> {
     scene_last_update: u32,
     scene_start_tick: u32,
     scene_is_portable: bool,
-    /// Engine dispatch time (`RendererSceneContext::last_sent`) of the scene tick
+    /// Engine dispatch time (`RendererSceneContext::last_answered`) of the scene tick
     /// that produced `component`. Used to reject AvatarMovement that was initiated
     /// before a `movePlayerTo`-imposed facing (and so read a stale transform).
     initiated_at: f64,
@@ -651,7 +651,7 @@ impl<C: Component + Clone + FromConfig> ActivePlayerComponent<C> {
                 scene_last_update: ctx.last_update_frame,
                 scene_start_tick: ctx.start_tick,
                 scene_is_portable: ctx.is_portable,
-                initiated_at: ctx.last_sent,
+                initiated_at: ctx.last_answered,
                 component: update.clone(),
             };
 
@@ -713,7 +713,7 @@ impl<C: Component + Clone + FromConfig> ActivePlayerComponent<C> {
                 scene_last_update: ctx.last_update_frame,
                 scene_start_tick: ctx.start_tick,
                 scene_is_portable: ctx.is_portable,
-                initiated_at: ctx.last_sent,
+                initiated_at: ctx.last_answered,
                 component: update.clone(),
             };
 

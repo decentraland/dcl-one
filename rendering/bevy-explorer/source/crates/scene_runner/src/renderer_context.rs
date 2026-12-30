@@ -97,6 +97,8 @@ pub struct RendererSceneContext {
 
     // time of last message sent to scene
     pub last_sent: f64,
+    // `last_sent` of the last tick the scene answered
+    pub last_answered: f64,
     // last player/camera transforms sent to the scene, used to delta-check
     // without deserializing the stored crdt entry every frame
     pub last_sent_player_transform: Option<Transform>,
@@ -291,6 +293,7 @@ impl RendererSceneContext {
             unparented_entities: HashSet::new(),
             hierarchy_changed: false,
             last_sent: 0.0,
+            last_answered: 0.0,
             last_sent_player_transform: None,
             last_sent_camera_transform: None,
             last_update_frame: 0,
