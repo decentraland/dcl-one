@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import log from 'electron-log';
 
-import { trackLifecycleEvent } from '../src/modules/analytics';
+import { track, trackLifecycleEvent } from '../src/modules/analytics';
 
 const trackSpy = vi.fn();
 
@@ -138,5 +138,26 @@ describe('trackLifecycleEvent', () => {
       expect(trackSpy).not.toHaveBeenCalled();
       expect(log.error).toHaveBeenCalledWith('Error tracking lifecycle event', expect.any(Error));
     });
+  });
+});
+
+describe('track', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('VITE_SEGMENT_CREATORS_HUB_API_KEY', 'test-write-key');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('should log the event and not reject when the config cannot be read', async () => {
+    const failure = new Error('config unreadable');
+    configStorage.get.mockRejectedValueOnce(failure);
+
+    await expect(track('Open Editor', { version: '1.2.0' })).resolves.toBeUndefined();
+
+    expect(trackSpy).not.toHaveBeenCalled();
+    expect(log.error).toHaveBeenCalledWith('Error tracking event', 'Open Editor', failure);
   });
 });

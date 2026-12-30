@@ -383,7 +383,11 @@ export type Events = {
     action: 'update' | 'dismiss';
     project_id: string | null;
   };
-  /** An AI app outside Creator Hub opened a session with its MCP server. One app can open many. */
+  /**
+   * An AI app outside Creator Hub opened a session with its MCP server. One app can open many.
+   * Cursor is undercounted: a window opened on a scene where the in-app assistant ran with Cursor
+   * finds the assistant's own token in `.cursor/mcp.json`, so it counts as the assistant.
+   */
   'External MCP Client Connected': {
     /** The name and version the app gives itself, with their length capped. */
     client_name: string;

@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Project } from '/shared/types/projects';
+
 import type { Notification } from '/@/modules/store/snackbar/types';
 
 import { tracked } from '../../../tests/utils/analytics';
@@ -22,6 +24,8 @@ vi.mock('/@/hooks/useSnackbar', () => ({
 vi.mock('/@/hooks/useEditor', () => ({
   useEditor: () => ({ project: { id: 'project-id' }, isInstallingProject: false }),
 }));
+
+vi.mock('/@/hooks/useWorkspace', () => ({ useWorkspace: () => ({ updateSdkSkills: vi.fn() }) }));
 
 vi.mock('/@/hooks/useExternalAgentAccess', () => ({ useExternalAgentAccess: vi.fn() }));
 
@@ -345,6 +349,18 @@ describe('Snackbar when Escape is pressed in a notice', () => {
     expect(dismissed).toHaveBeenCalledWith('smartItems:/scene', 'escape');
     expect(tracked('Scene Update Notice')).toEqual([
       { notice: 'smart_items', action: 'dismiss', project_id: 'project-id' },
+    ]);
+  });
+
+  it('should track the project of the notice over the one in the editor', () => {
+    const project = { id: 'opening-project-id', path: '/opening' } as Project;
+    notifications.push({ id: 'skills', type: 'sdk-skills', project, installed: true, duration: 0 });
+    render(<Snackbar />);
+
+    pressEscapeIn(0);
+
+    expect(tracked('Scene Update Notice')).toEqual([
+      { notice: 'skills', action: 'dismiss', project_id: 'opening-project-id' },
     ]);
   });
 

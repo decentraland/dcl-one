@@ -41,7 +41,7 @@ export function SnackbarComponent() {
         return (
           <NewDependencyVersion
             onClose={close(notification.id)}
-            updates={notification.project.dependencyAvailableUpdates}
+            project={notification.project}
           />
         );
       case 'sdk-skills':
@@ -98,7 +98,9 @@ export function SnackbarComponent() {
       const notice = getUpdateNotice(notification);
       // `dismiss` closes only the first notice on Escape.
       if (notice && reason === 'escape' && idx === 0) {
-        trackUpdateNotice(notice, 'dismiss', project?.id);
+        // The editor has no project while a scene opens, and these notices can already be up.
+        const noticeProject = 'project' in notification ? notification.project : project;
+        trackUpdateNotice(notice, 'dismiss', noticeProject?.id);
       }
       dismiss(notification.id, idx)(reason);
     };
