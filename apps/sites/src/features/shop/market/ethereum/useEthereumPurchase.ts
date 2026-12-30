@@ -78,7 +78,7 @@ export type EthereumPurchaseView = {
   halfway: boolean;
   /** A used NAME bought here: the most ETH wei confirmed, with its purchase, for taking over its ENS record; null when nothing was. */
   recordMax: bigint | null;
-  /** `send` is what this page sent, or is sending: false for one that another tab, or an earlier page, sent. */
+  /** `send` is what the last confirmation made here sent, or is sending: false for an earlier one, or another tab's. */
   sentHere: boolean;
   txUrl: string | null;
   mustStayOpen: boolean;
