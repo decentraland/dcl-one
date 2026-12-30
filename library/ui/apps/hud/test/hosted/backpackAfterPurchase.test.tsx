@@ -156,6 +156,32 @@ describe('the Backpack after a purchase in this page', () => {
     expect(reads(h)).toEqual({ pages: 2, emotes: 2 })
   })
 
+  it('a cart part heard again after a reload, bought over ten minutes ago, reads nothing', async () => {
+    const h = await signedIn()
+    open(h)
+    h.driver.clearSent()
+    const boughtAt = Date.now() - 11 * 60_000
+    bought('op-old', [{ contract: HAT, itemId: '7' }], { cartReceipt: { buyer: ME, operation: 'op-old', items: [], boughtAt, acked: true, auto: false } })
+    wait(60_000)
+    expect(reads(h)).toEqual({ pages: 0, emotes: 0 })
+  })
+
+  it('what an earlier purchase still awaited, ten minutes on, goes before a new purchase of the same item counts', async () => {
+    const h = await signedIn()
+    bought('op-1', [{ contract: HAT, itemId: '7' }])
+    // sent away meanwhile, and bought again over ten minutes later
+    wait(11 * 60_000)
+    bought('op-2', [{ contract: HAT, itemId: '7' }])
+    h.driver.clearSent()
+    act(() => h.session().backpack.toggle())
+    h.driver.emit({ kind: 'wearables', equipped: [] })
+    act(() => h.session().backpack.query(QUERY))
+    act(() => h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [{ ...wearable(`urn:decentraland:matic:collections-v2:${HAT}:7`), amount: 1 }], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId! } as SceneToPage))
+    emotes(h, [])
+    wait(10 * 60_000)
+    expect(reads(h).pages).toBe(1)
+  })
+
   describe('bought while the Backpack is closed, its count then unknown', () => {
     const hat = `urn:decentraland:matic:collections-v2:${HAT}:7`
     const copies = (h: Harness, amount: number): void =>
@@ -285,21 +311,21 @@ describe('the Backpack when the player comes back to this tab', () => {
     Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true })
   })
 
-  it('reads at once, open, then after 3 s, 6, 12 and 24 s later, and stops a minute after (a purchase on the web Shop)', async () => {
+  it('reads at once, open, then after 3 s, 6, 12 and 24 s later, then every 30 s, and stops two minutes after (a purchase on the web Shop)', async () => {
     const h = await signedIn()
     open(h)
     h.driver.clearSent()
     comeBack()
     expect(reads(h)).toEqual({ pages: 1, emotes: 1 })
     expect(h.session().backpack.loading).toBe(false)
-    for (const [ms, n] of [[3_000, 2], [6_000, 3], [12_000, 4], [24_000, 5]] as const) {
+    for (const [ms, n] of [[3_000, 2], [6_000, 3], [12_000, 4], [24_000, 5], [30_000, 6], [30_000, 7]] as const) {
       answered(h)
       wait(ms)
       expect(reads(h).pages).toBe(n)
     }
     answered(h)
     wait(10 * 60_000)
-    expect(reads(h).pages).toBe(5)
+    expect(reads(h).pages).toBe(7)
   })
 
   it("another account signing in doesn't inherit the minute of reads", async () => {
@@ -329,7 +355,7 @@ describe('the owned emotes at each opening of the Backpack', () => {
     open(h)
     act(() => h.session().backpack.toggle())
     act(() => h.session().backpack.toggle())
-    expect(h.driver.sentOf('getEmotes')).toEqual([{ kind: 'getEmotes' }, { kind: 'getEmotes', fresh: true }])
+    expect(h.driver.sentOf('getEmotes')).toEqual([{ kind: 'getEmotes', fresh: true }, { kind: 'getEmotes', fresh: true }])
     expect(h.session().emotes.loading).toBe(false)
     emotes(h, [`urn:decentraland:matic:collections-v2:${BOW}:0`])
     expect(h.session().emotes.list).toHaveLength(1)

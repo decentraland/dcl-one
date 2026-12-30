@@ -2946,8 +2946,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (msg.failed === true || msg.stale === true) quietRead.current.failed = true
             settleQuietRead()
           }
-          // The same list again changes nothing on screen.
+          // The same list again changes nothing on screen. A list read is the session's: the wheel won't ask again.
           setEmotes((shown) => (sameJson(shown, msg.emotes) ? shown : msg.emotes))
+          if (!msg.failed) fetchedRef.current.add('getEmotes')
           setListRead('getEmotes', msg.failed ? 'failed' : null)
           break
         case 'skyTime': {
@@ -4120,8 +4121,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     []
   )
   // Cache catalog-style fetches: only request once per session. Equip/join/setSetting
-  // re-emit fresh data through the relay, so we never need to re-pull on reopen. Avoids
-  // hammering the catalyst every time a menu is reopened.
+  // re-emit fresh data through the relay, so the rest needn't be pulled again on reopen. Avoids
+  // hammering the catalyst every time a menu is reopened. The Backpack's emotes are the exception: each
+  // opening reads them again (loadBackpack).
   const ensure = useCallback(
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
@@ -4381,13 +4383,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const retryOutfits = useCallback(() => ensure('getOutfits'), [ensure])
   const loadBackpack = useCallback(() => {
     ensure('getWearables')
-    // The Backpack's Emotes tab reuses the emotes list, read again at each opening so that an emote bought, received or
-    // sent away since shows: quietly once read, the list shown staying until the new one comes.
-    if (fetchedRef.current.has('getEmotes')) driverRef.current?.send({ kind: 'getEmotes', fresh: true })
-    else ensure('getEmotes')
+    // The Backpack's Emotes tab reuses the emotes list, read fresh at every opening so that an emote bought, received or
+    // sent away since shows, also after signing out and in again as the same account: quietly once read (the list shown
+    // staying until the new one comes), else with its loading state, as after a failed read.
+    if (!fetchedRef.current.has('getEmotes')) {
+      fetchedRef.current.add('getEmotes')
+      setListRead('getEmotes', 'loading')
+    }
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true })
     ensure('getOutfits') // Backpack's Outfits tab.
     driverRef.current?.send({ kind: 'getOwnedNames' })
-  }, [ensure])
+  }, [ensure, setListRead])
   const toggleBackpack = useCallback(() => {
     if (playerReadyRef.current) exclusive(setBackpackOpen, loadBackpack)
   }, [exclusive, loadBackpack])
@@ -5382,20 +5388,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // The open Backpack read again quietly (../backpack/boughtRefresh): after a purchase in this page, on coming back to
   // the tab, and on the desktop HUD every 10 s. One at a time: false, reading nothing, while the last is unanswered, until
   // the time a bridge call has, after which it counts as failed.
-  const rereadBackpack = useCallback((): boolean => {
+  // A quiet read unanswered for the time a bridge call has is over, as a failure: an answer that comes later ends nothing.
+  const expireQuietRead = useCallback((now: number): void => {
     const read = quietRead.current
+    if (read.running && now - read.at >= BRIDGE_CALL_TIMEOUT_MS) quietRead.current = { ...read, running: false, page: 0, emotes: 0, failures: read.failures + 1 }
+  }, [])
+  const rereadBackpack = useCallback((): boolean => {
     const now = Date.now()
-    let failures = read.failures
-    if (read.running) {
-      if (now - read.at < BRIDGE_CALL_TIMEOUT_MS) return false
-      failures += 1
-    }
+    expireQuietRead(now)
+    const read = quietRead.current
+    if (read.running) return false
     quietEmotesReqId.current += 1
-    quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures }
+    quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures: read.failures }
     driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: quietEmotesReqId.current })
     return true
-  }, [refreshCatalog])
-  const quietReadFailures = useCallback(() => quietRead.current.failures, [])
+  }, [refreshCatalog, expireQuietRead])
+  // Counted with a read that ran out of time, so the next wait already includes it.
+  const quietReadFailures = useCallback((): number => {
+    expireQuietRead(Date.now())
+    return quietRead.current.failures
+  }, [expireQuietRead])
   useBoughtRefresh({
     account: chatAccount,
     open: backpackOpen,

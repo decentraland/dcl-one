@@ -182,6 +182,13 @@ export function registerEmotes(ctx: Ctx): void {
     // into a fresh profile persists the defaults alongside the new one, instead of blanking the
     // other 9 slots.
     const slots = lookSlots(look.emotes, me.emotes)
+    // A move, as the HUD shows it: the emote leaves any other slot it was in, or the next read would answer the old one.
+    if (msg.urn !== '') {
+      const item = itemUrn(fullEmoteUrn(msg.urn))
+      slots.forEach((urn, i) => {
+        if (urn !== '' && itemUrn(fullEmoteUrn(urn)) === item) slots[i] = ''
+      })
+    }
     slots[msg.slot] = equipUrn(msg.urn)
     editLook({ emotes: slots })
   })
@@ -201,6 +208,17 @@ export function registerEmotes(ctx: Ctx): void {
     }) : null
     if (!current()) return
     const owned = read?.elements ?? null
+    // An emote the account no longer holds (sent away) leaves the draft once a read says so, so closing the Backpack never
+    // deploys it; a base emote stays. Not on a read that failed or answered the list read before.
+    if (owned != null && read?.stale !== true) {
+      const look = currentLook()
+      if (look != null) {
+        const held = new Set(owned.map((el) => itemUrn(el.urn)))
+        const slots = lookSlots(look.emotes, player?.emotes)
+        const kept = slots.map((urn) => (urn === '' || isBase(fullEmoteUrn(urn)) || held.has(itemUrn(fullEmoteUrn(urn))) ? urn : ''))
+        if (kept.some((urn, i) => urn !== slots[i])) editLook({ emotes: kept })
+      }
+    }
 
     // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).

@@ -3,26 +3,26 @@
 // final (about half a minute at most on Polygon). So while the Backpack is open and doesn't show yet what was bought,
 // it reads again, quietly: after 3 s, then 6, 12 and 24 s later, then every 30 s, for ten minutes from the purchase.
 // Coming back to this tab with the Backpack open (from a purchase on the web Shop, say) reads at once and then on the
-// same schedule for a minute. The desktop HUD's window can't tell the page that the player came back, so there an open
-// Backpack reads every 10 s, for five minutes from opening it or from the last touch, waiting longer after a read that
-// failed. Nothing is read while it is closed: each opening reads its page and the owned emotes. The session reads one
+// same schedule for two minutes: the node answers these reads through two caches of 30 s each. The desktop HUD's window
+// can't tell the page that the player came back, so there an open Backpack reads every 30 s (as fresh as those caches
+// get), for five minutes from opening it or from the last touch, waiting longer after a read that failed. Nothing is read while it is closed: each opening reads its page and the owned emotes. The session reads one
 // at a time, and a read that brings nothing new changes nothing on screen.
 
 import { useEffect, useRef, useState } from 'react'
-import { inShell, onShellMessage } from '@explorer-core/lib/shell'
+import { onShellMessage } from '@explorer-core/lib/shell'
 import { SHOP_EVENT, SHOP_PROTOCOL } from '@explorer-core/features/shop/shopEvent'
 
 /** How long after a purchase the Backpack still reads again for it. */
 export const BOUGHT_FOR_MS = 10 * 60_000
-/** How long after coming back to the tab the Backpack reads again. */
-export const RETURN_FOR_MS = 60_000
+/** How long after coming back to the tab the Backpack reads again: past the node's two 30 s caches. */
+export const RETURN_FOR_MS = 2 * 60_000
 const FIRST_READ_MS = 3_000
 const LAST_READ_MS = 30_000
 /** The desktop HUD's read of an open Backpack: how often, for how long after opening it or the last touch, and the
  *  longest wait after reads that failed. */
-export const POLL_EVERY_MS = 10_000
+export const POLL_EVERY_MS = 30_000
 export const POLL_FOR_MS = 5 * 60_000
-const POLL_LONGEST_MS = 80_000
+const POLL_LONGEST_MS = 120_000
 
 /** An item's `<contract>:<item id>`, lowercase, from its collections-v2 urn (a token's too); null for any other urn. */
 export function boughtKey(urn: string): string | null {
@@ -37,8 +37,8 @@ export function boughtKey(urn: string): string | null {
  * shape). The whole message is the Shop's to read (shopProtocol's parseOperationEvent, which loads the Shop's own rules
  * and chain code); this reads only what the Backpack needs, so the HUD loads none of that.
  */
-export function boughtBy(message: Record<string, unknown>): { operation: string; buyer: string; lines: { key: string; quantity: number }[] } | null {
-  const { type, v, state, name, operation, buyer, items } = message
+export function boughtBy(message: Record<string, unknown>): { operation: string; buyer: string; lines: { key: string; quantity: number }[]; boughtAt?: number } | null {
+  const { type, v, state, name, operation, buyer, items, cartReceipt } = message
   if (type !== SHOP_EVENT || v !== SHOP_PROTOCOL || state !== 'succeeded' || name !== undefined) return null
   if (typeof operation !== 'string' || typeof buyer !== 'string' || !Array.isArray(items) || items.length === 0) return null
   const lines: { key: string; quantity: number }[] = []
@@ -49,7 +49,9 @@ export function boughtBy(message: Record<string, unknown>): { operation: string;
     if (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1) return null
     lines.push({ key: `${contract}:${itemId}`.toLowerCase(), quantity })
   }
-  return { operation, buyer: buyer.toLowerCase(), lines }
+  // A cart part's receipt says when it was bought (a reloaded page hears it again later).
+  const boughtAt = cartReceipt != null && typeof cartReceipt === 'object' ? (cartReceipt as { boughtAt?: unknown }).boughtAt : undefined
+  return { operation, buyer: buyer.toLowerCase(), lines, ...(typeof boughtAt === 'number' && Number.isFinite(boughtAt) ? { boughtAt } : {}) }
 }
 
 /** An item the Backpack shows, with how many copies it holds (one when it says none). */
@@ -94,18 +96,23 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
     bought.current.clear()
     heard.current.clear()
     returnedUntil.current = 0
-    if (!inShell || account == null) return
+    // Only the shell's own messages count (onShellMessage checks their source and origin); a page with no shell gets none.
+    if (account == null) return
     return onShellMessage(SHOP_EVENT, (message) => {
       const purchase = boughtBy(message)
       if (purchase == null || purchase.buyer !== account || heard.current.has(purchase.operation)) return
       heard.current.add(purchase.operation)
       const now = Date.now()
+      // A purchase already ten minutes old is past waiting for; and what still awaited an older one goes first.
+      const at = Math.min(purchase.boughtAt ?? now, now)
+      if (now - at >= BOUGHT_FOR_MS) return
+      for (const [key, awaited] of bought.current) if (now - awaited.at >= BOUGHT_FOR_MS) bought.current.delete(key)
       const shown = [...shownRef.current.wearables, ...shownRef.current.emotes]
       for (const { key, quantity } of purchase.lines) {
         // The copies it must hold: those it shows, or still awaits, plus those bought (see `bought`).
         const showing = shown.find((item) => boughtKey(item.urn) === key)
         const before = bought.current.get(key)?.atLeast ?? (showing != null ? (showing.amount ?? 1) : 0)
-        bought.current.set(key, { at: now, atLeast: before + quantity })
+        bought.current.set(key, { at, atLeast: before + quantity })
       }
       setRestarts((n) => n + 1)
     })
@@ -156,8 +163,8 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
     return () => clearTimeout(timer)
   }, [open, restarts])
 
-  // The desktop HUD: every 10 s while open, for five minutes from opening or from the last touch; after reads that
-  // failed, only once 20, 40 or 80 s have passed since the last one.
+  // The desktop HUD: every 30 s while open, for five minutes from opening or from the last touch; after reads that
+  // failed, only once 60 or 120 s have passed since the last one.
   useEffect(() => {
     if (!open || !poll) return
     let until = Date.now() + POLL_FOR_MS

@@ -342,6 +342,53 @@ describe('bridge emotes list', () => {
     expect(ownedOf(sent)).toEqual([{ owned: [], failed: true }])
   })
 
+  describe('the wheel in the draft', () => {
+    const X = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000004:0'
+    const element = (urn: string) => ({ urn, name: urn, rarity: 'rare', individualData: [{ tokenId: '9' }] })
+    const slotOf = (sent: SceneToPage[], urn: string): number | undefined =>
+      sent.filter((m) => m.kind === 'emotes').at(-1)!.emotes.find((e) => e.urn === urn)?.slot
+
+    it('an emote moved to a lower slot leaves its old one, and the next read answers the new slot', async () => {
+      player.current = { userId: '0xmover' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValue({ elements: [element(X)], totalAmount: 1 })
+      const { sent, ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'equipEmote', slot: 1, urn: X })
+      const moved = look.edits.at(-1)!.emotes!
+      expect(moved[1]).toBe(`${X}:9`)
+      expect(moved[5]).toBe('')
+      look.current = { emotes: moved }
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(slotOf(sent, X)).toBe(1)
+    })
+
+    it('an emote no longer owned leaves the draft after a read that succeeds, and is never sent', async () => {
+      player.current = { userId: '0xsender' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 }).mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      const { sent, ask } = start()
+      await ask({ kind: 'getEmotes' })
+      expect(look.edits).toEqual([])
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toHaveLength(1)
+      expect(look.edits[0].emotes).toEqual(['wave', '', '', '', '', '', '', '', '', ''])
+      expect(slotOf(sent, X)).toBeUndefined()
+    })
+
+    it('a read that fails, or answers the list read before, leaves the draft as it is', async () => {
+      player.current = { userId: '0xkeeper' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      const down = new Error('503')
+      expectConsoleOutput('error', [['[emotes] read again failed, the list read before stands', down]])
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 }).mockRejectedValueOnce(down)
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+  })
+
   it('a player who owns no emotes gets the base ones, not marked as failed', async () => {
     player.current = { userId: '0xnone' }
     http.getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })

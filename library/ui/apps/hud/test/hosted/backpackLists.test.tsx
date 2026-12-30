@@ -18,7 +18,7 @@ const emotes = (failed?: true): SceneToPage => ({ kind: 'emotes', emotes: [], fa
 
 describe.each([
   // The emotes are read again at each opening, quietly: one received or bought since shows.
-  { name: 'emotes', request: 'getEmotes' as const, read: emotesOf, answer: emotes, reopened: [{ kind: 'getEmotes' }, { kind: 'getEmotes', fresh: true }] },
+  { name: 'emotes', request: 'getEmotes' as const, read: emotesOf, answer: emotes, reopened: [{ kind: 'getEmotes', fresh: true }, { kind: 'getEmotes', fresh: true }] },
   { name: 'saved outfits', request: 'getOutfits' as const, read: outfitsOf, answer: outfits, reopened: [{ kind: 'getOutfits' }] }
 ])('the $name of the Backpack', ({ request, read, answer, reopened }) => {
   const opened = async (): Promise<Harness> => {
