@@ -343,7 +343,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
         // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
         const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
-        if (declined(e) && stays) throw new Error("You declined the offer in your wallet, so it wasn't sent. The authorization stays.", { cause: e });
+        if (declined(e) && stays) throw new Error("You didn't sign the offer, so it wasn't sent. The authorization stays.", { cause: e });
         if (part === "authorize") {
           // Whatever stopped this press, the one sent before is over only when its record is.
           const out = isTxPending(e) ? e : account && approvalPending(chainId, account, marketplace) ? pending : null;

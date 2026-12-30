@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // RESALE NAME: the NAMEs being resold, laid out as the collectibles grid is (the design's filter-names beside the
 // results bar and the shop-card grid). A resale is a secondary sale: MANA only (SHOP.md), so the cards show MANA and
-// the buy happens on the NAME's token page, where a session without a web3 wallet gets the wallet and network
+// the buy happens on the NAME's token page, where a session that can't pay on Ethereum gets the network
 // guidance. The Shop's own registration is the UNIQUE NAME pill, for a NAME nobody holds yet.
 
 import { useState } from "react";

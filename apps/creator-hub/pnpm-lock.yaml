@@ -491,8 +491,8 @@ importers:
         specifier: 8.7.0
         version: 8.7.0(@babylonjs/core@8.7.0)(babylonjs-gltf2interface@8.7.0)
       '@dcl-regenesislabs/bevy-explorer-web':
-        specifier: 0.1.0-51058108999.commit-9c969f0
-        version: 0.1.0-51058108999.commit-9c969f0
+        specifier: 0.1.0-52594359745.commit-5decf1c
+        version: 0.1.0-52594359745.commit-5decf1c
       '@dcl/ecs':
         specifier: 7.35.1
         version: 7.35.1
@@ -568,6 +568,9 @@ importers:
       hotkeys-js:
         specifier: ^3.13.5
         version: 3.13.15
+      manifold-3d:
+        specifier: 4.0.0
+        version: 4.0.0
       markdown-to-jsx:
         specifier: ^7.5.0
         version: 7.7.17(react@18.3.1)
@@ -783,8 +786,8 @@ packages:
       '@babylonjs/core': ^8.0.0
       babylonjs-gltf2interface: ^8.0.0
 
-  '@dcl-regenesislabs/bevy-explorer-web@0.1.0-51058108999.commit-9c969f0':
-    resolution: {integrity: sha512-3bgyB64wB/EOxCxhTmVy254xSNdIm3RcgNw7gOMQHLIsGVX4fEagQayX2cC2vejaVYFFZkHcdaCh0VntM16lWA==}
+  '@dcl-regenesislabs/bevy-explorer-web@0.1.0-52594359745.commit-5decf1c':
+    resolution: {integrity: sha512-J4s77LzXdPFJonGRIowuGmC+Jdu8dcu7q7rZSXPwJmOS3cezj4A9JUBeOp5DkJgZ/YAGIZSIzuAs9aTR7pHzhw==}
 
   '@dcl/asset-packs@2.30.2':
     resolution: {integrity: sha512-WYFNgshEjKdhaOE7x0PVwO2B46ta47ErL2yECwMTWu/pzwHN34v0Vw8asm4/bAHuD66hK+kMHaabg1n+jgMJTA==}
@@ -3559,6 +3562,9 @@ packages:
   magic-string@1.4.5:
     resolution: {integrity: sha512-oLLC2+YvQUfAa+vxoufE/yc1icb87M9iXIRqAoR/2EhE/8cb3SF/+Gi0c2By1B+5Vz2e2vQtUvHiu1+63Znh+w==}
 
+  manifold-3d@4.0.0:
+    resolution: {integrity: sha512-6N7Deai6HFLLBGp/wUiXgnj3FqWyRi0+H3iLKXM2IjnDjzQmSZnr2UgpR0iKNskxdWAj3R0Uh1sstOKi5rwv0w==}
+
   markdown-to-jsx@7.7.17:
     resolution: {integrity: sha512-7mG/1feQ0TX5I7YyMZVDgCC/y2I3CiEhIRQIhyov9nGBP5eoVrOXXHuL5ZP8GRfxVZKRiXWJgwXkb9It+nQZfQ==}
     engines: {node: '>= 10'}
@@ -5026,7 +5032,7 @@ snapshots:
       '@babylonjs/core': 8.7.0
       babylonjs-gltf2interface: 8.7.0
 
-  '@dcl-regenesislabs/bevy-explorer-web@0.1.0-51058108999.commit-9c969f0': {}
+  '@dcl-regenesislabs/bevy-explorer-web@0.1.0-52594359745.commit-5decf1c': {}
 
   '@dcl/asset-packs@2.30.2(@dcl/ecs@7.35.1)':
     dependencies:
@@ -7804,6 +7810,8 @@ snapshots:
   magic-string@1.4.5:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  manifold-3d@4.0.0: {}
 
   markdown-to-jsx@7.7.17(react@18.3.1):
     optionalDependencies:

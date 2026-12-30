@@ -95,7 +95,6 @@
     gap: 12px;
   }
 
-  /* What to read before confirming, tinted like the dialog's own warning. */
   /* Cancel and Buy: the same width, 12px apart, 8px more than the step's own gap above them (32px in all). */
   .actions {
     display: flex;

@@ -1361,7 +1361,8 @@ class SelectionTest(unittest.TestCase):
                 with patch.object(ci, 'api', return_value={'workflow_runs': [{'head_sha': before, 'id': 1}]}), \
                         patch.object(ci, 'trusted_run', return_value=True), \
                         patch.object(ci, 'run_jobs', return_value=[]), \
-                        patch.object(ci, 'consumer_ready', return_value=True):
+                        patch.object(ci, 'consumer_ready', return_value=True), \
+                        patch.object(ci, 'images_baseline', return_value=True):
                     result = ci.consumer_plan('push', before, head, 'example/project')
                 self.assertTrue(result['images'])
                 self.assertEqual(result['reason'], 'Image consumer inputs changed')
@@ -1470,6 +1471,88 @@ class SelectionTest(unittest.TestCase):
     def test_consumer_failure_to_find_a_successful_baseline_builds_images(self):
         with patch.object(ci, 'api', return_value={'workflow_runs': []}):
             self.assertTrue(ci.consumer_plan('push', self.base, self.base, 'example/project')['images'])
+
+    def test_push_compares_with_the_last_published_images_not_a_build_that_was_never_published(self):
+        published = self.base
+        self.write('services/catalyst/src/new.rs', 'image edit')
+        unpublished = self.commit()
+        self.write('apps/bevy-explorer/README.md', 'docs only')
+        head = self.commit()
+        ended = '2026-01-01T00:00:00Z'
+        now = ci.datetime.fromisoformat('2026-01-01T00:00:00+00:00').timestamp()
+        runs = [source_run(id=2, path=ci.IMAGES_WORKFLOW, head_sha=unpublished, updated_at=ended),
+                source_run(id=1, path=ci.IMAGES_WORKFLOW, head_sha=published, updated_at=ended)]
+        publisher = source_run(id=9, path=ci.IMAGES_PUBLISHER, event='workflow_run')
+        requests = []
+
+        def response(path):
+            requests.append(path.split('/actions/', 1)[1])
+            if 'artifacts?name=' in path:
+                return {'artifacts': [{'expired': False, 'workflow_run': {'id': 9}}] if published in path else []}
+            return publisher if path.endswith('/runs/9') else {'workflow_runs': runs}
+
+        def plan(elapsed):
+            requests.clear()
+            with patch.object(ci, 'api', side_effect=response), \
+                    patch.object(ci, 'run_jobs', return_value=[]), \
+                    patch.object(ci, 'consumer_ready', return_value=True), \
+                    patch.object(ci.time, 'time', return_value=now + elapsed):
+                return ci.consumer_plan('push', '', head, 'example/project')
+
+        # The newest build ended a moment ago: its publication can still be under way.
+        self.assertEqual(plan(60)['reason'], 'Image consumer inputs unchanged')
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(plan(ci.IMAGES_PUBLICATION_SECONDS - 1)['reason'], 'Image consumer inputs unchanged')
+        # Past the publisher's limits it has no record: its changes are built again.
+        self.assertEqual(plan(ci.IMAGES_PUBLICATION_SECONDS)['reason'], 'Image consumer inputs changed')
+        self.assertEqual([request.split('?')[0].split('/')[0] for request in requests],
+                         ['workflows', 'artifacts', 'artifacts', 'runs'])
+        # Once the publisher has recorded it, it is the baseline again.
+        runs[1]['head_sha'], published = unpublished, unpublished
+        runs.pop(0)
+        self.assertEqual(plan(ci.IMAGES_PUBLICATION_SECONDS)['reason'], 'Image consumer inputs unchanged')
+        # No published build at all: build.
+        published = 'f' * 40
+        result = plan(ci.IMAGES_PUBLICATION_SECONDS)
+        self.assertTrue(result['images'])
+        self.assertEqual(result['reason'], 'Image comparison unavailable; build both architectures')
+
+    def test_only_a_record_from_the_main_publisher_counts_as_published(self):
+        revision = 'a' * 40
+        record = {'expired': False, 'workflow_run': {'id': 9}}
+        publisher = source_run(id=9, path=ci.IMAGES_PUBLISHER, event='workflow_run')
+
+        def published(records, run=publisher):
+            with patch.object(ci, 'api', side_effect=[{'artifacts': records}, run]) as api:
+                result = ci.images_published('example/project', revision)
+            self.assertEqual(api.call_args_list[0].args[0],
+                             f'repos/example/project/actions/artifacts?name=apis-sites-published-{revision}&per_page=100')
+            return result
+
+        self.assertTrue(published([record]))
+        self.assertTrue(published([record], dict(publisher, event='workflow_dispatch')))
+        # The publisher's notification can still be running after the registry write.
+        self.assertTrue(published([record], dict(publisher, status='in_progress', conclusion=None)))
+        self.assertFalse(published([]))
+        self.assertFalse(published([dict(record, expired=True)]))
+        for changed in ({'event': 'pull_request'}, {'event': 'push'}, {'head_branch': 'feature'},
+                        {'path': ci.IMAGES_WORKFLOW}, {'head_repository': {'full_name': 'fork/project'}}):
+            with self.subTest(changed=changed):
+                self.assertFalse(published([record], dict(publisher, **changed)))
+        with self.assertRaises(ValueError):
+            ci.images_published('example/project', 'main&per_page=1')
+
+    def test_the_publication_window_covers_the_publisher_job_limits(self):
+        workflow = (Path(__file__).resolve().parents[2] / ci.IMAGES_PUBLISHER).read_text()
+        ready = workflow.split('\n  production-ready:', 1)[1].split('\n  publish:', 1)[0]
+        publish = workflow.split('\n  publish:', 1)[1].split('\n  notify-dev:', 1)[0]
+        minutes = (int(re.search(r"timeout-minutes: \$\{\{ github.event_name == 'workflow_run' && (\d+) \|\|", ready).group(1))
+                   + int(re.search(r'timeout-minutes: (\d+)', publish).group(1)))
+        self.assertGreaterEqual(ci.IMAGES_PUBLICATION_SECONDS, minutes * 60)
+        # The record is written after the registry write, for main alone, under the name the planner reads.
+        steps = publish.split('tooling/image-publish.py', 1)[1]
+        self.assertIn("if: steps.current.outputs.publish == 'true' && env.IMAGE_REF == 'refs/heads/main'", steps)
+        self.assertIn('name: apis-sites-published-${{ env.IMAGE_REVISION }}', steps)
 
     def test_push_uses_successful_build_not_previous_canceled_commit(self):
         self.write('rendering/bevy-explorer/source/src/lib.rs', 'engine edit')
@@ -1912,6 +1995,25 @@ class SceneSuiteTest(unittest.TestCase):
 
 
 class PublicationTest(unittest.TestCase):
+    def test_images_require_main_push_and_both_architectures_with_receipts(self):
+        run = source_run(path=ci.IMAGES_WORKFLOW, run_attempt=1)
+        jobs = [dict(name=name, status='completed', conclusion='success') for name in ci.IMAGES_JOBS]
+        artifacts = [dict(name=f'apis-sites-{kind}-{arch}', expired=False)
+                     for arch in ('amd64', 'arm64') for kind in ('producer', 'images')]
+        with patch.dict(ci.os.environ, GH_REPO='example/project', SOURCE_RUN='42'), \
+                patch.object(ci.sys, 'argv', ['bevy-ci.py', 'source', '--consumer', 'images']), \
+                patch.object(ci, 'run_jobs', return_value=jobs), patch.object(ci, 'write_outputs') as write:
+            for invalid in (source_run(), dict(run, event='workflow_dispatch')):
+                with patch.object(ci, 'api', return_value=invalid), self.assertRaises(ValueError):
+                    ci.main()
+            with patch.object(ci, 'api', side_effect=[run, dict(total_count=3, artifacts=artifacts[:-1])]), \
+                    self.assertRaises(ValueError):
+                ci.main()
+            write.assert_not_called()
+            with patch.object(ci, 'api', side_effect=[run, dict(total_count=4, artifacts=artifacts)]):
+                ci.main()
+            self.assertTrue(write.call_args.args[0]['build'])
+
     def test_only_successful_same_repository_main_ci_is_trusted(self):
         self.assertTrue(ci.trusted_run(source_run(), 'example/project'))
         for changed in ({'status': 'in_progress'}, {'conclusion': 'failure'}, {'event': 'pull_request'},

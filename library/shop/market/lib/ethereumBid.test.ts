@@ -122,7 +122,7 @@ describe("a bid an email account signs on Ethereum", () => {
     ["the newest marketplace", latestOffChainMarketplace(CHAIN_ID).address],
     ["the legacy marketplace", LEGACY_MARKETPLACE[CHAIN_ID]!.address],
     ["the NAMEs' controller", nameController],
-    ["a used NAME, until the Shop can reclaim it,", nameRegistrar],
+    ["a used NAME, though one can be bought,", nameRegistrar],
     ["the account", ACCOUNT],
   ])("should refuse %s as the token", (_, contract) => {
     expect(check(bid({ asset: { kind: "token", contract, tokenId: 7n } }))).toBe("contract");

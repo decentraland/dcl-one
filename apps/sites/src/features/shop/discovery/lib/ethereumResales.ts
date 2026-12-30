@@ -12,11 +12,16 @@ import { useEthereumResale } from "@/data/lib/shop/ethereum-resale";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 
 /** Whether this visitor sees what owners resell on Ethereum: the rule of an item's own page there, which lists the copies. */
-export function useEthereumResaleAccess(): MarketplaceAccess {
+export const useEthereumResaleAccess = (): MarketplaceAccess => useResaleAccess("resales");
+
+/** Whether this visitor sees NAME resales, which are all on Ethereum: a web3 wallet, a visitor who isn't signed in, or an email account that can pay there. */
+export const useNameResaleAccess = (): MarketplaceAccess => useResaleAccess("ethereumResales");
+
+function useResaleAccess(audience: "resales" | "ethereumResales"): MarketplaceAccess {
   const sendsOnEthereum = useEthereumByEmail();
-  const access = useMarketplaceAccess("resales", { sendsOnEthereum });
+  const access = useMarketplaceAccess(audience, { sendsOnEthereum });
   const { session } = useShopWallet();
-  // An email account with no MANA may still see them, by a switch that hasn't been read.
+  // An email account that would see none may still see them, by a switch that hasn't been read.
   const unread = useRemoteFlagState(REMOTE_FLAG.ethereumByEmail) === null;
   return access === "off" && unread && session.kind === "web2" ? "pending" : access;
 }
