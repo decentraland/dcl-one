@@ -36,6 +36,9 @@ import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from
 import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
+import { resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { markListingCancelled } from "../market/lib/dead-listings";
+import { patchManageCaches } from "../seller/lib/manage-cache";
 import type { EvmAddress } from "@shop/model/address";
 import { itemAsset, type AssetId } from "@shop/model/asset";
 import { CHAIN, type ChainId } from "@shop/model/chain";
@@ -128,6 +131,19 @@ vi.mock("./components/EthereumPay", () => ({
 vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 
 describe("the item route (a collection item, sold by its creator)", () => {
+  it.each([
+    ["fewer copies left than its rarity allows", 10, "Stock 10/1,000", "Epic rarity — only 1,000 will ever exist"],
+    ["more, as its collection set its own number", 100_000, "Stock 100,000", null],
+  ])("should never give a total smaller than what is left: %s", async (_, available, text, tip) => {
+    const row = { ...PRIMARY_WEARABLE, available };
+    itemPage({ overrides: { "/v3/catalog/unified": () => ({ data: [row], total: 1 }), "/v3/catalog/shop": () => ({ data: [row], total: 1 }) } });
+    await waitFor(() => expect(screen.getByTestId("detail-stock").textContent!.trim()).toBe(text));
+    fireEvent.mouseEnter(screen.getByTestId("detail-rarity-link"));
+    const said = await screen.findByRole("tooltip");
+    if (tip) expect(said).toHaveTextContent(tip);
+    else expect(said).not.toHaveTextContent(/will ever exist/);
+  });
+
   it("loading: the preview and the info column hold skeletons", async () => {
     itemPage({ scenario: "loading" });
     await act(async () => {});
@@ -860,7 +876,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** The copies on resale can't be read while it's on. */
     let down = false;
     afterEach(() => void (down = false));
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean) => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean, owners: () => unknown = () => ({ data: [{ issuedId: "1", ownerId: catalogFixtures.RESELLER, tokenId: "1" }], total: 1 })) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
@@ -869,6 +885,8 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         manaHeld,
         host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
         overrides: {
+          "/v1/owners": owners,
+          "/v1/bids": { results: [], total: 0 },
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
           "/v3/catalog/unified": () => ({ data: rows, total: rows.length }),
           "/v3/catalog/item-listings": async (url: URL) => {
@@ -936,7 +954,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const place = within(section).getByTestId("resales-loading");
       expect(place).toHaveAttribute("aria-busy", "true");
       expect(within(section).queryByTestId("buy-resale")).toBeNull();
-      const offer = within(section).getByTestId("cta-make-offer");
+      const offer = await within(section).findByTestId("cta-make-offer");
       expect(offer).toBeEnabled();
       expect(place.compareDocumentPosition(offer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(within(section).getByTestId("buttons-note")).toHaveTextContent(/^Offers on this item are made on one copy\. Pick it from its owners\.$/);
@@ -1002,6 +1020,28 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    it.each([
+      ["nobody owns it", [], false],
+      ["the visitor is its only owner", [BOOK.buyer.toUpperCase().replace("0X", "0x")], false],
+      ["someone else owns a copy", [BOOK.buyer, catalogFixtures.RESELLER], true],
+    ])("should show Make offer on Ethereum only once it knows who could take one: %s", async (_, ownerIds, shown) => {
+      let answer = () => {};
+      const read = new Promise<void>((resolve) => (answer = resolve));
+      show(ETHEREUM, false, "web3", undefined, undefined, undefined, undefined, async () => (await read, { data: ownerIds.map((ownerId, i) => ({ issuedId: String(i + 1), ownerId, tokenId: String(i + 1) })), total: ownerIds.length }));
+      const section = await screen.findByTestId("detail-not-for-sale");
+      await waitFor(() => expect(within(section).queryByTestId("resales-loading")).toBeNull());
+      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      expect(within(section).queryByTestId("buttons-note")).toBeNull();
+      await act(async () => answer());
+      expect(!!within(section).queryByTestId("cta-make-offer")).toBe(shown);
+      expect(!!within(section).queryByTestId("buttons-note")).toBe(shown);
+      // Nor in the Offers tab, which leads to the same owners.
+      fireEvent.click(screen.getByRole("tab", { name: /Offers/ }));
+      const offers = await screen.findByRole("tabpanel", { name: /Offers/ });
+      await waitFor(() => expect(within(offers).getByText("There are no offers yet")).toBeInTheDocument());
+      expect(!!within(offers).queryByTestId("activity-make-offer")).toBe(shown);
+    });
+
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
     const EARLIER_ME = ME.toUpperCase().replace("0X", "0x");
     it.each([
@@ -1017,7 +1057,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(button.querySelector("svg")).not.toBeNull();
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(reason);
-      const note = screen.getByText(reason).closest("[role=status]")!;
+      const note = (await screen.findByText(reason)).closest("[role=status]")!;
       expect(note).toHaveAttribute("data-tone", "info");
       expect(screen.getByTestId("detail-not-for-sale").querySelectorAll("[role=status]")).toHaveLength(1);
       for (const above of [button, screen.getByTestId("cta-make-offer")]) expect(above.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -2193,6 +2233,122 @@ describe("the token route (one existing copy)", () => {
     expect(within(manage).queryByTestId("owner-remove")).toBeNull();
     expect(within(manage).queryAllByRole("link")).toHaveLength(2);
     expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+  });
+
+  describe("once its owner changed its sale here, over reads from before it", () => {
+    const [NEW, OLD] = ["trade-just-signed", "trade-token-42"];
+    const token = { contractAddress: COLLECTION, tokenId: TOKEN_ID };
+    /** What the server answers now: on sale under a trade at a price, off sale, or in someone else's hands. */
+    let served: { trade: string | null; mana?: number; owner?: string };
+    const qc = new QueryClient();
+    const listed = (mana: number) => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "listed", price: { kind: "mana", wei: (BigInt(mana) * 10n ** 18n) as ManaWei }, tradeId: NEW });
+    const open = async () => {
+      const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+      tokenPage({
+        host: fixtureHost("web3", RESELLER),
+        overrides: {
+          "/v1/nfts": (url: URL) => {
+            if (!url.searchParams.get("tokenId")) return nfts(url);
+            const owner = served.owner ?? RESELLER;
+            const asked = url.searchParams.get("owner");
+            if (asked && asked.toLowerCase() !== owner.toLowerCase()) return { data: [], total: 0 };
+            const row = catalogFixtures.tokenNft(owner, true) as { order: object };
+            return { data: [{ ...row, order: served.trade && { ...row.order, id: served.trade, tradeId: served.trade, price: `${served.mana}${"0".repeat(18)}` } }], total: 1 };
+          },
+          "/v3/catalog/unified": () => ({ data: [], total: 0 }),
+        },
+      });
+      return screen.findByTestId("manage-actions");
+    };
+    const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const onSale = (mana: number) => {
+      expect(screen.getByTestId("owner-price")).toHaveTextContent(String(mana));
+      expect(screen.getByTestId("owner-edit-price")).toBeInTheDocument();
+      expect(screen.getByTestId("owner-remove")).toBeInTheDocument();
+      expect(screen.queryByTestId("owner-transfer")).toBeNull();
+      expect(screen.queryByTestId("owner-resell")).toBeNull();
+    };
+    const offSale = () => {
+      expect(screen.getByTestId("owner-resell")).toBeInTheDocument();
+      expect(screen.queryByTestId("owner-price")).toBeNull();
+      expect(screen.queryByTestId("owner-remove")).toBeNull();
+    };
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      onTestFinished(resetConfirmedForTests);
+    });
+
+    it("should show a new listing at once, until the server has it, and then what the server says", async () => {
+      served = { trade: null };
+      await open();
+      offSale();
+      act(() => listed(11));
+      onSale(11);
+      await later(20_000);
+      onSale(11);
+      served = { trade: NEW, mana: 11 };
+      await later(30_000);
+      onSale(11);
+      // Taken down in another browser: nothing confirmed here holds the page any more.
+      served = { trade: null };
+      act(() => invalidateShopQueries());
+      await waitFor(offSale);
+    });
+
+    it("should show it on a page opened after it, too", async () => {
+      served = { trade: null };
+      listed(11);
+      await open();
+      onSale(11);
+      await later(10_000);
+      onSale(11);
+    });
+
+    it("should show the new price, not the one it replaced", async () => {
+      served = { trade: OLD, mana: 5 };
+      await open();
+      onSale(5);
+      act(() => markListingCancelled(qc, OLD));
+      act(() => listed(8));
+      onSale(8);
+      await later(10_000);
+      onSale(8);
+    });
+
+    it("should show a listing taken down as off sale, and one just signed too", async () => {
+      served = { trade: OLD, mana: 5 };
+      await open();
+      act(() => markListingCancelled(qc, OLD));
+      offSale();
+      await later(10_000);
+      offSale();
+      act(() => listed(8));
+      onSale(8);
+      act(() => markListingCancelled(qc, NEW));
+      offSale();
+    });
+
+    it("should stop being its owner's once an offer on it was accepted", async () => {
+      served = { trade: null };
+      await open();
+      act(() => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "gone" }));
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      await later(10_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      served = { trade: null, owner: BOOK.buyer };
+      await later(30_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      expect(screen.getByTestId("detail-meta")).toHaveAttribute("data-owner");
+    });
+
+    it("should go by the server again when it never has the change", async () => {
+      served = { trade: null };
+      await open();
+      act(() => listed(11));
+      await later(11 * 60_000);
+      await waitFor(offSale);
+    });
   });
 
   describe("a NAME, for its owner", () => {

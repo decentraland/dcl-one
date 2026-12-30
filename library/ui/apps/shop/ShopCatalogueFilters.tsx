@@ -88,6 +88,38 @@ export function ShopStatusFilter({
   )
 }
 
+/** The design's Advanced filters: the network of the items, `all`, `ethereum` or `polygon`. Opens on a network already picked. */
+export function ShopNetworkFilter({
+  network,
+  onChange
+}: {
+  network: string
+  onChange: (v: string) => void
+}) {
+  const [open, setOpen] = useState(() => network !== 'all')
+  return (
+    <ShopFilterSection
+      variant="filterSection"
+      divider
+      title={t('filter.advanced')}
+      open={open}
+      onToggle={() => setOpen((o) => !o)}
+      selected={network !== 'all'}
+    >
+      <RadioGroup
+        label={t('filter.network')}
+        value={network}
+        options={[
+          ['all', t('filter.networkAll')],
+          ['ethereum', t('filter.ethereum')],
+          ['polygon', t('filter.polygon')]
+        ]}
+        onChange={onChange}
+      />
+    </ShopFilterSection>
+  )
+}
+
 export type ShopCatalogueFiltersProps = {
   category: string
   subCategory: string | null
@@ -144,17 +176,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
   const network = props.network ?? 'all'
-  const [openAdvanced, setOpenAdvanced] = useState(() => network !== 'all')
   const bodyShapeOptions: Option[] = [
     ['all', t('filter.statusAll'), BackpackBody],
     ['male', t('itemDetail.genderMale'), BackpackGenderMale],
     ['female', t('itemDetail.genderFemale'), BackpackGenderFemale],
     ['unisex', t('itemDetail.genderUnisex'), BackpackGenderUnisex]
-  ]
-  const networkOptions: Option[] = [
-    ['all', t('filter.networkAll')],
-    ['ethereum', t('filter.ethereum')],
-    ['polygon', t('filter.polygon')]
   ]
   const playModeOptions: Option[] = [
     ['all', t('filter.statusAll')],
@@ -383,25 +409,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             </ShopFilterSection>
           )
         : null}
-      {props.onNetwork
-        ? (
-            <ShopFilterSection
-              variant="filterSection"
-              divider
-              title={t('filter.advanced')}
-              open={openAdvanced}
-              onToggle={() => setOpenAdvanced((o) => !o)}
-              selected={network !== 'all'}
-            >
-              <RadioGroup
-                label={t('filter.network')}
-                value={network}
-                options={networkOptions}
-                onChange={props.onNetwork}
-              />
-            </ShopFilterSection>
-          )
-        : null}
+      {props.onNetwork ? <ShopNetworkFilter network={network} onChange={props.onNetwork} /> : null}
 
         {props.onDeals ? (
           <FilterSwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
