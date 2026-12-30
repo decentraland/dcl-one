@@ -725,7 +725,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onCh
   const landDisplay = { name: nft.name ?? "", thumbnail: nodeMapImage(nft.image), category: nft.category ?? undefined };
   // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
   // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
-  const [buyingFor, setBuyingFor] = useState<string | null>(null);
+  const [buyingFor, setBuyingFor] = useState<{ key: string | null; order: NftResult["order"] } | null>(null);
   const buying = buyingFor !== null;
   useEffect(() => {
     onBuying(buying);
@@ -765,7 +765,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onCh
   const openBuy = () => {
     if (buying) return;
     setOpenedBy(reviewer);
-    setBuyingFor(orderReviewKey);
+    setBuyingFor({ key: orderReviewKey, order });
   };
   // A sale that went out (confirmed, or still confirming) has this LAND and its order read again once its dialog
   // closes, or this box unmounts, not while it shows (refetch drops the token and would take the dialog with it).
@@ -784,7 +784,11 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onCh
   const priceWei = order ? parseManaWei(order.price) : null;
   const buyable = !!order && !!priceWei && !brokenListing && !noLand && !reported;
   const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
-  const buyChanged = buying && buyingFor !== orderReviewKey;
+  const buyChanged = buying && buyingFor.key !== orderReviewKey;
+  // The dialog outlives its order: one the page no longer has is said there, and not by the dialog going away.
+  const gone = buying && !order;
+  const buyingOrder = buying ? (order ?? buyingFor.order) : null;
+  const buyingPrice = buyingOrder ? parseManaWei(buyingOrder.price) : null;
   // An email account buys it here too, and makes offers on it, from its own address, where it can send on Ethereum.
   const offersHere = useSendsOnEthereum(nft);
   // What it can manage from there: a rental listing to remove, a LAND to claim back, and its LAND to put up for sale or for rent.
@@ -1007,33 +1011,35 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onCh
             </div>
           ) : null}
           {onEthereum.dialog}
-          {buying && order && priceWei && order.tradeId ? (
+          {buyingOrder && buyingPrice && buyingOrder.tradeId ? (
             <LandTradeBuy
               name={nft.name}
               display={landDisplay}
-              tradeId={order.tradeId}
-              quoted={priceWei as ManaWei}
+              tradeId={buyingOrder.tradeId}
+              quoted={buyingPrice as ManaWei}
               land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
               parcels={land.kind === "estate" ? land.parcels : undefined}
               openedBy={openedBy}
               changed={buyChanged}
+              gone={gone}
               reported={reported}
               onClose={closeBuy}
               onDone={readAgainOnClose}
               onPending={readAgainOnClose}
             />
           ) : null}
-          {buying && order && priceWei && !order.tradeId ? (
+          {buyingOrder && buyingPrice && !buyingOrder.tradeId ? (
             <LegacyOrderBuy
               name={nft.name}
               display={landDisplay}
               contractAddress={nft.contractAddress}
               tokenId={nft.tokenId}
-              order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}
-              quoted={priceWei as ManaWei}
+              order={{ id: buyingOrder.id, marketplaceAddress: buyingOrder.marketplaceAddress, price: buyingOrder.price, chainId: buyingOrder.chainId }}
+              quoted={buyingPrice as ManaWei}
               parcels={land.kind === "estate" ? land.parcels : undefined}
               openedBy={openedBy}
               changed={buyChanged}
+              gone={gone}
               reported={reported}
               onClose={closeBuy}
               onDone={readAgainOnClose}

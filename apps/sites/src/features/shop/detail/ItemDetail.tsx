@@ -457,7 +457,7 @@ export default function ItemDetail() {
   // A LAND's page asks for its own (LandBranch).
   const landPage = isTokenRoute && (token?.category === "parcel" || token?.category === "estate");
   const asked = token ?? minted;
-  useArrivals(isTokenRoute && asked && !landPage ? account : null, asked, async () => {
+  const { again: lookAgain } = useArrivals(isTokenRoute && asked && !landPage ? account : null, asked, async () => {
     const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads(), asked!.chainId);
     if (!row || tokenKey(row) !== tokenKey(asked!) || !sameAddress(row.owner, account)) return false;
     if (ownedKey) primeShopQuery(ownedKey, row);
@@ -899,8 +899,14 @@ export default function ItemDetail() {
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   // With no row of its own, a token may still be named by its resale, which is read once the Marketplace's access is known.
   const stillResolving = (isTokenRoute ? identityReading || minted?.standing === "unchecked" || (tokenSettledEmpty && marketplaceAccess === "pending") : listingQ.isLoading || metaQ.isLoading) && !current.name;
-  const retryIdentity = () => (isTokenRoute ? identityReads.filter((q) => q.error).forEach((q) => q.refetch()) : (listingQ.refetch(), metaQ.refetch()));
-  const notFound = !validContract || (!current.name && !stillResolving && !identityError);
+  // Bought here a while ago, and nobody could say whether it is still theirs.
+  const unread = !!identityError || (minted?.standing === "unchecked" && minted.late && !identityReading);
+  const retryIdentity = () => {
+    if (!isTokenRoute) return void (listingQ.refetch(), metaQ.refetch());
+    identityReads.filter((q) => q.error).forEach((q) => q.refetch());
+    if (minted?.late) lookAgain();
+  };
+  const notFound = !validContract || (!current.name && !stillResolving && !unread);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });
 
   const onEthereumNow = isEthereum(current.chainId);
@@ -928,7 +934,7 @@ export default function ItemDetail() {
       </div>
     );
   }
-  if (identityError && !current.name) {
+  if (unread && !current.name) {
     return (
       <div className="shop-pdp-error" data-testid="item-error">
         {unavailable ? (
