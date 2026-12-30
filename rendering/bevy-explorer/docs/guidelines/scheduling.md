@@ -232,11 +232,12 @@ The scene can still answer after the loop has ended. Left to the next loop, its 
 the player a frame late, and the scene would get no tick in that frame, as it would still owe the
 reply when ticks are sent. So `take_late_reply` looks for the reply once more, at the start of
 `PlayerUpdate`, and never waits for it. It runs one pass of the loop's schedule that receives from
-that scene alone and sends nothing; what other scenes have sent waits for the next loop. So does a
-reply that misses the movement step too.
+that scene alone and sends nothing. The pass takes one reply: anything more the scene has sent, and
+what other scenes have, waits for the next loop. So does a reply that misses the movement step too.
 
 `PostLoop` has run by then, so its part is done again: `pick_movement` picks the player's movement
-as it does there, and `end_walk_by_late_reply` ends a walk. The animation plays from the next
+as it does there, and `end_walk_by_late_reply` ends a walk. A reply to a tick sent before a
+`movePlayerTo` or `walkPlayerTo` started neither cancels nor ends it. The animation plays from the next
 frame's `PostLoop`. If a newer reply has replaced it by then, that reply's animation gets the late
 one's seek and fade, for the same clip, and the sounds it lacks. A newer reply with no animation
 plays none of them.

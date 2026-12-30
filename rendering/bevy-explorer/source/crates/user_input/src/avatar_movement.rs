@@ -230,7 +230,7 @@ struct UnplayedAnimation(Option<(Entity, MovementAnimation)>);
 
 /// Picks the player's movement, in `SceneSets::PostLoop` and again by a late reply. Both run the one
 /// cached system: a second one would take a movement the first has already seen for a new one.
-fn pick_movement(world: &mut World) {
+pub fn pick_movement(world: &mut World) {
     let pick = ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority;
     world.run_system_cached(pick).unwrap();
 }
@@ -557,6 +557,13 @@ impl<C: Component> ActivePlayerComponent<C> {
     pub fn scene(&self) -> Entity {
         self.scene
     }
+
+    /// Whether the scene tick that produced `component` was sent after `time` (engine dispatch
+    /// clock). A tick of the frame that starts at `time` was not: it left before that frame's
+    /// `SceneSets::RestrictedActions`, so the scene knew nothing of what they did.
+    pub fn sent_after(&self, time: f64) -> bool {
+        self.initiated_at > time
+    }
 }
 
 /// The velocities of the last completed movement step, in SDK world axes. The broadcast to the
@@ -861,14 +868,12 @@ fn finite_push(vector: Option<Vector3>) -> Vector3 {
 // was initiated before the most recent movePlayerTo placement — such a tick read a
 // pre-teleport transform: its velocity was for where the player was, and applying its
 // orientation would clobber an imposed facing.
-// Strict `>` (here as `<=` to suppress) treats a same-frame dispatch as stale, since
-// `last_sent` is captured before the restricted-action runs and shares the frame's timestamp.
 fn movement_suppressed(
     movement_control: &EngineMovementControl,
     movement: &ActivePlayerComponent<AvatarMovement>,
 ) -> bool {
     movement_control.avatar_physics_suppressed()
-        || movement.initiated_at <= movement_control.accept_movement_after
+        || !movement.sent_after(movement_control.accept_movement_after)
 }
 
 // Movement pipeline step 1 (see the PBAvatarMovement proto comment): set the avatar

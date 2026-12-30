@@ -203,8 +203,22 @@ enum PlayerMoveKind {
 pub struct ActivePlayerMove {
     target: Vec3,
     elapsed: f32,
+    /// When it started, on the engine dispatch clock. A controller reply to a tick sent before
+    /// that knows nothing of the move, and neither cancels nor completes it.
+    started_at: f64,
     response: RpcResultSender<bool>,
     kind: PlayerMoveKind,
+}
+
+impl ActivePlayerMove {
+    /// The result of the walk, once the controller scene gives it.
+    fn walk_result(&self, movement: &ActivePlayerComponent<AvatarMovement>) -> Option<bool> {
+        let walk = matches!(self.kind, PlayerMoveKind::Walk { .. });
+        movement
+            .component
+            .walk_success
+            .filter(|_| walk && movement.sent_after(self.started_at))
+    }
 }
 
 /// Pending move data queued through the permission system.
@@ -579,6 +593,7 @@ fn apply_player_move(
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
                     target: world_target,
                     elapsed: 0.0,
+                    started_at: now,
                     response: response.unwrap(),
                     kind: PlayerMoveKind::Interpolate {
                         from,
@@ -634,6 +649,7 @@ fn apply_player_move(
             commands.entity(player_entity).try_insert(ActivePlayerMove {
                 target: world_target,
                 elapsed: 0.0,
+                started_at: now,
                 response,
                 kind: PlayerMoveKind::Walk {
                     stop_threshold,
@@ -689,7 +705,7 @@ pub fn update_player_move(
             &mut Transform,
             &mut AvatarDynamicState,
             &mut ActivePlayerMove,
-            Ref<ActivePlayerComponent<AvatarMovement>>,
+            &ActivePlayerComponent<AvatarMovement>,
             Option<&OutOfWorld>,
         ),
         With<PrimaryUser>,
@@ -729,8 +745,7 @@ pub fn update_player_move(
             arrival_rotation,
         } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
-            // Skip the first tick (elapsed just became > 0) to avoid cancelling immediately.
-            if active.elapsed > time.delta_secs() && movement.is_changed() {
+            if movement.sent_after(active.started_at) {
                 let v = movement.component.velocity;
                 if v.x != 0.0 || v.z != 0.0 || v.y.abs() > 2.0 {
                     debug!("player interpolation cancelled by scene movement controller: {v}");
@@ -813,12 +828,10 @@ pub fn update_player_move(
             }
 
             // The movement scene signals completion via walk_success on AvatarMovement.
-            if movement.is_changed() {
-                if let Some(success) = movement.component.walk_success {
-                    debug!("walk player completed via walk_success={success}");
-                    end_walk(&mut commands, entity, &active, &mut movement_info, success);
-                    return;
-                }
+            if let Some(success) = active.walk_result(movement) {
+                debug!("walk player completed via walk_success={success}");
+                end_walk(&mut commands, entity, &active, &mut movement_info, success);
+                return;
             }
 
             // Timeout.
@@ -845,25 +858,20 @@ pub fn update_player_move(
 /// target again first, and the movement scene would start the walk anew.
 fn end_walk_by_late_reply(
     mut commands: Commands,
-    mut player: Query<
+    player: Query<
         (
             Entity,
-            Option<&ActivePlayerMove>,
-            &mut ActivePlayerComponent<AvatarMovement>,
+            &ActivePlayerMove,
+            &ActivePlayerComponent<AvatarMovement>,
         ),
         With<PrimaryUser>,
     >,
     mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
-    let Ok((entity, active, mut movement)) = player.single_mut() else {
+    let Ok((entity, active, movement)) = player.single() else {
         return;
     };
-    // taken with no walk to end too: it would end one that starts before the scene's next reply
-    let movement = &mut movement.bypass_change_detection().component;
-    let (Some(success), Some(active)) = (movement.walk_success.take(), active) else {
-        return;
-    };
-    if matches!(active.kind, PlayerMoveKind::Walk { .. }) {
+    if let Some(success) = active.walk_result(movement) {
         end_walk(&mut commands, entity, active, &mut movement_info, success);
     }
 }
@@ -3959,13 +3967,13 @@ mod player_move_tests {
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::{AppConfig, PermissionUsed, PermissionValue, PrimaryPlayerRes};
     use common::structs::{StartupScene, StartupScenes};
-    use dcl_component::transform_and_parent::DclTranslation;
+    use dcl_component::{transform_and_parent::DclTranslation, SceneEntityId};
     use dcl_types::SceneId;
     use scene_runner::{
         initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
         permissions::PermissionManager,
     };
-    use user_input::avatar_movement::FromConfig;
+    use user_input::avatar_movement::{pick_movement, FromConfig};
 
     use super::*;
 
@@ -4073,42 +4081,97 @@ mod player_move_tests {
         }
     }
 
+    /// A portable experience that moves the player. Its player entity is the scene's own.
+    fn controller(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        let scene = world.spawn_empty().id();
+        let context = RendererSceneContext::new(
+            SceneId(scene),
+            String::new(),
+            String::new(),
+            true,
+            1,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        let of_player = SceneEntity {
+            root: scene,
+            scene_id: SceneId(scene),
+            id: SceneEntityId::PLAYER,
+        };
+        world.entity_mut(scene).insert((context, of_player));
+        let mut live = world.resource_mut::<LiveScenes>();
+        live.scenes.insert(String::new(), scene);
+        let source = PortableSource {
+            pid: String::new(),
+            parent_scene: None,
+            ens: None,
+            super_user: false,
+            kind: PortableKind::Startup,
+            realm_name: None,
+        };
+        let mut portables = world.resource_mut::<PortableScenes>();
+        portables.insert(String::new(), source);
+        scene
+    }
+
+    /// The controller's reply to the tick sent at `sent`, received after the last frame's `Update`.
+    fn reply(app: &mut App, controller: Entity, sent: f64, movement: AvatarMovement) {
+        let world = app.world_mut();
+        let mut context = world.get_mut::<RendererSceneContext>(controller).unwrap();
+        context.last_sent = sent;
+        context.last_update_frame += 1;
+        world.entity_mut(controller).insert(movement);
+        pick_movement(world);
+    }
+
+    fn now(app: &App) -> f64 {
+        app.world().resource::<Time>().elapsed_secs_f64()
+    }
+
     #[test]
     fn a_late_success_ends_its_walk_and_not_the_next_one() {
         let (mut app, player, _) = app();
         app.add_systems(PostUpdate, end_walk_by_late_reply);
-        let start_walk = |app: &mut App| {
-            app.world_mut()
-                .send_event(RpcCallEvent::engine(walk(false)));
-            app.world_mut().run_schedule(Update);
-        };
+        let controller = controller(&mut app);
         let walking = |app: &App| {
             let target = &app.world().resource::<AvatarMovementInfo>().0.walk_target;
             let active = app.world().get::<ActivePlayerMove>(player).is_some();
             assert_eq!(target.is_some(), active);
             active
         };
-        // the scene's reply after `Update`, with the success of a walk that is on or has ended
-        for on in [true, false] {
-            if on {
-                start_walk(&mut app);
-                assert!(walking(&app));
-            }
-            app.world_mut()
-                .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
-                .unwrap()
-                .component
-                .walk_success = Some(true);
+        let late_success = |app: &mut App| {
+            let success = AvatarMovement {
+                walk_success: Some(true),
+                ..default()
+            };
+            let sent = now(app);
+            reply(app, controller, sent, success);
             app.world_mut().run_schedule(PostUpdate);
-            assert!(!walking(&app), "ended before the scenes are told again");
-
-            // the reply to the next tick is late too
-            start_walk(&mut app);
-            assert!(walking(&app));
+        };
+        app.update();
+        for _ in 0..2 {
             app.world_mut()
-                .entity_mut(player)
-                .remove::<ActivePlayerMove>();
-            app.world_mut().run_schedule(Update);
+                .send_event(RpcCallEvent::engine(walk(false)));
+            app.update();
+            // the scene was sent this frame's tick before the walk started
+            late_success(&mut app);
+            assert!(walking(&app), "ended by the success of the one before");
+            app.update();
+            assert!(walking(&app), "ended by the success of the one before");
+
+            late_success(&mut app);
+            assert!(!walking(&app), "ended before the scenes are told again");
         }
     }
 
@@ -4365,6 +4428,7 @@ mod player_move_tests {
         app.world_mut().entity_mut(player).insert(ActivePlayerMove {
             target: Vec3::new(24.0, 0.0, -8.0),
             elapsed: 0.0,
+            started_at: 0.0,
             response,
             kind: PlayerMoveKind::Interpolate {
                 from,
