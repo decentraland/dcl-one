@@ -418,7 +418,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
 
   it.each([
     ["high_congestion", "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent."],
-    ["sale_price_too_low", "This is priced too low for us to cover the network fee."],
+    ["sale_price_too_low", "This is priced too low for us to cover the network fee. You can send it from your wallet and pay the fee."],
     ["relayer_unavailable", "Buying with no network fee isn't available right now, and nothing was sent."],
   ])("says why, for %s, and pays only once the buyer chooses to, on Polygon", async (code, why) => {
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal(code));

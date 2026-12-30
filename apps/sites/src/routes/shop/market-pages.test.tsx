@@ -2428,7 +2428,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           const posts = answers({ code: "high_congestion", not_sent: true });
           press("Authorize");
           const pays = await screen.findByTestId("shop-offer-pays");
-          expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. You can wait, or send it now from your wallet and pay the network fee in POL.");
+          expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent. You can wait, or send it now from your wallet and pay the network fee.");
+          expect(pays).toHaveTextContent("This only authorizes your MANA. You sign the offer in the next step.");
+          expect(screen.getByTestId("shop-offer-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
           expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
           fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
           fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));

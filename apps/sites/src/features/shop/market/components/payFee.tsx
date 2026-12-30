@@ -16,7 +16,7 @@ import { useShopProvider } from "./kit";
 import { FeeRow } from "./tokenDialog";
 
 /** Why the relay didn't cover it, when its answer says; without one, the action's own words do. */
-export type PayOffer = { why: string | null };
+export type PayOffer = { why: string | null; /** Its price is under what the relay covers: waiting doesn't change that. */ tooLow?: boolean };
 
 /** What `error` lets a wallet's owner choose: null unless the relay says that it sent nothing and another way may work. */
 export function payOffer(error: unknown): PayOffer | null {
@@ -25,7 +25,7 @@ export function payOffer(error: unknown): PayOffer | null {
   const why = refused && payInstead(refused);
   if (!why) return null;
   if (why === "high-fees") return { why: HIGH_FEES_TEXT };
-  if (why === "too-low") return { why: `${TOO_LOW_TEXT} Nothing was sent.` };
+  if (why === "too-low") return { why: TOO_LOW_TEXT, tooLow: true };
   const limit = relayLimitText(error);
   return { why: limit && `${limit} Nothing was sent.` };
 }
@@ -56,7 +56,10 @@ export function usePayFee(chainId: ChainId, readTimeoutMs?: number) {
   return { state, payFee };
 }
 
-const CHOICE = "You can wait, or send it now from your wallet and pay the network fee";
+/** Why, and what its owner can do. `inToken`: the fee's token, where no fee row names it. */
+const choiceText = (offer: PayOffer, unavailable: string, inToken = "") =>
+  offer.tooLow ? `${offer.why} You can send it from your wallet and pay the fee${inToken}.` : `${offer.why ?? unavailable} You can wait, or send it now from your wallet and pay the network fee${inToken}.`;
+const laterText = (offer: PayOffer) => (offer.tooLow ? "Cancel" : "Try again later");
 
 /** Why a wallet that was asked to move to `network` to pay didn't. */
 const NETWORK_FAILURE = {
@@ -74,15 +77,20 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
   return (
     <DialogBody testId={testId}>
       {children}
-      <DialogWarning alert>
-        {offer.why ?? unavailable} {CHOICE}.
-      </DialogWarning>
+      {state === "refused" || state === "unavailable" ? (
+        <DialogWarning key="network" alert testId={`${testId}-network`}>
+          {NETWORK_FAILURE[state](network)}
+        </DialogWarning>
+      ) : (
+        <DialogWarning key="why" alert>
+          {choiceText(offer, unavailable)}
+        </DialogWarning>
+      )}
       <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(chainId)} from your wallet`} testId={`${testId}-fee`} />
       {after}
-      {state === "refused" || state === "unavailable" ? <DialogWarning alert testId={`${testId}-network`}>{NETWORK_FAILURE[state](network)}</DialogWarning> : null}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onLater}>
-          Try again later
+          {laterText(offer)}
         </DialogButton>
         <DialogButton variant="primary" disabled={disabled || state === "switching"} onClick={() => void payFee(send)}>
           {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}
@@ -96,7 +104,7 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
 export function PayFeeAlert({ testId, chainId, offer, unavailable, before, className, onLater, send }: { testId: string; chainId: ChainId; offer: PayOffer; unavailable: string; /** What already happened, said first. */ before?: string; className?: string; onLater: () => void; send: () => void }) {
   const { state, payFee } = usePayFee(chainId);
   const network = chainLabel(chainId);
-  const why = state === "refused" || state === "unavailable" ? NETWORK_FAILURE[state](network) : `${offer.why ?? unavailable} ${CHOICE} in ${gasTokenSymbol(chainId)}.`;
+  const why = state === "refused" || state === "unavailable" ? NETWORK_FAILURE[state](network) : choiceText(offer, unavailable, ` in ${gasTokenSymbol(chainId)}`);
   return (
     <Alert
       tone="warning"
@@ -106,7 +114,7 @@ export function PayFeeAlert({ testId, chainId, offer, unavailable, before, class
       actions={
         <>
           <Button size="sm" variant="secondary" onClick={onLater}>
-            Try again later
+            {laterText(offer)}
           </Button>
           <Button size="sm" disabled={state === "switching"} onClick={() => void payFee(send)}>
             {state === "switching" ? `Switching to ${network}…` : "Pay the fee yourself"}

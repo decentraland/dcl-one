@@ -1858,7 +1858,7 @@ describe("Discounts, issuance and the listing import", () => {
     ])("tells an email account to try again later, with no wallet nor fee to pay, for %s", async (_, dialog, ask) => {
       const { wallet, relay } = await open(dialog, refuse({ code: "high_congestion", message: "gas price 900 gwei is over the cap", not_sent: true }), { who: "web2", minter: false });
       await ask();
-      expect((await screen.findByRole("alert")).textContent).toBe("This can't be done with no network fee right now, and nothing was sent. Try again later.");
+      expect((await screen.findByRole("alert")).textContent).toBe("This can't be done right now, and nothing was sent. Try again later.");
       expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
       expect([relay.posts, wallet.sent.length]).toEqual([1, 0]);
     });

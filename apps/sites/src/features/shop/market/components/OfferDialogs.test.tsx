@@ -972,6 +972,7 @@ describe("AcceptOfferDialog", () => {
       wallet.failNext("wallet_switchEthereumChain", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await pay();
       expect(await screen.findByTestId("shop-accept-pays-network")).toHaveTextContent("Your wallet didn't switch to Polygon, so nothing was sent.");
+      expect(screen.queryByText(/Network fees on Polygon are very high/)).toBeNull();
       const answer = wallet.request.bind(wallet);
       let go = () => {};
       wallet.request = async (request) => {
@@ -1017,7 +1018,8 @@ describe("AcceptOfferDialog", () => {
       const { wallet } = await review({}, fakeWallet(), 0.5);
       fireEvent.change(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "0.5" } });
       fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
-      expect(await screen.findByTestId("shop-accept-pays")).toHaveTextContent("This is priced too low for us to cover the network fee. Nothing was sent.");
+      expect(await screen.findByTestId("shop-accept-pays")).toHaveTextContent("This is priced too low for us to cover the network fee. You can send it from your wallet and pay the fee.");
+      expect(buttons()).toEqual(["Close", "Cancel", "Pay the fee yourself"]);
       expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([0, 0, 0]);
       await pay();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();

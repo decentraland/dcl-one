@@ -9,6 +9,7 @@
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLinkClickHandler } from "react-router";
 
 import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopManaText, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
@@ -25,6 +26,7 @@ import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { DialogShell } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { approvalPending, parseTypedMana, readManaAllowance, readManaBalance, typedManaProblem } from "../lib/mana";
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
@@ -34,7 +36,8 @@ import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, 
 import { CancelOfferDialog } from "./CancelOfferDialog";
 import { LoadFailure, manaNetworkOf, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
 import { OpenOffer } from "./OpenOffer";
-import { PayFeeAlert, payOffer } from "./payFee";
+import { PayFeeBody, payOffer } from "./payFee";
+import { DialogHint, TokenAsset } from "./tokenDialog";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -482,20 +485,6 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   />
                 ),
               }
-            : pays
-            ? {
-                kind: "message",
-                message: (
-                  <PayFeeAlert
-                    testId="shop-offer-pays"
-                    chainId={chainId}
-                    offer={pays}
-                    unavailable="Authorizing your MANA with no network fee isn't available right now, and nothing was sent."
-                    onLater={onClose}
-                    send={() => send("authorize", true)}
-                  />
-                ),
-              }
             : at !== null
             ? {
                 kind: "complete",
@@ -621,6 +610,24 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           invalidateShopQueries('["land-bids"');
         }}
       />
+    );
+
+  if (pays && step.kind === "complete")
+    return createPortal(
+      <DialogShell title="Make an offer" titled subject={subject.name} testId="shop-offer" busy={false} onClose={onClose} phase="pays">
+        <PayFeeBody
+          testId="shop-offer-pays"
+          chainId={chainId}
+          offer={pays}
+          unavailable="Authorizing your MANA with no network fee isn't available right now, and nothing was sent."
+          onLater={onClose}
+          send={() => send("authorize", true)}
+          after={<DialogHint>This only authorizes your MANA. You sign the offer in the next step.</DialogHint>}
+        >
+          <TokenAsset token={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }} price={amount === null ? null : <ShopManaAmount wei={amount} chainId={chainId} size={20} unit="hidden" />} />
+        </PayFeeBody>
+      </DialogShell>,
+      document.body,
     );
 
   const creatorName = subject.creator ? creator?.name?.trim() || shortAddr(subject.creator) : null;

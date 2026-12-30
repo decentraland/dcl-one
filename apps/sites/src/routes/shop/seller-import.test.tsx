@@ -167,7 +167,12 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       importable([listing("o1", "Neon Jacket")]);
       vi.mocked(importListing).mockRejectedValueOnce(new GaslessCancelFailedError(busy()));
       const dialog = await list();
-      fireEvent.click(await within(dialog).findByRole("button", { name: "Try again later" }));
+      const later = await within(dialog).findByRole("button", { name: "Try again later" });
+      // One choice at a time: listing waits for this row's.
+      expect(within(dialog).queryByRole("button", { name: "List 1 item" })).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeEnabled();
+      fireEvent.click(later);
+      expect(within(dialog).getByRole("button", { name: "List 1 item" })).toBeInTheDocument();
       expect(within(dialog).queryByTestId("shop-import-pays")).toBeNull();
       expect(within(dialog).getByRole("alert")).toHaveTextContent("We couldn't remove its old listing right now, so nothing changed. Try again in a moment.");
       expect(importListing).toHaveBeenCalledTimes(1);

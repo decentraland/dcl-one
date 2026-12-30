@@ -322,6 +322,15 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
   }
 
+  /** What a row's creator is asked to pay for, while the row asks it. */
+  const paysFor = (c: ImportItem) => {
+    const outcome = outcomes[c.oldTradeId];
+    if (outcome?.state !== "failed" || !outcome.pays || running || held(c) || priceOf(c) === null || preparedRow(c)?.kind === "unread") return null;
+    return { ...outcome.pays, message: outcome.message };
+  };
+  // A row's own choice comes first: listing the rest waits for it.
+  const asking = creations.some((c) => paysFor(c) !== null);
+
   const resales = marketplace ? owned : [];
   const resalesTitle = useId();
   const allListed = creations.length > 0 && creations.every((c) => outcomes[c.oldTradeId]?.state === "done");
@@ -346,9 +355,11 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={close}>
           Cancel
         </Button>
-        <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid || unprepared} onClick={() => void run()}>
-          {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
-        </Button>
+        {asking ? null : (
+          <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid || unprepared} onClick={() => void run()}>
+            {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
+          </Button>
+        )}
       </>
     );
 
@@ -407,8 +418,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             {UNREAD_ROW}
                           </Alert>
                         );
-                      if (outcome?.state === "failed" && outcome.pays && !running && !held(c) && priceOf(c) !== null) {
-                        const { step, offer } = outcome.pays;
+                      const pays = paysFor(c);
+                      if (pays) {
+                        const { step, offer } = pays;
                         return (
                           <PayFeeAlert
                             testId="shop-import-pays"
@@ -417,7 +429,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             offer={offer}
                             before={removed[c.oldTradeId] ? "Its old listing was removed." : undefined}
                             unavailable={step === "approval" ? "Enabling sales for this collection with no network fee isn't available right now, and nothing was sent." : "Removing its old listing with no network fee isn't available right now, and nothing was sent."}
-                            onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: outcome.message } }))}
+                            onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
                             send={() => void run({ item: c, step })}
                           />
                         );

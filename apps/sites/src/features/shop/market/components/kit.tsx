@@ -225,7 +225,7 @@ const unanswered = (error: unknown): error is OutcomeUnknownError | MetaTransact
 const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
 
 /** The relay sent nothing, for reasons of its own. */
-const NOT_COVERED = "This can't be done with no network fee right now, and nothing was sent. Try again later.";
+const NOT_COVERED = "This can't be done right now, and nothing was sent. Try again later.";
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
