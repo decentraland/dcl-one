@@ -585,14 +585,9 @@ fn run_scene_loop(world: &mut World) {
 
     let frame_target = (fps != 0.0).then(|| Duration::from_nanos((1e9 / fps) as u64));
     let start_loop_time = Instant::now();
-    // The movement scene's tick, sent ahead of the loop, is still the loop's work, so the loop is
-    // paced as though it had started that much sooner. That moves only the bounds of its deadline: a
-    // deadline within them is a moment of the frame, which the early send has already brought nearer.
-    let movement_scene = &mut world.resource_mut::<SceneUpdates>().movement_scene;
-    let early_send = std::mem::take(&mut movement_scene.early_send);
     let mut paced = world
         .resource_mut::<loop_pacing::LoopPacing>()
-        .begin(start_loop_time - early_send, frame_target);
+        .begin(start_loop_time, frame_target);
     let target_end_time = paced.deadline;
 
     let mut updates = world.resource_mut::<SceneUpdates>();
