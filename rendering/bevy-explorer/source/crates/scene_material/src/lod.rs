@@ -49,7 +49,9 @@ impl Plugin for LodPlugin {
         app.init_resource::<LodSettings>()
             .init_resource::<IsolatedView>()
             .register_diagnostic(Diagnostic::new(TAG_WRITES))
-            .register_diagnostic(Diagnostic::new(ENDPOINT_WRITES))
+            .register_diagnostic(
+                Diagnostic::new(ENDPOINT_WRITES).with_max_history_length(ENDPOINT_HISTORY),
+            )
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
@@ -225,6 +227,8 @@ impl Selection {
 
 const TAG_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/tag_writes");
 const ENDPOINT_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/endpoint_writes");
+/// Keep a burst across several one-second HUD polls even at high frame rates.
+const ENDPOINT_HISTORY: usize = 600;
 
 fn select(
     settings: Res<LodSettings>,
@@ -529,7 +533,12 @@ mod tests {
         assert!(ticks(&app, &mut meshes)
             .iter()
             .all(|(_, _, tag)| tag & FADE == 0));
-        for _ in 0..bevy::diagnostic::DEFAULT_MAX_HISTORY_LENGTH {
+        // A panel poll one second later at 240 fps must still see the burst.
+        for _ in 0..240 {
+            app.update();
+        }
+        assert_eq!(endpoints(&app), (Some(0.), 1000.));
+        for _ in 240..ENDPOINT_HISTORY {
             app.update();
         }
         assert_eq!(endpoints(&app), (Some(0.), 0.));

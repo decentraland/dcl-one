@@ -60,8 +60,9 @@ struct LodCommand {
     /// Toggle the textured lantern in front of the player camera.
     #[arg(long)]
     example: bool,
-    /// Per-group selection and visibility at the last completed update. Use alone.
-    /// Overlap counts both levels visible across any views, including different cameras.
+    /// Per-group selection at the last completed update. Use alone.
+    /// During fades, count visible renderers tagged for each level. Overlap
+    /// includes levels seen by different cameras.
     #[arg(long, exclusive = true)]
     details: bool,
 }
@@ -137,20 +138,11 @@ fn debug_lod(
             _ => {}
         }
         if args.details {
-            // ViewVisibility means visible in at least one view, not a GPU draw counter.
-            let mut drawn = [0usize; 2];
-            if matches!(state, LodState::Fading { .. }) {
-                for (tag, view) in visible.iter_many(&bound.entities) {
-                    if view.get() && tag.0 & FADE != 0 {
-                        drawn[usize::from(tag.0 & COARSE != 0)] += 1;
-                    }
-                }
-            }
-            let mut row = describe(group, *state, selection, root, &settings);
+            let tags = visible
+                .iter_many(&bound.entities)
+                .filter_map(|(tag, view)| view.get().then_some(tag.0));
+            let mut row = describe(group, *state, selection, root, &settings, tags);
             row["entity"] = json!(id.to_string());
-            row["visible_fine"] = json!(drawn[0]);
-            row["visible_coarse"] = json!(drawn[1]);
-            row["overlap"] = json!(drawn[0] > 0 && drawn[1] > 0);
             details.push(row);
         }
     }
@@ -166,7 +158,7 @@ fn debug_lod(
         .map_or(0, |d| d.values().copied().fold(0., f64::max) as usize);
     let mut report = json!({"groups": groups.iter().len(), "blending": blending, "culled": culled,
         "seconds": settings.cross_fade_animation_duration, "bias": settings.bias,
-        "slots": slots, "inline": inline, "overflow": if cfg!(feature = "webgl2") { 0 } else { inline },
+        "slots": slots, "overflow": if cfg!(feature = "webgl2") { 0 } else { inline },
         "tag_writes": latest(&TAG_WRITES), "endpoint_writes": latest(&ENDPOINT_WRITES), "peak_endpoint_writes": peak});
     if args.details {
         report["details"] = json!(details);
@@ -180,6 +172,7 @@ fn describe(
     selection: &Selection,
     root: &GlobalTransform,
     settings: &LodSettings,
+    visible_tags: impl Iterator<Item = u32>,
 ) -> serde_json::Value {
     let target = selection.target;
     let reason = match state {
@@ -196,6 +189,16 @@ fn describe(
         "reason": reason, "margin": selection.margin.0,
     });
     if let LodState::Fading { fine_weight, .. } = state {
+        let mut drawn = [0usize; 2];
+        for tag in visible_tags {
+            // Renderers shared by the two levels have no fade bits.
+            if tag & FADE != 0 {
+                drawn[usize::from(tag & COARSE != 0)] += 1;
+            }
+        }
+        row["visible_fine"] = json!(drawn[0]);
+        row["visible_coarse"] = json!(drawn[1]);
+        row["overlap"] = json!(drawn[0] > 0 && drawn[1] > 0);
         row["fine_weight"] = json!(fine_weight);
     }
     if let View::Perspective(fov) = selection.view {
@@ -250,10 +253,14 @@ fn details_use_the_target_even_during_a_reversal() {
             s,
             &GlobalTransform::IDENTITY,
             &LodSettings::default(),
+            [FADE, FADE | COARSE, 0].into_iter(),
         )
     };
     let row = status(&selection);
     assert_eq!(row["reason"], "toward_fine");
+    assert_eq!(row["visible_fine"], 1);
+    assert_eq!(row["visible_coarse"], 1);
+    assert_eq!(row["overlap"], true);
     assert_eq!(row["evaluated_distance_m"], 4.);
     assert_eq!(
         row["boundaries"],
@@ -261,6 +268,17 @@ fn details_use_the_target_even_during_a_reversal() {
     );
     selection.target = 1;
     assert_eq!(status(&selection)["reason"], "toward_coarse");
+    let settled = describe(
+        &group,
+        LodState::Showing(1),
+        &selection,
+        &GlobalTransform::IDENTITY,
+        &LodSettings::default(),
+        std::iter::empty(),
+    );
+    for key in ["visible_fine", "visible_coarse", "overlap", "fine_weight"] {
+        assert!(settled.get(key).is_none(), "{key}");
+    }
 }
 
 #[derive(Component)]
