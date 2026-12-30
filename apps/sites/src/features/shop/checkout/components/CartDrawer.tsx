@@ -16,6 +16,7 @@ import { isEthereumItemLine } from "@shop/market/access-rule";
 import { creditsCeil } from "@shop/model/money";
 import { offerQuote, type CartLine } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
+import { funnelLineOf, reportRemovedFromCart } from "../../market/lib/funnelEvents";
 import cartEmptyIllustration from "../assets/cart-empty.svg?url";
 
 /** The line's price in credits per unit: what the catalog showed, else the offer the buyer saw. */
@@ -73,6 +74,7 @@ export default function CartDrawer({ cart = shopCart, drawer = shopCartDrawer }:
         remove: () => {
           cart.remove(line.id);
           drawer.clearBanner();
+          void reportRemovedFromCart(funnelLineOf(line), lines.length - 1);
         },
       };
     });

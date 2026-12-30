@@ -173,6 +173,182 @@
         }
       }
     },
+    "Shop Added To Cart": {
+      "loose": false,
+      "props": {
+        "cart_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "category": {
+          "kind": "string",
+          "optional": false
+        },
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "source": {
+          "kind": "enum-string",
+          "values": [
+            "add_to_cart",
+            "buy_now"
+          ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Completed Purchase": {
+      "loose": false,
+      "props": {
+        "checkout_source": {
+          "kind": "enum-string",
+          "values": [
+            "buy_now",
+            "cart"
+          ],
+          "optional": false
+        },
+        "items_count": {
+          "kind": "number",
+          "optional": false
+        },
+        "payment_type": {
+          "kind": "enum-string",
+          "values": [
+            "credits",
+            "credits_and_mana",
+            "mana"
+          ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Purchase Cancelled": {
+      "loose": false,
+      "props": {
+        "cart_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "checkout_source": {
+          "kind": "enum-string",
+          "values": [
+            "buy_now",
+            "cart"
+          ],
+          "optional": false
+        },
+        "payment_type": {
+          "kind": "enum-string",
+          "values": [
+            "credits",
+            "credits_and_mana",
+            "mana"
+          ],
+          "optional": false
+        },
+        "step": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Purchase Failed": {
+      "loose": false,
+      "props": {
+        "cart_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "checkout_source": {
+          "kind": "enum-string",
+          "values": [
+            "buy_now",
+            "cart"
+          ],
+          "optional": false
+        },
+        "error_code": {
+          "kind": "enum-string",
+          "values": [
+            "error",
+            "refused",
+            "reverted"
+          ],
+          "optional": false
+        },
+        "payment_type": {
+          "kind": "enum-string",
+          "values": [
+            "credits",
+            "credits_and_mana",
+            "mana"
+          ],
+          "optional": false
+        },
+        "step": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Removed From Cart": {
+      "loose": false,
+      "props": {
+        "cart_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Started Checkout": {
+      "loose": false,
+      "props": {
+        "cart_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "checkout_source": {
+          "kind": "enum-string",
+          "values": [
+            "buy_now",
+            "cart"
+          ],
+          "optional": false
+        },
+        "payment_type": {
+          "kind": "enum-string",
+          "values": [
+            "credits",
+            "credits_and_mana",
+            "mana"
+          ],
+          "optional": false
+        }
+      }
+    },
+    "Shop Viewed Page": {
+      "loose": false,
+      "props": {
+        "page": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "bd_activity_opened": {
       "loose": false,
       "props": {

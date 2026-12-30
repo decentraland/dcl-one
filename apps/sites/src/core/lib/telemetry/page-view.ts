@@ -132,16 +132,23 @@ export function isAuthSurface(path: string): boolean {
   return pathname === "/auth" || pathname.startsWith("/auth/");
 }
 
+/** The website's Shop pages (`/shop`, `/shop/*`), which report to the Shop's own Segment source. */
+export function isShopSurface(path: string): boolean {
+  const pathname = path.toLowerCase();
+  return pathname === "/shop" || pathname.startsWith("/shop/");
+}
+
 /**
  * The root's page view: `page(pathname)`, except under `isPageTrackingExempt` and `isOutsideLegacySites`. The
  * sign-in pages send theirs to the auth source instead, as decentraland.org/auth's `analytics.page()` did on each
- * location: the warehouse's auth pages come from there.
+ * location: the warehouse's auth pages come from there. The Shop's pages send theirs to the Shop's source.
  */
 export function useRoutePageView(): void {
   const { pathname } = useLocation();
   const auth = isAuthSurface(pathname);
-  const tracked = auth || !(isPageTrackingExempt(pathname) || isOutsideLegacySites(pathname));
-  usePageView(tracked ? { name: pathname } : null, auth ? "auth" : "sites");
+  const shop = isShopSurface(pathname);
+  const tracked = auth || shop || !(isPageTrackingExempt(pathname) || isOutsideLegacySites(pathname));
+  usePageView(tracked ? { name: pathname } : null, auth ? "auth" : shop ? "shop" : "sites");
 }
 
 export const SESSION_ENDPOINT = "/internal/session";

@@ -8,6 +8,7 @@ import { identitySigner } from "@web-core/auth/shopRequest";
 import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
 import ShopChrome from "./frames/ShopChrome";
 import { accountWallet } from "@/features/shop/market/lib/accountWallet";
+import { useShopPageViewed } from "@/features/shop/market/lib/funnelEvents";
 import { ShopManaHeldProvider } from "@/features/shop/market/mana-held";
 import ShopCreditsChip from "./frames/ShopCreditsChip";
 import { ShopWalletProvider, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -140,6 +141,7 @@ function BrowseSession({ children }: { children: ReactNode }) {
 /** The web Shop frame and its document session. */
 export default function SitesShopFrame({ children }: { children: ReactNode }) {
   useState(installSitesShopClient);
+  useShopPageViewed();
   const host = useSitesShopHost();
   return (
     <ShopProviders host={host}>

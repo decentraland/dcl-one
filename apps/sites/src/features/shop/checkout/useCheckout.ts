@@ -36,6 +36,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
+import { funnelLineOf, paymentTypeOf, reportCheckoutStarted, reportPurchaseCompleted, reportPurchaseOutcome, reportRemovedFromCart, type CheckoutSource } from "../market/lib/funnelEvents";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { isEthereumItemLine, lineAudience, needsMarketplace } from "@shop/market/access-rule";
@@ -705,6 +706,7 @@ export function useCheckout(
 
   // What this checkout bought so far, receipted when it ends: a group confirmed in an earlier run of it included.
   const receipted = useRef<PurchasedLine[]>([]);
+  const checkoutSource: CheckoutSource = opts.shopCheckout === "buy_now" ? "buy_now" : "cart";
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -763,10 +765,11 @@ export function useCheckout(
         });
         const receipt = receipted.current;
         receipted.current = [];
+        if (receipt.length > 0) void reportPurchaseCompleted({ itemsCount: receipt.reduce((n, p) => n + p.quantity, 0), paymentType: paymentTypeOf(receipt.map((p) => p.method)), checkoutSource });
         opts.onComplete?.(receipt, results, settled);
       }
     },
-    [readAgain, services.cart, opts, offers],
+    [readAgain, services.cart, opts, offers, checkoutSource],
   );
 
   /** What the buyer confirms of `groups`: each line as the review shows it, with the offer it is shown at. */
@@ -920,6 +923,7 @@ export function useCheckout(
       }
       const begun = services.cart.getSnapshot().checkout;
       if (begun) setResults((prev) => resultsOf(prev, begun));
+      void reportCheckoutStarted({ cartSize: runnable.reduce((n, g) => n + g.units, 0), paymentType: paymentTypeOf(runnable.map((g) => g.key.method)), checkoutSource });
       setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
@@ -929,6 +933,7 @@ export function useCheckout(
           setTopUp({ shortCents: short as UsdCents });
         }
       }, { whole });
+      reportPurchaseOutcome(runnable, next, checkoutSource);
       finish(runnable, next, resolved);
     } finally {
       reviewedCart.current = null;
@@ -936,7 +941,7 @@ export function useCheckout(
       setRunning(false);
       setSettling(false);
     }
-  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms]);
+  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms, checkoutSource]);
 
   /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
@@ -1000,13 +1005,14 @@ export function useCheckout(
       const out = await resumeCheckout(d, latest, groups, resolved);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
+      reportPurchaseOutcome(groups, out, checkoutSource);
       finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
       setRunning(false);
       setSettling(false);
     }
-  }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf, intentOf]);
+  }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf, intentOf, checkoutSource]);
 
   const discardCheckout = useCallback(async () => {
     // What another tab bought from it meanwhile is shown, not dropped.
@@ -1166,7 +1172,12 @@ export function useCheckout(
       const available = offers[lineId]?.available ?? null;
       services.cart.setQuantity(lineId, quantity, available);
     },
-    remove: (lineId) => services.cart.remove(lineId),
+    remove: (lineId) => {
+      const before = services.cart.getSnapshot().lines;
+      const line = before.find((l) => l.id === lineId);
+      services.cart.remove(lineId);
+      if (line) void reportRemovedFromCart(funnelLineOf(line), before.length - 1);
+    },
     clear: () => services.cart.clear(),
     revalidate: revalidation.revalidate,
     acceptChanges: revalidation.accept,

@@ -126,6 +126,8 @@ const SENSITIVE_PATHS: Array<[RegExp, string]> = [
   [/\/cast\/s\/[^/?#]+/gi, "/cast/s/:key"],
   [/\/account\/(confirm-email-challenge|confirm-email|credits-email-confirmed)\/[^/?#]+/gi, "/account/$1/:code"],
   [/\/invite\/[^/?#]+/gi, "/invite/:referrer"],
+  // A Shop profile or creator page names a wallet: it reaches Segment only as `userId`.
+  [/\/shop\/(accounts|items\/creator)\/[^/?#]+/gi, "/shop/$1/:address"],
 ];
 
 export function withoutSensitivePath(path: string): string {

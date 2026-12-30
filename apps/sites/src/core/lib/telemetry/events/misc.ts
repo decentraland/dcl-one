@@ -28,6 +28,44 @@ export type MiscEvents = {
     track_deferred: boolean;
     track_delivered_at: number;
   };
+  "Shop Added To Cart": {
+    cart_size: number;
+    category: string;
+    contract_address: string;
+    item_id: string;
+    source: "add_to_cart" | "buy_now";
+  };
+  "Shop Completed Purchase": {
+    checkout_source: "buy_now" | "cart";
+    items_count: number;
+    payment_type: "credits" | "credits_and_mana" | "mana";
+  };
+  "Shop Purchase Cancelled": {
+    cart_size: number;
+    checkout_source: "buy_now" | "cart";
+    payment_type: "credits" | "credits_and_mana" | "mana";
+    step: string;
+  };
+  "Shop Purchase Failed": {
+    cart_size: number;
+    checkout_source: "buy_now" | "cart";
+    error_code: "error" | "refused" | "reverted";
+    payment_type: "credits" | "credits_and_mana" | "mana";
+    step: string;
+  };
+  "Shop Removed From Cart": {
+    cart_size: number;
+    contract_address: string;
+    item_id: string;
+  };
+  "Shop Started Checkout": {
+    cart_size: number;
+    checkout_source: "buy_now" | "cart";
+    payment_type: "credits" | "credits_and_mana" | "mana";
+  };
+  "Shop Viewed Page": {
+    page: string;
+  };
   catalyst_schema_drift: {
     issues_count: number;
     kind: string;
