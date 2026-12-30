@@ -140,17 +140,17 @@ pub const ALL_KINDS: [&str; 7] = [
 /// it sits in one), which registry decides, and the two per-token legs.
 /// `operator` and `update_operator` are what the land-manager subgraph
 /// answers: `None` for a leg never set, the zero address for one cleared
-/// on chain. `deploy_update_operator` is the update operator the deploy
-/// check reads, where a cleared leg is no leg (the chain cannot tell the
-/// two apart), so a parcel's cleared update operator falls back to its
-/// estate's.
+/// on chain. `deploy_update_operators` are the ones the deploy check reads:
+/// the parcel's own and its estate's, since the registries let either update
+/// the parcel. A cleared leg is no leg there (the chain cannot tell the two
+/// apart).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParcelSubject {
     pub owner: String,
     pub registry: String,
     pub operator: Option<String>,
     pub update_operator: Option<String>,
-    pub deploy_update_operator: Option<String>,
+    pub deploy_update_operators: Vec<String>,
     pub belongs_to_estate: bool,
 }
 

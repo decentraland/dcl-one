@@ -746,8 +746,8 @@ access.
 
 - **Roles.** A LAND manager of the parcel is its owner (the estate's owner
   when the parcel sits in an estate), its operator (the estate's operator
-  when the parcel sits in an estate), its update operator (a cleared parcel
-  update operator falls back to the estate's), an
+  when the parcel sits in an estate), its update operator (the parcel's own
+  and, in an estate, the estate's too), an
   `UpdateManager` of the owner or an `ApprovalForAll` operator of the
   owner. A collaborator is a wallet in the active deployment's
   `metadata.logsPermissions`.

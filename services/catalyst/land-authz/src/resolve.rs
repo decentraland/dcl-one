@@ -115,18 +115,14 @@ impl ParcelRights {
 
     /// The legs a deploy reads: [`Self::flags_for`] with a cleared
     /// per-token leg (the zero address) read as no leg, so the zero address
-    /// is never granted and a parcel's cleared update operator falls back
-    /// to its estate's ([`ParcelSubject::deploy_update_operator`]).
+    /// is never granted, and with the update operator of the parcel and of
+    /// its estate both accepted ([`ParcelSubject::deploy_update_operators`]).
     pub fn deploy_flags_for(&self, address: &str) -> ParcelPermissionFlags {
         if addresses_match(address, ZERO_ADDRESS) {
             return ParcelPermissionFlags::default();
         }
         let mut flags = self.flags_for(address);
-        flags.update_operator = self
-            .subject
-            .deploy_update_operator
-            .as_deref()
-            .is_some_and(|v| addresses_match(address, v));
+        flags.update_operator = address_in_list(address, &self.subject.deploy_update_operators);
         flags
     }
 }
@@ -138,7 +134,7 @@ type ParcelSubjectRow = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<String>,
+    Vec<String>,
     bool,
 );
 
@@ -148,7 +144,7 @@ type ParcelRightsRow = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<String>,
+    Vec<String>,
     bool,
     Vec<String>,
     Vec<String>,
@@ -177,7 +173,7 @@ fn subject_of(
         estate_owner,
         operator,
         update_operator,
-        deploy_update_operator,
+        deploy_update_operators,
         belongs_to_estate,
     ): ParcelSubjectRow,
 ) -> ParcelSubject {
@@ -195,7 +191,10 @@ fn subject_of(
         },
         operator: operator.map(|o| o.to_lowercase()),
         update_operator: update_operator.map(|o| o.to_lowercase()),
-        deploy_update_operator: deploy_update_operator.map(|o| o.to_lowercase()),
+        deploy_update_operators: deploy_update_operators
+            .into_iter()
+            .map(|o| o.to_lowercase())
+            .collect(),
         belongs_to_estate,
     }
 }
@@ -204,14 +203,15 @@ fn subject_of(
 /// is the parcel's `token_right`, `el` its `estate_land`, `et` the estate's
 /// `token_right`. A cleared leg is stored as the zero address: lamb2's
 /// `parcel.updateOperator ?? estate.updateOperator` keeps it, the deploy
-/// column reads it as no leg.
+/// column reads it as no leg. That column holds both update operators: on
+/// chain a parcel's own does not replace its estate's.
 const SUBJECT_COLUMNS: &str = "pt.owner AS parcel_owner, \
      et.owner AS estate_owner, \
      CASE WHEN el.estate_token_id IS NULL THEN pt.operator ELSE et.operator END AS operator, \
      COALESCE(pt.update_operator, CASE WHEN el.estate_token_id IS NULL THEN NULL ELSE et.update_operator END) AS update_operator, \
-     COALESCE(NULLIF(pt.update_operator, '0x0000000000000000000000000000000000000000'), \
-              CASE WHEN el.estate_token_id IS NULL THEN NULL \
-                   ELSE NULLIF(et.update_operator, '0x0000000000000000000000000000000000000000') END) AS deploy_update_operator, \
+     array_remove(array_remove(ARRAY[pt.update_operator, \
+              CASE WHEN el.estate_token_id IS NULL THEN NULL ELSE et.update_operator END], NULL), \
+              '0x0000000000000000000000000000000000000000') AS deploy_update_operators, \
      (el.estate_token_id IS NOT NULL) AS belongs_to_estate";
 
 /// Joins `granted`, the position (block, log) of the approval that opened
@@ -413,7 +413,7 @@ impl Store {
             estate_owner,
             operator,
             update_operator,
-            deploy_update_operator,
+            deploy_update_operators,
             belongs_to_estate,
             update_managers,
             approved_for_all,
@@ -430,7 +430,7 @@ impl Store {
                     estate_owner,
                     operator,
                     update_operator,
-                    deploy_update_operator,
+                    deploy_update_operators,
                     belongs_to_estate,
                 ),
             );
@@ -651,7 +651,7 @@ mod tests {
                 registry: String::new(),
                 operator: None,
                 update_operator: None,
-                deploy_update_operator: None,
+                deploy_update_operators: vec![],
                 belongs_to_estate: false,
             },
             operators: LandOperators::default(),

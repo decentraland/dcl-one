@@ -1610,6 +1610,23 @@ async fn rights_batch_matches_the_per_leg_reading() {
     );
     assert!(p2.flags_for(CARL).update_operator, "the estate's");
     assert!(!p3.flags_for(CARL).update_operator);
+    assert_eq!(p3.subject.deploy_update_operators, vec![DANA, CARL]);
+    for (wallet, granted) in [(DANA, true), (CARL, true), (BOB, false)] {
+        assert_eq!(
+            p3.deploy_flags_for(wallet).update_operator,
+            granted,
+            "a deploy accepts the parcel's own and its estate's: {wallet}"
+        );
+    }
+    assert_eq!(
+        p1.subject.deploy_update_operators,
+        p1.subject
+            .update_operator
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        "a parcel outside an estate has only its own"
+    );
     let p4 = batch[4].as_ref().unwrap();
     assert_eq!(p4.subject.owner, "");
     assert_eq!(p4.subject.registry, LAND);
