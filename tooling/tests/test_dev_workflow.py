@@ -70,11 +70,12 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             shm.mkdir()
             command = script.replace('/dev/shm', str(shm)).replace('/proc/meminfo', str(root / 'meminfo'))
             command = command.replace('ln -sT ', 'ln -s ')  # BSD ln lacks GNU no-target-directory.
-            def prepare(free, memory, disposable='1', filesystem='tmpfs'):
+            def prepare(free, memory, disposable='1', filesystem='tmpfs', cores=4, threads=''):
                 (root / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
                 stubs = 'stat() { echo "$FS"; }\ndf() { echo header; echo "a b c $FREE"; }\n'
-                env = dict(os.environ, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable, FREE=str(free), FS=filesystem,
-                           GITHUB_ENV=str(root / 'exports'))
+                stubs += f'nproc() {{ echo {cores}; }}\n'
+                env = dict(os.environ, RUST_TEST_THREADS=threads, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable,
+                           FREE=str(free), FS=filesystem, GITHUB_ENV=str(root / 'exports'))
                 subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + command], env=env, cwd=root, check=True,
                                capture_output=True)
             enough = 12 * 1024 ** 2
@@ -85,6 +86,14 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertFalse((root / 'exports').exists())
             self.assertFalse(link.is_symlink())
             self.assertFalse(list(shm.iterdir()))
+            exports = root / 'exports'
+            batches = ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2']
+            for cores, threads in [(2, ''), (8, ''), (4, '2')]:
+                prepare(enough, enough, cores=cores, threads=threads)
+                self.assertEqual(exports.read_text().splitlines(), batches)
+                exports.unlink()
+                link.resolve().rmdir()
+                link.unlink()
             prepare(enough, enough)
             self.assertTrue(link.is_symlink())
             self.assertEqual(link.resolve().parent, shm.resolve())
@@ -99,7 +108,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             prepare(enough, enough)
             self.assertTrue((link / 'keep').is_file())
             self.assertEqual(len(list(shm.iterdir())), 1)
-            self.assertEqual((root / 'exports').read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2'])
+            self.assertEqual(exports.read_text().splitlines(), batches + ['RUST_TEST_THREADS=8'])
 
 
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
