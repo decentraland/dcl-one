@@ -2295,6 +2295,21 @@ describe("a listing that ended while its purchase was open", () => {
     nothingSent(h);
   });
 
+  it.each(WHAT)("%s: ended as the relay refuses it, the wallet isn't asked to send it instead and pay the fee", async (_what, line) => {
+    const h = await harness({ ...line, relay: "refuse" });
+    cover(h);
+    const relay = h.deps.ctx.fetchImpl!;
+    h.deps.ctx.fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+      const answer = await relay(...args);
+      end(h);
+      return answer;
+    }) as typeof fetch;
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: GONE, final: true } });
+    expect(h.relay.posts).toHaveLength(1);
+    expect(asked(h).map((r) => r.method)).toEqual(["eth_signTypedData_v4"]);
+    expect(h.wallet.sent).toEqual([]);
+  });
+
   it("asks a wallet that pays its own network fee for nothing", async () => {
     const h = await harness({ lineMethod: "mana" });
     cover(h);
