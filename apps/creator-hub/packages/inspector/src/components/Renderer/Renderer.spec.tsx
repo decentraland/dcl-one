@@ -82,6 +82,12 @@ vi.mock('../IncompatibleAssetModal', () => ({ IncompatibleAssetModal: () => null
 vi.mock('../Warnings', () => ({ Warnings: () => null }));
 vi.mock('../Loading', () => ({ Loading: () => null }));
 vi.mock('../EditorTools', () => ({ EditorToolOverlay: () => null }));
+vi.mock('../Blueprints', () => ({
+  DocumentBar: () => null,
+  SelectionBar: () => null,
+  ViewportFrame: () => null,
+  useBlueprints: () => undefined,
+}));
 vi.mock('./CameraSpeed', () => ({ CameraSpeed: () => null }));
 vi.mock('./Shortcuts', () => ({ Shortcuts: () => null }));
 vi.mock('./TransformInput', () => ({ TransformInput: () => null }));

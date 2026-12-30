@@ -86,10 +86,12 @@ describe('createInputFocusBridge', () => {
   /** Stands in for the numeric-transform modal's armed flag. */
   let armed: boolean;
   let toolActive: boolean;
+  let enterOpens: boolean;
 
   beforeEach(() => {
     armed = false;
     toolActive = false;
+    enterOpens = false;
     engineWindow = fakeWindow();
     hostWindow = fakeWindow(true);
     iframe = {
@@ -104,6 +106,7 @@ describe('createInputFocusBridge', () => {
       iframe: iframe as unknown as HTMLIFrameElement,
       isTransformInputArmed: () => armed,
       isToolActive: () => toolActive,
+      isEnterShortcut: () => enterOpens,
     });
   });
 
@@ -198,6 +201,17 @@ describe('createInputFocusBridge', () => {
       engineWindow.emit('keyup', keyEvent('Escape', { type: 'keyup' }));
       expect(forwarded()).toEqual(['Escape keydown', 'Escape keyup']);
     });
+  });
+
+  it('should forward the Enter that opens the selection, and its release after that', () => {
+    enterOpens = true;
+    engineWindow.emit('keydown', keyEvent('Enter'));
+    enterOpens = false;
+    engineWindow.emit('keyup', keyEvent('Enter', { type: 'keyup' }));
+    expect(hostWindow.document!.body.dispatched.map((e: any) => e.type)).toEqual([
+      'keydown',
+      'keyup',
+    ]);
   });
 
   it('should forward Shift+C, the camera toggle', () => {

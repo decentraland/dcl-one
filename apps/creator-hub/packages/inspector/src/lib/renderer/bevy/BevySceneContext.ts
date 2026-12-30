@@ -4,11 +4,14 @@ import type { IEngine } from '@dcl/ecs';
 import * as components from '@dcl/ecs/dist/components';
 import { Quaternion as DclQuaternion, Vector3 as DclVector3 } from '@dcl/ecs-math';
 import type { Quaternion, Vector3 } from '@dcl/ecs-math';
+import { Matrix } from '@dcl/ecs-math/dist/Matrix';
 
 import { createOperations } from '../../sdk/operations';
+import { isStaged } from '../../sdk/stage';
 import { createEditorComponents } from '../../sdk/components';
 import { ParticleSystemSchema } from '../../sdk/components/ParticleSystem';
 import { PARCEL_SIZE } from '../../utils/scene';
+import type { Stage } from '../types';
 
 const ROOT = 0 as Entity;
 
@@ -135,6 +138,36 @@ export class BevySceneContext {
   // Engine-bound operations + editor components, so the reverse-channel handler
   // can apply picks/edits against this renderer's engine just like Babylon and
   // Three do — the shared handler needs this exact surface.
+  /** The open blueprint that is shown in place of the scene. */
+  get stage(): Stage | null {
+    return this.#stage;
+  }
+  #stage: Stage | null = null;
+  #stageHandlers = new Set<() => void>();
+
+  setStage(stage: Stage | null): void {
+    this.#stage = stage;
+    for (const handler of this.#stageHandlers) handler();
+  }
+
+  onStageChange(handler: () => void): () => void {
+    this.#stageHandlers.add(handler);
+    return () => this.#stageHandlers.delete(handler);
+  }
+
+  /** Whether it belongs to what is shown: the scene or, while one is, the open blueprint. */
+  isInView(entity: Entity): boolean {
+    if (!isStaged(entity)) return !this.#stage;
+    const seen = new Set<Entity>();
+    let top = entity;
+    for (let next: Entity | undefined = entity; next && !seen.has(next); ) {
+      seen.add(next);
+      top = next;
+      next = this.Transform.getOrNull(next)?.parent;
+    }
+    return top === this.#stage?.root;
+  }
+
   readonly operations = createOperations(this.engine);
   readonly editorComponents = createEditorComponents(this.engine);
 
@@ -171,8 +204,8 @@ export class BevySceneContext {
    * positions), but Transform.position is stored relative to the parent; without
    * this a NESTED child would be written its world position as if local and jump
    * by the parent's offset. Root-parented entities are unaffected (parent world
-   * position is 0). Translation only — parent rotation/scale of the frame is not
-   * applied (matches the spike-level world-position model in #resolveWorldPosition).
+   * position is 0). A parent with no size on an axis has no local position for a world
+   * one, so there only its place counts.
    */
   worldToLocalPosition(entity: Entity, world: { x: number; y: number; z: number }): Vector3 {
     const t = this.Transform.getOrNull(entity) as TransformType | null;
@@ -180,31 +213,29 @@ export class BevySceneContext {
     if (parent === undefined || parent === ROOT) {
       return DclVector3.create(world.x, world.y, world.z);
     }
-    const parentWorld = this.#resolveWorldPosition(parent);
-    return DclVector3.create(
-      world.x - parentWorld.x,
-      world.y - parentWorld.y,
-      world.z - parentWorld.z,
-    );
+    const parentWorld = this.#getWorldMatrix(parent);
+    if (Matrix.determinant(parentWorld) === 0) {
+      return DclVector3.subtract(world, Matrix.getTranslation(parentWorld));
+    }
+    return DclVector3.transformCoordinates(world, Matrix.invert(parentWorld));
   }
 
-  /** Resolve an entity's world position by walking its Transform.parent chain. */
   #resolveWorldPosition(entity: Entity): Vector3 {
-    let x = 0;
-    let y = 0;
-    let z = 0;
+    return Matrix.getTranslation(this.#getWorldMatrix(entity));
+  }
+
+  #getWorldMatrix(entity: Entity): Matrix.ReadonlyMatrix {
+    let world: Matrix.ReadonlyMatrix = Matrix.Identity();
     let current: Entity | undefined = entity;
     // Bound the walk so a malformed cyclic parent chain can't spin forever.
     let guard = 0;
     while (current !== undefined && current !== ROOT && guard++ < 1024) {
-      const t = this.Transform.getOrNull(current) as TransformType | null;
+      const t: TransformType | null = this.Transform.getOrNull(current);
       if (!t) break;
-      x += t.position.x;
-      y += t.position.y;
-      z += t.position.z;
-      current = t.parent as Entity | undefined;
+      world = Matrix.multiply(world, Matrix.compose(t.scale, t.rotation, t.position));
+      current = t.parent;
     }
-    return DclVector3.create(x, y, z);
+    return world;
   }
 
   /**

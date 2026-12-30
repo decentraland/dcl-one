@@ -62,6 +62,8 @@ export interface PickBridgeOptions {
    * own flags (tests / renderers that report their own modifiers).
    */
   isMultiSelect?: () => boolean;
+  /** Whether the press was made with Alt, tracked by the host like the modifiers above. */
+  isAlt?: () => boolean;
   /**
    * Whether the press being reported became a drag. The agent reports a press's pick on
    * its release, and a drag selects an area instead of what it started on.
@@ -174,7 +176,10 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
             msg.entity === 0 ? { kind: 'empty' } : { kind: 'entity', entity: msg.entity as Entity },
           // The host's modifier state wins (the agent can't read DOM keys);
           // fall back to the agent's flags when no tracker is wired.
-          modifiers: { multi: options.isMultiSelect?.() ?? (msg.shift || msg.ctrl) },
+          modifiers: {
+            multi: options.isMultiSelect?.() ?? (msg.shift || msg.ctrl),
+            alt: options.isAlt?.(),
+          },
         });
         break;
       case 'gizmoCommit':

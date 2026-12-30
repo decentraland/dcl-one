@@ -31,15 +31,19 @@ async function removeOneByOne(
   return { removed, batched: false };
 }
 
-/** Removes `paths` in one undoable batch, or one by one on hosts that predate the batch method. */
+/**
+ * Removes `paths` in one undoable batch, or one by one on hosts that predate the batch method.
+ * `editFollows`: the caller changes the scene next, which is undone together with the files.
+ */
 export async function removeAssetFiles(
   dataLayer: RemoveAssetsClient,
   paths: string[],
+  { editFollows }: { editFollows?: boolean } = {},
 ): Promise<RemovalResult> {
   if (!paths.length) return { removed: [], batched: true };
   let result: { success: string[]; failed: string[] };
   try {
-    result = await dataLayer.removeAssets({ paths });
+    result = await dataLayer.removeAssets(editFollows ? { paths, editFollows } : { paths });
   } catch (error) {
     if (!isMissingMethod(error)) return { removed: [], error, batched: true };
     console.warn('Batch asset removal is not available, removing the files one by one', error);

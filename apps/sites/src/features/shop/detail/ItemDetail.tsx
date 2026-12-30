@@ -53,9 +53,9 @@ import { offerStockShown, saleUnitsHint } from "@shop/discovery/lib/sale";
 import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/suggestions";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
+import { useBuysOnEthereum, useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useEthereumByEmail } from "../market/ethereum/capability";
-import { useEthereumAfterSignIn, useSignerAway } from "../market/signerAway";
+import { useEthereumAfterSignIn, useSignerAway, useWalletAccount } from "../market/signerAway";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
@@ -80,6 +80,7 @@ import { LatestSales } from "./components/TradeHistory";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
+import { useNameRecord } from "./lib/useNameRecord";
 import { ReviewLoading, useReviewer } from "./lib/reviewer";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { fetchItemHides, fetchVrmExportBlocked } from "./lib/wearable-rules";
@@ -91,7 +92,8 @@ import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
 import { isResale, listingTypeFor, relayedTransfer } from "@shop/market/access-rule";
-import { landCategoryOf } from "@shop/land/contracts";
+import { landCategoryOf, nameRegistrarOn } from "@shop/land/contracts";
+import type { TakeRecordOpener } from "../market/components/TakeRecordDialog";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -105,6 +107,7 @@ import "./itemdetail.css";
 const BuyModal = preloadable(() => import("./components/BuyModal"));
 const LegacyOrderBuy = preloadable(() => import("./components/LegacyOrderBuy"));
 const SignedResaleBuy = preloadable(() => import("./components/LandTradeBuy"));
+const TakeRecordDialog = preloadable(() => import("../market/components/TakeRecordDialog"));
 const LandBranch = preloadable(() => import("./components/LandBranch"));
 
 type IdleWindow = Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (handle: number) => void };
@@ -377,7 +380,10 @@ export default function ItemDetail() {
   // below), never by the placeholder shown until it is read.
   const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
-  const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
+  const onPageAt = onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null;
+  const buysOnEthereum = useBuysOnEthereum(onPageAt);
+  // A NAME it buys, and makes no offers on yet.
+  const sendsOnEthereum = useSendsOnEthereum(onPageAt);
   // An email account gives a token on Ethereum from its own address (TransferDialog), a NAME too: no buyer's reclaim is involved.
   const sendsNow = useEthereumByEmail();
   const sendsLater = useEthereumAfterSignIn();
@@ -385,8 +391,9 @@ export default function ItemDetail() {
   const soldOnEthereum = onPage?.chainId != null && isEthereum(onPage.chainId);
   // One nobody knows how it signed in may be an email account: the wallet here is never asked about it.
   const mayBeEmail = wallet.session.kind === "web2" || wallet.signInUnknown;
-  // The MANA an email account holds is on Polygon: it opens nothing of a token or an item on Ethereum.
-  const marketplaceAccess = useMarketplaceAccess(mayBeEmail && soldOnEthereum && !sendsOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum });
+  // The MANA an email account holds is on Polygon: it buys no token on Ethereum. An item's page shows it what the item's
+  // card does (`useEthereumResaleAccess`), the copies on sale, each bought on its own page.
+  const marketplaceAccess = useMarketplaceAccess(isTokenRoute && mayBeEmail && soldOnEthereum && !buysOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum: buysOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
@@ -551,10 +558,13 @@ export default function ItemDetail() {
     [current.tradeId, current.acquisition, legacyOrder],
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
-  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified && !reported;
+  // On an Ethereum item's page an email account, or one nobody knows how it signed in, looks through the copies on sale and
+  // buys none: each copy's own page decides. By the row's own network, whatever the listing read answered.
+  const browsesOnly = !isTokenRoute && mayBeEmail && isEthereum(current.chainId);
+  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || (marketplace && !browsesOnly))) && !unidentified && !reported;
   // A token on sale on Ethereum is on sale for an email account that can't send there too: the page shows its price, and
   // no Buy (PaymentPanel); one nobody knows how it signed in is asked to sign in again.
-  const priceOnly = mayBeEmail && isTokenRoute && marketplacePublic && soldOnEthereum && !sendsOnEthereum && !!current.onSale && !unidentified && !reported;
+  const priceOnly = mayBeEmail && isTokenRoute && marketplacePublic && soldOnEthereum && !buysOnEthereum && !!current.onSale && !unidentified && !reported;
   const priced = forSale || priceOnly;
   const queries: OfferQuery[] = useMemo(
     () => (asset && priced ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
@@ -725,14 +735,28 @@ export default function ItemDetail() {
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
   // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
   const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
+  // It would buy it here once it signs in again: an email account whose signer is gone, with the price and the listing its
+  // purchase needs already read; or one nobody knows how it signed in.
+  const signsInFirst =
+    priceOnly &&
+    (wallet.signInUnknown || (sendsLater && onPage?.chainId === landChainId() && ethereumPrice !== null && ethereumPays !== null && (!!legacyOrder || !!listingRef.tradeId)));
   // An offer its owner already accepted, and may still go through: it is followed on the offers' page, whatever stops the others.
   const accepting = useAcceptingOffer(tokenKey({ chainId: current.chainId, contractAddress, tokenId: routeTokenId ?? "" }));
+  const isName = isTokenRoute && current.category === "ens";
+  const nameItem = { name: `${current.name}.dcl.eth`, kind: "NAME", image: current.thumbnail };
+  // A web3 account, also with its wallet not here.
+  const byWallet = marketplaceWeb3 || (marketplacePublic && signerAway === "web3");
+  // A used NAME comes with its ENS record in somebody else's hands until its owner takes it over.
+  const takesRecord = isName && nameRegistrarOn(current.chainId, contractAddress) !== null && !!ownedQ.data && (byWallet || (marketplacePublic && byEmail && current.chainId === landChainId()));
+  const { record: ensRecord } = useNameRecord(takesRecord ? { chainId: current.chainId, contractAddress, tokenId: routeTokenId! } : null, account ?? null);
+  const [takingRecord, setTakingRecord] = useState<TakeRecordOpener | null>(null);
+  const walletAccount = useWalletAccount();
   const onEthereum = useEthereumPay({
     reported,
     // LAND's own page (LandBranch) follows its purchases.
     token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
-      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
+      buysOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
             tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
             chainId: current.chainId,
@@ -745,8 +769,8 @@ export default function ItemDetail() {
           }
         : null,
     manaQuote: legacyOrder ? null : ethereumPrice,
-    subject: "This item",
-    item: {
+    subject: isName ? "This NAME" : "This item",
+    item: isName ? nameItem : {
       // The copy being bought, as the page's heading names it: no wallet window says which one.
       name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
       kind: current.category === "emote" ? "Emote" : "Wearable",
@@ -891,7 +915,6 @@ export default function ItemDetail() {
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
   // switch, from an email account's own address; selling and editing are a web3 wallet's, and an email account's where it
   // may trade (`emailTrades`).
-  const byWallet = marketplaceWeb3 || (marketplacePublic && signerAway === "web3");
   const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
   const canTransfer = byWallet || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canReprice = !reported && (byWallet || emailTrades);
@@ -909,7 +932,7 @@ export default function ItemDetail() {
 
   const onBuy = (method: PaymentMethod) => {
     // One at a time: a purchase another sign-in sent from here is followed to its end first (lib/reviewer.ts).
-    if (!cartInput || walletReview) return;
+    if (!cartInput || walletReview || browsesOnly) return;
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
       setBuyingOrder({ openedBy: reviewer, order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
@@ -971,7 +994,6 @@ export default function ItemDetail() {
   // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
   const awaitsResales = readsResales && isEthereumItem;
   // LAND and a NAME are one of a kind, not a copy of an item.
-  const isName = isTokenRoute && current.category === "ens";
   const isCopy = isTokenRoute && !isLand && !isName;
   // Only an item, and so its copies, has one.
   const hasRarity = !isTokenRoute || isCopy;
@@ -1217,6 +1239,11 @@ export default function ItemDetail() {
                 // action, so its sale takes the look of owner-remove's first button and that action the text one.
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
                   {reportedNotice}
+                  {ensRecord === "open" ? (
+                    <Alert tone="warning" actions={<Button size="sm" variant="secondary" onClick={() => account && setTakingRecord({ account, byWallet: walletAccount })} data-testid="owner-take-record">Take over ENS record</Button>}>
+                      Another account decides where this NAME points.
+                    </Alert>
+                  ) : null}
                   {ownerActions ? (
                     ownedQ.data?.isOnSale ? (
                       <>
@@ -1289,7 +1316,7 @@ export default function ItemDetail() {
                     walletAccount: wallet.walletAccount,
                     accountMismatch: wallet.accountMismatch,
                     signInUnknown: wallet.signInUnknown,
-                    signsInFirst: priceOnly && wallet.signInUnknown,
+                    signsInFirst,
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
                     onSwitchAccount: wallet.host?.onSwitchAccount,
@@ -1463,6 +1490,13 @@ export default function ItemDetail() {
       {!isLand ? <PhotoReel contractAddress={contractAddress} itemId={pageItemId} /> : null}
 
       {onEthereum.dialog}
+      {takingRecord && routeTokenId ? (
+        <DialogBoundary onClose={() => setTakingRecord(null)}>
+          <Suspense fallback={null}>
+            <TakeRecordDialog token={{ chainId: current.chainId, contractAddress, tokenId: routeTokenId }} item={nameItem} opener={takingRecord} onClose={() => setTakingRecord(null)} />
+          </Suspense>
+        </DialogBoundary>
+      ) : null}
       <DialogBoundary
         onClose={() => {
           // Through the dialogs' own close: a purchase that went out before the error still has the page read again.

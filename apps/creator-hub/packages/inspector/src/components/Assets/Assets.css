@@ -86,6 +86,10 @@
   flex: none;
 }
 
+.Assets .Assets-tabs > .tab > div.underlined .blueprints-icon {
+  color: var(--blueprint);
+}
+
 .Assets .Assets-tabs > .tab span {
   font-size: 14px;
   font-weight: 600;

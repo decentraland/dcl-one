@@ -236,6 +236,16 @@
   --accent-blue-09: #094771;
   --accent-blue-10: #062f4a;
 
+  /* Blueprints and everything that belongs to one: the mark, what is written, and what is behind. */
+  --blueprint: var(--accent-blue-02);
+  --blueprint-text: var(--accent-blue-01);
+  --blueprint-text-soft: #a9c7e2;
+  --blueprint-muted: #5d88b0;
+  --blueprint-tint: color-mix(in srgb, var(--blueprint) 14%, transparent);
+  --blueprint-tint-strong: color-mix(in srgb, var(--blueprint) 26%, transparent);
+  --blueprint-surface: linear-gradient(#16283a, #17202b);
+  --blueprint-picture: #35424f;
+
   /* Status Colors */
   --success: #34ce77;
   --success-main: var(--success);
