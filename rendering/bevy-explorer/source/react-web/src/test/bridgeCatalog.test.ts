@@ -376,6 +376,21 @@ describe('bridge emotes list', () => {
       expect(slotOf(sent, X)).toBeUndefined()
     })
 
+    const others = (page: number, count: number) =>
+      Array.from({ length: count }, (_, i) => element(`urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000005:${page * 1000 + i}`))
+    it.each([
+      ['a short page before the total', '0xpartial1', () => ({ elements: [element('urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0')], totalAmount: 2 })],
+      ['an empty body', '0xpartial2', () => null],
+      ['the page cap with rows still unread', '0xpartial3', (url: string) => ({ elements: others(Number(new URL(url).searchParams.get('pageNum')), 200), totalAmount: 5001 })]
+    ])('a read short of the whole listing (%s) leaves the draft as it is', async (_case, userId, answer) => {
+      player.current = { userId }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockImplementation(async (url: string) => answer(url))
+      const { ask } = start()
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
     it('a read that fails, or answers the list read before, leaves the draft as it is', async () => {
       player.current = { userId: '0xkeeper' }
       look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }

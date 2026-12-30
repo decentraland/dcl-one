@@ -70,7 +70,7 @@ export interface BoughtRefresh {
   reread: () => boolean
   /** How many of these reads in a row failed. */
   failures: () => number
-  /** Read every 10 s while open: a host whose page can't tell that the player came back (the desktop HUD). */
+  /** Read every 30 s while open: a host whose page can't tell that the player came back (the desktop HUD). */
   poll?: boolean
 }
 

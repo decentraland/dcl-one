@@ -5386,7 +5386,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return catalogReqId.current
   }, [])
   // The open Backpack read again quietly (../backpack/boughtRefresh): after a purchase in this page, on coming back to
-  // the tab, and on the desktop HUD every 10 s. One at a time: false, reading nothing, while the last is unanswered, until
+  // the tab, and on the desktop HUD every 30 s. One at a time: false, reading nothing, while the last is unanswered, until
   // the time a bridge call has, after which it counts as failed.
   // A quiet read unanswered for the time a bridge call has is over, as a failure: an answer that comes later ends nothing.
   const expireQuietRead = useCallback((now: number): void => {
