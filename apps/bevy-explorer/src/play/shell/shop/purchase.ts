@@ -3336,7 +3336,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           // What held it back under the lock first, then the approval's own outcome (a cancel reads like a refusal to
           // isRejection), then what Authorize MANA says of the rest: the relay's own refusal or limit read as the relay's,
           // whatever its words, the wallet's decline, else the generic failure.
-          message = heldBack ?? (saysItself(e) ? e.message : authorizeFailure(e))
+          message = heldBack ?? (saysItself(e) && !(e instanceof GrantReviewError) ? e.message : authorizeFailure(e))
           retry = !(e instanceof GrantReviewError)
           draw()
           return

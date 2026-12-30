@@ -22,6 +22,7 @@ import { gaslessEnabled, settlementChainId } from '@dcl/one-ui/apps/shop/checkou
 import { chainLabel } from '@shop/model/chain'
 import { friendlyError, isRejection, relayLimitText } from '@shop/checkout/lib/errors'
 import { getAuthorizationStatus, GrantReviewError, setAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
+import { EARLIER_ENDED } from '@shop/checkout/chain/attempts'
 import { seenNow } from '@dcl/one-ui/apps/shop/checkout/chain/attempts'
 import { isPendingTxError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import type { ManaWei, UsdCents } from '@shop/model/money'
@@ -68,9 +69,9 @@ function relayOff(e: unknown): boolean {
  * The relay's failures are read by their type, before any wording: their text is the relay's or the transport's (a
  * "Request cancelled", a transaction "rejected"), never the wallet's, so it never reads as the buyer's decline. A decline
  * in the wallet comes as its own type (SignatureDeclinedError, or the wallet's 4001). The relay being off says so, and
- * asks for nothing again: no TRY AGAIN can send it while it is.
+ * asks for nothing again: no TRY AGAIN can send it while it is. `boughtSome`: an earlier payment of its cart went through.
  */
-export function authorizeFailure(e: unknown): string {
+export function authorizeFailure(e: unknown, boughtSome = false): string {
   if (relayOff(e)) return AUTHORIZE_RELAY_OFF
   if (isGaslessUnavailable(e)) {
     return relayLimitText(e) ?? (provedNotSent(e) ? AUTHORIZE_NOT_THROUGH : "We couldn't confirm the authorization, and your purchase hasn't been submitted. Try again.")
@@ -79,8 +80,11 @@ export function authorizeFailure(e: unknown): string {
   if (limit) return limit
   // Refused by the page's own guard, before the wallet was asked: its words say why.
   if (e instanceof RefusedBeforeWallet) return e.message
-  // What was confirmed is old by now: its words say so, and only a new purchase asks again.
-  if (e instanceof GrantReviewError) return e.message
+  // What was confirmed is old by now, and only a new purchase asks again. What an earlier payment bought isn't bought again.
+  if (e instanceof GrantReviewError) {
+    const why = e.earlierEnded ? EARLIER_ENDED : 'This changed since you opened it, so nothing was sent.'
+    return `${why} ${boughtSome ? "Close this and buy what's left in your cart." : 'Close this and start the purchase again.'}`
+  }
   if (isSignatureDeclined(e) || isRejection(e)) return 'You declined the authorization in your wallet.'
   if (isPendingTxError(e)) return "Your authorization is still confirming, and your purchase hasn't been submitted. Try again in a moment."
   return friendlyError(e, AUTHORIZE_NOT_THROUGH)
@@ -898,7 +902,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         } catch (e) {
           if (answered) return
           state = 'failed'
-          message = authorizeFailure(e)
+          // A later payment starts only once the ones before it are bought.
+          message = authorizeFailure(e, !!progress && progress.at > 1)
           retry = !relayOff(e) && !(e instanceof GrantReviewError)
           draw()
           return

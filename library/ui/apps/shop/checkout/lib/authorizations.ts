@@ -186,7 +186,11 @@ export class AuthorizationPendingError extends Error {
 
 /** Nothing was sent: what was confirmed is old by now. Only a purchase reviewed again may ask for it, never this one again. */
 export class GrantReviewError extends AuthorizationPendingError {
-  constructor(message: string) {
+  /** `earlierEnded`: an earlier request for it turned out to be over; otherwise what was confirmed changed. */
+  constructor(
+    message: string,
+    readonly earlierEnded = false,
+  ) {
     super();
     this.name = "GrantReviewError";
     this.message = message;
@@ -566,7 +570,7 @@ export async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
-    if (e instanceof AttemptEndedError || e instanceof AttemptStaleError) throw new GrantReviewError(e.message);
+    if (e instanceof AttemptEndedError || e instanceof AttemptStaleError) throw new GrantReviewError(e.message, e instanceof AttemptEndedError);
     throw e instanceof ReviewEndedError && !(e instanceof GrantCancelledError) ? new GrantCancelledError() : e;
   }
 }
