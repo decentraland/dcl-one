@@ -191,6 +191,20 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(screen.getByText("Just bought")).toBeInTheDocument();
   });
 
+  it("should leave the list at once, and say so, when the chain names the seller again and its receipt is gone", async () => {
+    bought();
+    holder = me;
+    open();
+    await screen.findByText("Just bought");
+    await after(3 * 60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    receipt = null;
+    holder = SELLER;
+    await after(30_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.getByTestId("bought-undone")).toBeInTheDocument();
+  });
+
   it("should stay when its receipt was never found: a wallet that raised the fee sent it under another hash", async () => {
     receipt = null;
     bought();
@@ -406,6 +420,15 @@ describe("when a purchase was only found done", () => {
     expect(screen.queryByText("Just bought")).toBeNull();
     expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
     expect(found(Date.now())).toBe(false);
+  });
+
+  it("should keep its first time when it is told again", () => {
+    bought();
+    const { at } = JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)[0] as { at: number };
+    vi.setSystemTime(Date.now() + 60_000);
+    bought();
+    found(Date.now());
+    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ at })]);
   });
 
   it("should not take the place of a newer purchase of the token, nor bring back one that ended", () => {

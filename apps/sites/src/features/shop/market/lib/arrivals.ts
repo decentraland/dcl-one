@@ -114,16 +114,17 @@ export function useArrivals(account: string | null, only: Token | null = null, o
       const { seen, without } = receipts.get(p.id) ?? { seen: false, without: 0 };
       // Its receipt was there and isn't: the network is taking its block back, and until then names the seller again.
       const takenBack = receipt === "waiting" && (seen || p.standing === "undone");
+      const elsewhere = owner !== null && !theirs && Date.now() - p.at > NODES_AGREE_MS;
       if (receipt === "reverted" && !theirs) updatePurchase(p.id, { standing: "failed" });
       // Sold or given away since, here or anywhere else: the purchase is over, whatever is known of its receipt.
-      else if (owner !== null && !theirs && !takenBack && Date.now() - p.at > NODES_AGREE_MS) forgetPurchases([p.id]);
+      else if (elsewhere && !takenBack) forgetPurchases([p.id]);
       else if (theirs || receipt === "confirmed") {
         receipts.set(p.id, { seen: seen || receipt === "confirmed", without: 0 });
         if (theirs || p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
       } else if (receipt === "waiting") {
         receipts.set(p.id, { seen, without: without + 1 });
         // One never seen says nothing: a wallet that raised the fee sent it under another hash.
-        if (seen && without + 1 >= LOOKS_WITHOUT && p.standing === "done") updatePurchase(p.id, { standing: "undone" });
+        if (seen && (elsewhere || without + 1 >= LOOKS_WITHOUT) && p.standing === "done") updatePurchase(p.id, { standing: "undone" });
       }
       return false;
     };

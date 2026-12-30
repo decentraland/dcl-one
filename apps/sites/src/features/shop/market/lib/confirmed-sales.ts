@@ -126,8 +126,8 @@ export function confirmBought(goal: Goal, account: string, chainId: number, sett
   if (goal.kind === "token" && goal.hash && over.has(overKey(owner, goal.hash))) return false;
   const mine = readPurchases().filter((p) => p.account === owner);
   const before = mine.find((p) => p.id === id);
-  // The one kept already tells as much of it, or is a later purchase of the same token.
-  if (settledAt !== undefined && before) return true;
+  // The one kept is this same purchase, whose time never moves, or a later one of the token than one only found done.
+  if (before?.kind === "token" && ((before.hash !== null && before.hash === (goal as typeof before).hash) || settledAt !== undefined)) return true;
   // Two purchases of one item are waited for together.
   const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies } : {};
   if (goal.kind === "token") changes.delete(keyOf(goal));
