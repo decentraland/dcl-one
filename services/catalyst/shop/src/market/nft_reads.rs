@@ -5034,6 +5034,9 @@ mod tests {
                                 s.names = true;
                                 s.land = true;
                             }
+                            // The total ignores the page window and the large-owner flag.
+                            // Keep one result per plan mode and gate setting on this snapshot.
+                            let mut totals = [[None; 2]; 2];
                             for (window, (first, skip)) in
                                 [(2, 0), (3, 2), (50, 0)].into_iter().enumerate()
                             {
@@ -5090,21 +5093,30 @@ mod tests {
                                             LastSale::default(),
                                             None,
                                         );
-                                        let (total, total_args) =
-                                            build_nfts_total(&f, s, land, now, since);
                                         let gate = page.contains(OWNER_V3_CTE);
                                         let rows =
                                             sqlx::query_with(sqlx::AssertSqlSafe(page), args)
                                                 .fetch_all(&mut *tx)
                                                 .await
                                                 .unwrap();
-                                        let total: i64 = sqlx::query_scalar_with(
-                                            sqlx::AssertSqlSafe(total),
-                                            total_args,
-                                        )
-                                        .fetch_one(&mut *tx)
-                                        .await
-                                        .unwrap();
+                                        let cached = &mut totals[usize::from(window != 0)]
+                                            [usize::from(gated)];
+                                        let total = match *cached {
+                                            Some(total) => total,
+                                            None => {
+                                                let (sql, args) =
+                                                    build_nfts_total(&f, s, land, now, since);
+                                                let count: i64 = sqlx::query_scalar_with(
+                                                    sqlx::AssertSqlSafe(sql),
+                                                    args,
+                                                )
+                                                .fetch_one(&mut *tx)
+                                                .await
+                                                .unwrap();
+                                                *cached = Some(count);
+                                                count
+                                            }
+                                        };
                                         (raw_rows(&rows), total, gate)
                                     };
                                     let (rows, total, gate) = read(true).await;
