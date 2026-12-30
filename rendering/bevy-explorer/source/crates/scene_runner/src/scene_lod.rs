@@ -1114,13 +1114,6 @@ struct VisualChanges {
     held_partners: usize,
 }
 
-#[cfg(test)]
-impl VisualChanges {
-    fn actions(self) -> (Vec<Entity>, Vec<Entity>) {
-        (self.start, self.stop)
-    }
-}
-
 /// The visuals of `level` to start and to stop this frame, keeping at most `max` started. Those
 /// whose models are known and that are in the level's band (`in_draw_band`) start, nearest first
 /// (by the download key: ring, then distance), while there is a free place. With none free, one
@@ -1997,6 +1990,12 @@ mod tests {
     use common::partition::PartitionData;
 
     use super::*;
+
+    impl VisualChanges {
+        fn actions(self) -> (Vec<Entity>, Vec<Entity>) {
+            (self.start, self.stop)
+        }
+    }
 
     fn at_ring(parcel_distance: u16, is_behind: bool) -> Partition {
         Partition(PartitionData {

@@ -191,6 +191,11 @@ impl LodGroup {
         self.reference_fov.unwrap_or(camera_fov)
     }
 
+    fn scaled_size_and_bias(&self, root: &GlobalTransform, settings: &LodSettings) -> (f32, f32) {
+        let size = self.size * root.scale().abs().max_element();
+        (size, self.bias.unwrap_or(settings.bias))
+    }
+
     /// Return the camera distance, screen fraction and positive-cutoff boundaries
     /// used by the selector. Diagnostics can inspect those same boundaries.
     pub fn perspective_measurement(
@@ -201,11 +206,11 @@ impl LodGroup {
         settings: &LodSettings,
     ) -> Option<(f32, f32, impl Iterator<Item = f32> + '_)> {
         let distance = origin.distance(root.transform_point(self.local_reference_point));
-        let size = self.size * root.scale().abs().max_element();
+        let (size, bias) = self.scaled_size_and_bias(root, settings);
         if !size.is_finite() || !distance.is_finite() {
             return None;
         }
-        let projected = projected_size(size, effective_fov, self.bias.unwrap_or(settings.bias));
+        let projected = projected_size(size, effective_fov, bias);
         let switches = self
             .levels
             .iter()
@@ -236,8 +241,7 @@ impl LodGroup {
                 (height, (gap - 4. * distance * f32::EPSILON).max(0.))
             }
             Projection::Orthographic(p) if p.area.height() > 0. => {
-                let size = self.size * root.scale().abs().max_element();
-                let bias = self.bias.unwrap_or(settings.bias);
+                let (size, bias) = self.scaled_size_and_bias(root, settings);
                 (size * bias / p.area.height(), f32::INFINITY)
             }
             _ => return None,
