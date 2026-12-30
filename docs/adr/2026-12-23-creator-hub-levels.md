@@ -123,7 +123,32 @@ entity inside it, and an **override** is a value changed on one copy.
 18. **A scene can load and unload its levels while it plays.** [Loading levels during
     play](2026-12-30-loading-levels-during-play.md) records how.
 
-Custom Items keep their own format and behaviour. The level format takes nothing from it.
+19. **My levels are the levels that all scenes of the user share.** A scene owns its levels, and
+    My levels hold a version of any of them to take to other scenes. They are in the folder
+    `My Levels` of the user data, which Creator Hub serves to the editor as `my-levels`. Each has
+    a folder with `level.json`, `picture.jpg`, `files.json` with the hash of each file, `files/`,
+    and `levels/<id>.json` for each level that it contains or loads. Paths in these files start
+    with `{assetPath}/`. A folder is written under another name and moved to its place when it is
+    whole, so another window or a crash never leaves half of one. A deleted one goes to the
+    trash of the system.
+20. **A level takes the files it names, and says what it can't take.** Those are the files named by
+    its components, the files a model names, and the files a script imports with a relative path.
+    It isn't saved when one is missing, or when a script imports a file by its path in the project,
+    since it would break in the other scene. Files that code only names in a text stay behind, and
+    the creator is told. A level isn't placed in a scene that lacks an npm package its scripts use.
+21. **Nothing moves between scenes by itself.** Placing a level that the scene lacks writes it to
+    `assets/levels/<slug>/` with its files in `files/` there, under the same id, in one undo step
+    with the copy. When the scene has the level, its own version is placed. The creator updates My
+    levels from a scene, or a scene from My levels, by asking for it; both refuse while the
+    level has edits that are not saved. Whether both are the same is told by their contents and the
+    contents of their files, not by the revision, which also depends on where the files are.
+22. **With levels on, Custom Items are My levels.** Each becomes a level once, with its
+    own id, and the tab and the command of Custom Items are not shown. The items' folder is only
+    read, so with levels off everything is as before. An item that can't become a level keeps a card
+    that says why, with Try again and Hide. It is tried again each time the editor opens. A
+    reference to an entity that the item never had is cleared, and the card says so. What was
+    placed from an item stays as it is: it holds no trace of the item that a link could be made
+    from. `converted.json` in `My Levels` records what was done.
 
 ### Alternatives
 
@@ -135,6 +160,8 @@ Custom Items keep their own format and behaviour. The level format takes nothing
 | `composite::root` | Placements collide in the build and are lost on save |
 | Load an open level as a scene of its own | The engine takes over a second to load one, with a black viewport, each way |
 | Hide everything else piece by piece, or draw the level far below the scene | Each kind of thing in view (landscape, sea, sky, fog, avatars, lamps) needs its own switch, and the engine marks what is outside the scene's parcels |
+| Keep My levels up to date in all scenes by themselves | A change in one scene would change others that nobody is looking at, some of them published |
+| Read Custom Items as they are, beside levels | Two kinds of reusable thing to explain, and every feature of levels would need a second version |
 | Keep drafts among the scene's assets | They would be uploaded with the scene, and each would make the engine load it again |
 
 ## Consequences
@@ -160,3 +187,6 @@ Custom Items keep their own format and behaviour. The level format takes nothing
 - While a level is on screen the scene is stopped. Running it goes back to the scene first, and
   loads it again when a level was shown since the last load, so the scene's code never meets the
   parts of one.
+- A level taken from My levels has its own copy of its files, also when the scene has the same
+  ones elsewhere. A change to the scene's own files then can't break it.
+- My levels are on one computer. A level reaches another person with the scene that has it.
