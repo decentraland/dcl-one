@@ -146,7 +146,7 @@ def download(record, archive):
     read(request, limit=300, attempts=2, transient=lambda stderr: not re.search(r'\bHTTP 4\d\d\b', stderr))
 
 
-def workflow_runs(pr=None, deadline=None, include_main=True):
+def workflow_runs(pr=None, deadline=None, include_main=True, base_time=None):
     # Only main runs and the PR's own runs are trusted (checked locally on each run). A filtered
     # query stops at 1,000 results: main's newest 1,000 runs.
     path = 'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100'
@@ -157,11 +157,15 @@ def workflow_runs(pr=None, deadline=None, include_main=True):
     seen = {row['id'] for row in own}
     for page in range(1, MAIN_PAGES + 1):
         rows = api(f'{path}&branch=main&page={page}', deadline)['workflow_runs']
-        if pr and page == 1 and not rows:
-            # The branch filter can return an empty history while the same workflow
-            # lists main builds. Check one recent page within the original deadline.
-            yield from (row for row in poll_runs(set(), deadline) if row['id'] not in seen and trusted(row))
-            return
+        if pr and page == 1:
+            # The branch index can be empty or lag behind this PR's base. Check the
+            # recent workflow page once, then resume the original search in order.
+            newest = rows[0].get('created_at') if rows else None
+            if not rows or (base_time is not None and newest
+                            and datetime.fromisoformat(newest).timestamp() < base_time):
+                for row in poll_runs(set(), deadline):
+                    if row['id'] not in seen and trusted(row) and (not newest or row['created_at'] > newest):
+                        yield row
         yield from (row for row in rows if row['id'] not in seen)
         if len(rows) < 100:
             return
@@ -432,7 +436,7 @@ def fetch(wait=0, production=False, receipt=None):
     head = pr['head'] if pr else os.environ.get('GITHUB_SHA')
     newest, hint, rejected = 0, None, 0
     # History is read newest first, and only as far as the search needs it.
-    history = workflow_runs(pr, read_deadline, include_main=not own_only)
+    history = workflow_runs(pr, read_deadline, include_main=not own_only, base_time=based)
     candidates, swept, pending = history, False, set()
     while True:
         seen, pending, paused, expired = pending, set(), False, False

@@ -1141,20 +1141,34 @@ class PlayImportTests(unittest.TestCase):
             contract.verify(destination, self.root, trust_inputs=True)
 
     def test_pr_without_engine_changes_downloads_and_installs_the_main_build(self):
-        self.assert_main_import([{'workflow_runs': [run()]}])
+        self.assert_main_import(own=[run()])
 
     def test_pr_recovers_a_verified_main_archive_when_branch_history_is_empty(self):
-        empty = {'workflow_runs': []}
         recent = [run(id=47, event='pull_request', pull_requests=[{'number': 9}]),
                   run(id=46, head_branch='feature'), run(id=45, head_repository={'full_name': 'other/project'}),
                   run(id=44, path='.github/workflows/other.yml'), run(id=43, conclusion='failure'), run()]
-        calls = self.assert_main_import([empty, empty, {'workflow_runs': recent}], wait=60)
+        calls = self.assert_main_import(main=[], recent=recent, wait=60)
         self.assertIn('&branch=main&page=1', calls[1].args[0])
         self.assertEqual(calls[2].args[0], 'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&page=1')
         self.assertEqual(calls[3].args[0], 'actions/runs/42/jobs?per_page=100')
         self.assertEqual(calls[4].args[0], 'actions/runs/42/artifacts?per_page=100')
         self.assertIsNotNone(calls[1].args[1])
         self.assertEqual(calls[1].args[1], calls[2].args[1])
+
+    def test_pr_checks_for_newer_main_runs_before_scanning_an_outdated_branch_page(self):
+        old = run(id=12, head_sha='f' * 40, created_at=self.OLDER)
+        newer = run(created_at=self.NEWER)
+        calls = self.assert_main_import(main=[old], recent=[newer, old], based=self.BASE_TIME)
+        self.assertEqual(calls[3].args[0], 'actions/runs/42/jobs?per_page=100')
+
+    def test_pr_can_still_read_older_branch_history_when_recent_runs_are_unrelated(self):
+        old = run(created_at=self.OLDER)
+        other = run(id=48, head_branch='other', created_at=self.NEWER)
+        calls = self.assert_main_import(main=[old], recent=[other], based=self.BASE_TIME)
+        self.assertEqual(calls[3].args[0], 'actions/runs/42/jobs?per_page=100')
+
+    def test_current_branch_results_do_not_require_a_recent_page(self):
+        self.assert_main_import(main=[run(created_at=self.NEWER)], based=self.BASE_TIME)
 
     def test_empty_main_history_uses_at_most_one_recent_page_and_only_for_prs(self):
         pr = {'head': SHA}
@@ -1163,7 +1177,7 @@ class PlayImportTests(unittest.TestCase):
                 self.assertEqual(list(play.workflow_runs(context)), [])
                 self.assertEqual(api.call_count, reads)
 
-    def assert_main_import(self, history, wait=0):
+    def assert_main_import(self, *, own=(), main=None, recent=None, wait=0, based=None):
         archive = self.root / 'web.zip'
         with zipfile.ZipFile(archive, 'w') as zipped:
             for path in self.build.rglob('*'):
@@ -1190,8 +1204,22 @@ class PlayImportTests(unittest.TestCase):
         def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision == SHA else 'moved-on'
 
-        responses = [*history, {'total_count': 1, 'jobs': [passed]}, {'total_count': 1, 'artifacts': [record]}]
-        with patch.object(play, 'api', side_effect=responses) as api, \
+        path = 'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100'
+        responses = {f'{path}&head_sha={pr["head"]}': {'workflow_runs': own},
+                     'actions/runs/42/jobs?per_page=100': {'total_count': 1, 'jobs': [passed]},
+                     'actions/runs/42/artifacts?per_page=100': {'total_count': 1, 'artifacts': [record]}}
+        if main is not None:
+            responses[f'{path}&branch=main&page=1'] = {'workflow_runs': main}
+        if recent is not None:
+            responses[f'{path}&page=1'] = {'workflow_runs': recent}
+
+        def read(url, deadline):
+            if url == 'actions/runs/12/jobs?per_page=100':
+                self.fail('Read an outdated producer before the current build')
+            return responses[url]
+
+        with patch.object(play, 'api', side_effect=read) as api, \
+                patch.object(play, 'commit_time', return_value=based), \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
                 patch.object(play.subprocess, 'run', side_effect=command), \
@@ -1749,7 +1777,8 @@ class PlayImportTests(unittest.TestCase):
     def non_engine_pr(self, main, download_run, based=BASE_TIME, **fetch):
         pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
         history = {f'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&head_sha={SHA}': [],
-                   'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&branch=main&page=1': main}
+                   'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&branch=main&page=1': main,
+                   'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&page=1': []}
         with patch.object(play, 'api', side_effect=lambda path, deadline: {'workflow_runs': history[path]}), \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
