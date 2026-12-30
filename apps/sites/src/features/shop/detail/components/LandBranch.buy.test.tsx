@@ -21,6 +21,8 @@ import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
+import { resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { setRpcTransport } from "../../market/lib/rpc";
 import { fakeWallet } from "../../market/testing";
 import { marketplaceOn } from "../../market/testing-flags";
 import { rentalListing } from "../../land/fixtures";
@@ -130,7 +132,7 @@ const buyReady = (button: HTMLElement) =>
 
 /** The bought parcel's page and its neighbour's, side by side; the buyer opens Buy on the first. */
 let signInAs: (account: EvmAddress, kind: "web2" | "web3" | "signedOut") => void = () => {};
-async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
+async function openBuy(opts: { press?: boolean; /** Only the pages, with nothing pressed. */ visit?: boolean; onSignIn?: () => void } = {}) {
   const wallet = fakeWallet({ chainId: 1 });
   const nfts = (url: URL) => {
     const tokenId = url.searchParams.get("tokenId");
@@ -165,6 +167,7 @@ async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
       </QueryClientProvider>
     </ShopHarness>,
   );
+  if (opts.visit) return { ...reads };
   fireEvent.click(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
   const confirm = await screen.findByTestId("order-buy");
   await buyReady(confirm);
@@ -299,6 +302,35 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(page.queryByTestId("make-offer")).toBeNull();
     expect(page.queryByText("Owner")).toBeNull();
     expect(page.queryByText(/not listed for sale|can only be purchased/)).toBeNull();
+  });
+
+  it("says whose it is after a reload too, while the server still names the seller", async () => {
+    await openBuy();
+    await screen.findByTestId("order-complete");
+    cleanup();
+    const kept = sessionStorage.getItem("dcl-shop-bought:v1")!;
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-bought:v1", kept);
+    invalidateShopQueries();
+    onTestFinished(
+      setRpcTransport(async (_chain, method) => {
+        if (method === "eth_call") return `0x${fakeWallet().address.slice(2).toLowerCase().padStart(64, "0")}`;
+        throw new Error("down");
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    await openBuy({ visit: true });
+    const page = within(screen.getByTestId("bought"));
+    for (const wait of [1_000, 60_000]) {
+      await act(async () => void (await vi.advanceTimersByTimeAsync(wait)));
+      expect(await page.findByTestId("token-bought")).toBeInTheDocument();
+      expect(page.queryByTestId("land-buy")).toBeNull();
+      expect(page.queryByTestId("make-offer")).toBeNull();
+      expect(page.queryByText("Owner")).toBeNull();
+    }
+    // The one beside it, not bought, still sells.
+    expect(within(screen.getByTestId("neighbour")).getByTestId("land-buy")).toBeInTheDocument();
   });
 
   it.each(["web2", "web3"] as const)("shows the review to nobody else once a %s account signs in, nor again on its own", async (kind) => {

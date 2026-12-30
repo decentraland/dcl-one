@@ -1613,6 +1613,39 @@ describe("the token route (one existing copy)", () => {
       expect(screen.getByTestId("payment-panel")).toBeInTheDocument();
     });
 
+    it("should say so after a reload once the chain names the buyer, while the page's own read is behind", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      let page = catalogFixtures.tokenNft();
+      const nfts = (url: URL) => {
+        const probe = url.searchParams.get("owner") && url.searchParams.get("network");
+        const rows = probe ? [catalogFixtures.tokenNft(me, false)] : url.searchParams.get("owner") && page.nft.owner !== me ? [] : [page];
+        return { data: rows, total: rows.length };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      onTestFinished(
+        setRpcTransport(async (_chain, method) => {
+          if (method === "eth_call") return `0x${me.slice(2).toLowerCase().padStart(64, "0")}`;
+          throw new Error("down");
+        }),
+      );
+      bought(me);
+      const kept = sessionStorage.getItem("dcl-shop-bought:v1")!;
+      resetConfirmedForTests();
+      sessionStorage.setItem("dcl-shop-bought:v1", kept);
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      page = catalogFixtures.tokenNft(me, false);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
+    });
+
     it("should go on saying so while the page's own read is behind the account's list, and stop once it isn't", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());

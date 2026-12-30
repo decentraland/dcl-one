@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCartStore, type CartStore } from "@shop/cart/store";
@@ -13,7 +13,6 @@ import { landNetwork } from "@shop/land/contracts";
 import { ShopServicesProvider } from "../../checkout/services";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, type EthereumPurchase } from "../../market/ethereum/venue";
-import { confirmBought, resetConfirmedForTests, usePurchases } from "../../market/lib/confirmed-sales";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -126,51 +125,6 @@ describe("EthereumPay", () => {
     did = acts();
     invalidateAfterPurchase.mockClear();
     show();
-  });
-
-  describe("when what it buys goes through", () => {
-    const txHash = `0x${"c".repeat(64)}`;
-    const sending = () => show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } as EthereumPurchaseView["send"], txHash });
-    const complete = () => show({ review: null, send: { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed", fee: 1n }] } as EthereumPurchaseView["send"], txHash });
-    const press = () => {
-      toReview();
-      fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
-    };
-    const settled = (ago: number) => ({ chainId: 1, records: { show: () => [{ hash: txHash, sentAt: Date.now() - ago - 1, settledAt: Date.now() - ago }] } }) as unknown as Props["env"];
-    const kept = () => renderHook(() => usePurchases()).result.current;
-    const said = () => screen.queryAllByText(/You can find it in My Items/).length;
-    beforeEach(() => resetConfirmedForTests());
-
-    it.each([
-      ["with its dialog open", (update: (next?: Partial<Props>) => void) => update()],
-      ["after it was closed and opened again", (update: (next?: Partial<Props>) => void) => (update({ open: false }), update())],
-    ])("should tell My items %s", (_how, meanwhile) => {
-      const { update } = mount({ env: settled(5_000), onMyItems: vi.fn() });
-      press();
-      sending();
-      meanwhile(update);
-      expect(said()).toBe(0);
-      complete();
-      update();
-      expect(kept()).toEqual([expect.objectContaining({ hash: txHash, standing: "done" })]);
-      expect(said()).toBe(1);
-    });
-
-    it.each([
-      ["it was found on its way", 5_000, (update: () => void) => (sending(), update())],
-      ["its outcome wasn't known since the press", 5_000, (update: () => void) => (press(), show({ review: null, send: { kind: "unconfirmed" } }), update())],
-      ["this page learned it long after", 5 * 60_000, (update: () => void) => (press(), sending(), update())],
-    ])("should tell My items nothing when %s", (_when, ago, before) => {
-      const { update } = mount({ env: settled(ago), onMyItems: vi.fn() });
-      before(update);
-      complete();
-      update();
-      expect(kept()).toEqual([]);
-      expect(said()).toBe(0);
-      expect(invalidateAfterPurchase).toHaveBeenCalled();
-      // The press is spent: nothing told later takes its place.
-      expect(confirmBought({ kind: "token", contractAddress: net.land, tokenId: "42", hash: txHash, tradeId: null }, ACCOUNT, 1)).toBe(false);
-    });
   });
 
   it.each([

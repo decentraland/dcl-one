@@ -410,6 +410,23 @@ describe("when the page is opened again after a purchase", () => {
     expect(await screen.findByText("Just bought")).toBeInTheDocument();
   });
 
+  it("should show it after a reload while the list is behind the server, and give way to its row", async () => {
+    bought();
+    reload();
+    holder = me;
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    open();
+    await names();
+    await after(100);
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    await after(20_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", owner: me }), old];
+    await after(30_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
   it("should not bring back a token that was sold or given away since", async () => {
     bought();
     await after(3 * 60_000);

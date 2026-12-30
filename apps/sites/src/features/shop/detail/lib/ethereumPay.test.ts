@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ShopEthereumSendState } from "@dcl/one-ui";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
-import { justSettled, readsAgainOnOpen, tradeFault, type EthereumListing } from "./ethereumPay";
+import { readsAgainOnOpen, tradeFault, type EthereumListing } from "./ethereumPay";
 
 const LAND = `0x${"f8".repeat(20)}`;
 const listing: EthereumListing = { tradeId: "trade-1", chainId: 1, contractAddress: LAND, tokenId: "42" };
@@ -66,15 +66,4 @@ describe("readsAgainOnOpen", () => {
     expect(readsAgainOnOpen({ ...view, send: send("failed") }, false)).toBe(false);
     expect(readsAgainOnOpen({ ...view, send: send("failed") }, true)).toBe(true);
   });
-});
-
-const MINUTE = 60_000;
-it.each([
-  ["sent and settled now", 1, 0, true],
-  ["sent and not yet noted as settled", 1, null, true],
-  ["settled a while ago, as a page that slept finds it", 10, 5, false],
-  ["sent long ago, and noted as settled only now", 40, 0, false],
-])("should take a purchase %s for one that just went through, or not", (_which, sent, settled, just) => {
-  const now = Date.now();
-  expect(justSettled({ sentAt: now - sent * MINUTE, ...(settled === null ? {} : { settledAt: now - settled * MINUTE }) }, now)).toBe(just);
 });

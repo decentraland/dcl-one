@@ -218,8 +218,6 @@ export type ShopEthereumSendProps = {
   onCheckRecord?: () => void
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
-  /** My Items shows it by now: a purchase only the index can tell of takes minutes. */
-  inMyItems?: boolean
   /** `complete` only: the bought NAME's next step (its avatar's name), in place of Continue shopping. */
   onAssign?: { label: string; loading?: boolean; onClick(): void }
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -649,7 +647,6 @@ function Body({
   dismissFailed,
   earlier = false,
   onMyItems,
-  inMyItems = false,
   record,
   recordStep,
   onCheckRecord,
@@ -841,10 +838,10 @@ function Body({
             />
           }
         >
-          {/* Without `inMyItems` it shows there only once the index has it, minutes after it lands. */}
+          {/* The index shows it in My Items only minutes after it lands. */}
           {record
             ? `${state.item.name} is yours${record === 'taken' ? ', and you decide where it points' : ''}.`
-            : onMyItems ? (inMyItems ? 'Your purchase was successful! You can find it in My Items.' : 'Your purchase was successful! It shows in My Items in a few minutes.') : 'Your purchase was successful!'}
+            : onMyItems ? 'Your purchase was successful! It shows in My Items in a few minutes.' : 'Your purchase was successful!'}
         </Status>
         <Steps steps={recordStep ? [...state.steps, recordStep] : state.steps} />
         {record === 'open' ? (

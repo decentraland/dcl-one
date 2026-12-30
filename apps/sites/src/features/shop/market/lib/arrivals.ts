@@ -132,10 +132,12 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         forgetPurchases([p.id]);
         return null;
       }
+      // The chain says it's theirs: shown from here on, whether or not what is on screen is still behind the server.
+      if (theirs) updatePurchase(p.id, { standing: "done" });
       if (arrived && !elsewhere) return arrived;
       if (theirs || receipt === "confirmed") {
         receipts.set(p.id, { seen: seen || receipt === "confirmed", without: 0 });
-        if (theirs || p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
+        if (p.standing !== "unchecked") updatePurchase(p.id, { standing: "done" });
       } else if (receipt === "waiting") {
         receipts.set(p.id, { seen, without: without + 1 });
         // One never seen says nothing: a wallet that raised the fee sent it under another hash.

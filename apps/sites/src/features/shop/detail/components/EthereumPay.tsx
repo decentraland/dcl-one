@@ -21,13 +21,10 @@ import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { ethereumWalletNow, useEthereumByEmail, type EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
-import { pageRecords } from "../../market/ethereum/records";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
-import { readBoughtToken } from "../../market/lib/arrivals";
-import { boughtHere, confirmBought, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
-import { justSettled, readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
+import { readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
 
 export type EthereumPayListing = EthereumListing & {
   /** What the order asks, in MANA. A trade is its own price: this is then the page's reading of it. */
@@ -202,31 +199,15 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   }, [open, view.send]);
 
   useLeaveHold(view.mustStayOpen);
+  // Once per opening, with the dialog open or closed.
+  const bought = useRef(false);
   const complete = view.send?.kind === "complete";
   useEffect(() => {
-    if (account && (view.send?.kind === "failed" || view.send?.kind === "unconfirmed")) stopBuying(token, account);
-  }, [view.send, token, account]);
-  // Once per purchase, with the dialog open or closed.
-  const bought = useRef<string | null>(null);
-  const { txHash } = view;
-  const records = env?.records ?? pageRecords;
-  useEffect(() => {
-    if (!complete || bought.current === (txHash ?? "unknown")) return;
-    bought.current = txHash ?? "unknown";
+    if (!complete || bought.current) return;
+    bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
-    const record = account ? records.show(account).find(({ hash }) => hash === txHash) : undefined;
-    if (account && record && justSettled(record, Date.now())) {
-      const [contractAddress, tokenId] = [token.contractAddress, token.tokenId];
-      const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash: txHash, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId);
-      if (kept && txHash) readBoughtToken(qc, account, token);
-    } else if (account) stopBuying(token, account);
     onBought();
-  }, [complete, qc, token, onBought, account, txHash, purchase, records]);
-
-  // My items has it from the moment the purchase stands there, and still does once the server's list takes its place.
-  const standing = boughtHere(usePurchases(), token, account);
-  const [inMyItems, setInMyItems] = useState<string | null>(null);
-  if (complete && standing?.kind === "token" && standing.hash === txHash && inMyItems !== txHash) setInMyItems(txHash);
+  }, [complete, qc, token, onBought]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -259,7 +240,6 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   const usedName = isNameRegistrar(token.contractAddress);
   const pressedWith = useRef<EthereumWallet | null>(null);
   const press = (confirm: () => Promise<boolean>) => {
-    if (account) startBuying(token, account);
     if (usedName && account) pressedWith.current = ethereumWalletNow(account.toLowerCase());
     void confirm();
   };
@@ -319,7 +299,6 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
         onMyItems={onMyItems}
-        inMyItems={txHash !== null && inMyItems === txHash}
         onClose={wait}
       />
     );
