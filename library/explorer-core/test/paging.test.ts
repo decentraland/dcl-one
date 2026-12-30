@@ -41,4 +41,15 @@ describe('readPages', () => {
     const full = vi.fn(async (pageNum: number) => ({ elements: [pageNum * 10, pageNum * 10 + 1], totalAmount: 99 }))
     expect(await readPages(full, opts)).toEqual({ rows: [10, 11, 20, 21, 30, 31], complete: false })
   })
+
+  it('is not when the total changes between pages, or a row repeats where rows are keyed', async () => {
+    expect(await readPages(pages({ elements: [1, 2], totalAmount: 3 }, { elements: [], totalAmount: 2 }), opts)).toEqual({ rows: [1, 2], complete: false })
+    expect(await readPages(pages({ elements: [1, 2], totalAmount: 3 }, { elements: [2], totalAmount: 3 }), { ...opts, key: String })).toEqual({ rows: [1, 2, 2], complete: false })
+    expect(await readPages(pages({ elements: [1, 2], totalAmount: 3 }, { elements: [3], totalAmount: 3 }), { ...opts, key: String })).toEqual({ rows: [1, 2, 3], complete: true })
+  })
+
+  it('reads the same rows as readAllPages', async () => {
+    const shifting = pages({ elements: [1, 2], totalAmount: 5 }, { elements: [3, 4], totalAmount: 4 })
+    expect((await readPages(shifting, opts)).rows).toEqual(await readAllPages(pages({ elements: [1, 2], totalAmount: 5 }, { elements: [3, 4], totalAmount: 4 }), opts))
+  })
 })

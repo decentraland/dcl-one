@@ -393,6 +393,51 @@ describe('bridge emotes list', () => {
       expect(look.edits).toEqual([])
     })
 
+    // Pages of 200: X is item 0 of contract 4, the others contract 5.
+    const page = (from: number, count: number) => others(0, from + count).slice(from)
+    const byPage = (answers: Array<{ elements?: unknown[]; totalAmount?: number }>) => async (url: string) => answers[Number(new URL(url).searchParams.get('pageNum')) - 1] ?? { elements: [], totalAmount: 0 }
+    it.each([
+      ['a total that changes between pages', '0xshift', [{ elements: page(0, 200), totalAmount: 201 }, { elements: [], totalAmount: 200 }]],
+      ['a row repeated on the next page', '0xrepeat', [{ elements: page(0, 200), totalAmount: 201 }, { elements: page(199, 1), totalAmount: 201 }]],
+      ['a first page without its total', '0xnototal', [{ elements: page(0, 200) }, { elements: [], totalAmount: 200 }]]
+    ])('a listing that isn\'t consistent (%s) takes nothing out of the draft', async (_case, userId, answers) => {
+      player.current = { userId }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      http.getJson.mockImplementation(byPage(answers))
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
+    it('a whole listing over several pages is evidence: X held on two pages, then gone from two pages, leaves', async () => {
+      player.current = { userId: '0xpages' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson.mockImplementation(byPage([{ elements: page(0, 200), totalAmount: 201 }, { elements: [element(X)], totalAmount: 201 }]))
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      http.getJson.mockImplementation(byPage([{ elements: page(0, 200), totalAmount: 201 }, { elements: page(200, 1), totalAmount: 201 }]))
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits.map((e) => e.emotes?.[5])).toEqual([''])
+    })
+
+    it('a read that stops short in between keeps the last whole listing: held, short, then gone leaves', async () => {
+      player.current = { userId: '0xbaseline' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      const Y = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0'
+      http.getJson
+        .mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+        .mockResolvedValueOnce({ elements: [element(Y)], totalAmount: 2 })
+        .mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits.map((e) => e.emotes?.[5])).toEqual([''])
+    })
+
     it('only an emote seen held and gone since leaves: base emotes, any spelling, and owned ones the node leaves out stay', async () => {
       player.current = { userId: '0xbases' }
       const mixed = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000Ab:0'

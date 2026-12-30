@@ -54,7 +54,7 @@ async function fetchOwned(base: string, address: string): Promise<{ rows: Catalo
       (await getJson<Page<CatalogElement>>(
         `${base}/explorer/${address}/emotes?pageNum=${pageNum}&pageSize=${OWNED_PAGE_SIZE}&includeEntities=true`
       )) ?? {},
-    { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES }
+    { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES, key: (el) => itemKey(el.urn) }
   )
 }
 
@@ -78,16 +78,19 @@ const tokenUrnByItem = new Map<string, string>()
 // emote bought, received or sent away since shows; when that read fails, the cached list stands.
 // Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
 // assignments stay current.
-let ownedCache: { address: string; elements: CatalogElement[]; complete: boolean } | null = null
+let ownedCache: { address: string; elements: CatalogElement[] } | null = null
 // The collection emotes (item urns, lowercase) the account was seen holding and no longer holds: listed by one whole
 // listing and missing from a later one. Only these leave the wheel's draft (getEmotes). Absence alone proves nothing: the
-// listing never holds a base emote, and leaves out an owned emote whose entity this node lacks.
+// listing never holds a base emote, and leaves out an owned emote whose entity this node lacks. The last whole listing is
+// kept apart from the list shown, so a read that stops short in between doesn't lose it.
 const sentAway = new Set<string>()
+let lastWhole: { address: string; keys: Set<string> } | null = null
 const itemKey = (urn: string): string => itemUrn(fullEmoteUrn(urn)).toLowerCase()
 identity.onChange(() => {
   ownedCache = null
   tokenUrnByItem.clear()
   sentAway.clear()
+  lastWhole = null
 })
 /** The player a request is for, as the identity hub guards a pending reply: false once that account is gone (another
  *  player, a sign-out, the same address signing in again). */
@@ -97,7 +100,7 @@ const playerSession = (): (() => boolean) => identity.session(() => getPlayer()?
 let reads = 0
 let newestAnswered = 0
 // A read whose account is gone (`current`) caches nothing and keeps no token. `stale`: a fresh read that failed, which
-// answers the list read before. The cache keeps whether its list is the account's whole listing (see fetchOwned).
+// answers the list read before.
 type Owned = { elements: CatalogElement[]; stale: boolean }
 async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<Owned> {
   const cached = (): Owned | null => (ownedCache?.address === address ? { elements: ownedCache.elements, stale: false } : null)
@@ -119,10 +122,12 @@ async function getOwned(base: string, address: string, current: () => boolean, f
   if (read < newestAnswered) return cached() ?? { elements, stale: false }
   newestAnswered = read
   const listed = new Set(elements.map((el) => itemKey(el.urn)))
-  const previous = ownedCache?.address === address ? ownedCache : null
-  if (complete && previous?.complete === true) for (const el of previous.elements) if (!listed.has(itemKey(el.urn))) sentAway.add(itemKey(el.urn))
+  if (complete) {
+    if (lastWhole?.address === address) for (const key of lastWhole.keys) if (!listed.has(key)) sentAway.add(key)
+    lastWhole = { address, keys: listed }
+  }
   for (const key of listed) sentAway.delete(key)
-  ownedCache = { address, elements, complete }
+  ownedCache = { address, elements }
   tokenUrnByItem.clear()
   for (const el of elements) {
     const full = tokenUrnOf(el)
