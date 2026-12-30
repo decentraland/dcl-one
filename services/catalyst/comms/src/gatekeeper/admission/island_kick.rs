@@ -254,9 +254,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn participant_removal_logs_never_retain_the_configured_url() {
         const CANARY: &str = "archipelago-livekit-private-material-canary";
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api_url = format!("http://{}/{CANARY}", listener.local_addr().unwrap());
-        drop(listener);
+        let closed = crate::shared::test_http::ClosedPort::take().await;
+        let api_url = format!("{}/{CANARY}", closed.url());
         let livekit = LiveKit {
             api_url,
             ..configured()

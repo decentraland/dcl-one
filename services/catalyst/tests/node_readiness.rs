@@ -118,6 +118,15 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         .build()
         .unwrap();
     let log = root.join("serve.log");
+    let sfu = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let login = format!("signed-login:http://{}/sfu", sfu.local_addr().unwrap());
+    // Only the replica with Genesis offline knows this SFU address.
+    let mut probe = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (stream, _) = sfu.accept().await.unwrap();
+        let mut lines = BufReader::new(stream).lines();
+        lines.next_line().await.unwrap().unwrap()
+    });
     for unsynced in [true, false] {
         let mut cmd = serve_command(&db, &root);
         cmd.env("NATS_URL", &db.nats_url)
@@ -125,8 +134,12 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
             .env("FLEET_API_PROCESSES", "3")
             .env("COMMIT_HASH", "a".repeat(40))
             .env("SERVE_UNSYNCED", unsynced.to_string());
-        if !unsynced {
-            cmd.env("COMMS_FIXED_ADAPTER", "archipelago:ws://127.0.0.1/ws");
+        let fixed = "archipelago:ws://127.0.0.1/ws";
+        if unsynced {
+            cmd.env("COMMS_ADAPTER", "offline:offline")
+                .env("COMMS_FIXED_ADAPTER", &login);
+        } else {
+            cmd.env("COMMS_FIXED_ADAPTER", fixed);
         }
         let role = if unsynced { "unsynced" } else { "synced" };
         let (mut child, base) =
@@ -171,6 +184,38 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         let rollout = client.get(format!("{url}/rollout")).send().await.unwrap();
         assert_eq!(rollout.status(), reqwest::StatusCode::OK);
         assert_eq!(rollout.headers()["x-catalyst-revision"], "a".repeat(40));
+        // A stale fixed address must not reconnect clients through either document.
+        for path in ["/about", "/realm-provider-ea/main/about"] {
+            let doc: Value = client
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if unsynced {
+                if path == "/about" {
+                    assert!(doc.get("comms").is_none(), "{path}");
+                } else {
+                    assert_eq!(doc["comms"]["adapter"], "offline:offline");
+                    assert!(doc["comms"].get("fixedAdapter").is_none());
+                }
+            } else {
+                assert_eq!(
+                    doc["comms"]["adapter"],
+                    format!("archipelago:{fixed}"),
+                    "{path}"
+                );
+            }
+        }
+        if unsynced {
+            let request = tokio::time::timeout(Duration::from_secs(15), &mut probe)
+                .await
+                .expect("expected the shared SFU probe for Worlds while Genesis was offline")
+                .unwrap();
+            assert!(request.starts_with("GET /sfu "), "{request}");
+        }
         child.kill().await.unwrap();
     }
     db.drop().await;

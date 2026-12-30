@@ -1,0 +1,32 @@
+.thumb {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--dcl-radius-md);
+}
+
+.link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.method {
+  font-size: var(--dcl-font-size-body-md);
+}
+
+/* The price takes the card's own size. */
+.amount {
+  font-size: inherit;
+}
+
+/* The units, in the thumbnail's corner as the purchase dialogs draw them. */
+.units {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+}

@@ -87,7 +87,7 @@ export function EventsPage({
   const highlighted = useMemo(() => highlightedEvents(store), [store])
   const days = highlighted.length > 0 ? calendarDays - 1 : calendarDays
   const columns = useMemo(() => calendarColumns(store, startDay, days), [store, startDay, days])
-  const dayList = useMemo(() => dayEvents(store), [store])
+  const dayList = useMemo(() => (view.kind === 'day' ? dayEvents(store, view.day) : []), [store, view])
 
   if (!shown) return null
 
@@ -97,7 +97,7 @@ export function EventsPage({
     remindedWhenRead: store.remindedWhenRead,
     actions,
     onOpen: (event: EventData) => {
-      openEventDetail(event.id, inModal ? actions.jumpIn : undefined)
+      openEventDetail(event.id, inModal ? actions.jumpIn : undefined, event.next_start_at)
       // away from the Events page the calendar reports as the lobby's
       track('event_card_clicked', { ...eventAnalytics(event), source: inModal ? 'lobby' : 'explore' })
     }

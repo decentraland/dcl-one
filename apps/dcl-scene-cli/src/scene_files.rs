@@ -3,7 +3,7 @@
 //! pruned; oversize composites refused with a warning).
 
 use dcl_scene_authoring::{
-    COMPOSITE_FILE_MAX_BYTES, ContainmentError, SceneFiles, check_within_root, is_pruned_dir,
+    COMPOSITE_FILE_MAX_BYTES, ContainmentError, SceneFiles, check_within_root, is_pruned_path,
     is_within_root,
 };
 use std::path::Path;
@@ -60,11 +60,16 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let Ok(ft) = entry.file_type() else {
             continue;
         };
         if ft.is_dir() {
-            if !is_pruned_dir(&name) {
+            if !is_pruned_path(&rel) {
                 walk(root, &path, out);
             }
             continue;
@@ -82,11 +87,6 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             );
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
         out.push(rel);
     }
 }
@@ -107,12 +107,14 @@ mod tests {
         tmp.write("dist/x.composite", "{}");
         tmp.write(".dcl-one/x.composite", "{}");
         tmp.write("assets/other.json", "{}");
+        tmp.write("assets/levels/bin/level.json", "{}");
         let dir = SceneDir::new(&tmp.0);
         let mut listed = dir.list();
         listed.sort();
         assert_eq!(
             listed,
             vec![
+                "assets/levels/bin/level.json",
                 "assets/other.json",
                 "assets/scene/.hidden.composite",
                 "assets/scene/main.composite",

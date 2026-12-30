@@ -864,7 +864,13 @@ CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (
 -- `id`. `usd_cents` is the charged total (each line's quote rounded up to a
 -- whole credit), `quoted_cents` the quoted total the signed value is sized
 -- from (the oracle rate `oracle_rate` at `oracle_decimals`, the buffer and
--- the cap headroom), `amount_wei` the signed value, `contract` the
+-- the cap headroom), `amount_wei` the signed value, `purchase_wei` the part
+-- of it that is the purchase's (the value without the cap headroom, and no
+-- less than the need the credit was signed for plus the buffer; never above
+-- `amount_wei`): what a first use consumes above it is debited on top of the
+-- charge (`usage_settlements`). NULL on a row signed before the column or by
+-- a build that does not write it, whose first use settles at the charge
+-- alone. `contract` the
 -- CreditsManager and `chain_id` its chain, `credit_hash` the contract's
 -- identity of the credit (the revocation key; the indexed `_creditId` of
 -- CreditUsed), `expires_at` the credit's expiry in the row clock (the
@@ -910,6 +916,7 @@ CREATE TABLE credits.authorizations (
     -- operation with other lines is refused (src/credits/handlers/authorize.rs).
     request_digest text,
     signature_withheld boolean NOT NULL DEFAULT false,
+    purchase_wei numeric(78,0),
     CONSTRAINT authorizations_pkey PRIMARY KEY (id),
     CONSTRAINT authorizations_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT authorizations_status_check CHECK (status IN ('authorized', 'retired', 'released', 'consumed', 'expired')),
@@ -965,17 +972,26 @@ CREATE TABLE credits.authorization_lines (
     CONSTRAINT authorization_lines_position_check CHECK (position >= 0 AND position < 30)
 );
 
--- One ledger effect per CreditUsed log: the exact-once key of settlement
+-- One row per CreditUsed log: the exact-once key of settlement
 -- (src/shop/credits/settlement.rs). The first log of a salt settles the
 -- purchase (`kind = 'purchase'`: the credit's charged usd_cents, the debit
--- the group was quoted); any later log of the same salt is a remainder the
--- buyer spent directly (`kind = 'remainder'`: `value_wei` at the credit's
--- oracle rate, rounded up to whole credits), charged like the purchase so
--- no signed value is ever free (docs/shop/CONTRACTS.md, "No spendable
--- remainder"). `tx_ref` is the ledger spend's reference
--- (`credit-used:<salt>:<block>:<log>`); a replay finds this row and moves
--- nothing. A debit the balance could not cover has no row and is retried by
--- the reconciler.
+-- the group was quoted, under `tx_ref` `credit-used:<salt>`); any later log
+-- of the same salt is a remainder the buyer spent directly
+-- (`kind = 'remainder'`: `value_wei` at the credit's oracle rate, rounded up
+-- to whole credits, under `tx_ref` `credit-used:<salt>:<block>:<log>`),
+-- charged like the purchase so no signed value is ever free
+-- (docs/shop/CONTRACTS.md, "No spendable remainder"). A first log that
+-- consumed more than the purchase's share of the signed value
+-- (`authorizations.purchase_wei`; only a credit signed with cap headroom has
+-- value above it) owes that part too, priced as a remainder: a second ledger
+-- spend, `tx_ref || ':headroom'`. `debited_credits` is what the row's spends
+-- debited: the charge, plus that part once it is debited. `unpaid_credits`
+-- is that part while the wallet cannot cover it (the purchase's hold covers
+-- the charge alone): the reconciler's full pass retries it and moves it into
+-- `debited_credits`, the only update a row takes. NULL everywhere else. A
+-- replay finds this row and moves nothing. A log whose own debit (the
+-- charge, a remainder) the balance could not cover has no row and is retried
+-- by the reconciler.
 CREATE TABLE credits.usage_settlements (
     chain_id bigint NOT NULL,
     block_number bigint NOT NULL,
@@ -988,15 +1004,20 @@ CREATE TABLE credits.usage_settlements (
     tx_ref text NOT NULL,
     settled_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     route_name text,
+    unpaid_credits numeric,
     CONSTRAINT usage_settlements_pkey PRIMARY KEY (chain_id, block_number, log_index),
     CONSTRAINT usage_settlements_address_check CHECK (address ~ '^0x[0-9a-f]{40}$'),
     CONSTRAINT usage_settlements_kind_check CHECK (kind IN ('purchase', 'remainder', 'name_route_other_credit', 'spent_elsewhere')),
     CONSTRAINT usage_settlements_debited_check CHECK (debited_credits >= 0),
-    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit')
+    CONSTRAINT usage_settlements_route_name_check CHECK (route_name IS NULL OR kind = 'name_route_other_credit'),
+    CONSTRAINT usage_settlements_unpaid_check CHECK (unpaid_credits > 0)
 );
 
 -- A credit's settlements (the purchases history's txHash and settled MANA, the reconciler's per-credit sum).
 CREATE INDEX usage_settlements_authorization_idx ON credits.usage_settlements (authorization_id, block_number, log_index);
+-- The full pass's retry set: the purchases whose first use still owes headroom, in log order. Holds only those rows.
+CREATE INDEX usage_settlements_unpaid_idx ON credits.usage_settlements (chain_id, block_number, log_index)
+    WHERE unpaid_credits IS NOT NULL;
 
 -- The NAME routes this node co-signed (src/credits/name_route): `call_hash` is
 -- the manager's own identity hash of the custom external call,
@@ -1287,6 +1308,7 @@ CREATE TABLE credits.usage_index_cursor (
     folded_block_time timestamp without time zone,
     folded_at timestamp without time zone,
     full_replay_started boolean NOT NULL DEFAULT false,
+    handover_block bigint,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT usage_index_cursor_pkey PRIMARY KEY (chain_id),
     CONSTRAINT usage_index_cursor_contract_check CHECK (contract ~ '^0x[0-9a-f]{40}$'),
@@ -1505,7 +1527,11 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
     WHERE retired_at IS NOT NULL AND assets IS NOT NULL;
 
 -- The bake queue of the imposter publications (`explore::imposters::bake_rows`):
--- one row per tile of the bake realm that a replica missed. `queued`: any
+-- one row per archive a replica missed (`version`, `level`, `x`, `y`, `key`: 32
+-- lowercase hex digits), with the URL the missing request named (`realm`),
+-- which the bake loads. A realm has one `queued` row of a tile: its miss of
+-- another key replaces it. Version 0 is a row of the earlier 32-bit keys: its
+-- key names nothing and it is never claimed. `queued`: any
 -- replica inserted it, claimable from `not_before`. `baking`: the lease
 -- holder claimed it (`FOR UPDATE SKIP LOCKED`) and `not_before` is the
 -- claim's expiry; the baker rests an expired row as a failed bake, and any
@@ -1518,14 +1544,16 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
 -- writes nothing, also on a row deleted and inserted again. `rebake` is the
 -- row's class, set by the replica that queued it from the publication ledger
 -- (`ops.file_publications`, one probe of `file_publications_key_bytes_idx`
--- per directory the realm reads): true when an archive of the tile is
--- published under any crc. The claim takes the oldest row that is no rebake,
+-- of the tile's version prefix): true when an archive of the tile is
+-- published in its version under any key. The claim takes the oldest row that is no rebake,
 -- and a rebake only when none is due. A rebake is queued while fewer than
--- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm are queued or
--- baking, a tile never baked while fewer than that many such rows are no
--- rebakes, so at most twice the depth is open across the fleet and rebakes
--- never keep a tile never baked out; both counts read the partial index
--- under an advisory lock of the realm. A bake takes minutes, so writes are a
+-- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm in its version
+-- are queued or baking, a tile never baked while fewer than that many such
+-- rows are first bakes. Each count excludes one running bake of this tile
+-- so its replacement can wait. This bounds open first bakes at depth + 1
+-- and all open rows at 2 * (depth + 1) per realm and version. Both counts
+-- read the partial index under an advisory lock of the realm.
+-- A bake takes minutes, so writes are a
 -- few a minute at most. The hourly sweep scans the table: rested rows of the
 -- last hour plus the failed tiles of the last 7 days. Times are UTC. No FK: a
 -- tile is no row of any other table.
@@ -1543,19 +1571,22 @@ CREATE TABLE ops.imposter_bakes (
     last_error text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     rebake boolean NOT NULL DEFAULT false,
-    CONSTRAINT imposter_bakes_pkey PRIMARY KEY (realm, level, x, y),
+    version smallint NOT NULL DEFAULT 0,
+    key text NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
+    CONSTRAINT imposter_bakes_pkey PRIMARY KEY (version, level, x, y, key),
     CONSTRAINT imposter_bakes_status_check CHECK (status IN ('queued', 'baking', 'resting')),
-    CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 63),
+    CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 255),
     CONSTRAINT imposter_bakes_level_check CHECK (level BETWEEN 0 AND 5),
-    CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0)
+    CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0),
+    CONSTRAINT imposter_bakes_archive_check CHECK (version >= 0 AND key ~ '^[0-9a-f]{32}$')
 );
 -- The open rows, in claim order: the claim and the depth counts.
 CREATE INDEX imposter_bakes_claim_idx ON ops.imposter_bakes (rebake, queued_at, level, x, y)
     WHERE status IN ('queued', 'baking');
 -- The keys of `ops.file_publications` in byte order, whatever the database's
 -- collation: the bake queue's probe for any archive of a tile (the first key
--- at or after `realms/<dir>/<level>/<x>,<y>.`), one per missed tile and
--- directory. One entry per published file.
+-- at or after `v<version>/<level>/<x>,<y>.`), one per missed tile. One entry per
+-- published file.
 CREATE INDEX file_publications_key_bytes_idx ON ops.file_publications (namespace, (key COLLATE "C"));
 -- ==== end section: ops ====
 

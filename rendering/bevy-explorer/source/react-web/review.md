@@ -21,7 +21,7 @@ pnpm run typecheck          # tsc, the app and the shared HUD UI (library/ui/app
 pnpm test                   # tier 1 — the unit tests present at this revision, the shared HUD UI's included
 # With the authorized visual suite and configuration present:
 pnpm run test:visual        # tier 1.5 — visual regression (headless, no engine)
-(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + eslint (must be 0 errors)
+(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + oxlint (must be 0 errors)
 ```
 
 The bridge scene is type-checked by `sdk-commands build`, not bare `tsc` — its tsconfig trips
@@ -55,10 +55,11 @@ room status. An initial `connecting` room stays quiet during ordinary scene cros
 engine reports `not_connected` (still connecting after 30 s) shows as "not connected", and so does
 the avatar connection (`pulse`, "Avatars"), without blocking. `?mockconnectivity=not-connected`
 shows both in the mock HUD.
-The same popup carries the loading's failures (`library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`):
-Connection Error after the loading screen has gone 2 minutes without moving forward, with
-`Exit Application` and, on the web, `Continue` back to the lobby; and Session Ended when the
-engine reports `sessionEnded`, with `Exit Application` only, which stays once shown.
+The same popup reports loading failures (`library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`).
+Connection Error appears after two minutes without progress and offers `Exit Application`
+and, on the web, `Continue` back to the lobby. A World password prompt or a platform ban
+blocking first entry stops the timer. When either clears, the player gets a full two minutes.
+Session Ended stays open once the engine reports `sessionEnded` and only offers `Exit Application`.
 `?mockconnectivity=session-ended` opens Session Ended in the mock HUD.
 
 | Tier | Command | What it proves | Engine? | Deterministic? |
@@ -113,6 +114,16 @@ and `mockWearables=once` only the first, so
 Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.
+The Emotes and Saved Outfits show the same for a failed read (`Couldn't load your emotes`,
+`Couldn't load your outfits`), each with a Retry of its own. The base emotes, which come with a failed
+read, stay in the grid, with `Couldn't load your other emotes` and Retry in the pager's place.
+`backpackLists.test.tsx` there has the
+reads, and `src/test/bridgeCatalog.test.ts` and `src/test/bridgeOutfits.test.ts` the bridge's answers.
+
+Not yet baselined: the map panel's failed reads (`features/map/panel/FailedList.tsx`: `Couldn't load
+the results`, `the events` or `the photos`, with Retry, in place of the lists' own empty states).
+Their contract is tier-1: `library/explorer-core/test/navmap.test.ts` and
+`library/ui/apps/hud/test/hosted/map.page.test.tsx`.
 
 Not yet baselined: the Credits balance (`features/credits`: the lobby's Credits button, which changes the `lobby`
 baseline in `?mock=1`, and the amount in the navigation bar's Shop panel). Its contract is tier-1:
@@ -125,6 +136,9 @@ Connection Error needs its 2 minutes). Their contract is tier-1, in `library/ui/
 Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.tsx`, opened over the
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
+
+Not yet baselined: the performance issue report offer (`features/performance/performanceIssueToast.tsx`,
+a toast; `?mock=1&perfissue=1` shows it). Its contract is tier-1: `library/ui/apps/hud/test/performanceIssueToast.test.tsx`.
 
 Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
 a web link and jumping to coordinates, opened from a link in a chat message, and the web link's also from a
@@ -832,6 +846,33 @@ preview socket; the engine relays it (`textureOptimization`, from `getTextureOpt
   through the session),
   `src/test/bridgeTextureOptimization.test.ts` (the relay).
 
+## Performance issue report offer
+
+The engine decides once that a freeze (one sampled frame of 1 s or more, under a minute) or a low
+frame rate (a 15 s performance sample under 15 FPS) happened, logs it under `perf` and relays it
+(`performanceIssue`, from `getPerformanceIssueStream`, `bridge-scene/src/domains/performanceIssue.ts`);
+the shared HUD's `library/ui/apps/hud/features/performance/performanceIssueToast.tsx` offers to report
+it. Expectations:
+
+- One issue per episode: after one, the engine offers nothing until a sample completes at 15 FPS or
+  more.
+- After the player answers an offer (Report or Dismiss), the HUD shows none for 10 minutes; an offer
+  taken down by a popup or a sign-out holds nothing.
+- One persistent toast under its own key: title, the request to report, what was measured ("The
+  client froze for 2.5 seconds.", "The frame rate averaged 9 FPS."), "Don't show this again", Dismiss
+  (accessible name "Dismiss the performance issue offer") and **Report** (accessible name "Report the
+  performance issue"). Issues while it is up are dropped.
+- **Report** opens the bug report entry (`lib/openBugReport.ts`): the help page on the web, the
+  engine's `support` action on the native HUD.
+- Nothing while a popup is open, on an unattended run, or once "Don't show this again" is ticked
+  (`hud.performanceIssuePromptDismissed`). A popup opening, or the account signing out, takes it down.
+- **Simulate a freeze** in the debug panel's Performance section (`/simulate_freeze`) shows it in a
+  running client, beside the detector's state; `?mock=1&perfissue=1` shows it without an engine.
+- Tests: `library/ui/apps/hud/test/performanceIssueToast.test.tsx` (copy, the pref, Report on web and
+  native through the session, the held offer, the cooldown, the popup, unattended and sign-out rules),
+  `src/test/bridgePerformanceIssue.test.ts` (the relay), the detector's unit tests in
+  `src/perf/performance_issue.rs` and the debug-panel e2e scenario.
+
 ## Auto Graphics message
 
 When Auto Graphics starts lowering graphics for the session, and when it stops, the engine relays what it lowered
@@ -877,8 +918,18 @@ The notifications open one at a time with the rail's own panels. Expectations:
   and the scene editor don't open it, and the session closes it whenever it can't be drawn
   (`notificationsDrawable`). Opening it while HideUi hid the HUD, from a toast for example, brings the HUD
   back. The in-world lobby keeps it under its own bell.
-- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `sidebar.test.tsx`,
-  `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
+- **`events_started`** (an event began): its row and its toast travel to the event
+  (`notifications/notificationTarget.ts` `eventStartTarget`). The notice's `world` says where: `true` to the World
+  its link names, or "This event’s world cannot be reached." when that is not a World's name; `false` to its
+  parcel, whatever the link names. A notice without `world` goes to the World its link names or else to its
+  parcel. Everything open over the world closes once the travel is under way; a pick the startup lobby refuses
+  leaves it open. An event that is over shows "This event has ended." and travels nowhere. In photo mode and the
+  scene editor the toast's click only dismisses it, and the notification stays in the panel.
+- **`badge_granted`**: its row and its toast open the player's own passport on Badges, at that badge
+  (`badgeTarget`).
+- **`user_banned_from_scene`, `user_unbanned_from_scene`**: the scene's name over what changed; no click.
+- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `notifications.clicks.test.tsx`,
+  `notifications.toast.test.tsx`, `sidebar.test.tsx`, `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
 
 ## Rewards
 
@@ -890,14 +941,6 @@ A reward's two notifications, on every host. Expectations:
   Enter, and its toast open the Backpack on Wearables (`notifications/summary.ts` `rewardTarget`). The toast
   does not open the notifications panel. The Backpack is opened through `features/backpack/backpackOpener.ts`,
   which the app sets once and the gift-received popup's GO TO BACKPACK uses too.
-- **`events_started`** (an event began): its row and its toast travel to the event, to the World its link names or
-  else to its parcel (`notifications/notificationTarget.ts` `eventStartTarget`). Everything open over the world
-  closes once the travel is under way; a pick the startup lobby refuses leaves it open. An event that is over
-  shows "This event has ended." and travels nowhere. In photo mode and the scene editor the toast's click only
-  dismisses it, and the notification stays in the panel.
-- **`badge_granted`**: its row and its toast open the player's own passport on Badges, at that badge
-  (`badgeTarget`).
-- **`user_banned_from_scene`, `user_unbanned_from_scene`**: the scene's name over what changed; no click.
 - Tests: `library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx`, `notifications.toast.test.tsx`,
   `rewardPopup*.test.tsx`. `?mock=1` delivers one of each a few seconds after the notifications are first read.
 
@@ -989,7 +1032,8 @@ Expectations:
   first over 300 photos. The zip goes through the same download path as one photo, so on native the CEF
   handler saves it to `Downloads` and the toast names the folder; `download_photo` is sent once
   for each photo in a saved zip. Download and Delete wait while a batch runs. A photo already
-  deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
+  deleted on another device counts as deleted, and the meter then shows the storage read from the service
+  (when that read fails, the delete does). `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused), `mockphotos=<n>` (the reel's
   size, up to 1000; 500 fills the Gallery and the camera) and, with `previousLogin=1`, `mocknoname=1`
   (the signed-in player holds no NAME, so a full Gallery offers one).
@@ -1349,6 +1393,9 @@ Expectations:
   The toast and the panel row show unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
   unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
   `features/notifications/summary.ts`).
+- **The notifications poll runs every 30 s, from a random point after world entry**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_INTERVAL_S`), so a toast or a reward popup may come that much
+  after its notification; opening the panel reads the list at once.
 - **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
   (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
   carries its block's time and is stored minutes later, after newer ones may have arrived
@@ -1395,6 +1442,10 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
 - **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
   crash), and none of those replaces it (`preferFatalError`). A runtime crash in turn replaces a
   dialog that is no crash (`World not found`, `HUD not connected`).
+- **Out of memory**: a runtime crash the watchdog reports with the cause `memory` keeps its Reload
+  and Dismiss, is titled "The world ran out of memory", says what can help, and shows which memory
+  ran out above the original error (`src/test/bootWatchdog.test.ts`, `library/ui/apps/hud/test/error.test.tsx`).
+  Any other crash, a stall with no cause included, does not mention memory.
 - Tests: `library/explorer-core/test/startupWatch.test.ts`, `library/explorer-core/test/preferFatalError.test.ts`,
   `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
   `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`,

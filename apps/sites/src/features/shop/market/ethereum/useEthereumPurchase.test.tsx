@@ -7,12 +7,12 @@ import { parseAbi, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC721_ABI, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { clearIdentity } from "@/data/lib/auth/session";
 import { createEthereumSender } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import type { EthereumWallet } from "./capability";
 import { keptPurchase, persistedEthereumSend } from "./persisted";
 import { UNCONFIRMED_AFTER_MS } from "./purchase";
@@ -204,7 +204,7 @@ describe("useEthereumPurchase", () => {
     const listedAt = (price: bigint, nft: string = land) => {
       const seller = `0x${"5e".repeat(20)}` as const;
       scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, seller, nft, price, 4_000_000_000n]);
-      scriptCall(chain, nft, ERC721_ABI, "ownerOf", seller);
+      scriptSeller(chain, nft, seller);
     };
 
     it("should review the listing it is given when the caller reads again in the same render", async () => {
@@ -225,6 +225,65 @@ describe("useEthereumPurchase", () => {
       listedAt(9n);
       rerender({ purchase: second });
       await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 9n } }));
+    });
+
+    it("should tell once the purchase itself was sent, not its authorization, also with the page left", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const told = vi.fn();
+      const { result, unmount } = renderHook(() => useEthereumPurchase(parcel("5"), env, { onBuySent: () => told(chain.sent.length) }), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "buy"]));
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        unmount();
+        return broadcast(raw);
+      };
+      await act(async () => void result.current.confirm());
+      await waitFor(() => expect(told).toHaveBeenCalled());
+      // Two were out by then: the authorization, which says nothing, and the purchase.
+      expect(told.mock.calls[0]).toEqual([2]);
+    });
+
+    it("should tell while the purchase is on its way, and never the page of an account that signed in after", async () => {
+      const { env: paid, switchTo } = paying();
+      listedAt(5n);
+      // Once the purchase is out, its watch waits here for the test.
+      let look = () => {};
+      const env = { ...paid, sleep: () => (chain.sent.length < 2 ? Promise.resolve() : new Promise<void>((resolve) => (look = resolve))) };
+      const broadcast = chain.broadcast;
+      // The authorization confirms; the purchase stays on its way.
+      let bought: Hex | null = null;
+      chain.broadcast = (raw) => {
+        const hash = broadcast(raw);
+        if (chain.sent.length === 2) chain.receipts.delete((bought = hash));
+        return hash;
+      };
+      const [buyer, other] = [vi.fn(), vi.fn()];
+      const { result, rerender } = renderHook(({ onBuySent }) => useEthereumPurchase(parcel("5"), env, { onBuySent }), { wrapper, initialProps: { onBuySent: buyer } });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "buy"]));
+      await act(async () => void result.current.confirm());
+      await waitFor(() => expect(result.current.send).toMatchObject({ kind: "sending", steps: [{ state: "confirmed" }, { step: "buy", state: "sent" }] }));
+      expect(buyer).toHaveBeenCalled();
+      // The next account's page is drawn before that store is ended. What it still tells is about the account that bought.
+      buyer.mockClear();
+      capability.on = false;
+      wallet.account = `0x${"b2".repeat(20)}`;
+      rerender({ onBuySent: other });
+      chain.receipts.set(bought!, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      await act(async () => look());
+      await waitFor(() => expect(buyer).toHaveBeenCalled());
+      expect(other).not.toHaveBeenCalled();
+      act(() => switchTo(wallet.account));
+    });
+
+    it("should tell it of a purchase found already sent", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const sent: SendRecord = { purchase: purchaseKey(parcel("5"), TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"0b".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: 1_800_000_000_000, outcome: "success", block: "1", settledAt: 1_800_000_000_000 };
+      env.records.write(wallet.account, [sent]);
+      const told = vi.fn();
+      renderHook(() => useEthereumPurchase(parcel("5"), env, { onBuySent: told }), { wrapper });
+      await waitFor(() => expect(told).toHaveBeenCalled());
     });
 
     it("should make its next review from the listing as the page holds it now", async () => {

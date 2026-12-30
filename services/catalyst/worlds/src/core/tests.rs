@@ -9715,6 +9715,13 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
     ) -> Result<Vec<Address>, sqlx::Error> {
         unreachable!("only user notices use this directory")
     }
+    async fn community_role(
+        &self,
+        _: crate::comms::CommunityId,
+        _: &Address,
+    ) -> Result<String, sqlx::Error> {
+        unreachable!("only user notices use this directory")
+    }
     async fn private_messages_privacy(&self, _: &Address) -> Result<String, sqlx::Error> {
         unreachable!("only user notices use this directory")
     }

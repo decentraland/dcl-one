@@ -135,8 +135,6 @@
   --shop-glass-faint: rgba(255, 255, 255, 0.1);
   --shop-flare-amber: #ffbc5b;
   --shop-flare: linear-gradient(157.44deg, #ffbc5b 0%, #ff2d55 50.52%, #c640cd 100%);
-  /* The warm wash behind a warning or a notice in the checkout dialogs. */
-  --shop-warning-wash: rgba(255, 162, 90, 0.3);
   --shop-card-line: rgba(160, 155, 168, 0.25);
   --shop-cerise: linear-gradient(135deg, #ff2d55 0%, #c640cd 100%);
   --shop-amethyst: linear-gradient(180deg, #c640cd 0%, #691fa9 100%);

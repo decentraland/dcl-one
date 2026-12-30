@@ -94,9 +94,7 @@
 }
 
 .note {
-  margin: 0 0 var(--dcl-space-16);
-  color: var(--dcl-text-secondary);
-  font-size: var(--dcl-font-size-body-sm);
+  margin-bottom: var(--dcl-space-16);
 }
 
 /* Saved items, loading or loaded, take the Shop's card grid (Sites' .shop-grid): columns of 220px at least, the

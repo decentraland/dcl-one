@@ -54,11 +54,13 @@ export function NameActions({
 
 export function AssetCard({
   asset,
+  creator,
   href,
   navigate,
   linkComponent
 }: {
   asset: Asset
+  creator?: ShopCardProps['creator']
   href: string
   navigate: Navigate
   linkComponent: ShopCardProps['linkComponent']
@@ -67,6 +69,7 @@ export function AssetCard({
   return (
     <ShopCard
       name={asset.name}
+      creator={creator}
       image={asset.image}
       // The catalogue has no image for a NAME.
       placeholder={asset.category === 'ens' ? <GeneralName size={64} /> : undefined}

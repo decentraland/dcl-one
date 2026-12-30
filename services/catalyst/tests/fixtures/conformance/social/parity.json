@@ -4065,8 +4065,13 @@
       "id": "rpc_stream:RPC:subscribeToFriendConnectivityUpdates",
       "owner": "realtime-voice-and-streams",
       "status": "reviewed",
-      "result": "Real upstream parser and closure-builder captures exercised through production RPC generators; exact encoded output matched for normal and duplicate closure cases. Friendship profile lookup occurs per event, JSON raw events survive missing profiles. Friend initial online only; community no initial replay. Typed per-subscription queues retain exactly 1,000 pending updates: RPC drops oldest, JSON closes on overflow. Mutation publishers await bounded enqueue; actual two-connection NATS bursts deliver 1,000 targeted and 1,000 SQL-routed community updates. Initial and live profiles above 16 KiB retain content under a guarded byte budget, with authorization keyed by the authenticated actor separately from historical public profile identity.",
+      "result": "Real upstream parser and closure-builder captures exercised through production RPC generators; exact encoded output matched for normal and duplicate closure cases. Friendship profile lookup occurs per event, JSON raw events survive missing profiles. By choice, an unreadable profile source leaves the friend's address without a name where the source sends nothing. Friend initial online only; community no initial replay. Typed per-subscription queues retain exactly 1,000 pending updates: RPC drops oldest, JSON closes on overflow. Mutation publishers await bounded enqueue; actual two-connection NATS bursts deliver 1,000 targeted and 1,000 SQL-routed community updates. Initial and live profiles above 16 KiB retain content under a guarded byte budget, with authorization keyed by the authenticated actor separately from historical public profile identity.",
       "evidence": [
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "unreadable_profiles_leave_the_friend_updates_by_address",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
+        },
         {
           "path": "services/catalyst/social/src/rpc/tests/voice_source_cases.rs",
           "test": "all_six_rpc_generators_and_json_mappers_match_executed_source_parsers",
@@ -4135,8 +4140,13 @@
       "id": "rpc_stream:RPC:subscribeToFriendshipUpdates",
       "owner": "realtime-voice-and-streams",
       "status": "reviewed",
-      "result": "Real upstream parser and closure-builder captures exercised through production RPC generators; exact encoded output matched for normal and duplicate closure cases. Friendship profile lookup occurs per event, JSON raw events survive missing profiles. Friend initial online only; community no initial replay. Typed per-subscription queues retain exactly 1,000 pending updates: RPC drops oldest, JSON closes on overflow. Mutation publishers await bounded enqueue; actual two-connection NATS bursts deliver 1,000 targeted and 1,000 SQL-routed community updates.",
+      "result": "Real upstream parser and closure-builder captures exercised through production RPC generators; exact encoded output matched for normal and duplicate closure cases. Friendship profile lookup occurs per event, JSON raw events survive missing profiles. By choice, an unreadable profile source leaves the friend's address without a name where the source sends nothing. Friend initial online only; community no initial replay. Typed per-subscription queues retain exactly 1,000 pending updates: RPC drops oldest, JSON closes on overflow. Mutation publishers await bounded enqueue; actual two-connection NATS bursts deliver 1,000 targeted and 1,000 SQL-routed community updates.",
       "evidence": [
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "unreadable_profiles_leave_the_friend_updates_by_address",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
+        },
         {
           "path": "services/catalyst/social/src/rpc/tests/voice_source_cases.rs",
           "test": "all_six_rpc_generators_and_json_mappers_match_executed_source_parsers",
@@ -4794,11 +4804,21 @@
       "id": "rpc_unary:RPC:getMutualFriends",
       "owner": "friends-settings-blocks",
       "status": "reviewed",
-      "result": "Validates normalized target, reads shared active unblocked friends in address order, and filters unresolved profiles; errors answer an empty page. Public historical profile aliases retain avatar.userId. Single lookups and batch lists preserve the source cache-key and cached-first/fetched ordering, including duplicate aliases; request maps continue matching the wallet key.",
+      "result": "Validates normalized target, reads shared active unblocked friends in address order, and filters unresolved profiles. By choice, a failed read is a remote error where the source answers an empty page, and an unreadable profile source leaves the friends' addresses without names. Public historical profile aliases retain avatar.userId. Single lookups and batch lists preserve the source cache-key and cached-first/fetched ordering, including duplicate aliases; request maps continue matching the wallet key.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/rpc/service/friends.rs",
           "scope": "Source comparison includes upstream handler and underlying friends/settings/database/profile code, not registration alone."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "a_failed_read_of_the_friends_or_blocks_is_an_error_not_an_empty_list",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
+        },
+        {
+          "path": "services/catalyst/social/src/rpc/tests/failures.rs",
+          "test": "unreadable_profiles_leave_the_friends_and_blocked_users_by_address",
+          "scope": "Local regression coverage for a read that fails; the source answer differs."
         },
         {
           "path": "services/catalyst/social/src/rpc/tests/friends.rs",

@@ -77,6 +77,35 @@ describe("when the activity block is drawn at Figma's phone width", () => {
   }, 90_000);
 });
 
+it.each([1280, 390])("keeps the listing rows and pager in place while page 208 loads at %i px", async (width) => {
+  const { listings } = await measure(width);
+  const pending = await page.evaluate<{ heights: number[]; centered: boolean; rowsHeight: number; fits: boolean; total: string }>(`(() => {
+    const table = document.querySelector('#frame-pending [data-testid="item-activity"]');
+    const nav = table.querySelector("nav[data-layout]");
+    return {
+      heights: [...table.querySelectorAll('[data-testid="activity-placeholder"]')].map(r => Math.round(r.getBoundingClientRect().height)),
+      centered: [...table.querySelectorAll('[data-testid="activity-placeholder"]')].every(row => {
+        const bar = row.firstElementChild.getBoundingClientRect();
+        const outer = row.getBoundingClientRect();
+        return Math.abs(bar.top - outer.top - (outer.bottom - bar.bottom)) <= 1;
+      }),
+      rowsHeight: table.querySelector('[role="rowgroup"]').offsetHeight,
+      fits: nav.scrollWidth <= nav.clientWidth && nav.getBoundingClientRect().right <= innerWidth
+        && nav.parentElement.querySelector("p").scrollWidth <= nav.parentElement.querySelector("p").clientWidth
+        && [...nav.querySelectorAll("button")].every((button) => {
+          const box = button.getBoundingClientRect();
+          return box.left >= nav.getBoundingClientRect().left && box.right <= nav.getBoundingClientRect().right;
+        }),
+      total: nav.parentElement.querySelector("p").innerText,
+    };
+  })()`);
+  expect(pending.total).toBe("Showing 1036-1040 of 1040");
+  expect(pending.heights).toEqual(Array(5).fill(listings.row));
+  expect(pending.centered).toBe(true);
+  expect(pending.rowsHeight).toBe(await page.evaluate<number>(`document.querySelector('#frame-listings [role="rowgroup"]').offsetHeight`));
+  expect(pending.fits).toBe(true);
+});
+
 async function measureEmpty(width: number): Promise<Record<string, { height: number; empty: string | null }>> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
   await page.load();

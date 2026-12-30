@@ -66,10 +66,26 @@ export async function postSceneBan<T = unknown>(
   });
 }
 
-export async function getSceneBans(): Promise<Result<SceneBansListResponse, string>> {
-  return wrapSignedFetch<SceneBansListResponse>({
-    url: URLS().SCENE_BAN,
-  });
+/** Every ban of the scene, newest first, and how many there are. The server answers them in pages. */
+export async function getSceneBans(): Promise<
+  Result<{ bans: SceneBanUser[]; total: number }, string>
+> {
+  const bans = new Map<string, SceneBanUser>();
+  let rows = 0;
+  let total = 0;
+  for (;;) {
+    const [error, page] = await wrapSignedFetch<Partial<SceneBansListResponse>>({
+      url: rows ? `${URLS().SCENE_BAN}?offset=${rows}` : URLS().SCENE_BAN,
+    });
+    if (error !== null && !rows) return [error, null];
+    const results = page?.results ?? [];
+    total = page?.total ?? total;
+    const known = bans.size;
+    for (const ban of results) bans.set(ban.bannedAddress, ban);
+    rows += results.length;
+    // A page with nothing new ends it too: a server can ignore the offset, and a later page can fail.
+    if (bans.size === known || rows >= total) return [null, { bans: [...bans.values()], total }];
+  }
 }
 
 export async function deleteSceneBan<T = unknown>(address: string) {

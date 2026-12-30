@@ -1873,9 +1873,9 @@ async fn mirrored_rows_never_overwrite_a_local_trade_and_the_routes_serve_them()
         trade["received"],
         json!([{ "assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "extra": "", "amount": "150000000000000000000", "beneficiary": "0x747c6f502272129bf1ba872a1903045b837ee86c" }])
     );
-    assert!(
-        trade.get("status").is_none(),
-        "no mv_trades in v2: no status"
+    assert_eq!(
+        trade["status"], "unknown",
+        "no published verdict settles it yet"
     );
 
     let (status, body) = get_json(
@@ -2152,9 +2152,16 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     let pool = &state.pool;
     let t = tag();
     // 2 full pages and a short one: 205 trades, newest first.
-    let heads: Vec<Value> = (0..205)
+    let mut heads: Vec<Value> = (0..205)
         .map(|i| head(&t, i, 1_733_691_667_473 - i as i64))
         .collect();
+    // A trade already signed elsewhere remains visible even if a new
+    // local submission with the same expiry would be refused.
+    let distant = chrono::Utc::now() + chrono::Duration::days(800);
+    heads[0]["expires_at"] = json!(distant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    heads[0]["checks"]["expiration"] = json!(distant.timestamp_millis());
+    let id = uuid::Uuid::parse_str(heads[0]["id"].as_str().unwrap()).unwrap();
+    let path = format!("/v1/trades/{id}");
     let up = FakeUpstream::new(heads, Some(100), false);
     let upstream = serve_fake(up.clone()).await;
     let jobs = crate::jobs::Jobs::new();
@@ -2244,6 +2251,24 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         crate::http::Outbound::for_tests(),
         settings,
     ));
+    let stored: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM shop.trades WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored.and_utc().timestamp_millis(),
+        distant.timestamp_millis()
+    );
+
+    let (status, body) = get_json(router(visible.clone()), &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["checks"]["expiration"],
+        distant.timestamp_millis()
+    );
+
     let (status, body) = get_json(router(visible), "/v1/trades-mirror").await;
     assert_eq!(status, StatusCode::OK);
     let d = &body["data"];

@@ -7,7 +7,7 @@ import { ShopManaMark } from '@dcl/one-ui'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
-import { formatMana } from '@shop/model/money'
+import { formatMana, formatManaCardPrice } from '@shop/model/money'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import styles from './PriceTag.module.css'
 
@@ -22,7 +22,7 @@ export function PriceTag({
   coin?: 'mark' | 'full'
   network?: 'ethereum' | 'polygon'
 }): React.JSX.Element {
-  const manaMark = <ShopManaMark size={size} network={network} />
+  const manaMark = <ShopManaMark size={size} network={network} className={styles.mark} />
   switch (price.kind) {
     case 'credits':
       return (
@@ -37,13 +37,16 @@ export function PriceTag({
           )}
         </span>
       )
-    case 'mana':
+    case 'mana': {
+      // Two decimals at most, rounded up, and an amount under 0.01 by its first two digits, so 1.239 reads 1.24 and
+      // 0.001 MANA is not free; the exact amount stays in the title.
       return (
-        <span title={`${formatMana(price.mana, { group: true })} MANA`}>
+        <span className={styles.amount} title={`${formatMana(price.mana, { group: true })} MANA`}>
           {manaMark}
-          {formatMana(price.mana, { group: true, decimals: 2 })}
+          {formatManaCardPrice(price.mana)}
         </span>
       )
+    }
     case 'manaAtCheckout':
       return (
         <span>

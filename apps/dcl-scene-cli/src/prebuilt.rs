@@ -50,6 +50,12 @@ pub fn locate(project: &Project) -> Option<Prebuilt> {
     })
 }
 
+/// What the installed chunks publish, as their manifest says.
+pub fn manifest_of(chunks: &Prebuilt) -> Option<dcl_scene_authoring::prebuilt::RegistryManifest> {
+    let raw = std::fs::read_to_string(chunks.registry.as_ref()?).ok()?;
+    dcl_scene_authoring::prebuilt::RegistryManifest::parse(&raw).ok()
+}
+
 /// The smart chunk holds the runtime that starts a scene's scripts.
 /// An editor scene's entrypoint calls `initAssetPacks`; a scene can also import
 /// `@dcl/asset-packs/dist/scene-entrypoint` from its own source with no
@@ -163,7 +169,7 @@ pub async fn build_chunks(dir: &Path, out_core: &Path, out_smart: &Path) -> Resu
     };
 
     let core_keys = split::core_registry_keys(&project);
-    let smart_keys = split::smart_registry_keys();
+    let smart_keys = split::published_smart_keys(&project);
 
     let slot = write(
         "composite-slot.js",
@@ -194,7 +200,7 @@ pub async fn build_chunks(dir: &Path, out_core: &Path, out_smart: &Path) -> Resu
         .why("@dcl/sdk-commands/dist/logic/runtime-script.js did not resolve"))
     })?;
     let real_utils = write("script-utils.js", &script_utils)?;
-    let smart_entry = write("smart-registry.js", &split::registry_module(smart_keys))?;
+    let smart_entry = write("smart-registry.js", &split::registry_module(&smart_keys))?;
     let mut smart_aliases = Vec::new();
     if let Some(ap) = project
         .node_module("@dcl/asset-packs")

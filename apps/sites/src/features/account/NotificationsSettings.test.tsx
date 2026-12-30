@@ -157,6 +157,13 @@ describe("NotificationsSettings", () => {
         expect(second!.getAttribute("aria-expanded")).toBe("false");
       });
 
+      it("should list no group for the Credits reminders, which nothing sends", () => {
+        const groups = screen.getAllByRole("button").filter((button) => button.hasAttribute("aria-expanded"));
+        expect(groups.map((button) => button.textContent)).toEqual([
+          "Shop", "Events", "Giveaway and Rewards", "DAO", "Worlds", "In-World Streaming", "Tips", "Referrals",
+        ]);
+      });
+
       it("should show the address as confirmed", () => {
         expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("jane.doe@example.com");
         expect(screen.getByText("confirmed")).toBeTruthy();
@@ -240,6 +247,7 @@ describe("NotificationsSettings", () => {
       let server: SubscriptionResponse;
 
       beforeEach(async () => {
+        details.message_type.credits_reminder_usage = { email: true, in_app: false };
         server = confirmed;
         api.fetchSubscription.mockImplementation(async () => server);
         api.putSubscription.mockImplementation(async (_identity, next: SubscriptionDetails) => {
@@ -262,6 +270,11 @@ describe("NotificationsSettings", () => {
         const [, sent] = api.putSubscription.mock.calls[0]!;
         expect(sent.message_type.bid_received).toEqual({ email: true, in_app: true });
         expect(sent.message_type.item_sold).toEqual({ email: true, in_app: true });
+      });
+
+      it("should keep the stored choice of a type the page does not list", () => {
+        const [, sent] = api.putSubscription.mock.calls[0]!;
+        expect(sent.message_type.credits_reminder_usage).toEqual({ email: true, in_app: false });
       });
 
       it("should show the type on once read again, with no failure", async () => {

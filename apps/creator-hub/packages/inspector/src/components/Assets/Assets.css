@@ -86,6 +86,10 @@
   flex: none;
 }
 
+.Assets .Assets-tabs > .tab > div.underlined .levels-icon {
+  color: var(--level);
+}
+
 .Assets .Assets-tabs > .tab span {
   font-size: 14px;
   font-weight: 600;

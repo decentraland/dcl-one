@@ -49,7 +49,7 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
   )
 }
 
-/** One desktop row of the six-column grid. */
+/** One full row at the grid’s widest layout. */
 const LOADING_CARDS = 6
 
 export function ProfileCommunities({
