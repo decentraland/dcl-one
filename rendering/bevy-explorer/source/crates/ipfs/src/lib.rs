@@ -1244,6 +1244,11 @@ pub struct IpfsContext {
 }
 
 impl IpfsContext {
+    /// Files deployed by this entity, without the client's fallback to remote URLs.
+    pub fn content_map(&self, entity: &str) -> Option<&ContentMap> {
+        self.entities.get(entity).map(|entity| &entity.collection)
+    }
+
     /// The prefix an entity's content hashes are fetched under (`{prefix}{hash}`): the
     /// `baseUrl` its urn carried, else the realm's contents endpoint.
     fn contents_base_url(&self, hash: &str) -> Option<String> {

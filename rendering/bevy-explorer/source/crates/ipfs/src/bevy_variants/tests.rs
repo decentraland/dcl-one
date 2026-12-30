@@ -345,6 +345,31 @@ async fn a_near_lod_descriptor_comes_from_the_variants_base() {
 }
 
 #[tokio::test]
+async fn server_preloads_share_the_near_descriptor_without_enabling_variants() {
+    let (io, dir) = io_with_cache("server-lod-descriptor");
+    assert!(io.server_lod_descriptor(SCENE).is_none());
+    io.context.write().await.about = Some(ServerAbout {
+        content: Some(EndpointConfig {
+            healthy: true,
+            public_url: "https://peer.example/content".to_owned(),
+        }),
+        ..Default::default()
+    });
+    let path = io.server_lod_descriptor(SCENE).unwrap();
+    let url = path.to_url(&*io.context.read().await).unwrap();
+    assert!(io.bevy_lod_descriptor(SCENE).is_none());
+    for scene in ["b64-local", "../other", "https://example.org/model.glb"] {
+        assert!(io.server_lod_descriptor(scene).is_none());
+    }
+    io.set_bevy_variants_base(
+        Some(&base_domain::service(base_domain::Service::AbgenCdn)),
+        "test",
+    );
+    assert_eq!(Some(url), io.bevy_lod_descriptor(SCENE));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn a_far_lod_is_offered_with_a_base_on_an_eligible_scene_and_bc() {
     let (mut io, dir) = io_with_cache("far-lod");
     assert_eq!(

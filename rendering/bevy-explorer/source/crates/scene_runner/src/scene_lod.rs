@@ -693,6 +693,17 @@ pub struct Descriptor {
     assets: Vec<DescriptorAsset>,
 }
 
+impl Descriptor {
+    /// A server needs one load per model even when it has many placements.
+    pub(crate) fn model_hashes(&self) -> HashSet<&str> {
+        self.assets
+            .iter()
+            .take(MAX_STAND_IN_MODELS)
+            .map(|a| a.hash.as_str())
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 struct DescriptorAsset {
     hash: String,
@@ -737,7 +748,7 @@ impl DescriptorAsset {
 
 /// Reads a descriptor; picked by the asset type, whatever the url's extension.
 #[derive(Default)]
-struct DescriptorLoader;
+pub(crate) struct DescriptorLoader;
 
 impl AssetLoader for DescriptorLoader {
     type Asset = Descriptor;

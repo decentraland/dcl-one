@@ -78,6 +78,10 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
     if let Some(step) = step {
         files.insert_asset(&step_path(), step);
     }
+    app_with_files(files)
+}
+
+fn app_with_files(files: Dir) -> App {
     let mut app = App::new();
     app.register_asset_source(
         AssetSourceId::Default,
@@ -89,7 +93,6 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
     );
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Gltf>()
-        .init_resource::<MonotonicTimestamp<PbAssetLoadLoadingState>>()
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
                 false,
@@ -101,10 +104,8 @@ fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
                 1,
                 tokio::sync::mpsc::unbounded_channel().0,
             )),
-        })
-        .add_observer(asset_load_on_insert)
-        .add_observer(asset_load_on_replace)
-        .add_systems(Update, verify_preload_state);
+        });
+    register_preload_systems(&mut app);
     app.world().resource::<IpfsResource>().add_collection(
         SCENE.to_owned(),
         ContentMap::new_single(STEP_FILE.to_owned(), STEP_HASH.to_owned()),
@@ -322,6 +323,184 @@ fn an_app_without_a_render_app_reports_a_file_the_scene_lacks_not_found() {
         reported_for(&app, asset_load, STEP_FILE).last(),
         Some(&LoadingState::Finished)
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn server_preloads_only_requested_placements_until_startup_ends() {
+    // The server-mode latch is process-wide and irreversible.
+    const CHILD: &str = "DCL_TEST_SERVER_PRELOAD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("server_preloads_only_requested_placements_until_startup_ends")
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    common::structs::set_server_mode();
+    for available in [true, false] {
+        check_server_preloads(available);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_server_preloads(available: bool) {
+    let files = Dir::default();
+    let mut app = app_with_files(files.clone());
+    app.insert_resource(NoRenderApp);
+    let ipfs = &app.world().resource::<IpfsResource>().inner;
+    ipfs.add_collection(
+        SCENE.to_owned(),
+        ContentMap::from_content(
+            [
+                ("a.glb", "a"),
+                ("alias.glb", "a"),
+                ("unplaced.glb", "b"),
+                ("unrequested.glb", "c"),
+                (STEP_FILE, STEP_HASH),
+            ]
+            .map(|(f, h)| (f.to_owned(), h.to_owned())),
+        ),
+        Some(ipfs::IpfsModifier {
+            base_url: Some("https://peer.example/contents/".into()),
+        }),
+        None,
+    );
+    let path = PathBuf::from(&ipfs.server_lod_descriptor(SCENE).unwrap());
+    let assets = ["a", "a", "c", STEP_HASH, "unknown"].map(|hash| {
+        serde_json::json!({
+            "hash": hash,
+            "position": {"x":0, "y":0, "z":0},
+            "rotation": {"x":0, "y":0, "z":0, "w":1},
+            "scale": {"x":1, "y":1, "z":1}
+        })
+    });
+    if available {
+        files.insert_asset(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"assets": assets})).unwrap(),
+        );
+    }
+    let entity = spawn_asset_load_of_step(&mut app);
+    let root = app.world().get::<ContainerEntity>(entity).unwrap().root;
+    let request = || AssetLoad {
+        assets: [
+            "A.glb",
+            "alias.glb",
+            "unplaced.glb",
+            STEP_FILE,
+            "missing.glb",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    };
+    app.world_mut().entity_mut(entity).insert(request());
+    assert_eq!(
+        reported_for(&app, entity, "A.glb"),
+        [LoadingState::Loading, LoadingState::Finished]
+    );
+    assert_eq!(
+        reported_for(&app, entity, "missing.glb").last(),
+        Some(&LoadingState::NotFound)
+    );
+
+    let server = app.world().resource::<AssetServer>().clone();
+    let model = |file: &str| {
+        server.get_handle::<Gltf>(PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+            SCENE.to_owned(),
+            file.to_owned(),
+        ))))
+    };
+    assert!(server.get_handle::<Descriptor>(path.clone()).is_some());
+    let deadline = Instant::now() + LOAD_SETTLE_DEADLINE;
+    if !available {
+        while server.get_handle::<Descriptor>(path.clone()).is_some() {
+            app.update();
+            assert!(
+                Instant::now() < deadline,
+                "missing descriptor never released"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(model("a.glb").is_none());
+        assert_eq!(
+            reported_for(&app, entity, "A.glb"),
+            [LoadingState::Loading, LoadingState::Finished]
+        );
+        return;
+    }
+
+    // Replacing the list before the descriptor arrives cancels the old selection.
+    app.world_mut().entity_mut(entity).insert(AssetLoad {
+        assets: vec!["unplaced.glb".to_owned()],
+    });
+    while server.get_handle::<Descriptor>(path.clone()).is_some() {
+        app.update();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(model("a.glb").is_none());
+    app.world_mut().entity_mut(entity).insert(request());
+    while model("a.glb").is_none() {
+        app.update();
+        assert!(
+            Instant::now() < deadline,
+            "the placed model was never requested"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for skipped in [
+        "alias.glb",
+        "unplaced.glb",
+        "unrequested.glb",
+        "missing.glb",
+    ] {
+        assert!(model(skipped).is_none(), "{skipped}");
+    }
+    assert!(held_step(&app).is_none());
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .tick_number = crate::renderer_context::STARTUP_TICKS + 1;
+    app.update();
+    app.update();
+    assert!(model("a.glb").is_none());
+    app.world_mut().entity_mut(entity).insert(request());
+    assert!(server.get_handle::<Descriptor>(path).is_none());
+}
+
+#[test]
+fn headless_reports_every_terminal_state_up_to_the_event_history_limit() {
+    for count in [50, 51, 100] {
+        let mut app = app_without_a_render_app();
+        let entity = spawn_asset_load_of_step(&mut app);
+        let mut assets = vec![STEP_FILE.to_owned()];
+        assets.extend((1..count).map(|i| format!("missing-{i}.glb")));
+        app.world_mut().entity_mut(entity).insert(AssetLoad {
+            assets: assets.clone(),
+        });
+
+        let reports = reported_states(&app, entity);
+        let terminal: Vec<_> = reports
+            .iter()
+            .filter(|report| report.current_state() != LoadingState::Loading)
+            .map(|report| (report.asset.as_str(), report.current_state()))
+            .collect();
+        assert_eq!(terminal.len(), count);
+        for (file, (asset, state)) in assets.iter().zip(terminal) {
+            assert_eq!(asset, file);
+            assert_eq!(
+                state,
+                if file == STEP_FILE {
+                    LoadingState::Finished
+                } else {
+                    LoadingState::NotFound
+                }
+            );
+        }
+    }
 }
 
 #[test]
