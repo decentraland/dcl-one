@@ -78,12 +78,21 @@ function evalLiteral(init: AstNode | undefined): string | number | boolean | und
   return undefined;
 }
 
+/** The digits of a hex color such as `#ff0000`, `#f00` or `#ff000080`; undefined for any other text. */
+function hexDigits(raw: string): string | undefined {
+  const hex = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(hex)) return hex.replace(/./g, '$&$&');
+  return /^([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex) ? hex : undefined;
+}
+
+/** Whether a default the user typed can be written as a value of `type`. An empty one stands for the type's own default. */
+export function isValidDefault(type: string, raw: string): boolean {
+  return type !== 'Color4' || raw === '' || hexDigits(raw) !== undefined;
+}
+
 /** The color a hex text such as `#ff0000` names, as an object literal; anything else is the default color. */
 function colorLiteral(raw: string, alpha: boolean): string {
-  let hex = raw.trim().replace(/^#/, '');
-  if (/^[0-9a-f]{3}$/i.test(hex)) hex = hex.replace(/./g, '$&$&');
-  const valid = /^([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex);
-  const { r, g, b, a } = parseHexColor(valid ? hex : 'ffffff');
+  const { r, g, b, a } = parseHexColor(hexDigits(raw) ?? 'ffffff');
   const channels = Object.entries(alpha ? { r, g, b, a } : { r, g, b });
   return `{ ${channels.map(([key, n]) => `${key}: ${Number(n.toFixed(3))}`).join(', ')} }`;
 }
@@ -207,13 +216,46 @@ export function findStateNodes(program: AstNode): StateNodes {
   return { object, interfaceBody };
 }
 
+/** The members of the type of `state`, for reading: also through an alias, an intersection or `Readonly<…>`, where the editor can't change them. */
+function stateMembers(program: AstNode): AstNode[] {
+  const declared = new Map<string, AstNode>();
+  for (const stmt of (program.body ?? []) as AstNode[]) {
+    const decl = declOf(stmt);
+    if (decl?.type === 'TSInterfaceDeclaration' || decl?.type === 'TSTypeAliasDeclaration') {
+      declared.set(decl.id.name as string, decl);
+    }
+  }
+  const seen = new Set<string>();
+  const named = (name: string): AstNode[] => {
+    const decl = declared.get(name);
+    if (!decl || seen.has(name)) return [];
+    seen.add(name);
+    return decl.type === 'TSInterfaceDeclaration'
+      ? (decl.body.body as AstNode[])
+      : membersOf(decl.typeAnnotation);
+  };
+  const membersOf = (type: AstNode | undefined): AstNode[] => {
+    if (type?.type === 'TSTypeLiteral') return type.members as AstNode[];
+    if (type?.type === 'TSParenthesizedType') return membersOf(type.typeAnnotation);
+    if (type?.type === 'TSIntersectionType') return (type.types as AstNode[]).flatMap(membersOf);
+    const name = type?.typeName?.name as string | undefined;
+    if (!name) return [];
+    if (!declared.has(name) && ['Readonly', 'Partial', 'Required'].includes(name)) {
+      return membersOf(type?.typeArguments?.params?.[0]);
+    }
+    return named(name);
+  };
+  const annotation = annotationOf(stateDeclaratorOf(program));
+  return annotation ? membersOf(annotation) : named('State');
+}
+
 /** Read the bindable variables declared by the state convention, typed from the interface or inferred from the initializer. */
 export function readStateVariables(program: AstNode): StateVar[] {
-  const { object, interfaceBody } = findStateNodes(program);
+  const { object } = findStateNodes(program);
   if (!object) return [];
 
   const typeByName = new Map<string, string>();
-  for (const m of (interfaceBody?.body ?? []) as AstNode[]) {
+  for (const m of stateMembers(program)) {
     if (m.type === 'TSPropertySignature' && m.key?.type === 'Identifier') {
       const t = tsAnnotationToType(m.typeAnnotation?.typeAnnotation as AstNode);
       if (t) typeByName.set(m.key.name as string, t);
@@ -378,7 +420,10 @@ export function setStatePropertyValue(
   if (!loc.prop) return [];
   const value = loc.prop.value as AstNode;
   const stateType = annotationOf(stateDeclaratorOf(program));
-  const annotation = (loc.member?.typeAnnotation?.typeAnnotation ??
+  const member = stateMembers(program).find(
+    m => m.type === 'TSPropertySignature' && keyNameOf(m) === name,
+  );
+  const annotation = (member?.typeAnnotation?.typeAnnotation ??
     (stateType && openValueType(stateType))) as AstNode | undefined;
   const text =
     type === 'Color4' && !takesAlpha(annotation, value)

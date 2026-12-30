@@ -349,6 +349,42 @@ namespace Icons.Small {
   });
 
   it.each([
+    ['a type', 'type', 'namespace T { export type Hud = Parameters<typeof Hud>[0] }'],
+    ['an interface', 'type', 'namespace T { interface Hud { of: typeof Hud } }'],
+    ['a value', 'value', 'namespace T { const Hud = 1; const b = Hud; type C = Hud }'],
+  ])(
+    'should follow a rename in a namespace that declares only %s by that name',
+    async (_, kind, code) => {
+      await write(HUD, `${component('Hud')}\n${code}\n`);
+      await open(HUD);
+
+      await renameRoot(HUD, 'Menu');
+
+      const renamed =
+        kind === 'type'
+          ? code.replace('typeof Hud', 'typeof Menu')
+          : code.replace('type C = Hud', 'type C = Menu');
+      expect(await read('src/ui/Menu.tsx')).toBe(`${component('Menu')}\n${renamed}\n`);
+    },
+  );
+
+  it('should keep the name of the GUI in a file with the new name in a namespace', async () => {
+    const code = `${component('Panel')}
+namespace Icons {
+  export const Menu = () => null
+  export const icon = () => <Hud />
+}
+`;
+    await write(HUD, component('Hud'));
+    await write(PANEL, `import { Hud } from '../../ui/Hud'\n${code}`);
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read(PANEL)).toBe(`import { Menu as Hud } from '../../ui/Menu'\n${code}`);
+  });
+
+  it.each([
     ['a parameter by that name', 'export function f(Hud: number) {\n  return Hud\n}'],
     ['an optional parameter by that name', 'export function f(Hud?: number) {\n  return Hud\n}'],
     ['a parameter typed by the name', 'export const f = (Hud: Hud) => Hud'],
@@ -420,6 +456,23 @@ describe('when a color or a list is given a default', () => {
     await setStateVariableValue('items', 'string[]', 'bow');
     expect(state.source).toContain('tint: { r: 0, g: 0, b: 1, a: 1 }');
     expect(state.source).toMatch(/items: \[['"]bow['"]\]/);
+  });
+});
+
+describe('when an existing color is given a default that is no color', () => {
+  it('should keep the color and say why', async () => {
+    await write(HUD, component('Hud'));
+    await open(HUD);
+    await addBindVariable('tint', 'Color4', '#ff0000');
+    const source = state.source;
+
+    await setStateVariableValue('tint', 'Color4', '#ff00');
+    expect(state.source).toBe(source);
+    expect(state.error).toContain('#ff00');
+
+    await setStateVariableValue('tint', 'Color4', '#00f');
+    expect(state.source).toContain('tint: { r: 0, g: 0, b: 1, a: 1 }');
+    expect(state.error).toBeNull();
   });
 });
 

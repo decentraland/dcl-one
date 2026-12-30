@@ -14,6 +14,7 @@ import {
   addStateProperty,
   canEditStateType,
   findStateNodes,
+  isValidDefault,
   removeStateProperty,
   setStatePropertyType,
   setStatePropertyValue,
@@ -561,6 +562,12 @@ export async function setStateVariableValueUnlocked(
   rawDefault: string,
 ): Promise<void> {
   if (!state.program) return;
+  if (!isValidDefault(type, rawDefault)) {
+    set({
+      error: `Can't set ${name} to ${rawDefault}: type a hex color, such as #ff0000.`,
+    });
+    return;
+  }
   const edits = setStatePropertyValue(state.program as any, name, type, rawDefault);
   if (edits.length) await applySourceEdits(edits);
 }

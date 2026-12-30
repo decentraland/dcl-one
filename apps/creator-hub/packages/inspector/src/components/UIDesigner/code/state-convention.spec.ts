@@ -32,6 +32,38 @@ describe('when reading the typed state convention', () => {
   });
 });
 
+describe('when the type of state is built from an interface', () => {
+  const types = (annotation: string, more = '') => {
+    const src = `interface State { score: number }\n${more}\nconst state: ${annotation} = { score: START }`;
+    return readStateVariables(prog(src)).map(v => v.type);
+  };
+
+  it.each([
+    ['Readonly<State>'],
+    ['(Partial<State>)'],
+    ['State & Extra', 'interface Extra { lives: number }'],
+    ['Alias', 'type Alias = Readonly<State>'],
+    ['{ score: number }'],
+  ])('should read the types of the variables through %s', (annotation, more) => {
+    expect(types(annotation, more)).toEqual(['number']);
+  });
+
+  it.each([
+    ['Record<string, State>'],
+    ['Record<string, any>'],
+    ['Loop', 'type Loop = Loop & Loop'],
+  ])('should not take %s for the interface', (annotation, more) => {
+    expect(types(annotation, more)).toEqual(['string']);
+  });
+
+  it('should write a default and an alpha that fit it', () => {
+    const src =
+      'interface State { score: number; tint: { r: number; g: number; b: number; a?: number } }\nconst state: Readonly<State> = { score: START, tint: { r: 1, g: 1, b: 1 } }';
+    const next = applyEdits(src, setStatePropertyValue(prog(src), 'tint', 'Color4', '#ff000080'));
+    expect(next).toContain('tint: { r: 1, g: 0, b: 0, a: 0.502 }');
+  });
+});
+
 describe('when writing a new state property', () => {
   it('should add to a non-empty object and its interface', () => {
     const src =
