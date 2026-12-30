@@ -3549,9 +3549,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           welcomeRef.current = null
           break
         }
-        case 'sceneInfo':
+        case 'sceneInfo': {
           setSceneTitle(msg.title)
-          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
+          const sceneWorld = worldOfRealmReport(msg.baseUrl ?? '', msg.realm ?? '')
+          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: sceneWorld ?? msg.realm ?? '' })
           {
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
@@ -3570,14 +3571,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             setSceneHash(msg.scene)
             setPermissionRules(null)
           }
-          if (msg.title !== '' && msg.parcel != null && msg.realm && !msg.preview && (msg.genesis || msg.realm.includes('.'))) {
-            const key = `${msg.realm}|${msg.title}`
-            if (key !== visitedTitle.current) {
+          if (msg.title !== '' && msg.parcel != null && !msg.preview) {
+            const realm = msg.genesis ? msg.realm : sceneWorld
+            const key = `${realm ?? ''}|${msg.title}`
+            if (realm && key !== visitedTitle.current) {
               visitedTitle.current = key
-              recordVisit({ realm: msg.realm, genesis: msg.genesis === true, parcel: msg.parcel }).catch(() => undefined)
+              recordVisit({ realm, genesis: msg.genesis === true, parcel: msg.parcel }).catch(() => undefined)
             }
           }
           break
+        }
         case 'placesAt':
         case 'placeSearch':
         case 'placeLike':

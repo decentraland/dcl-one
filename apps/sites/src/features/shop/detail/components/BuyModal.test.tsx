@@ -2,7 +2,8 @@
 import "../../test-setup";
 // Buy now's dialog over the cart's own fakes (checkout/demo): the screens upstream's BuyModal shows, and that the
 // purchase goes through the cart's checkout without ever touching the buyer's cart.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { purchasesArrived, resetConfirmedForTests, updatePurchase, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -146,6 +147,7 @@ const leaving = () => {
 };
 
 describe("the dialog on a resale, which only MANA pays", () => {
+  afterEach(() => resetConfirmedForTests());
   const RESALE: DemoLine = { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" };
   const buyResale = (session: "web2" | "web3", wei: bigint, opts: Opts = {}) => {
     onTestFinished(marketplaceOn());
@@ -176,6 +178,8 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(authorizations(demo)).toHaveLength(0);
     // The buyer's own cart never held it.
     expect(demo.cart.getSnapshot().lines).toEqual([]);
+    // My items has it at once.
+    expect(renderHook(() => usePurchases()).result.current).toEqual([expect.objectContaining({ kind: "token", standing: "done", account: BOOK.buyer.toLowerCase() })]);
   });
 
   /** From `end` on the node says the listing is over: its trade reads `status`, and it is offered no more. */
@@ -330,6 +334,54 @@ describe("the dialog on a resale, which only MANA pays", () => {
     await waitFor(() => expect(check).toBeEnabled(), { timeout: 5000 });
     await act(async () => fireEvent.click(check));
     expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
+  it.each([
+    ["reloaded", true, "Your purchase was successful!"],
+    ["still open", false, "Your purchase was successful! You can find it in My Items."],
+  ])("opened again on a page %s since the press, it says what My items has once the purchase confirms", async (_page, reloaded, says) => {
+    onTestFinished(marketplaceOn());
+    const listing = endingListing("sold");
+    const first = renderBuy({ session: "web2", balanceCents: 0, confirm: "none" }, { item: RESALE, tweak: (d) => {
+      holdMana(10n ** 21n)(d);
+      listing.tweak(d);
+    } });
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    listing.end();
+    first.unmount();
+    resetBuyNowCarts();
+    if (reloaded) resetConfirmedForTests();
+    const asked = vi.spyOn(first.demo.services, "fetchOffers" as never);
+    render(
+      <DemoShell demo={first.demo} path={PATH}>
+        <ShopManaHeldContext.Provider value={true}>
+          <BuyModal line={first.line} returnPath={PATH} onClose={() => {}} />
+        </ShopManaHeldContext.Provider>
+      </DemoShell>,
+    );
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    const pending = await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    expect(screen.queryByTestId("buy-error")).toBeNull();
+    first.demo.relay.state.confirm = "success";
+    const check = within(pending).getByRole("button", { name: "Check again" });
+    await waitFor(() => expect(check).toBeEnabled(), { timeout: 5000 });
+    await act(async () => fireEvent.click(check));
+    expect((await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).textContent).toContain(says);
+    await waitFor(() => expect(screen.getByTestId("buy-modal-status").textContent).toBe(says));
+    const { result } = renderHook(() => usePurchases());
+    expect(result.current).toHaveLength(reloaded ? 0 : 1);
+    if (reloaded) return;
+    // It says so only while the purchase stands, or once the reads have it.
+    const [purchase] = result.current;
+    act(() => updatePurchase(purchase!.id, { standing: "undone" }));
+    expect(screen.getByTestId("buy-modal-status").textContent).toBe("Your purchase was successful!");
+    act(() => updatePurchase(purchase!.id, { standing: "done" }));
+    expect(screen.getByTestId("buy-modal-status").textContent).toBe(says);
+    act(() => purchasesArrived([purchase!]));
+    expect(result.current).toEqual([]);
+    expect(screen.getByTestId("buy-modal-status").textContent).toBe(says);
   });
 
   it("tells a web3 wallet that it also pays the network fee of a price below the relay's minimum, and only of that", async () => {

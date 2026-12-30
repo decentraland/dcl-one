@@ -218,7 +218,7 @@ export function wrapInInteractionEdits(args: {
   ];
 }
 
-/** Unwrap back to a plain element: the `base` layer's props return as JSX attributes and the call + spread are deleted (overrides dropped). The call stays while something else in the component `fnNode` uses it, such as a duplicate of the element. */
+/** Unwrap back to a plain element: the `base` layer's props return as JSX attributes and the call + spread are deleted (overrides dropped). Other variables of the call's statement stay, and so does the call while something else in the component `fnNode` uses it, such as a duplicate of the element. */
 export function unwrapInteractionEdits(
   ast: InteractionAst,
   el: AstNode,
@@ -242,10 +242,19 @@ export function unwrapInteractionEdits(
   const shared =
     !!ast.name &&
     usesOfName(fnNode, ast.name).some(
-      u => !within(u.node, spread) && !within(u.node, ast.declaration as AstNode),
+      u => !within(u.node, spread) && !within(u.node, ast.declarator as AstNode),
     );
   if (ast.declaration && !shared) {
-    edits.push({ start: ast.declaration.start, end: ast.declaration.end, text: '' });
+    const all = ast.declaration.declarations as AstNode[];
+    const i = all.indexOf(ast.declarator as AstNode);
+    // One of several variables goes with the comma next to it.
+    const { start, end } =
+      all.length === 1
+        ? ast.declaration
+        : i > 0
+          ? { start: all[i - 1].end, end: all[i].end }
+          : { start: all[0].start, end: all[1].start };
+    edits.push({ start, end, text: '' });
   }
   return edits;
 }

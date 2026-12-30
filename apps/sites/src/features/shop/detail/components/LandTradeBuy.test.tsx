@@ -555,7 +555,7 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
-    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet."));
+    await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items."));
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });
@@ -1002,13 +1002,13 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
   });
 
-  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+  it("says, once bought, that it is in My Items", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
     openOnEthereum();
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
-    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is yours. You can find it in My Items.");
+    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items.");
   });
 
   it.each([
