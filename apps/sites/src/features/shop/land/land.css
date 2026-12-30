@@ -15,6 +15,8 @@
 .shop-land-page {
   display: grid;
   gap: var(--dcl-space-24);
+  box-sizing: border-box;
+  width: 100%;
   max-width: 1280px;
   margin: 0 auto;
   padding: var(--dcl-space-24) var(--dcl-space-16) var(--dcl-space-48);

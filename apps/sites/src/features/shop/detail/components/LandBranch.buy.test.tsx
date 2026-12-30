@@ -3,6 +3,8 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
+import { useState } from "react";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -28,6 +30,13 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
   ...(await importOriginal<typeof import("../../market/purchase/executeOrder")>()),
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
   executeLegacyOrder: vi.fn(async () => `0x${"e".repeat(64)}`),
+}));
+
+// Nor is its seller's permission: the marketplace may take what is listed.
+vi.mock("@/features/shop/market/purchase/sellerPermission", async (original) => ({
+  ...(await original<typeof import("../../market/purchase/sellerPermission")>()),
+  tradeSellerPermission: async () => "on",
+  orderSellerPermission: async () => "on",
 }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
@@ -119,7 +128,8 @@ const buyReady = (button: HTMLElement) =>
   });
 
 /** The bought parcel's page and its neighbour's, side by side; the buyer opens Buy on the first. */
-async function openBuy(opts: { press?: boolean } = {}) {
+let signInAs: (account: EvmAddress, kind: "web2" | "web3" | "signedOut") => void = () => {};
+async function openBuy(opts: { press?: boolean; onSignIn?: () => void } = {}) {
   const wallet = fakeWallet({ chainId: 1 });
   const nfts = (url: URL) => {
     const tokenId = url.searchParams.get("tokenId");
@@ -130,17 +140,27 @@ async function openBuy(opts: { press?: boolean } = {}) {
   const reported = async () => (await report, { ok: true, data: { reported: report !== null } });
   const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
   const host = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
-  render(
-    <ShopHarness session="web3" host={host} client={client}>
-      {/* The detail page's query client, which the dialog's balances live in. */}
-      <QueryClientProvider client={new QueryClient()}>
-        <LocationProbe />
+  const queries = new QueryClient();
+  const Page = () => {
+    const [signedIn, setSignedIn] = useState(host);
+    signInAs = (account, kind) => setSignedIn(fixtureHost(kind, account, { provider: () => wallet, onSignIn: opts.onSignIn }));
+    return (
+      <ShopWalletProvider host={signedIn}>
         <div data-testid="bought">
-          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={wallet.address} />
+          <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={signedIn.identity ? wallet.address : null} />
         </div>
         <div data-testid="neighbour">
           <LandBranch contractAddress={BOOK.land} tokenId={NEIGHBOUR} viewer={wallet.address} />
         </div>
+      </ShopWalletProvider>
+    );
+  };
+  render(
+    <ShopHarness session="web3" host={host} client={client}>
+      {/* The detail page's query client, which the dialog's balances live in. */}
+      <QueryClientProvider client={queries}>
+        <LocationProbe />
+        <Page />
       </QueryClientProvider>
     </ShopHarness>,
   );
@@ -271,6 +291,61 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
   });
 
+  it.each(["web2", "web3"] as const)("shows the review to nobody else once a %s account signs in, nor again on its own", async (kind) => {
+    await openBuy({ press: false });
+    const buyer = fakeWallet().address as EvmAddress;
+    act(() => signInAs(BOOK.reseller, kind));
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    act(() => signInAs(buyer, "web3"));
+    expect(await within(screen.getByTestId("bought")).findByTestId("land-buy")).toBeTruthy();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+  });
+
+  it("follows the purchase to its end before another wallet can buy, and shows it nothing of it", async () => {
+    const executor = vi.mocked(listing === "trade" ? buyTradeWithMana : executeLegacyOrder);
+    executor.mockClear();
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    const before = await openBuy();
+    act(() => signInAs(BOOK.reseller, "web3"));
+    const buy = within(screen.getByTestId("bought")).getByTestId("land-buy");
+    expect(buy).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByTestId("land-buy-waits")).toHaveTextContent("Another purchase from this page is still finishing. You can buy once it ends.");
+    expect(buy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(buy);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => settle());
+    expect(screen.queryByTestId("order-complete")).toBeNull();
+    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await buyReady(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
+    expect(executor).toHaveBeenCalledOnce();
+  });
+
+  it("still leads who signed out meanwhile to sign in, with no wait for that purchase", async () => {
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    const signIn = vi.fn();
+    await openBuy({ onSignIn: signIn });
+    act(() => signInAs(BOOK.buyer, "signedOut"));
+    const buy = within(screen.getByTestId("bought")).getByTestId("land-buy");
+    expect(buy).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByTestId("land-buy-waits")).toBeNull();
+    fireEvent.click(buy);
+    expect(signIn).toHaveBeenCalledOnce();
+    await act(async () => settle());
+  });
+
   it("with the sale still confirming, keeps the notice up, then reads that LAND again once it closes, and not its neighbour", async () => {
     purchaseEnds(async (opts) => {
       opts.onSubmitted?.(SALE);
@@ -340,10 +415,10 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
 });
 
 describe("an email account on a LAND for sale", () => {
-  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = [], remoteFlags?: Record<string, boolean>) => {
+  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = [], remoteFlags?: Record<string, boolean>, host?: ReturnType<typeof fixtureHost>) => {
     const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: bids, total: bids.length } });
     render(
-      <ShopHarness session="web2" client={client} remoteFlags={remoteFlags}>
+      <ShopHarness session="web2" client={client} remoteFlags={remoteFlags} host={host}>
         <QueryClientProvider client={new QueryClient()}>
           <LandBranch contractAddress={contractAddress} tokenId={BOUGHT} viewer={BOOK.buyer} />
         </QueryClientProvider>
@@ -415,6 +490,23 @@ describe("an email account on a LAND for sale", () => {
     page();
     expect(await screen.findByTestId("land-price")).toBeTruthy();
     for (const id of ["land-buy", "make-offer"]) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it.each([
+    ["asks to sign in again beside the price while email accounts buy on Ethereum", true],
+    ["shows the price alone while they don't", false],
+  ])("whose sign-in here ended: %s", async (_, on) => {
+    capability.on = false;
+    const signIn = vi.fn();
+    page(parcel(BOUGHT), BOOK.land, [], { "dapps-shop-ethereum-by-email": on }, fixtureHost("web2", undefined, { signerAway: () => "managed", provider: () => null, onSignIn: signIn }));
+    expect(await screen.findByTestId("land-price")).toBeTruthy();
+    await act(async () => {});
+    expect(screen.queryByTestId("land-buy")).toBeNull();
+    expect(screen.queryByText(/wallet/i)).toBeNull();
+    if (!on) return expect(screen.queryByTestId("land-sign-in")).toBeNull();
+    expect(screen.getByTestId("land-sign-in-again")).toHaveTextContent(/^Sign in again to continue\.$/);
+    fireEvent.click(screen.getByTestId("land-sign-in"));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("buys it from its own address where it can, and makes an offer, but still sees no rent nor manage", async () => {

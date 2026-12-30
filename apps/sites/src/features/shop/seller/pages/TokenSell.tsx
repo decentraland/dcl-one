@@ -57,7 +57,7 @@ import { salePermission, StillMoves, TokenMovedError } from "../../market/compon
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { emailTradingStopped, inAppFailureText, useEmailTrading, useTradesOnEthereum } from "../../market/emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
@@ -202,7 +202,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     const limit = relayLimitText(error);
     return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
-  if (declined(error)) return stopped("You cancelled the request in your wallet.");
+  if (declined(error)) return stopped("The request was cancelled.");
   if (noFundsForFee(error)) return stopped(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   if (isTxReverted(error)) return stopped(!stillUp ? "The network rejected it." : relaysOnly ? "The network rejected the Marketplace's permission." : "The network rejected the authorization.");
   if (!relaysOnly) return stopped(friendlyError(error, "Try again in a moment."));
@@ -978,7 +978,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
 
 function SellBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const { wait, keep: hold, ...rest } = props;
-  const { onEthereum, keep } = useEthereumScreen(useTradesOnEthereum(props.token), hold);
+  const trades = useTradesOnEthereum(props.token);
+  const signsIn = useTradesAfterSignIn(props.token);
+  const { onEthereum, keep } = useEthereumScreen(trades || signsIn, hold);
   return onEthereum ? <SellOnEthereum {...rest} keep={keep} /> : <SellItem {...rest} keep={keep} wait={wait} />;
 }
 

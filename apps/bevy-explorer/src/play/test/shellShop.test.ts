@@ -2249,6 +2249,19 @@ describe('a purchase of several items (the cart)', () => {
     expect(t.run).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['cancelled', 'sold'] as const)('a listing %s before it is paid with Credits refuses the checkout with nothing asked for', async (status) => {
+    const t = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: () => ({ trade: async () => creatorTrade({ status }), store: async () => ({ priceWei: '2300000000000000000', available: 10 }) })
+    })
+    await t.checkout('7', '8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const { view } = await t.until('failed')
+    expect(view).toMatchObject({ message: "Golden Armour can't be bought right now.", retry: false })
+    expect(t.run).not.toHaveBeenCalled()
+  })
+
   it('reviews every group before any runs: one that can’t be bought refuses the checkout with nothing spent', async () => {
     const t = setup({
       items: ITEMS,

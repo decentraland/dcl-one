@@ -19,14 +19,15 @@
 //!   checked by the route before anything else and again under the lock,
 //!   before the key is answered;
 //! - a repeat of the idempotency key with the same request answers what it
-//!   wrote, even once the studio is paused, the player flagged or the ceiling
-//!   lowered;
+//!   wrote, even once the studio is paused, the player flagged or blocked or
+//!   the ceiling lowered;
 //! - the per-grant ceiling (`CREDITS_STUDIO_GRANT_MAX_CENTS`, fail-closed);
 //! - the studio is active, the player is not one of its operators, and its
 //!   balance covers the grant;
-//! - last, the player's multi-accounting flag, so that a paused or empty
-//!   studio cannot use the refusal to learn which wallets carry one. A funded,
-//!   active studio can still learn it by granting a flagged wallet one Credit
+//! - last, the player's multi-accounting flag and the operator's block on its
+//!   Credits, so that a paused or empty studio cannot use the refusal to learn
+//!   which wallets carry one. A funded, active studio can still learn that a
+//!   wallet carries one of them by granting it one Credit
 //!   and reading the refusal, as with credits-server; and an operator can give
 //!   the budget to a wallet it controls. The budget is only as safe as the
 //!   studio's operators.
@@ -443,17 +444,11 @@ impl Credits {
                 balance_cents: balance,
             });
         }
-        let flagged: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM credits.wallet_flags WHERE address = $1)",
-        )
-        .bind(req.recipient)
-        .fetch_one(&mut *tx)
-        .await?;
-        if flagged {
+        if Credits::claim_blocked_on(&mut *tx, req.recipient).await? {
             tracing::info!(
                 studio_id = %req.studio_id,
                 recipient = %req.recipient,
-                "refused a studio grant to a wallet flagged for multi-accounting"
+                "refused a studio grant to a flagged or blocked wallet"
             );
             return Err(StudioError::RecipientNotEligible);
         }

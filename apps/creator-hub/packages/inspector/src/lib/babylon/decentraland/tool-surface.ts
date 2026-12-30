@@ -191,9 +191,11 @@ export function createBabylonToolSurface(
     const tint = part.color ?? [1, 1, 1, 1];
     const color = preview.color.map((c, i) => c * tint[i]);
     const url = part.texture;
-    if (preview.shading === 'lit') {
+    if (preview.shading === 'lit' || preview.shading === 'unlit') {
       // What the glTF loader makes of the baked model's material, so the two match.
       const material = new BABYLON.PBRMaterial(name, scene);
+      // Not an emissive colour, which the scene's glow would pick up.
+      material.unlit = preview.shading === 'unlit';
       material.metallic = 0;
       material.roughness = part.roughness ?? 1;
       // Preview triangles wind counter-clockwise seen from above; left-handed Babylon would cull those tops.
@@ -281,7 +283,14 @@ export function createBabylonToolSurface(
     materialKeys.delete(id);
   };
 
+  const setCursor = (cursor: string | null) => {
+    // On the parent, for the canvas to inherit: each Babylon scene, the axis helper's included,
+    // clears the canvas's own on every pointer move.
+    if (canvas?.parentElement) canvas.parentElement.style.cursor = cursor ?? '';
+  };
+
   return {
+    setCursor,
     capturePointer(on) {
       pointerCaptured = on;
     },
@@ -312,6 +321,7 @@ export function createBabylonToolSurface(
     },
     dispose() {
       pointerCaptured = false;
+      setCursor(null);
       listeners.clear();
       scene.onPointerObservable.remove(pointerObserver);
       canvas?.removeEventListener('pointerleave', onLeave);

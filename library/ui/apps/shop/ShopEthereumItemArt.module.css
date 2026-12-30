@@ -1,0 +1,20 @@
+/* A NAME's card art in the confirmation's 72px picture: drawn at the 137px it is made for and scaled, so that the NAME is
+   cut no sooner than on its card. */
+@layer dcl.components {
+  .small {
+    position: relative;
+    flex: none;
+    width: 72px;
+    height: 72px;
+  }
+
+  .drawn {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 137px;
+    height: 137px;
+    transform: scale(calc(72 / 137));
+    transform-origin: 0 0;
+  }
+}

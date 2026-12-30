@@ -3,7 +3,7 @@ import type { CreatorProfile } from "./CreatorProfile";
 import type { Network } from "./Network";
 import type { ShopCoupon } from "./ShopCoupon";
 
-export type TrendingItem = { trendingSales: number, source: "native" | "legacy", acquisition: "trade" | "store", tradeId: string | null, listingType: string, contractAddress: string, itemId: string | null, tokenId: string | null, name: string, thumbnail: string, rarity: string, category: string, wearableCategory: string | null, emoteLoop: boolean | null, gender: "male" | "female" | "unisex" | null, creator: string, seller: string | null, issuedId: string | null, 
+export type TrendingItem = { trendingSales: number, source: "native" | "legacy", acquisition: "trade" | "store", tradeId: string | null, listingType: string, contractAddress: string, itemId: string | null, tokenId: string | null, name: string, thumbnail: string, rarity: string, category: string, wearableCategory: string | null, isSmart: boolean, emoteLoop: boolean | null, gender: "male" | "female" | "unisex" | null, creator: string, seller: string | null, issuedId: string | null, 
 /**
  * `None` on a resale row: credits never price an existing token (SHOP.md).
  */

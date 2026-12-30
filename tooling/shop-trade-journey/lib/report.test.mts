@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Hex } from "viem";
-import { duration, maskAddresses, outcome, plainError, renderIndex, renderReport, spendOf, type RunRecord, type StepRecord, type UseCase } from "./report.mts";
+import { duration, maskAddresses, outcome, plainError, renderIndex, renderReport, shown, spendOf, type RunRecord, type StepRecord, type UseCase } from "./report.mts";
 
 const HASH = `0x${"12".repeat(32)}` as Hex;
 const ADDRESS = `0x${"ab".repeat(20)}`;
@@ -16,6 +16,21 @@ const PLANNED: UseCase["planned"] = [{ name: "A lists it", part: "when" }, { nam
 describe("maskAddresses", () => {
   it("masks an address and keeps a transaction hash", () => assert.equal(maskAddresses(`${ADDRESS} sent ${HASH}`), `0xabab…abab sent ${HASH}`));
   it("cuts call data, which can hold an address", () => assert.equal(maskAddresses(`data: 0x70a08231${"0".repeat(24)}${ADDRESS.slice(2)}`), "data: 0x70a08231…"));
+  it("cuts the link of a card page, also inside a run's record", () => {
+    const says = `navigated to "https://checkout.stripe.com/c/pay/cs_test_a1B2#frag" (cs_test_a1B2)`;
+    assert.equal(maskAddresses(says), `navigated to "Stripe's card page" (a card page)`);
+    assert.deepEqual(JSON.parse(maskAddresses(JSON.stringify({ error: says }))), { error: maskAddresses(says) });
+  });
+  it("cuts one that another address holds encoded, and the inbox in it", () => {
+    const [link, mail] = ["https://checkout.stripe.com/c/pay/cs_test_a1B2?for=1&x=2#frag", "tests+buyer@example.com"];
+    for (const encoded of [encodeURIComponent, (t: string) => encodeURIComponent(encodeURIComponent(t))]) {
+      const says = `went to "https://shop.example/back?to=${encoded(link)}" and "https://shop.example/?email=${encoded(mail)}"`;
+      const masked = maskAddresses(says);
+      assert.equal(masked, `went to "https://shop.example/back?to=Stripe's card page" and "https://shop.example/?email=<email>"`);
+      assert.deepEqual(JSON.parse(maskAddresses(JSON.stringify({ error: says }))), { error: masked });
+      assert.doesNotMatch(shown(`<a href="${says}">`), /stripe|a1B2|buyer|example\.com/);
+    }
+  });
 });
 
 describe("plainError", () => {

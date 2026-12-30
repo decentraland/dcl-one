@@ -312,7 +312,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
                 <Icon name={genderIco} />
               </span>
             ) : null}
-            {item.emoteLoop !== undefined ? (
+            {item.emoteLoop != null ? (
               <span
                 className={styles.chip}
                 data-variant="icon"

@@ -1,8 +1,8 @@
 // What a transaction did on the run's testnet, from its receipt: the tokens it minted, and a sale's token and MANA.
-import { erc20Abi, erc721Abi, parseEventLogs, zeroAddress, type Hex, type TransactionReceipt } from "viem";
+import { erc20Abi, erc721Abi, parseEventLogs, zeroAddress, type Hex, type Log, type TransactionReceipt } from "viem";
 import { tokenWords } from "./asked.mts";
 import type { ChainClient } from "./funding.mts";
-import { placeOf, SEPOLIA } from "./places.mts";
+import { isUnique, placeOf } from "./places.mts";
 import type { Token } from "./shop.mts";
 
 export type Minted = Token & { itemId: string; hash: Hex; block: bigint };
@@ -11,10 +11,8 @@ export type Sale = { hash: Hex; paid: bigint; received: bigint };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** A collection's token id carries its item's in the bits above the issued number. */
 const itemOf = (tokenId: bigint) => String(tokenId >> 216n);
-/** Whether it is a LAND, an Estate or a NAME, which are copies of no item. */
-const isUnique = (t: Token) => SEPOLIA.collections.some((c) => same(c, t.contract));
 /** A token as a report calls it. */
-export const named = (t: Token): string => (isUnique(t) ? tokenWords(t.contract, t.tokenId) : `token ${issued(t)}`);
+export const named = (t: Token): string => (isUnique(t.contract) ? tokenWords(t.contract, t.tokenId) : `token ${issued(t)}`);
 /** The number the Shop shows a token by, in place of its whole id. */
 export const issued = (t: Token) => `#${BigInt(t.tokenId) & ((1n << 216n) - 1n)} of item ${itemOf(BigInt(t.tokenId))}`;
 
@@ -23,12 +21,14 @@ export async function succeeded(chain: ChainClient, hashes: Hex[]): Promise<Tran
   return receipts.filter((r) => r?.status === "success") as TransactionReceipt[];
 }
 
-export function mintsIn(receipts: TransactionReceipt[], collection: string, to: string): Minted[] {
-  const logs = receipts.flatMap((r) => r.logs).filter((l) => same(l.address, collection));
-  return parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs })
+const minted = (logs: Log[], collection: string, to: string): Minted[] =>
+  parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: logs.filter((l) => same(l.address, collection)) as Log<bigint, number, false>[] })
     .filter((l) => l.args.from === zeroAddress && same(l.args.to, to))
     .map((l) => ({ contract: collection.toLowerCase(), tokenId: String(l.args.tokenId), itemId: itemOf(l.args.tokenId), hash: l.transactionHash, block: l.blockNumber }));
-}
+export const mintsIn = (receipts: TransactionReceipt[], collection: string, to: string): Minted[] => minted(receipts.flatMap((r) => r.logs), collection, to);
+/** All that `to` got after `block`, whoever sent it. */
+export const mintsAfter = async (chain: ChainClient, collection: string, to: Hex, block: bigint): Promise<Minted[]> =>
+  minted(await chain.getContractEvents({ address: collection as Hex, abi: erc721Abi, eventName: "Transfer", args: { from: zeroAddress, to }, fromBlock: block + 1n }), collection, to);
 
 /** The sale of `token` among `receipts`: all the MANA the buyer paid in it, and what the seller got. */
 export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string, mana: Hex): Sale | undefined {

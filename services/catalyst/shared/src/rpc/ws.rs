@@ -27,6 +27,9 @@ use crate::rpc::drpc::transport::{Transport, TransportError, TransportMessage};
 /// social-service-ea `ws-handler.ts`: `ws.end(1011, 'RPC transport closed')`).
 pub const RPC_TRANSPORT_CLOSED: (u16, &str) = (1011, "RPC transport closed");
 
+/// What each socket keeps allocated to read into. The library's default is 128 KiB; a larger message still grows it.
+pub const READ_BUFFER_BYTES: usize = 16 * 1024;
+
 /// How long the writer may take to hand the close frame over, and to close.
 const CLOSE_BUDGET: Duration = Duration::from_millis(100);
 
