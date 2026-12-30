@@ -10,7 +10,7 @@ use super::{
 };
 use crate::shared::{
     cache::Coalesce,
-    limits::{ClientSlots, RateLimitDecision, RateLimiter},
+    limits::{ClientSlots, KeyedLimiter, RateLimitDecision, RateLimiter, preauth_keys},
     signed_fetch,
 };
 use axum::{
@@ -23,12 +23,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, timeout, timeout_at};
 
 pub(super) const PATH: &str = "/v1/transaction-effects";
 
 pub(super) struct Checks {
-    sources: RateLimiter,
+    sources: KeyedLimiter,
+    active_sources: ClientSlots,
+    signatures: Semaphore,
+    publications: Semaphore,
     accounts: RateLimiter,
     attempts: parking_lot::Mutex<Recent>,
     wallets: ClientSlots,
@@ -39,10 +43,13 @@ pub(super) struct Checks {
 impl Default for Checks {
     fn default() -> Self {
         Self {
-            sources: RateLimiter::new(120, Duration::from_secs(60)).with_max_buckets(16384),
-            accounts: RateLimiter::new(4, Duration::from_secs(8)).with_max_buckets(16384),
+            sources: KeyedLimiter::new(16384),
+            active_sources: ClientSlots::new(8),
+            signatures: Semaphore::new(32),
+            publications: Semaphore::new(16),
+            accounts: RateLimiter::new(8, Duration::from_secs(8)).with_max_buckets(16384),
             attempts: Default::default(),
-            wallets: ClientSlots::new(2),
+            wallets: ClientSlots::new(4),
             chains: ClientSlots::new(16),
             flights: Default::default(),
         }
@@ -88,14 +95,19 @@ pub(super) async fn check(
         &headers,
         peer.map(|axum::Extension(ConnectInfo(addr))| addr),
         &state.settings.market.trusted_proxy_cidrs,
-    )
-    .map(|ip| crate::shared::client_ip::source_key(&ip))
-    .unwrap_or_default();
+    );
     headers.remove(signed_fetch::ORIGINAL_PATH_HEADER);
     let deadline = Instant::now() + Duration::from_millis(2500);
     let result = timeout_at(
         deadline,
-        run(&state, uri.path(), &headers, &source, &body, deadline),
+        run(
+            &state,
+            uri.path(),
+            &headers,
+            source.as_deref(),
+            &body,
+            deadline,
+        ),
     )
     .await
     .unwrap_or_else(|_| Err(unavailable()));
@@ -111,14 +123,12 @@ async fn run(
     state: &MarketplaceState,
     path: &str,
     headers: &HeaderMap,
-    source: &str,
+    source: Option<&str>,
     body: &[u8],
     deadline: Instant,
 ) -> Result<Json<Value>, ApiError> {
     let limits = &state.effects;
-    if limits.sources.check(source) == RateLimitDecision::Deny {
-        return Err(busy());
-    }
+    let _source = limits.source(source)?;
     let mut q: Query = serde_json::from_slice(body).map_err(|_| invalid())?;
     if !fixed(&q.tx_hash, 32) {
         return Err(invalid());
@@ -128,11 +138,6 @@ async fn run(
         .into_iter()
         .find(|&n| state.settings.market.indexes.chain_id(n) == q.chain_id)
         .ok_or_else(invalid)?;
-    let _chain = limits
-        .chains
-        .of(net.db_name().to_owned())
-        .try_acquire_owned()
-        .map_err(|_| busy())?;
     let denied = || ApiError::unauthorized("Invalid receipt signature");
     let metadata: Metadata = serde_json::from_slice(
         headers
@@ -147,6 +152,7 @@ async fn run(
     {
         return Err(denied());
     }
+    let signature = limits.signatures.try_acquire().map_err(|_| busy())?;
     let signer = signed_fetch::require_signer_with(
         headers,
         "post",
@@ -158,6 +164,7 @@ async fn run(
     .map_err(super::signed::to_api)?
     .into_string()
     .to_ascii_lowercase();
+    drop(signature);
     let _wallet = limits
         .wallets
         .of(signer.clone())
@@ -166,11 +173,18 @@ async fn run(
     if !limits.admit(&signer, &q) {
         return Err(busy());
     }
+    // A follower can become the reader if the original caller leaves.
+    let chain = limits
+        .chains
+        .of(net.db_name().to_owned())
+        .try_acquire_owned()
+        .map_err(|_| busy())?;
     let receipt = limits
         .flights
         .run((q.chain_id, q.tx_hash.clone()), || acquire(state, &q))
         .await
         .ok_or_else(unavailable)?;
+    drop(chain);
     let status = |status: &str| Ok(Json(json!({"status":status,"published":false})));
     let (block, hash, events) = match receipt.as_ref() {
         Evidence::Pending => return status("pending"),
@@ -185,6 +199,7 @@ async fn run(
     if !within_budget(events, &signer) {
         return Err(over_limit());
     }
+    let _publication = limits.publications.try_acquire().map_err(|_| busy())?;
     let Some(published) = published(state, net, &q, (*block, hash), events, &signer, deadline)
         .await
         .map_err(|err| {
@@ -206,6 +221,21 @@ struct Recent {
 }
 
 impl Checks {
+    fn source(&self, ip: Option<&str>) -> Result<OwnedSemaphorePermit, ApiError> {
+        let keys = ip
+            .map(preauth_keys)
+            .unwrap_or_else(|| vec![("unattributed".to_owned(), 30)]);
+        if !self.sources.allow(&keys) {
+            return Err(busy());
+        }
+        // The last key covers the whole /48 for IPv6.
+        let (network, _) = keys.into_iter().next_back().ok_or_else(busy)?;
+        self.active_sources
+            .of(network)
+            .try_acquire_owned()
+            .map_err(|_| busy())
+    }
+
     fn admit(&self, signer: &str, q: &Query) -> bool {
         if self.accounts.check(signer) == RateLimitDecision::Deny {
             return false;
@@ -222,18 +252,13 @@ impl Recent {
             if now.duration_since(*at) < Duration::from_secs(60) {
                 break;
             }
-            if let Some((_, key)) = self.expiry.pop_front()
-                && let Some(entries) = self.by_wallet.get_mut(&key)
-            {
-                entries.remove(0);
-                if entries.is_empty() {
-                    self.by_wallet.remove(&key);
-                }
-            }
+            self.evict_oldest();
         }
-        let key = (q.chain_id, q.tx_hash.clone());
         if let Some(seen) = self.by_wallet.get(signer) {
-            if seen.contains(&key) {
+            if seen
+                .iter()
+                .any(|(chain, hash)| *chain == q.chain_id && *hash == q.tx_hash)
+            {
                 return true;
             }
             if seen.len() >= 8 {
@@ -241,14 +266,26 @@ impl Recent {
             }
         }
         if self.expiry.len() >= 16384 {
-            return false;
+            self.evict_oldest();
         }
         self.by_wallet
             .entry(signer.to_owned())
             .or_default()
-            .push(key);
+            .push((q.chain_id, q.tx_hash.clone()));
         self.expiry.push_back((now, signer.to_owned()));
         true
+    }
+
+    // Both queues use first admission order. Retries never move an entry.
+    fn evict_oldest(&mut self) {
+        if let Some((_, key)) = self.expiry.pop_front()
+            && let Some(entries) = self.by_wallet.get_mut(&key)
+        {
+            entries.remove(0);
+            if entries.is_empty() {
+                self.by_wallet.remove(&key);
+            }
+        }
     }
 }
 
