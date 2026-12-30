@@ -113,7 +113,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   if (callRejected(error)) return rejectedRemoval(token);
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: `Removing it with no network fee isn't available right now.${after}` };
   if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
-  if (declined(error)) return { kind: "error", retry: true, message: `You cancelled the request in your wallet.${after}` };
+  if (declined(error)) return { kind: "error", retry: true, message: `The request was cancelled.${after}` };
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.${after}` };
   return { kind: "error", retry: true, message: `${(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")}${after}` };

@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true, $RefreshSig$: () => (type: unknown) => type, $RefreshReg$: () => {} });
@@ -133,6 +133,18 @@ describe("signing in while an account is signed in", () => {
     open().onConnectWallet?.();
     expect(auth.disconnect).not.toHaveBeenCalled();
     expect(auth.openSignIn).toHaveBeenCalledTimes(3);
+  });
+
+  it("ends one nobody recorded how it came in, which the wallet here only makes look like a wallet's", async () => {
+    signedInAs();
+    Object.assign(window, { ethereum: { request: vi.fn(async () => []), on: vi.fn(), removeListener: vi.fn() } });
+    onTestFinished(() => void Reflect.deleteProperty(window, "ethereum"));
+    auth.disconnect.mockResolvedValueOnce(undefined);
+    const host = open();
+    expect([host.walletKind, host.web3Usable, host.signerAway?.()]).toEqual(["web3", false, null]);
+    await act(async () => host.onSignIn?.());
+    expect(auth.disconnect).toHaveBeenCalledOnce();
+    expect(auth.openSignIn).toHaveBeenCalledOnce();
   });
 
   it("leaves a sign-in alone while its signer is here, and a wallet's", async () => {

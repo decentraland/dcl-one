@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
+import { registrarAbi } from "../../names/name";
 import { RENTALS_ABI } from "../../land/rentalsAbi";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { actionCall, actionGasCeiling, ETHEREUM_ACTIONS, type EthereumAction, type EthereumActionArgs, type EthereumActionName } from "./ethereumActions";
@@ -61,6 +62,8 @@ const notOwn = (make: (over: Partial<typeof RENTED>) => EthereumAction): (readon
   ["a token id past the contract's", make({ tokenId: 1n << 256n }), "intent"],
   ["a date below zero", make({ until: -1n }), "intent"],
 ];
+
+const taking = (over: Partial<EthereumActionArgs["takeRecord"]> = {}): EthereumAction => ({ name: "takeRecord", args: { owner: ACCOUNT, token: { contract: NET.nameRegistrar, tokenId: 7n }, ...over } });
 
 /** One row set per action: this doesn't compile while an entry of the table has none. */
 const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; elsewhere: EthereumAction; refused: readonly (readonly [string, EthereumAction, MismatchReason])[] } } = {
@@ -157,6 +160,18 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["one that takes two tokens", accepting({ received: [takes, { ...takes, value: 8n }] }), "received"],
       ["one that takes MANA too", accepting({ received: [takes, { ...pays, beneficiary: OTHER }] }), "received"],
       ["one that gives the token to a third account", accepting({ received: [{ ...takes, beneficiary: `0x${"d4".repeat(20)}` }] }), "received"],
+    ],
+  },
+  takeRecord: {
+    good: taking(),
+    call: encodeFunctionData({ abi: registrarAbi, functionName: "reclaim", args: [7n, ACCOUNT] }),
+    elsewhere: taking({ token: { contract: landNetwork(CHAIN.SEPOLIA).nameRegistrar, tokenId: 7n } }),
+    refused: [
+      ["it for somebody else", taking({ owner: OTHER }), "from"],
+      ["LAND", taking({ token: { contract: LAND, tokenId: 7n } }), "venue"],
+      ["the NAMEs' controller", taking({ token: { contract: NET.nameController, tokenId: 7n } }), "venue"],
+      ["a token id below zero", taking({ token: { contract: NET.nameRegistrar, tokenId: -1n } }), "intent"],
+      ["a token id past the contract's", taking({ token: { contract: NET.nameRegistrar, tokenId: 1n << 256n } }), "intent"],
     ],
   },
 };

@@ -37,6 +37,18 @@ class InspectorPageObject {
     );
   }
 
+  /** Gives an entity a component that no panel can set up in few steps, such as a mesh. */
+  async setComponent(entityId: number, componentName: string, value: unknown) {
+    await page.evaluate(
+      async ({ id, name, value }) => {
+        const engine = (window as any).store.getState().sdk.inspectorEngine;
+        engine.getComponent(name).createOrReplace(id, value);
+        await engine.update(1);
+      },
+      { id: entityId, name: componentName, value },
+    );
+  }
+
   /**
    * Polls `getComponent` until it returns a non-null value or the timeout
    * elapses. Useful right after a spawn, when the CRDT sync hasn't finished

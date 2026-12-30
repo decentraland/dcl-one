@@ -1,11 +1,11 @@
 import { call, put } from 'redux-saga/effects';
 
 import type { IDataLayer, removeAsset } from '..';
-import { ErrorType, error, getAssetCatalog, getDataLayerInterface, clearRemoveAsset } from '..';
+import { ErrorType, error, getAssetCatalog, getActiveDataLayer, clearRemoveAsset } from '..';
 import type { Empty } from '../../../lib/data-layer/remote-data-layer';
 
 export function* removeAssetSaga(action: ReturnType<typeof removeAsset>) {
-  const dataLayer: IDataLayer = yield call(getDataLayerInterface);
+  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
   if (!dataLayer) return;
   try {
     const _response: Empty = yield call(dataLayer.removeAsset, action.payload);

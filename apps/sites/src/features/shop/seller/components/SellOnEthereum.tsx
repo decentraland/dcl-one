@@ -413,7 +413,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
               {fitsManaAction(label) ? <ShopManaAction action="Sell for" amount={label} network={network} /> : "Put up for sale"}
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 

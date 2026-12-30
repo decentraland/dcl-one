@@ -75,6 +75,8 @@ mod tests {
     use futures::FutureExt;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Instant;
+    use tokio::sync::watch;
+    use tokio::time::timeout;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn together_releases_all_at_once() {
@@ -114,51 +116,56 @@ mod tests {
         }
     }
 
+    // The test never sends a change. Once every step has started, the sender's
+    // closed() future can finish only when all the waiting steps have been dropped.
+    async fn pending_step(started: Arc<Barrier>, mut step: watch::Receiver<()>) {
+        started.wait().await;
+        let _ = step.changed().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn steps_end_when_their_caller_is_dropped() {
-        let finished = Arc::new(AtomicU32::new(0));
-        let steps = together(4, |_| {
-            let finished = finished.clone();
-            async move {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                finished.fetch_add(1, Ordering::SeqCst);
+        let started = Arc::new(Barrier::new(5)); // four steps and the caller
+        let (running, _) = watch::channel(());
+        let steps = together(4, |_| pending_step(started.clone(), running.subscribe()));
+
+        timeout(Duration::from_secs(5), async {
+            // Drop the caller as soon as all four steps are running.
+            tokio::select! {
+                _ = started.wait() => {}
+                _ = steps => panic!("steps finished before their caller was dropped"),
             }
-        });
-        // a scenario's deadline drops whatever the scenario was waiting on
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), steps)
-                .await
-                .is_err()
-        );
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(
-            finished.load(Ordering::SeqCst),
-            0,
-            "steps ran on after their caller was gone"
-        );
+            running.closed().await;
+        })
+        .await
+        .expect("steps did not start or ran on after their caller was gone");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_step_that_panics_ends_the_others() {
-        let finished = Arc::new(AtomicU32::new(0));
+        let started = Arc::new(Barrier::new(5)); // four steps and the caller
+        let (running, _) = watch::channel(());
         let steps = together(4, |index| {
-            let finished = finished.clone();
+            let started = started.clone();
+            let step = running.subscribe();
             async move {
                 if index == 0 {
+                    started.wait().await;
                     panic!("the first step breaks");
                 }
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                finished.fetch_add(1, Ordering::SeqCst);
+                pending_step(started, step).await;
             }
         });
-        let outcome = std::panic::AssertUnwindSafe(steps).catch_unwind().await;
-        assert!(outcome.is_err(), "the caller must panic with its step");
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(
-            finished.load(Ordering::SeqCst),
-            0,
-            "steps ran on after one of them panicked"
-        );
+
+        timeout(Duration::from_secs(5), async {
+            // A panic before dispatch must not count as a panic from a running step.
+            let caller = std::panic::AssertUnwindSafe(steps).catch_unwind();
+            let (_, outcome) = tokio::join!(started.wait(), caller);
+            assert!(outcome.is_err(), "the caller must panic with its step");
+            running.closed().await;
+        })
+        .await
+        .expect("the caller did not propagate the panic or cancel the other steps");
     }
 
     #[test]

@@ -522,7 +522,10 @@ fn restrictions(kind: AssetKind, sale: SaleKind, chain_id: ChainId, bundle: bool
     if reasons.is_empty() && !primary_pair {
         reasons.push(Reason::UnsupportedCombination);
     }
-    if reasons.is_empty() && sale == SaleKind::PrimaryMint && !chain_id.is_polygon() {
+    if reasons.is_empty()
+        && ((sale == SaleKind::PrimaryMint && !chain_id.is_polygon())
+            || (sale == SaleKind::PrimaryNameRegistration && chain_id == ChainId::SEPOLIA))
+    {
         reasons.push(Reason::CreditsChainUnsupported);
     }
     reasons

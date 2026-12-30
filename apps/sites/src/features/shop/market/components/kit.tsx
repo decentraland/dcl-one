@@ -95,19 +95,20 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
 
 /**
  * What an account with nothing here to sign for it is told, and what would let it. An email account is never asked to connect a
- * wallet: it signs in again for what its own signer does (`managed`), and what needs a web3 wallet isn't for it.
+ * wallet: it signs in again for what its own signer does (`managed`), as does one nobody knows how it signed in, and what needs a web3 wallet isn't available to it, which
+ * is all it is told (`byEmail`).
  */
-export function useNoSigner(managed: boolean): { signsIn: boolean; action?: { label: string; run: () => void } } {
-  const { host, session } = useShopWallet();
+export function useNoSigner(managed: boolean): { byEmail: boolean; signsIn: boolean; action?: { label: string; run: () => void } } {
+  const { host, session, signInUnknown } = useShopWallet();
   const byEmail = session.kind === "web2";
-  if (byEmail && managed) return { signsIn: true, action: host?.onSignIn && { label: "Sign in", run: () => host.onSignIn?.() } };
-  return { signsIn: false, action: byEmail || !host?.onConnectWallet ? undefined : { label: "Connect a wallet", run: () => host.onConnectWallet?.() } };
+  if (signInUnknown || (byEmail && managed)) return { byEmail, signsIn: true, action: host?.onSignIn && { label: "Sign in", run: () => host.onSignIn?.() } };
+  return { byEmail, signsIn: false, action: byEmail || !host?.onConnectWallet ? undefined : { label: "Connect a wallet", run: () => host.onConnectWallet?.() } };
 }
 
 /** A write needs something that signs it: what this account lacks, never offering it Credits instead. */
 export function WalletRequired({ what, managed = false }: { what: string; managed?: boolean }) {
   const { account } = useShopWallet();
-  const { signsIn, action } = useNoSigner(managed);
+  const { byEmail, signsIn, action } = useNoSigner(managed);
   return (
     <Alert
       tone="warning"
@@ -120,7 +121,7 @@ export function WalletRequired({ what, managed = false }: { what: string; manage
         ) : undefined
       }
     >
-      {signsIn ? "Sign in again to continue." : `${what} needs a web3 wallet to sign${account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.`}
+      {signsIn ? "Sign in again to continue." : byEmail ? `${what} isn't available from this account.` : `${what} needs a web3 wallet to sign${account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.`}
     </Alert>
   );
 }
@@ -134,7 +135,7 @@ export function WalletRequired({ what, managed = false }: { what: string; manage
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
-  if (!provider) return <WalletRequired what={what} managed={managed} />;
+  if (!provider || (wallet.signInUnknown && wallet.accountMismatch)) return <WalletRequired what={what} managed={managed} />;
   if (wallet.accountMismatch && wallet.walletAccount && wallet.account)
     return (
       <Alert
@@ -225,11 +226,11 @@ const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxP
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
   if (unanswered(error)) {
-    return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
+    return ["We couldn't confirm whether the transaction went through. It may still complete, so check before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
   }
   const limit = relayLimitText(error);
   if (limit) return limit;
-  if (declined(error)) return "You declined in your wallet. Nothing was sent.";
+  if (declined(error)) return "The request was declined. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
   if (isWrongNetworkError(error)) return (error as Error).message;
