@@ -38,6 +38,8 @@ pub struct RaycastStats {
     pub budget: Duration,
     pub capped: TierStats,
     pub uncapped: TierStats,
+    /// The frame `uncapped` is of, which can take two passes: the movement scene's, then the rest.
+    pub uncapped_frame: u32,
 }
 
 /// A console override of the capped tier's budget, for tests and the debug panel; None follows

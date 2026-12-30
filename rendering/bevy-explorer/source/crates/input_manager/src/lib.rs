@@ -148,6 +148,11 @@ fn modifier_key(k: &KeyCode) -> bool {
 
 pub struct InputManagerPlugin;
 
+/// The systems, in `PreUpdate`, after which the frame's input and what holds it from scenes are
+/// settled.
+#[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
+pub struct InputManagerSet;
+
 impl Plugin for InputManagerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InputPriorities>();
@@ -176,6 +181,7 @@ impl Plugin for InputManagerPlugin {
                 handle_pointer_motion,
                 handle_system_input_stream,
             )
+                .in_set(InputManagerSet)
                 .after(bevy::input::InputSystem),
         );
         // after the frame's keys, the modifier suppression, the frame's analog values (a walk
@@ -184,6 +190,7 @@ impl Plugin for InputManagerPlugin {
         app.add_systems(
             PreUpdate,
             walk::update_walk_toggle
+                .in_set(InputManagerSet)
                 .after(bevy::input::InputSystem)
                 .after(handle_modifier_keys)
                 .after(update_deltas)

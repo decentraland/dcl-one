@@ -1,20 +1,33 @@
-//! The late reply of the portable experience that moves the player
-//! ([`SceneUpdates::movement_scene`]). The scene loop can end before that scene has answered the
-//! frame's tick. Received in the next frame's loop, the reply would move the player a frame late,
-//! and the scene would miss that frame's tick, as the loop's queue is built before it receives. So
-//! the engine looks for the reply once more, right before the movement step. It never waits for it.
+//! The tick and the late reply of the portable experience that moves the player
+//! ([`SceneUpdates::movement_scene`]), so that a key moves the player in its own frame.
+//!
+//! The scene is sent its tick as soon as the frame's input is settled ([`MovementSceneSets`]), ahead
+//! of the scene loop. Everything else it moves by is of the frame before in either place.
+//!
+//! The loop can still end before the scene has answered. Received in the next frame's loop, the
+//! reply would move the player a frame late, and the scene would miss that frame's tick. So the
+//! engine looks for the reply once more, right before the movement step ([`take_late_reply`]). It
+//! never waits for it.
 
 use std::collections::VecDeque;
 
-use bevy::{diagnostic::FrameCount, prelude::*};
+use bevy::{diagnostic::FrameCount, input::InputSystem, math::FloatOrd, prelude::*};
+use common::sets::{MovementSceneSets, SceneSets};
 use dcl_types::{SceneId, SceneResponse, TryRecvError, SCENE_RESPONSE_CAPACITY};
+use input_manager::InputManagerSet;
+use ui_core::ui_actions::UiFocusActionSet;
 
-use crate::{renderer_context::RendererSceneContext, SceneLoopSchedule, SceneUpdates};
+use crate::{
+    can_tick,
+    initialize_scene::{SceneLoading, SuperUserScene},
+    renderer_context::RendererSceneContext,
+    send_scene_updates, SceneLoopSchedule, SceneUpdates,
+};
 
 /// Part of [`SceneUpdates`].
 #[derive(Default)]
 pub struct MovementScene {
-    /// The scene that moves the player, when a late reply of it can be taken.
+    /// The scene that moves the player, unless it keeps to the scene loop.
     pub entity: Option<Entity>,
     /// What [`take_late_reply`] found in the channel. The next loop has the rest of it first.
     held: VecDeque<(SceneId, SceneResponse)>,
@@ -75,6 +88,46 @@ pub fn take_late_reply(world: &mut World) {
     world.resource_mut::<SceneLoopSchedule>().schedule = schedule;
     let mut updates = world.resource_mut::<SceneUpdates>();
     updates.movement_scene.taking_late_reply = false;
+}
+
+/// Queues the movement scene alone for `send_scene_updates`, unless it still owes a reply. The loop
+/// builds its own queue, which leaves out a scene that was sent this frame's tick.
+fn queue_movement_scene(
+    scenes: Query<(&RendererSceneContext, Has<SuperUserScene>), Without<SceneLoading>>,
+    mut updates: ResMut<SceneUpdates>,
+    time: Res<Time>,
+) {
+    let now = time.elapsed_secs_f64();
+    let due = updates.movement_scene.entity.filter(|scene| {
+        scenes.get(*scene).is_ok_and(|(context, super_user)| {
+            can_tick(context, super_user) && context.last_sent < now
+        })
+    });
+    let queue = due.map(|scene| (scene, FloatOrd(0.0)));
+    updates.scene_queue = queue.into_iter().collect();
+    updates.eligible_jobs = updates.scene_queue.len();
+}
+
+pub(crate) struct MovementScenePlugin;
+
+impl Plugin for MovementScenePlugin {
+    fn build(&self, app: &mut App) {
+        app.configure_sets(
+            PreUpdate,
+            (MovementSceneSets::Input, MovementSceneSets::Send)
+                .chain()
+                .after(InputSystem)
+                .after(InputManagerSet)
+                .after(SceneSets::UiActions)
+                .after(UiFocusActionSet),
+        );
+        app.add_systems(
+            PreUpdate,
+            (queue_movement_scene, send_scene_updates)
+                .chain()
+                .in_set(MovementSceneSets::Send),
+        );
+    }
 }
 
 #[cfg(test)]

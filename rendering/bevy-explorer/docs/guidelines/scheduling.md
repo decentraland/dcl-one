@@ -23,6 +23,10 @@ All set types live in `crates/common/src/sets.rs`; the chains are configured in
 
 ```mermaid
 flowchart LR
+  subgraph PreUpdate
+    direction LR
+    IM[input and HUD focus] --> MI[MovementSceneSets Input] --> MS[MovementSceneSets Send]
+  end
   subgraph Update
     direction LR
     UA[UiActions] --> I[Init] --> PI[PostInit] --> IN[Input] --> RL[RunLoop] --> PL[PostLoop] --> RA[RestrictedActions]
@@ -35,7 +39,7 @@ flowchart LR
     TP --> LS[LodSelect] --> VP[bevy VisibilityPropagate]
     CP[bevy CameraUpdateSystem] --> LS
   end
-  Update --> PostUpdate
+  PreUpdate --> Update --> PostUpdate
 ```
 
 `PreUpdate`, `RunFixedMainLoop`, `Update`, `SpawnScene` and `Last` run their systems one
@@ -54,7 +58,7 @@ must be ordered.
 | `UiActions` | System-UI interaction resolved before anything else reads input | `ui_core` focus and action dispatch |
 | `Init` | Scene spawn and load, and per-frame setup that must precede scene work. Runs after bevy's `scene_spawner_system`; console commands land just before it (`ConsoleSet::PostCommands`) | `initialize_scene`, collider registration into the scene's qbvh, imposter tick start |
 | `PostInit` | Adding data to scenes that just appeared | scene collider data, gltf readiness, scene UI root, avatar colliders |
-| `Input` | Systems that produce this frame's engine-to-scene messages | pointer results, raycasts, trigger areas, pointer lock, camera mode, time and FOV into the CRDT |
+| `Input` | Systems that produce this frame's engine-to-scene messages, but for those the [movement scene](#the-movement-scene) reads | raycasts, trigger areas, pointer lock, camera mode, time and FOV into the CRDT |
 | `RunLoop` | The scene loop (below), the partitions it ranks by, and the download priorities published from them | `update_scene_partitions`, `publish_download_priorities`, `update_scene_priority`, `run_scene_loop` |
 | `PostLoop` | Reacting to scene state the loop wrote: by far the largest set. The mesh renderer and materials charge an entity's first mesh and first material to the frame's instantiation slice (`InstantiationBudget`), and leave what does not fit marked for the next frame | materials, mesh renderer, gltf container, lights, animation, fonts, scene UI, tween, audio, NFT, texture camera, avatar attach and animate |
 | `RestrictedActions` | Anything that may move the player, change realm, or alter engine-level state on a scene's behalf | teleport and move player, settings, profile updates, emote reports, imposter render |
@@ -207,10 +211,26 @@ reads the CRDT store directly; it queries the component the `UpdateWorld` system
 
 ### The movement scene
 
-The portable experience that moves the player often answers after the loop has ended. Left to the
-next loop, its reply would move the player a frame late, and the scene would get no tick in that
-frame, whose queue is built before the loop receives. So `take_late_reply`
-(`scene_runner/src/movement_scene.rs`) looks for the reply once more, at the start of
+The portable experience that moves the player (`scene_runner/src/movement_scene.rs`) is sent its
+tick at the end of `PreUpdate`, not in the loop, so that it has most of the frame to answer.
+`MovementSceneSets` runs once the frame's keys, and the HUD focus that holds them from scenes, are
+settled:
+
+- `Input`: every scene's input events (`send_action_events`, and the hover and proximity events
+  before it) and movement info (`broadcast_movement_info`), and the raycasts of the movement scene
+  alone. The other scenes' raycasts stay in `SceneSets::Input`.
+- `Send`: `send_scene_updates` with that scene alone in the queue, unless it still owes a reply.
+  The loop then leaves it out of its own queue.
+
+The input is of this frame. The camera, the player and the colliders the raycasts meet are where
+the last `PostUpdate` left them, as they are in the loop. What the scene gets a frame later than in
+the loop is a collider that `Init` adds or switches, and what the rest of `SceneSets::Input` writes
+for it: trigger areas, the pointer's place and lock, the camera mode. The default movement scene
+reads none of the latter.
+
+The scene can still answer after the loop has ended. Left to the next loop, its reply would move
+the player a frame late, and the scene would get no tick in that frame, as it would still owe the
+reply when ticks are sent. So `take_late_reply` looks for the reply once more, at the start of
 `PlayerUpdate`, and never waits for it. It runs one pass of the loop's schedule that receives from
 that scene alone and sends nothing. The pass takes one reply, and none if the loop has received one
 in the same frame: anything more the scene has sent, and what other scenes have, waits for the next
@@ -228,7 +248,8 @@ the loop, it would keep the only one from the other scenes.
 
 A scene that is on parcels, or whose entities have colliders, keeps to the loop when it moves the
 player (`SceneUpdates::movement_scene` names no scene): its colliders move with its reply, and
-`ColliderUpdate` places them before a late one is taken.
+`ColliderUpdate` places them before a late one is taken. In the loop, a scene on parcels also reads
+its trigger areas and pointer in the frame they change.
 
 ## PostUpdate
 
@@ -295,7 +316,8 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
   the scene loop's frame start (`web_frame_start`, `loop_pacing/web.rs`), unordered: a system
   there that runs before it moves the frame's start, and the deadline mode's deadline, later.
 - **`PreUpdate`**: `UiActionSet` (system-UI actions; interact sounds before it, text links
-  after), the web livekit page-event dispatch, media source serving, the headless supervisor.
+  after), the web livekit page-event dispatch, media source serving, the headless supervisor, and
+  last the [movement scene](#the-movement-scene)'s tick (`MovementSceneSets`).
   The input manager's readers (bindings, the system-action stream, native input) run after
   bevy's `InputSystem`, so each reads the frame's input once. Analytics runs `mark_local_scene`
   here so producers in `Update` see the realm and preview mode set in the previous

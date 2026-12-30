@@ -37,6 +37,7 @@ use crate::{
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
     rpc::{RpcCall, RpcCallEvent, RpcOrigin, RpcUiFocusAction},
+    sets::MovementSceneSets,
     structs::{AppConfig, PortableExperiencesToggle, PrimaryPlayerRes, PrimaryUser, ZOrder},
     util::{DespawnWith, ModifyComponentExt},
 };
@@ -549,7 +550,12 @@ impl Plugin for SceneUiPlugin {
                 .in_set(SceneSets::PostLoop),
         );
 
-        app.add_systems(PreUpdate, check_text_links.after(UiActionSet));
+        app.add_systems(
+            PreUpdate,
+            check_text_links
+                .after(UiActionSet)
+                .before(MovementSceneSets::Input),
+        );
 
         app.add_console_command::<ToggleSceneUiCommand, _>(toggle_scene_ui_command);
     }

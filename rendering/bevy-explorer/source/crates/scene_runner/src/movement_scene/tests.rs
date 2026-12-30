@@ -34,6 +34,7 @@ use crate::{
 /// When in a frame the movement scene answers the ticks it was sent.
 #[derive(Clone, Copy, PartialEq)]
 enum Answers {
+    BeforeTheLoop,
     InTheLoop,
     AfterTheLoop,
     AfterTheMovementStep,
@@ -130,6 +131,7 @@ fn app(answers: Answers) -> App {
     let mut config = AppConfig::default();
     config.graphics.fps_target = 200;
     app.add_plugins((TimePlugin, FrameCountPlugin, LoopPacingPlugin))
+        .add_plugins(MovementScenePlugin)
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
         .insert_resource(config)
         .insert_resource(scene_updates(Some(FRAME)))
@@ -156,6 +158,7 @@ fn app(answers: Answers) -> App {
         .add_systems(
             Update,
             (
+                run_runtime(Answers::BeforeTheLoop),
                 update_scene_priority,
                 run_scene_loop,
                 run_runtime(Answers::AfterTheLoop),
@@ -216,6 +219,30 @@ fn put_in_flight(world: &mut World, scene: Entity) {
 fn in_flight(world: &World, scene: Entity) -> bool {
     let updates = world.resource::<SceneUpdates>();
     updates.jobs_in_flight.contains(&scene)
+}
+
+#[test]
+fn a_tick_is_sent_before_the_loop_and_not_again_in_it() {
+    let mut app = app(Answers::BeforeTheLoop);
+    let runtime = run(&mut app, 3);
+    assert_eq!(runtime.sent, [0, 1, 2]);
+    assert_eq!(runtime.steps, [(1, 0), (2, 1), (3, 2)]);
+    let updates = app.world().resource::<SceneUpdates>();
+    assert_eq!(updates.skipped_in_flight, 0, "no frame of it is lost");
+}
+
+#[test]
+fn a_scene_that_keeps_to_the_loop_is_sent_its_tick_there() {
+    let mut app = app(Answers::BeforeTheLoop);
+    let mut updates = app.world_mut().resource_mut::<SceneUpdates>();
+    updates.movement_scene.entity = None;
+    let runtime = run(&mut app, 2);
+    assert_eq!(runtime.sent, [0]);
+    assert_eq!(
+        runtime.steps,
+        [(0, NO_FRAME), (1, 1)],
+        "too late to be answered"
+    );
 }
 
 #[test]

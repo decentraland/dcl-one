@@ -24,7 +24,8 @@ Scene raycast requests run in two tiers each frame (`update_scene/raycast_budget
   player stands in (`get_area(player, PLAYER_COLLIDER_RADIUS)`) all run every frame they are due.
   Scenes drive movement from their results (`movement-scene` casts continuous `RS_AVATAR` rays for
   ground and walls), so these never wait. They cast together, on the compute pool once eight or
-  more are due (see [scheduling](scheduling.md)).
+  more are due (see [scheduling](scheduling.md)). Those of the portable that moves the player are
+  cast ahead of the others, before its tick ([The movement scene](scheduling.md#the-movement-scene)).
 - **Capped.** Requests of every other scene run nearest scene first (`RendererSceneContext::priority`),
   then the one that ran longest ago (never-run first), then entity id, while the time spent is
   under the budget. A cast that starts under budget finishes, so the last one may cross the line.
@@ -195,7 +196,6 @@ nothing; under a `/hover_entity` or `/click_entity` aim it reads that aim's targ
   aim drives the ray. `ray` is `null` when the pipeline's last pass cast none: no camera or
   player, the cursor outside the window, or an aim at an entity not placed yet.
 
-The reply reads the pipeline's last results without waiting for a fresh pass. The ray is cast
-early in the frame and the target resolved with the scene input, which the command is not ordered
-against, so the target can trail the ray by a frame. With the cursor outside the window, `ray` is
-`null` while the target keeps the last one it had.
+The reply reads the pipeline's last results without waiting for a fresh pass. The ray is cast and
+the target resolved in `PreUpdate`, before console commands run. With the cursor outside the
+window, `ray` is `null` while the target keeps the last one it had.
