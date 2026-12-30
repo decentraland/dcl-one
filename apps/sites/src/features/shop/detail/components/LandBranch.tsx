@@ -80,6 +80,7 @@ import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { BoughtTokenNote } from "../../market/components/BoughtNotice";
 import { useArrivals } from "../../market/lib/arrivals";
+import { useReadAgain, useRedraw } from "../../market/lib/readAgain";
 import { boughtHere, usePurchases } from "../../market/lib/confirmed-sales";
 import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
@@ -183,15 +184,19 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   const contractAddress = rawContract.toLowerCase();
   const wallet = useShopWallet();
   const account = viewer === undefined ? wallet.account : viewer;
-  const nft = useShopQuery(["land-token", contractAddress, tokenId], (signal) => fetchNftResult(contractAddress, tokenId, { client: shopClient(), signal }), { staleMs: 0 });
-  const listing = useShopQuery(
-    nft.data && !nft.data.order ? ["land-token-order", contractAddress, tokenId, nft.data.nft.owner] : null,
-    (signal) =>
+  const nftRead = { key: ["land-token", contractAddress, tokenId], fetcher: (signal: AbortSignal) => fetchNftResult(contractAddress, tokenId, { client: shopClient(), signal }) };
+  const nft = useShopQuery(nftRead.key, nftRead.fetcher, { staleMs: 0 });
+  const listingRead = {
+    key: nft.data && !nft.data.order ? ["land-token-order", contractAddress, tokenId, nft.data.nft.owner] : null,
+    fetcher: (signal: AbortSignal) =>
       shopClient()
         .market.orders<{ data?: NftResult["order"][] }>({ contractAddress, tokenId, status: "open" }, { signal })
         .then((r) => r.data ?? []),
-    { staleMs: 0 },
-  );
+  };
+  const listing = useShopQuery(listingRead.key, listingRead.fetcher, { staleMs: 0 });
+  // Held while a purchase's dialog is open (SaleRentBox).
+  const [held, setHeld] = useState(false);
+  useReadAgain(account ?? null, [nftRead, listingRead], held, useRedraw());
   const result = useMemo(() => withOpenOrder(nft.data ?? null, listing.data ?? null), [nft.data, listing.data]);
   const tiles = useShopQuery(["atlas-tiles"], (signal) => fetchTiles({ signal }), { staleMs: 5 * 60_000 });
   const category = landCategoryOf(contractAddress)?.category ?? "parcel";
@@ -227,6 +232,7 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
       account={account ?? null}
       backTo={backTo}
       onSignIn={wallet.host?.onSignIn}
+      onBuying={setHeld}
       onChanged={() => {
         nft.refetch();
         listing.refetch();
@@ -252,9 +258,9 @@ export function BackLink({ to }: { to: string }) {
   );
 }
 
-type ViewProps = { result: NftResult; tiles: Tiles | null; account: string | null; backTo: string; onSignIn?: () => void; onChanged(): void };
+type ViewProps = { result: NftResult; tiles: Tiles | null; account: string | null; backTo: string; onSignIn?: () => void; onBuying(open: boolean): void; onChanged(): void };
 
-function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: ViewProps) {
+function LandTokenView({ result, tiles, account, backTo, onSignIn, onBuying, onChanged }: ViewProps) {
   const land = landData(result);
   const { nft } = result;
   const parcels = useMemo(() => landParcels(result), [result]);
@@ -320,7 +326,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
               {REPORTED_LINE}
             </Alert>
           ) : null}
-          <SaleRentBox result={result} land={land} reported={reported} account={account} onSignIn={onSignIn} onChanged={onChanged} />
+          <SaleRentBox result={result} land={land} reported={reported} account={account} onSignIn={onSignIn} onBuying={onBuying} onChanged={onChanged} />
         </div>
       </div>
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
@@ -705,9 +711,9 @@ function FiatPriceRead({ wei }: { wei: string }) {
   );
 }
 
-type SaleRentBoxProps = { result: NftResult; land: LandNftData; reported: boolean; account: string | null; onSignIn?: () => void; onChanged(): void };
+type SaleRentBoxProps = { result: NftResult; land: LandNftData; reported: boolean; account: string | null; onSignIn?: () => void; onBuying(open: boolean): void; onChanged(): void };
 
-function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: SaleRentBoxProps) {
+function SaleRentBox({ result, land, reported, account, onSignIn, onBuying, onChanged }: SaleRentBoxProps) {
   const web3 = useLandActions();
   // An email account gives its LAND from its own address (TransferDialog), with no Manage page to reach it from.
   const byEmail = useEthereumByEmail();
@@ -721,6 +727,10 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
   const [buyingFor, setBuyingFor] = useState<string | null>(null);
   const buying = buyingFor !== null;
+  useEffect(() => {
+    onBuying(buying);
+    return () => onBuying(false);
+  }, [buying, onBuying]);
   // Bought here, and the reads don't say so yet: its last owner's sale is over. Not under the dialog that bought it, which
   // goes with the order.
   const purchases = usePurchases();
