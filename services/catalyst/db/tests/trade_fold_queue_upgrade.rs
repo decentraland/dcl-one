@@ -5,6 +5,8 @@
 //! owes.
 //! The configured DSN is used only to create and destroy this test's database.
 #![allow(clippy::unwrap_used, reason = "test support")]
+mod fresh;
+
 use catalyst_db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
 use sqlx::{
     PgPool,
@@ -33,20 +35,7 @@ impl OwnedDatabase {
             .await
             .unwrap();
         let name = format!("catalyst_test_fold_queue_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let pool = PgPoolOptions::new()
-            .max_connections(2)
-            .connect_with(
-                options
-                    .database(&name)
-                    .options([("TimeZone", "UTC"), ("search_path", "content,meta")]),
-            )
-            .await
-            .unwrap();
-        catalyst_db::apply_schema(&pool).await.unwrap();
+        let pool = fresh::pool(&admin, &name, options, 2).await;
         Some(Self { pool, admin, name })
     }
 
