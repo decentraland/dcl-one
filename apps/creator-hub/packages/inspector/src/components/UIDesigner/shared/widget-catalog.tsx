@@ -20,6 +20,8 @@ const NODE_ICON = { size: '1em', 'aria-hidden': true } as const;
 export interface WidgetDef {
   id: string;
   type: UINodeType;
+  /** What `classifyNode` calls a node made from this widget; its icon is found by it. */
+  kind: WidgetKind;
   label: string;
   icon: JSX.Element;
   keywords?: string[];
@@ -39,6 +41,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'fullscreen',
         type: 'UiEntity',
+        kind: 'Container',
         label: t('Full Screen'),
         icon: <EditorNodeTypeFullScreen {...NODE_ICON} />,
         preset: 'fullscreen',
@@ -47,6 +50,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'UiEntity',
         type: 'UiEntity',
+        kind: 'Container',
         label: t('Container'),
         icon: <EditorNodeTypeContainer {...NODE_ICON} />,
         keywords: ['box', 'panel', 'div', 'group', 'layout', 'flex'],
@@ -54,6 +58,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'image',
         type: 'UiEntity',
+        kind: 'Image',
         label: t('Image'),
         icon: <EditorNodeTypeImage {...NODE_ICON} />,
         preset: 'image',
@@ -67,6 +72,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'Label',
         type: 'Label',
+        kind: 'Label',
         label: t('Label'),
         icon: <EditorNodeTypeLabel {...NODE_ICON} />,
         keywords: ['text', 'caption', 'title'],
@@ -74,6 +80,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'Button',
         type: 'Button',
+        kind: 'Button',
         label: t('Button'),
         icon: <EditorNodeTypeButton {...NODE_ICON} />,
         keywords: ['click', 'action', 'cta'],
@@ -86,6 +93,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'Input',
         type: 'Input',
+        kind: 'Input',
         label: t('Input'),
         icon: <EditorNodeTypeInput {...NODE_ICON} />,
         keywords: ['text field', 'form', 'entry'],
@@ -93,6 +101,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'Dropdown',
         type: 'Dropdown',
+        kind: 'Dropdown',
         label: t('Dropdown'),
         icon: <EditorNodeTypeDropdown {...NODE_ICON} />,
         keywords: ['select', 'combo', 'options'],
@@ -104,8 +113,7 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
 /** Flat list of all widgets, derived from the catalog. */
 export const WIDGET_LIST: WidgetDef[] = WIDGET_CATALOG.flatMap(c => c.items);
 
-/** Widget icons keyed by label (which coincides with the WidgetKind). */
-export const WIDGET_ICONS = Object.fromEntries(WIDGET_LIST.map(w => [w.label, w.icon])) as Record<
-  WidgetKind,
-  JSX.Element
->;
+/** The icon of each kind of node: the one of the plain widget, not of a preset of the same kind. */
+export const WIDGET_ICONS = Object.fromEntries(
+  WIDGET_LIST.filter(w => w.id !== 'fullscreen').map(w => [w.kind, w.icon]),
+) as Record<WidgetKind, JSX.Element>;

@@ -295,10 +295,10 @@ function AssetsInner({ isAssetsPanelCollapsed, onToggleCollapse }: Props) {
       (tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets)
     );
   }, [tab, config.dataLayerRpcParentUrl]);
-  const openInExplorerTooltipText = useMemo(() => {
-    const text = tab === AssetsTab.CustomAssets ? 'custom items' : 'scene';
-    return t('Open {text} folder in Explorer', { text });
-  }, [tab]);
+  const openInExplorerTooltipText =
+    tab === AssetsTab.CustomAssets
+      ? t('Open custom items folder in Explorer')
+      : t('Open scene folder in Explorer');
 
   const isBrowsing =
     tab === AssetsTab.FileSystem || tab === AssetsTab.CustomAssets || tab === AssetsTab.AssetsPack;

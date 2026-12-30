@@ -129,11 +129,8 @@ export const uiDesignerSlice = createSlice({
       state.locked = remap(state.locked);
       state.aspectLocked = remap(state.aspectLocked);
     },
-    setGroupCollapsed: (
-      state,
-      { payload }: PayloadAction<{ title: string; collapsed: boolean }>,
-    ) => {
-      state.collapsedGroups[payload.title] = payload.collapsed;
+    setGroupCollapsed: (state, { payload }: PayloadAction<{ id: string; collapsed: boolean }>) => {
+      state.collapsedGroups[payload.id] = payload.collapsed;
       persist(COLLAPSED_GROUPS_KEY, state.collapsedGroups);
     },
     resetExpanded: state => {

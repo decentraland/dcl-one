@@ -197,7 +197,7 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
 };
 
 const SHORTCUTS: ShortcutRow[] = [
-  ['B + move', t('Brush size')],
+  [t('B + move'), t('Brush size')],
   [t('Shift B + move'), t('Brush strength')],
   ['[  ]', t('Smaller, bigger')],
   ['Shift [  ]', t('Weaker, stronger')],

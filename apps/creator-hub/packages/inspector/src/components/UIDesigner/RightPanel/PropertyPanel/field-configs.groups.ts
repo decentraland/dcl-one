@@ -35,6 +35,7 @@ export const POSITION_MODE_FIELD: FieldConfig = {
 };
 
 export const POSITION_GROUP = {
+  id: 'Position',
   title: t('Position'),
   fields: [
     {
@@ -290,6 +291,7 @@ const LAYOUT_FIELDS: (FieldConfig & { container?: true })[] = [
  */
 export function buildLayoutGroup(isContainer: boolean) {
   return {
+    id: 'Layout',
     title: t('Layout'),
     fields: isContainer ? LAYOUT_FIELDS : LAYOUT_FIELDS.filter(f => !f.container),
   };
@@ -321,6 +323,7 @@ const VISIBLE_BORDER_WIDTH: Record<string, unknown> = Object.fromEntries(
 );
 
 export const STYLE_GROUP = {
+  id: 'Style',
   title: t('Style'),
   fields: [
     {
@@ -419,6 +422,7 @@ export const STYLE_GROUP = {
 };
 
 export const TEXT_GROUP = {
+  id: 'Text',
   title: t('Text'),
   fields: [
     {
@@ -475,6 +479,7 @@ export const TEXT_GROUP = {
 };
 
 export const BUTTON_GROUP = {
+  id: 'Button',
   title: t('Button'),
   fields: [
     {
@@ -489,6 +494,7 @@ export const BUTTON_GROUP = {
 };
 
 export const INPUT_GROUP = {
+  id: 'Input',
   title: t('Input'),
   fields: [
     {
@@ -564,6 +570,7 @@ export const INPUT_GROUP = {
 };
 
 export const DROPDOWN_GROUP = {
+  id: 'Dropdown',
   title: t('Dropdown'),
   fields: [
     {
@@ -645,6 +652,7 @@ export const DROPDOWN_GROUP = {
 };
 
 export const MOUSE_EVENTS_GROUP = {
+  id: 'Mouse Events',
   title: t('Mouse Events'),
   fields: [
     {
@@ -681,6 +689,7 @@ export const MOUSE_EVENTS_GROUP = {
 };
 
 export const INPUT_EVENTS_GROUP = {
+  id: 'Input Events',
   title: t('Input Events'),
   fields: [
     {
@@ -701,6 +710,7 @@ export const INPUT_EVENTS_GROUP = {
 };
 
 export const DROPDOWN_EVENTS_GROUP = {
+  id: 'Dropdown Events',
   title: t('Dropdown Events'),
   fields: [
     {

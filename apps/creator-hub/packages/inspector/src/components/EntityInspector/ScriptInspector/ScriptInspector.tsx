@@ -467,7 +467,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
   const promptReaction = useCallback(
     (build: (label: string) => string) => {
       const name = sdk.components.Name.getOrNull(entityId)?.value?.trim();
-      const label = name ? `"${name}"` : 'this item';
+      const label = name ? `"${name}"` : t('this item');
       void getSceneClient()?.promptAssistant(build(label)).catch(console.error);
     },
     [sdk, entityId],

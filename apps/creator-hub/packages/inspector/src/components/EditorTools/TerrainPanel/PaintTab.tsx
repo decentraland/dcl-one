@@ -323,7 +323,7 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
                 void perform({ type: 'addCoverLayer', preset: preset.id });
               }}
             >
-              {t('{name} cover', { name: preset.name })}
+              {t('{name} cover', { name: t(preset.name) })}
             </Button>
           </Hint>
         ))}

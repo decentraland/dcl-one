@@ -153,6 +153,13 @@ export function scan(source: string, file: string) {
   const isTranslated = (node: Node): boolean =>
     node.type === 'CallExpression' && TRANSLATORS.has(node.callee.name);
 
+  // An error is not shown everywhere, so its plain texts are not reported. Its translated ones are.
+  const visitTranslators = (node: Node) => {
+    const missedBefore = missed.length;
+    visit(node);
+    missed.length = missedBefore;
+  };
+
   const visit = (node: Node) => {
     if (node.type.startsWith('TS') && !/^TS(As|NonNull|Satisfies)/.test(node.type)) return;
 
@@ -173,8 +180,10 @@ export function scan(source: string, file: string) {
         texts.forEach((argument: Node) => miss(`call:${name}`, argument));
       } else if (name === 'Error' && SHOWN_ERRORS.test(file)) {
         miss('error', node.arguments[0]);
+        node.arguments.forEach(visitTranslators);
         return;
       } else if (/^console\.|Error$/.test(name)) {
+        node.arguments.forEach(visitTranslators);
         return;
       }
     } else if (node.type === 'JSXElement' || node.type === 'JSXFragment') {
@@ -186,6 +195,7 @@ export function scan(source: string, file: string) {
       const name = node.key.name ?? node.key.value;
       if (name === 'text' && CODE_TEXT.test(file)) return;
       if (TEXT_NAMES.test(name)) miss(`property:${name}`, node.value);
+      if (/^(id|kind)$/.test(name) && literalText(node.value) !== null) return;
       // Names are data: of an entity, a file, an animation. A button has one too.
       if (name === 'className' || (name === 'name' && literalText(node.value) !== null)) return;
       if (name !== 'id' && name !== 'type') missLabel(node.value);

@@ -11,7 +11,7 @@ import {
   STYLE_GROUP,
   TEXT_GROUP,
 } from './field-configs.groups';
-import type { FieldConfig, NodeFieldConfig } from './field-configs.types';
+import type { FieldGroup, NodeFieldConfig } from './field-configs.types';
 
 export * from './field-configs.types';
 export {
@@ -32,15 +32,15 @@ export const NODE_FIELD_CONFIGS: Record<UINodeType, NodeFieldConfig> = {
   },
 };
 
-export const isEventGroup = (title: string) => /event/i.test(title);
+export const isEventGroup = ({ id }: FieldGroup) => id.endsWith('Events');
 
 /** The panel's complete group list for a node type, in render order: Position → Layout → content groups → event groups. */
-export function buildGroups(type: UINodeType): { title: string; fields: FieldConfig[] }[] {
+export function buildGroups(type: UINodeType): FieldGroup[] {
   const { groups } = NODE_FIELD_CONFIGS[type];
   return [
     POSITION_GROUP,
     buildLayoutGroup(type === 'UiEntity'),
-    ...groups.filter(g => !isEventGroup(g.title)),
-    ...groups.filter(g => isEventGroup(g.title)),
+    ...groups.filter(g => !isEventGroup(g)),
+    ...groups.filter(g => isEventGroup(g)),
   ];
 }

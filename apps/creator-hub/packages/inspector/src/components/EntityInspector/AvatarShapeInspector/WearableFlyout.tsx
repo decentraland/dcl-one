@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { WearableCategory } from '../../../lib/logic/wearables';
-import { t } from '../../../lib/i18n';
+import { inSentence, t } from '../../../lib/i18n';
 import {
   getCategoryLabel,
   getSceneWearableCategory,
@@ -197,7 +197,7 @@ export function WearableFlyout({
                   ? t('No results')
                   : t(
                       'No {label} models in the scene. A wearable is a GLB rigged to the avatar skeleton; import one into Local Assets.',
-                      { label: label.toLowerCase() },
+                      { label: inSentence(label) },
                     )
                 : t("{label} is a texture, not a model, so a scene file can't fill it.", { label })
             }

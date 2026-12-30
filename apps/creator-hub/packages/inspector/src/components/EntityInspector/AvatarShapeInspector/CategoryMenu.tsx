@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { WearableCategory, WearableCategoryInfo } from '../../../lib/logic/wearables';
-import { t } from '../../../lib/i18n';
+import { inSentence, t } from '../../../lib/i18n';
 import { usePopoverPosition } from '../../ui/usePopoverPosition';
 import { CategoryIcon } from './CategoryIcon';
 import { Add } from './designIcons';
@@ -37,8 +37,8 @@ export function CategoryMenu({ groupLabel, categories, onAdd }: Props) {
         ref={anchorRef}
         type="button"
         className={styles.addButton}
-        aria-label={t('Add a {groupLabel} slot', { groupLabel: groupLabel.toLowerCase() })}
-        title={t('Add a {groupLabel} slot', { groupLabel: groupLabel.toLowerCase() })}
+        aria-label={t('Add a {groupLabel} slot', { groupLabel: inSentence(groupLabel) })}
+        title={t('Add a {groupLabel} slot', { groupLabel: inSentence(groupLabel) })}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(o => !o)}

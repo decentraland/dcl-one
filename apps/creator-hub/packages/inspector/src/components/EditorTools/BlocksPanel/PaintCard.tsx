@@ -54,13 +54,13 @@ export const Textures: React.FC<Props & { selected: Selected }> = ({
         ({ id, name, url }, i) => (
           <Hint
             key={id}
-            label={name}
+            label={t(name)}
           >
             <button
               type="button"
               className={styles.texture}
               style={{ backgroundImage: `url("${url}")` }}
-              aria-label={t('{name} texture', { name })}
+              aria-label={t('{name} texture', { name: t(name) })}
               aria-pressed={textureOfFile(material.texture)?.id === id}
               disabled={state.busy}
               onClick={() =>

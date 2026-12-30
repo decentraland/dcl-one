@@ -797,10 +797,10 @@ const PropertyPanelComponent: React.FC = () => {
         if (rows.length === 0 && addable.length === 0) return null;
         return (
           <Container
-            key={group.title}
+            key={group.id}
             label={group.title}
-            initialOpen={!collapsed[group.title]}
-            onToggle={open => dispatch(setGroupCollapsed({ title: group.title, collapsed: !open }))}
+            initialOpen={!collapsed[group.id]}
+            onToggle={open => dispatch(setGroupCollapsed({ id: group.id, collapsed: !open }))}
           >
             <div className="ui-designer-property-rows">{rows}</div>
             {addable.length > 0 ? (

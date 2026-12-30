@@ -81,6 +81,13 @@ export interface FieldConfig {
   defaultValue?: number;
 }
 
+export interface FieldGroup {
+  /** Which group it is, in any language: the title is translated. Collapsed groups are saved by it, under the English titles used before the UI had languages. */
+  id: string;
+  title: string;
+  fields: FieldConfig[];
+}
+
 export interface NodeFieldConfig {
-  groups: { title: string; fields: FieldConfig[] }[];
+  groups: FieldGroup[];
 }

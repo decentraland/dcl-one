@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AvatarShapeType } from '@dcl/ecs';
 import { useDrop } from 'react-dnd';
 
-import { t } from '../../../lib/i18n';
+import { inSentence, t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -513,7 +513,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                     }
                     onOpen={openWearable(slot.category)}
                     onRemove={slot.mandatory ? undefined : () => clearSlot(slot.category)}
-                    removeLabel={t('Remove the {label}', { label: slot.label.toLowerCase() })}
+                    removeLabel={t('Remove the {label}', { label: inSentence(slot.label) })}
                   />
                 );
               })}
