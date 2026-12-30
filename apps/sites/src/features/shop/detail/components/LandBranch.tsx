@@ -728,7 +728,10 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   useArrivals(buying ? null : account, nft, async () => {
     // Put in place of what the page shows, which reading it again would empty.
     const [contract, tokenId] = [nft.contractAddress.toLowerCase(), nft.tokenId];
-    primeShopQuery(["land-token", contract, tokenId], await fetchNftResult(contract, tokenId, { client: shopClient() }));
+    const read = await fetchNftResult(contract, tokenId, { client: shopClient() });
+    if (!read || tokenKey(read.nft) !== tokenKey(nft) || !sameAddress(read.nft.owner, account)) return false;
+    primeShopQuery(["land-token", contract, tokenId], read);
+    return true;
   });
   const order = justBought ? null : result.order;
   const rental = justBought && isRentalOpen(result.rental) ? null : result.rental;

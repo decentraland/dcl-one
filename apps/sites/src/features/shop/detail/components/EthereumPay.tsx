@@ -21,6 +21,7 @@ import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { ethereumWalletNow, useEthereumByEmail, type EthereumWallet } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
+import { pageRecords } from "../../market/ethereum/records";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
 import { readBoughtToken } from "../../market/lib/arrivals";
 import { confirmBought } from "../../market/lib/confirmed-sales";
@@ -201,21 +202,28 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   }, [open, view.send]);
 
   useLeaveHold(view.mustStayOpen);
-  // Once per opening, with the dialog open or closed.
-  const bought = useRef(false);
   const complete = view.send?.kind === "complete";
+  // Whether this opening saw it on its way: one already done when it opened may be an earlier purchase, of a token that left
+  // the account since.
+  const [followed, setFollowed] = useState(false);
+  if (!followed && (view.send?.kind === "sending" || view.send?.kind === "unconfirmed")) setFollowed(true);
+  // Once per purchase, with the dialog open or closed.
+  const bought = useRef<string | null>(null);
   const { txHash } = view;
+  const records = env?.records ?? pageRecords;
   useEffect(() => {
-    if (!complete || bought.current) return;
-    bought.current = true;
+    if (!complete || bought.current === (txHash ?? "unknown")) return;
+    bought.current = txHash ?? "unknown";
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     if (account) {
       const [contractAddress, tokenId] = [token.contractAddress, token.tokenId];
-      confirmBought({ kind: "token", contractAddress, tokenId, hash: txHash, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId);
-      if (txHash) readBoughtToken(qc, account, token);
+      const record = followed ? undefined : records.show(account).find(({ hash }) => hash === txHash);
+      const settledAt = followed ? undefined : (record?.settledAt ?? record?.sentAt ?? Date.now());
+      const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash: txHash, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId, settledAt);
+      if (kept && txHash) readBoughtToken(qc, account, token);
     }
     onBought();
-  }, [complete, qc, token, onBought, account, txHash, purchase]);
+  }, [complete, qc, token, onBought, account, txHash, purchase, followed, records]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -307,7 +315,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
         onMyItems={onMyItems}
-        inMyItems={txHash !== null}
+        inMyItems={followed && txHash !== null}
         onClose={wait}
       />
     );

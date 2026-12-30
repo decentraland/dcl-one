@@ -38,6 +38,8 @@ const KEPT_FOR_MS = 24 * 60 * 60_000;
 /** The public facts it takes to ask again after a reload: no answer, and nothing anyone signed. */
 const BOUGHT_KEY = "dcl-shop-bought:v1";
 let purchases: readonly Purchase[] | null = null;
+/** The transactions of the purchases that ended here, by account: none is ever taken for a new one. */
+const over = new Set<string>();
 /** Who is signed in; undefined while no page has said. */
 let holder: string | null | undefined;
 
@@ -110,22 +112,33 @@ function writePurchases(next: readonly Purchase[]): void {
   notify();
 }
 
-/** `account` bought `goal`: My items asks for it until its reads have it. */
-export function confirmBought(goal: Goal, account: string, chainId: number): void {
-  const [id, owner, at] = [goalId(goal, chainId), account.toLowerCase(), Date.now()];
+const overKey = (account: string, hash: string) => `${account.toLowerCase()}|${hash.toLowerCase()}`;
+
+/**
+ * `account` bought `goal`: My items asks for it until its reads have it. `settledAt`: when it had gone through, for one that
+ * was only found done: it may have been sold since, so it's shown once the chain says it is still the account's. Answers
+ * whether it is kept.
+ */
+export function confirmBought(goal: Goal, account: string, chainId: number, settledAt?: number): boolean {
+  const [id, owner, now] = [goalId(goal, chainId), account.toLowerCase(), Date.now()];
   // One that ends after its buyer left is theirs to find: nothing of it is kept here.
-  if (holder !== undefined && holder !== owner) return;
+  if (holder !== undefined && holder !== owner) return false;
+  if (goal.kind === "token" && goal.hash && over.has(overKey(owner, goal.hash))) return false;
   const mine = readPurchases().filter((p) => p.account === owner);
   const before = mine.find((p) => p.id === id);
+  // The one kept already tells as much of it, or is a later purchase of the same token.
+  if (settledAt !== undefined && before) return true;
   // Two purchases of one item are waited for together.
   const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies } : {};
   if (goal.kind === "token") changes.delete(keyOf(goal));
-  writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at, until: at + CONFIRMED_FOR_MS, standing: "done", late: false }]);
+  writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at: settledAt ?? now, until: now + CONFIRMED_FOR_MS, standing: settledAt === undefined ? "done" : "unchecked", late: false }]);
+  return true;
 }
 
 export function forgetPurchases(ids: readonly string[]): void {
   const now = readPurchases();
   const left = now.filter((p) => !ids.includes(p.id));
+  for (const p of now) if (ids.includes(p.id) && p.kind === "token" && p.hash) over.add(overKey(p.account, p.hash));
   if (left.length !== now.length) writePurchases(left);
 }
 
@@ -155,14 +168,16 @@ export function forgetConfirmed(token: Token): void {
 }
 
 /** The token left the account, or its owner changed its sale: the purchase that brought it is over. */
-export function forgetBought(token: Token): void {
-  forgetPurchases(readPurchases().filter((p) => p.kind === "token" && keyOf(p) === keyOf(token)).map((p) => p.id));
+export function forgetBought(token: Token & { chainId?: number }, account?: string): void {
+  const its = (p: Purchase) =>
+    p.kind === "token" && keyOf(p) === keyOf(token) && (token.chainId === undefined || p.chainId === token.chainId) && (account === undefined || p.account === account.toLowerCase());
+  forgetPurchases(readPurchases().filter(its).map((p) => p.id));
 }
 
 const offSale = (row: OwnedToken): OwnedToken => ({ ...row, isOnSale: false, orderPriceWei: undefined, tradeId: undefined, legacyOrder: undefined });
 
-/** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away, or bought, names no owner. */
-export function withConfirmed(row: OwnedToken): OwnedToken {
+/** The token as `row` tells it and what was confirmed since: `row` itself when it already has it. One given away, or bought by `viewer`, names no owner. */
+export function withConfirmed(row: OwnedToken, viewer: string | null): OwnedToken {
   const listing = row.tradeId || row.legacyOrder?.id;
   const change = changes.get(keyOf(row));
   if (change && change.owner === row.owner.toLowerCase() && Date.now() - change.at < CONFIRMED_FOR_MS) {
@@ -170,7 +185,7 @@ export function withConfirmed(row: OwnedToken): OwnedToken {
     if (row.tradeId?.toLowerCase() === change.tradeId.toLowerCase()) return row;
     return { ...offSale(row), isOnSale: true, orderPriceWei: change.wei.toString(), tradeId: change.tradeId };
   }
-  const bought = boughtHere(readPurchases(), row);
+  const bought = viewer ? boughtHere(readPurchases(), row, viewer) : undefined;
   if (bought && bought.account !== row.owner.toLowerCase()) return { ...offSale(row), owner: "" };
   return listing && cancelled.has(listing.toLowerCase()) ? offSale(row) : row;
 }
@@ -179,14 +194,14 @@ export function withConfirmed(row: OwnedToken): OwnedToken {
  * The token's row with what was confirmed of it. While they differ the token is read again, more and more apart, and
  * `onAgreed` gets the first answer that has the change: from there on, what the reads say stands.
  */
-export function useConfirmed(row: OwnedToken | null, read: () => Promise<OwnedToken | null>, onAgreed: (row: OwnedToken) => void): { row: OwnedToken | null; changed: boolean } {
+export function useConfirmed(row: OwnedToken | null, viewer: string | null, read: () => Promise<OwnedToken | null>, onAgreed: (row: OwnedToken) => void): { row: OwnedToken | null; changed: boolean } {
   const seen = useSyncExternalStore(subscribe, () => version, () => version);
   // `seen`: what was confirmed is read outside React.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const shown = useMemo(() => (row ? withConfirmed(row) : null), [row, seen]);
+  const shown = useMemo(() => (row ? withConfirmed(row, viewer) : null), [row, viewer, seen]);
   const changed = shown !== row;
-  const calls = useRef({ row, read, onAgreed });
-  calls.current = { row, read, onAgreed };
+  const calls = useRef({ row, viewer, read, onAgreed });
+  calls.current = { row, viewer, read, onAgreed };
   useEffect(() => {
     if (row && !changed) forgetConfirmed(row);
   }, [row, changed]);
@@ -200,7 +215,7 @@ export function useConfirmed(row: OwnedToken | null, read: () => Promise<OwnedTo
       timer = setTimeout(async () => {
         const next = await calls.current.read().catch(() => null);
         if (!live) return;
-        if (next && withConfirmed(next) === next) {
+        if (next && withConfirmed(next, calls.current.viewer) === next) {
           forgetConfirmed(next);
           return calls.current.onAgreed(next);
         }
@@ -228,6 +243,7 @@ function subscribe(listener: () => void): () => void {
 export function resetConfirmedForTests(): void {
   changes.clear();
   cancelled.clear();
+  over.clear();
   writePurchases([]);
   purchases = null;
   holder = undefined;

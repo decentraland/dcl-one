@@ -31,6 +31,7 @@ import { OffersApproval } from "../components/OffersApproval";
 import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
 import { usePagedList } from "../components/usePagedList";
 import gridPager from "../../discovery/components/GridPager.module.css";
+import { tokenKey } from "../store/cancelledOffers";
 import { useArrivals, useBought, withBought, type Bought } from "../lib/arrivals";
 import { useTypedSearch } from "../components/useTypedSearch";
 import { LandSection } from "./myitems/LandSection";
@@ -199,7 +200,7 @@ function OwnedGrid({
         openItems={openItems}
       >
         {cards.map(({ row, bought: isNew }) => (
-          <AssetTile key={row.id} asset={row} bought={isNew} />
+          <AssetTile key={tokenKey(row)} asset={row} bought={isNew} />
         ))}
       </ShopInventoryGrid>
       {failure}
@@ -290,8 +291,8 @@ function OwnedMain({
   // One whose kind isn't known yet can be any section's.
   const mine = bought.filter(({ row }) => !row || row.nft.category === CATEGORY[section]);
   const first = itemsPageIndex(params) === 0;
-  const listed = new Set(owned.current?.items.map((asset) => asset.id));
-  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(row.nft.id) && asksFor(filters, toMyAsset(row))) : [];
+  const listed = new Set(owned.current?.items.map(tokenKey));
+  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(tokenKey(row.nft)) && asksFor(filters, toMyAsset(row))) : [];
   const toggleRarity = (r: string) => onFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });
 
   // The chip bar's Clear all clears the chips; the search is not one and stays. The empty panel's clears everything.

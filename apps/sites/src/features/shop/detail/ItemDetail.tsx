@@ -423,6 +423,7 @@ export default function ItemDetail() {
   // A sale the owner just signed, changed or took down shows before the reads have it, and they are asked again until they do.
   const { row: token, changed: saleChanged } = useConfirmed(
     ownedQ.data ?? tokenQ.data ?? null,
+    account ?? null,
     () => fetchTokenById(contractAddress, routeTokenId!, shopReads()),
     (row) => {
       if (ownedKey) primeShopQuery(ownedKey, sameAddress(row.owner, account) ? row : null);
@@ -432,14 +433,14 @@ export default function ItemDetail() {
   const owned = ownedQ.data && token?.owner ? token : null;
   const purchases = usePurchases();
   // Bought here, and the reads don't say so yet: what others can do with it isn't offered.
-  const boughtToken = useMemo(() => ({ contractAddress, tokenId: routeTokenId ?? "" }), [contractAddress, routeTokenId]);
   // A LAND's page asks for its own (LandBranch).
   const landPage = isTokenRoute && (token?.category === "parcel" || token?.category === "estate");
-  useArrivals(isTokenRoute && !landPage ? account : null, boughtToken, async () => {
+  useArrivals(isTokenRoute && token && !landPage ? account : null, token, async () => {
     const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads());
-    if (!row) return;
-    if (ownedKey) primeShopQuery(ownedKey, sameAddress(row.owner, account) ? row : null);
+    if (!row || tokenKey(row) !== tokenKey(token!) || !sameAddress(row.owner, account)) return false;
+    if (ownedKey) primeShopQuery(ownedKey, row);
     primeShopQuery(["token", contractAddress, routeTokenId], row);
+    return true;
   });
   const justBought = isTokenRoute && !owned && !!token && !token.owner && !!account && !!boughtHere(purchases, token, account);
   // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token

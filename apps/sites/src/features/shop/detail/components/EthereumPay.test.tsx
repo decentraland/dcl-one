@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCartStore, type CartStore } from "@shop/cart/store";
@@ -13,6 +13,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { ShopServicesProvider } from "../../checkout/services";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, type EthereumPurchase } from "../../market/ethereum/venue";
+import { confirmBought, forgetBought, resetConfirmedForTests, usePurchases } from "../../market/lib/confirmed-sales";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -676,6 +677,36 @@ describe("EthereumPay", () => {
       const { onBought } = mount({ listing: null, gone: true, kept });
       expect(onBought).toHaveBeenCalledOnce();
       expect(invalidateAfterPurchase).toHaveBeenCalledWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+    });
+
+    it.each([
+      ["take one seen on its way here for a new purchase, in My items at once", true],
+      ["leave one found done already for the chain to say whose it is now, at the time it went through", false],
+    ])("should %s", (_what, followed) => {
+      resetConfirmedForTests();
+      const txHash = `0x${"c".repeat(64)}`;
+      const settledAt = Date.now() - 30 * 60_000;
+      const env = { chainId: 1, records: { show: () => [{ hash: txHash, sentAt: settledAt - 1, settledAt }] } } as unknown as Props["env"];
+      const complete = () => show({ review: null, send: { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed", fee: 1n }] } as EthereumPurchaseView["send"], txHash });
+      if (followed) show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } as EthereumPurchaseView["send"], txHash });
+      else complete();
+      const { update } = mount({ listing: null, gone: true, kept, env, onMyItems: vi.fn() });
+      complete();
+      update();
+      const { result } = renderHook(() => usePurchases());
+      expect(result.current).toEqual([expect.objectContaining({ hash: txHash, standing: followed ? "done" : "unchecked" })]);
+      if (!followed) expect(result.current[0]!.at).toBe(settledAt);
+      expect(screen.queryAllByText(/You can find it in My Items/)).toHaveLength(followed ? 1 : 0);
+    });
+
+    it("should not bring back a purchase that ended when its dialog opens again", () => {
+      resetConfirmedForTests();
+      const txHash = `0x${"c".repeat(64)}`;
+      confirmBought({ kind: "token", contractAddress: net.land, tokenId: "42", hash: txHash, tradeId: null }, ACCOUNT, 1);
+      forgetBought({ contractAddress: net.land, tokenId: "42", chainId: 1 }, ACCOUNT);
+      show({ review: null, send: { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed", fee: 1n }] } as EthereumPurchaseView["send"], txHash });
+      mount();
+      expect(renderHook(() => usePurchases()).result.current).toEqual([]);
     });
 
     it("should let the buyer put away one the network lost, and close once it is", async () => {

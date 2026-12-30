@@ -178,8 +178,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     invalidateAfterPurchase(qc, land);
     const token = land ?? current?.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
     if (buyer.current && token?.tokenId) {
-      confirmBought({ kind: "token", contractAddress: token.contractAddress, tokenId: token.tokenId, hash, tradeId }, buyer.current, chainId);
-      readBoughtToken(qc, buyer.current, { contractAddress: token.contractAddress, tokenId: token.tokenId });
+      const kept = confirmBought({ kind: "token", contractAddress: token.contractAddress, tokenId: token.tokenId, hash, tradeId }, buyer.current, chainId);
+      if (kept) readBoughtToken(qc, buyer.current, { chainId, contractAddress: token.contractAddress, tokenId: token.tokenId });
     }
     onDone?.(hash);
   }

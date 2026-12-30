@@ -8,12 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters } from "viem";
 
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
-import { confirmBought, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { confirmBought, forgetBought, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
 import MyItems from "./MyItems";
 
 type Query = Record<string, unknown>;
 const SELLER = `0x${"5".repeat(40)}`;
+const OTHER = `0x${"6".repeat(40)}`;
 const HASH = `0x${"d".repeat(64)}`;
 const HAT = `0x${"a".repeat(40)}`;
 const LAND = "0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d";
@@ -48,13 +49,17 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
 let receipt: { status: string } | null = { status: "0x1" };
 /** Who the chain says holds the token; null while it can't be read. */
 let holder: string | null = null;
+/** How a read of the chain goes before it answers. */
+let onChain: (method: string) => Promise<void> = async () => {};
 let restore = () => {};
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   Object.assign(server, { list: [old], arrived: [], down: false, asked: [] });
   receipt = { status: "0x1" };
   holder = null;
+  onChain = async () => {};
   restore = setRpcTransport(async (_chain, method) => {
+    await onChain(method);
     if (method === "eth_getTransactionReceipt") return receipt;
     if (method === "eth_call" && holder) return encodeAbiParameters([{ type: "address" }], [holder as `0x${string}`]);
     throw new Error("down");
@@ -205,6 +210,86 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(screen.queryByTestId("bought-failed")).toBeNull();
   });
 
+  it.each([
+    ["was never found", () => void (receipt = null)],
+    ["can't be read", () => void (onChain = async (method) => (method === "eth_getTransactionReceipt" ? Promise.reject(new Error("down")) : undefined))],
+  ])("should leave once the token is someone else's, though its receipt %s", async (_how, lose) => {
+    lose();
+    bought();
+    holder = me;
+    open();
+    await after(60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    holder = OTHER;
+    await after(120_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-late")).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it("should stay while a list that was read again is still behind, and leave once it isn't", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    await after(3_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", owner: me }), old];
+    await after(6_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should leave a list that has it on another page, once the server says so again and again", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    await after(3_100 + 6_100 + 12_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+
+  it("should go on with the others while one read never answers", async () => {
+    let asked = 0;
+    onChain = (method) => (method === "eth_call" && ++asked ? new Promise(() => {}) : Promise.resolve());
+    holder = me;
+    bought();
+    bought({ contractAddress: LAND, tokenId: "77" }, 1);
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", owner: me }), old];
+    await after(3_100 + 15_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    const before = asked;
+    await after(3_100);
+    expect(asked).toBeGreaterThan(before);
+  });
+
+  it("should show beside another chain's token of the same address and number, and only its own sale ends it", async () => {
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", name: "Ethereum Hat", owner: me, chainId: 1, network: "ETHEREUM" })];
+    server.arrived = server.list;
+    bought();
+    open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
+    expect(await names()).toEqual(["Nacho Hat", "Ethereum Hat"]);
+    await after(3_100);
+    act(() => forgetBought({ contractAddress: HAT, tokenId: "7", chainId: 1 }, me));
+    act(() => forgetBought({ contractAddress: HAT, tokenId: "7", chainId: 137 }, OTHER));
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    act(() => forgetBought({ contractAddress: HAT, tokenId: "7", chainId: 137 }, me));
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+
+  it("should not take another contract's token for it", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [nft({ contractAddress: OTHER, tokenId: "7", owner: me })];
+    await after(60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
   it("should not show, nor take as arrived, the token another chain has at the same address and number", async () => {
     bought(undefined, 1);
     server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
@@ -290,6 +375,46 @@ describe("when the page is opened again after a purchase", () => {
     expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
     // A purchase that ends after its buyer left.
     bought(undefined, undefined, SELLER);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+});
+
+describe("when a purchase was only found done", () => {
+  const found = (settledAt: number, hash = HASH) => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "7", hash, tradeId: null }, me, 137, settledAt);
+
+  it("should show it once the chain says the token is the account's", async () => {
+    found(Date.now() - 30 * 60_000);
+    open();
+    await names();
+    expect(screen.queryByText("Just bought")).toBeNull();
+    holder = me;
+    await after(3_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  });
+
+  it("should never show one whose token left the account since", async () => {
+    let answer = () => {};
+    onChain = (method) => (method === "eth_call" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve());
+    holder = SELLER;
+    found(Date.now() - 30 * 60_000);
+    open();
+    await names();
+    await after(1_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    await act(async () => answer());
+    await after(100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+    expect(found(Date.now())).toBe(false);
+  });
+
+  it("should not take the place of a newer purchase of the token, nor bring back one that ended", () => {
+    const newer = `0x${"e".repeat(64)}`;
+    confirmBought({ kind: "token", contractAddress: HAT, tokenId: "7", hash: newer, tradeId: null }, me, 137);
+    found(Date.now() - 60_000);
+    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ hash: newer })]);
+    forgetBought({ contractAddress: HAT, tokenId: "7", chainId: 137 }, me);
+    expect(found(Date.now(), newer)).toBe(false);
     expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
   });
 });

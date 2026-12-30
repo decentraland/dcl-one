@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
+import { setShopClient } from "@shop/api/document-client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -1555,6 +1556,31 @@ describe("the token route (one existing copy)", () => {
     const bought = (account: string, chainId = 137) => confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId);
     const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
 
+    it("should go on saying so while the page's own read is behind the account's list, and stop once it isn't", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      const me = fixtureHost("web3").identity!.signer;
+      let page = catalogFixtures.tokenNft();
+      const nfts = (url: URL) => {
+        // The probe names the network; the account's own read of the token still finds nothing.
+        const probe = url.searchParams.get("owner") && url.searchParams.get("network");
+        const rows = probe ? [catalogFixtures.tokenNft(me, false)] : url.searchParams.get("owner") && page.nft.owner !== me ? [] : [page];
+        return { data: rows, total: rows.length };
+      };
+      setShopClient(catalogClient("ok", { "/v1/nfts": nfts }));
+      onTestFinished(() => setShopClient(null));
+      bought(me);
+      tokenPage({ session: "web3", offers: { kind: "resale" }, overrides: { "/v1/nfts": nfts } });
+      await screen.findByTestId("token-bought");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+      expect(screen.getByTestId("token-bought")).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      page = catalogFixtures.tokenNft(me, false);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(screen.queryByTestId("token-bought")).toBeNull();
+      expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
+    });
+
     it("should say nothing of a token bought on another chain, at the same address and number", async () => {
       bought(fixtureHost("web3").identity!.signer, 1);
       visit();
@@ -1570,9 +1596,9 @@ describe("the token route (one existing copy)", () => {
       expect(screen.queryByRole("link", { name: /transfer|sell/i })).toBeNull();
     });
 
-    it("should leave it for sale to anybody else", async () => {
-      bought(RESELLER);
-      visit();
+    it.each(["web3", "signedOut"] as const)("should leave it for sale to anybody else (%s), before what was bought is forgotten", async (session) => {
+      bought(`0x${"6".repeat(40)}`);
+      tokenPage({ session, offers: { kind: "resale" } });
       expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
       expect(screen.queryByTestId("token-bought")).toBeNull();
     });

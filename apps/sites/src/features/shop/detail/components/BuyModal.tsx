@@ -378,8 +378,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const success = boughtIn === null ? TEXT.successAlone : TEXT.success;
   useEffect(() => {
     if (boughtIn === undefined || !buyer || tokenId === null) return;
-    confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain);
-    if (boughtIn) readBoughtToken(qc, buyer, { contractAddress: tokenContract, tokenId });
+    const kept = confirmBought({ kind: "token", contractAddress: tokenContract, tokenId, hash: boughtIn, tradeId }, buyer, tokenChain);
+    if (kept && boughtIn) readBoughtToken(qc, buyer, { chainId: tokenChain, contractAddress: tokenContract, tokenId });
   }, [boughtIn, buyer, tokenChain, tokenContract, tokenId, tradeId, qc]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;

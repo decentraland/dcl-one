@@ -11,6 +11,7 @@ import { fetchOwnedLandPage } from "@shop/land/api";
 import { landCategoryOf } from "@shop/land/contracts";
 import { myLandKey } from "@shop/land/my-land";
 import { fetchRentedLand, type RentedLand } from "@shop/land/rented";
+import { isEthereum, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { nodeMapImage } from "@web-core/thumbnail";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -21,6 +22,7 @@ import { JUST_BOUGHT } from "../../components/AssetTile";
 import { BoughtNotice } from "../../components/BoughtNotice";
 import { formatDate, LoadFailure } from "../../components/kit";
 import { usePagedList } from "../../components/usePagedList";
+import { tokenKey } from "../../store/cancelledOffers";
 import { withBought, type Bought } from "../../lib/arrivals";
 import gridPager from "../../../discovery/components/GridPager.module.css";
 
@@ -45,10 +47,10 @@ function OwnedLand({ address, bought, onAgain }: { address: string; bought: read
     (page) => page.results.length,
   );
   const [params] = useSearchParams();
-  const mine = bought.filter(({ purchase }) => purchase.kind === "token" && landCategoryOf(purchase.contractAddress));
+  const mine = bought.filter(({ purchase }) => purchase.kind === "token" && isEthereum(purchase.chainId as ChainId) && landCategoryOf(purchase.contractAddress));
   const first = itemsPageIndex(params) === 0;
-  const listed = new Set(current?.results.map(({ nft }) => nft.id));
-  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(row.nft.id)) : [];
+  const listed = new Set(current?.results.map(({ nft }) => tokenKey(nft)));
+  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(tokenKey(row.nft))) : [];
   const land = () => {
     const failure = failed ? <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} /> : null;
     if (failure && shown.length === 0) return failure;
@@ -59,7 +61,7 @@ function OwnedLand({ address, bought, onAgain }: { address: string; bought: read
       <>
         <ShopOwnedLands>
           {cards.map(({ row, bought: isNew }, position) => (
-            <LandCard key={row.nft.id} result={row} position={position} owned status={isNew ? JUST_BOUGHT : undefined} />
+            <LandCard key={tokenKey(row.nft)} result={row} position={position} owned status={isNew ? JUST_BOUGHT : undefined} />
           ))}
         </ShopOwnedLands>
         {failure}

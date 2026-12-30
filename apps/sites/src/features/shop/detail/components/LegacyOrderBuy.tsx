@@ -168,8 +168,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
     if (buyer.current) {
-      confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId);
-      readBoughtToken(qc, buyer.current, { contractAddress, tokenId });
+      const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId);
+      if (kept) readBoughtToken(qc, buyer.current, { chainId, contractAddress, tokenId });
     }
     onDone?.(hash);
   }
