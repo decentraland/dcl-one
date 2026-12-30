@@ -247,6 +247,21 @@ fn another_scenes_reply_stays_for_the_next_loop() {
 }
 
 #[test]
+fn no_more_replies_are_held_than_the_channel_takes() {
+    let mut app = app(Answers::Never);
+    let world = app.world_mut();
+    let (other, _ticks) = running_scene(world);
+    for _ in 0..2 {
+        for _ in 0..SCENE_RESPONSE_CAPACITY {
+            answer(world.resource::<SceneUpdates>(), other);
+        }
+        take_late_reply(world);
+        let held = &world.resource::<SceneUpdates>().movement_scene.held;
+        assert_eq!(held.len(), SCENE_RESPONSE_CAPACITY);
+    }
+}
+
+#[test]
 fn a_movement_scene_that_always_answers_late_does_not_stop_the_others() {
     let mut app = app(Answers::AfterTheLoop);
     app.world_mut().resource_mut::<AppConfig>().scene_threads = 1;

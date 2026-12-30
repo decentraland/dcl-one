@@ -127,8 +127,8 @@ pub struct SceneUpdates {
     /// Scene-frames lost because the scene had already been dispatched this frame.
     pub skipped_already_sent: u64,
     /// Named scene entities that must be scheduled every frame (e.g. the
-    /// movement controller). These scenes bypass the `scene_threads` limit
-    /// but still occupy slots, preventing non-priority scenes from running.
+    /// movement controller). These scenes bypass the `scene_threads` limit but, except
+    /// `movement_scene`, still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
     /// The movement controller, while its late replies are taken. It then occupies no slot.
     pub movement_scene: movement_scene::MovementScene,
