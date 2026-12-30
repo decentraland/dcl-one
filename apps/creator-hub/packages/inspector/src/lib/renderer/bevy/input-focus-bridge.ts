@@ -104,6 +104,10 @@ export interface InputFocusBridgeOptions {
    * Injected rather than imported so the bridge stays a pure function of its
    * options. Defaults to never-armed. */
   isTransformInputArmed?: () => boolean;
+  /** True while Enter opens what is selected. Defaults to never. */
+  isEnterShortcut?: () => boolean;
+  /** Called when the viewport is double-clicked. */
+  onDoubleClick?: () => void;
 }
 
 /**
@@ -118,7 +122,8 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
 
   const onKey = (e: KeyboardEvent) => {
     if (usedByTool(e)) return;
-    if (!isForwardedKey(e, isTransformInputArmed)) return;
+    const isEnter = e.key === 'Enter' && options.isEnterShortcut?.();
+    if (!isEnter && !isForwardedKey(e, isTransformInputArmed)) return;
     const isModifierCombo = e.metaKey || e.ctrlKey;
     // In Interact mode (editing off), a BARE editor-shortcut key (F, Delete…)
     // must reach only the running scene, not fire the editor action — don't forward
@@ -166,16 +171,19 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
   const onPointerDown = () => {
     if (!engineWindow.document?.hasFocus()) iframe?.focus();
   };
+  const onDoubleClick = () => options.onDoubleClick?.();
 
   for (const type of ['keydown', 'keyup'] as const) {
     engineWindow.addEventListener(type, onKey as EventListener, { capture: true });
   }
   engineWindow.addEventListener('pointerdown', onPointerDown, { capture: true });
+  engineWindow.addEventListener('dblclick', onDoubleClick, { capture: true });
 
   return () => {
     for (const type of ['keydown', 'keyup'] as const) {
       engineWindow.removeEventListener(type, onKey as EventListener, { capture: true } as never);
     }
     engineWindow.removeEventListener('pointerdown', onPointerDown, { capture: true } as never);
+    engineWindow.removeEventListener('dblclick', onDoubleClick, { capture: true } as never);
   };
 }

@@ -1,9 +1,10 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PanelGroup, Panel, PanelResizeHandle } from 'react-resizable-panels';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
 import { cx } from '../../lib/utils/cx';
 
 import { useSelectedEntity } from '../../hooks/sdk/useSelectedEntity';
+import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { useInspectorUIState } from '../../hooks/sdk/useInspectorUIState';
 import { useSyncSceneRunWithMode } from '../../hooks/useSyncSceneRunWithMode';
 import { useAutosaveAlwaysOn } from '../../hooks/useAutosaveAlwaysOn';
@@ -16,7 +17,10 @@ import { isConnectionError, selectDataLayerError, selectSceneInfo } from '../../
 import { selectEngines } from '../../redux/sdk';
 import { getHiddenPanels } from '../../redux/ui';
 import { PanelName } from '../../redux/ui/types';
+import { ROOT } from '../../lib/sdk/tree';
 
+import { EachDocument, OriginalNote, TabBar, useBlueprintTabs } from '../Blueprints';
+import { SdkScope } from '../SdkProvider';
 import { EditorToolPanel } from '../EditorTools';
 import { EntityInspector } from '../EntityInspector';
 import { Hierarchy } from '../Hierarchy';
@@ -41,6 +45,9 @@ import './App.css';
 const App = () => {
   const selectedEntity = useSelectedEntity();
   const activeTool = useActiveTool();
+  const scene = useSceneSdk();
+  const tabs = useBlueprintTabs();
+  const activeTab = tabs?.active ?? null;
   const { height } = useWindowSize();
 
   const sdkInitialized = useAppSelector(selectEngines).inspector;
@@ -55,6 +62,11 @@ const App = () => {
 
   useSyncSceneRunWithMode();
   useAutosaveAlwaysOn();
+
+  // The UI editor is about the scene.
+  useEffect(() => {
+    if (isUIDesigner && activeTab !== null) tabs?.show(null);
+  }, [isUIDesigner, activeTab, tabs]);
 
   const modeResolved = uiState !== null;
 
@@ -103,7 +115,13 @@ const App = () => {
                 >
                   <Box className="composite-inspector">
                     <ModeSwitcher />
-                    {modeResolved ? isUIDesigner ? <LeftPanel /> : <Hierarchy /> : null}
+                    {!modeResolved ? null : isUIDesigner ? (
+                      <LeftPanel />
+                    ) : (
+                      <EachDocument>
+                        <Hierarchy />
+                      </EachDocument>
+                    )}
                   </Box>
                 </Panel>
                 <PanelResizeHandle className="horizontal-handle" />
@@ -122,8 +140,9 @@ const App = () => {
                     !!hiddenPanels[PanelName.COMPONENTS],
                 })}
               >
+                {!isUIDesigner && <TabBar />}
                 {!hiddenPanels[PanelName.TOOLBAR] &&
-                  (isUIDesigner ? <UIDesignerToolbar /> : <Toolbar />)}
+                  (isUIDesigner ? <UIDesignerToolbar /> : <Toolbar key={activeTab ?? 'scene'} />)}
                 <div
                   className="renderer-host"
                   style={{
@@ -140,7 +159,7 @@ const App = () => {
                 )}
               </Box>
             </Panel>
-            {uiState?.sceneInfoPanelVisible && !!sceneInfoContent && (
+            {uiState?.sceneInfoPanelVisible && !!sceneInfoContent && activeTab === null && (
               <>
                 <PanelResizeHandle className="horizontal-handle" />
                 <Panel
@@ -156,7 +175,9 @@ const App = () => {
             )}
             {!hiddenPanels[PanelName.COMPONENTS] &&
               (isUIDesigner ||
-                (activeTool !== null ? !activeTool.tool.Overlay : selectedEntity !== null)) && (
+                (activeTool !== null
+                  ? !activeTool.tool.Overlay
+                  : selectedEntity !== null || activeTab !== null)) && (
                 <>
                   <PanelResizeHandle className="horizontal-handle" />
                   <Panel
@@ -169,8 +190,10 @@ const App = () => {
                         <RightPanel />
                       ) : activeTool ? (
                         <EditorToolPanel />
+                      ) : activeTab !== null && (selectedEntity ?? ROOT) === ROOT ? (
+                        <OriginalNote />
                       ) : (
-                        <EntityInspector />
+                        <EntityInspector key={activeTab ?? 'scene'} />
                       )}
                     </Box>
                   </Panel>
@@ -210,7 +233,11 @@ const App = () => {
         )}
       </PanelGroup>
       {isUIDesigner && modeResolved && !uiEditorSupported && <SdkUpgradeNotice />}
-      {isReady && <SmartItemUpdates />}
+      {isReady && (
+        <SdkScope sdk={scene}>
+          <SmartItemUpdates />
+        </SdkScope>
+      )}
     </div>
   );
 };

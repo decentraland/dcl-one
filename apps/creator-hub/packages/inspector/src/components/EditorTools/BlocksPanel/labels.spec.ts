@@ -61,7 +61,7 @@ describe('when summing up the scene budget', () => {
       entities: 5,
       files: 10,
     };
-    const { worst, counts: all } = budgetOf({ usage: counts, budget: limits });
+    const { worst, counts: all } = budgetOf(counts, limits);
     expect(worst).toMatchObject({ key: 'files', level: 'over' });
     expect(all.find(c => c.key === 'materials')?.level).toBe('near');
   });

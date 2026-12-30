@@ -835,6 +835,25 @@ describe('createBevyToolSurface', () => {
         expect(calls.at(-1)).toEqual(['editor_mesh', 'remove', 'chunk']);
       });
 
+      it('should take only lines and handles away for a picture, and bring them back', async () => {
+        const settleReply = async () => {
+          replies.splice(0).forEach(reply => reply());
+          await flush();
+        };
+        surface.setPreviewMesh('wall', { ...mesh, shading: 'lit' });
+        surface.setPreviewMesh('edges', { ...mesh, shading: 'unlit' });
+        await settleReply();
+        calls.length = 0;
+        surface.setMarksVisible(false);
+        await settleReply();
+        surface.setPreviewMesh('edges', { ...mesh, shading: 'unlit' });
+        await settleReply();
+        expect(calls.every(call => call[1] === 'remove' && call[2] === 'edges')).toBe(true);
+        expect(calls.length).toBeGreaterThan(0);
+        surface.setMarksVisible(true);
+        expect(calls.at(-1)).toEqual(['editor_mesh', 'put', 'edges']);
+      });
+
       it('should remove its meshes on disconnect', () => {
         surface.setPreviewMesh('a', mesh);
         replies.shift()!();

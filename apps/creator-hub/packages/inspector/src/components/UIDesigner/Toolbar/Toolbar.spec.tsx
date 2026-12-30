@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   tool: 'free' as string,
   sceneRunning: false,
   sceneInfoPanelVisible: false,
+  setRunning: vi.fn(),
+  blueprintTabs: null as { leaveToPlay: (play: () => void) => void } | null,
 }));
 
 vi.mock('../../../redux/hooks', () => ({
@@ -26,7 +28,7 @@ vi.mock('../../../redux/hooks', () => ({
 }));
 
 vi.mock('../../../hooks/sdk/useSdk', () => ({
-  useSdk: () => ({ renderer: { sceneRun: { setRunning: vi.fn(), reset: vi.fn() } } }),
+  useSdk: () => ({ renderer: { sceneRun: { setRunning: mocks.setRunning, reset: vi.fn() } } }),
 }));
 
 vi.mock('../../../hooks/sdk/useInspectorUIState', () => ({
@@ -38,6 +40,8 @@ vi.mock('../code/store', () => ({
   undoCode: vi.fn(),
   useCodeState: () => ({ canUndo: true, canRedo: false }),
 }));
+
+vi.mock('../../Blueprints', () => ({ useBlueprintTabs: () => mocks.blueprintTabs }));
 
 vi.mock('../../../lib/rpc/scene', () => ({ getSceneClient: () => null }));
 
@@ -93,6 +97,19 @@ describe('UI Designer toolbar', () => {
       render(<UIDesignerToolbar />);
       expect(pressed('Run scene')).toBe('true');
       expect(pressed('Scene Info')).toBe('true');
+    });
+  });
+
+  describe('when the scene is run with a blueprint on screen', () => {
+    it('should go back to the scene first', () => {
+      let play = () => {};
+      mocks.blueprintTabs = { leaveToPlay: next => (play = next) };
+      render(<UIDesignerToolbar />);
+      fireEvent.click(screen.getByRole('button', { name: 'Run scene' }));
+      expect(mocks.setRunning).not.toHaveBeenCalled();
+      play();
+      expect(mocks.setRunning).toHaveBeenCalledWith(true);
+      mocks.blueprintTabs = null;
     });
   });
 });

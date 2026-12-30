@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useDrop, useDragLayer } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
 import { cx } from '../../lib/utils/cx';
-import type { Entity, Vector3Type } from '@dcl/ecs';
+import type { Vector3Type } from '@dcl/ecs';
 
 import { useAppSelector } from '../../redux/hooks';
 import type {
   CatalogAssetDrop,
   IDrop,
   LocalAssetDrop,
+  BlueprintDrop,
   CustomAssetDrop,
 } from '../../lib/sdk/drag-drop';
 import { getNode, DROP_TYPES, isDropType, DropTypesEnum } from '../../lib/sdk/drag-drop';
@@ -16,7 +17,6 @@ import { useRenderer } from '../../hooks/sdk/useRenderer';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { getConfig } from '../../lib/logic/config';
 import { setViewportElement } from '../../lib/logic/viewport-rect';
-import { snapPositionValue } from '../../lib/babylon/decentraland/snap-manager';
 import { ROOT } from '../../lib/sdk/tree';
 import type { CustomAsset } from '../../lib/logic/catalog';
 import {
@@ -69,7 +69,7 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
-import { groundHeightAt, raycastGround } from '../../lib/logic/ground';
+import { findDropPosition } from '../../lib/logic/drop-position';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
 import {
@@ -78,6 +78,7 @@ import {
   updateSceneSdk,
 } from '../../lib/sdk/operations/add-asset/scene-sdk';
 import { IncompatibleAssetModal } from '../IncompatibleAssetModal';
+import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { Warnings } from '../Warnings';
 import { CameraSpeed } from './CameraSpeed';
 import { Shortcuts } from './Shortcuts';
@@ -86,11 +87,17 @@ import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
-import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
+import { SdkScope } from '../SdkProvider';
+import { DocumentBar, SelectionBar, ViewportFrame, useBlueprints } from '../Blueprints';
+import type { Copied } from './entity-shortcuts';
+import {
+  copySelectedEntities,
+  deleteSelectedEntities,
+  duplicateSelectedEntities,
+  pasteBeside,
+} from './entity-shortcuts';
 
 import './Renderer.css';
-
-const fixedNumber = (val: number) => Math.round(val * 1e2) / 1e2;
 
 const SINGLE_TILE_HINT_OFFSET = 30;
 
@@ -115,6 +122,8 @@ const Renderer: React.FC = () => {
     return () => setViewportElement(null);
   }, []);
   const sdk = useSdk();
+  const scene = useSceneSdk();
+  const blueprints = useBlueprints();
   const [isLoading, setIsLoading] = useState(false);
   const isMounted = useIsMounted();
   const { pushNotification } = useSnackbar();
@@ -123,7 +132,7 @@ const Renderer: React.FC = () => {
     useImportAssetToFilesystem();
   const gizmosDisabled = useAppSelector(areGizmosDisabled);
   const groundGridDisabled = useAppSelector(isGroundGridDisabled);
-  const [copyEntities, setCopyEntities] = useState<Entity[]>([]);
+  const [copied, setCopied] = useState<Copied | null>(null);
   const hiddenPanels = useAppSelector(getHiddenPanels);
   const [placeSingleTile, setPlaceSingleTile] = useState(false);
   const [showSingleTileHint, setShowSingleTileHint] = useState(false);
@@ -164,27 +173,22 @@ const Renderer: React.FC = () => {
     duplicateSelectedEntities(sdk);
   }, [sdk, isUIDesignerOpen]);
 
-  const copySelectedEntities = useCallback(() => {
+  const handleCopyShortcut = useCallback(() => {
     if (!sdk || isUIDesignerOpen) return;
-    const selectedEntitites = sdk.operations.getSelectedEntities();
-    setCopyEntities([...selectedEntitites]);
-  }, [sdk, setCopyEntities, isUIDesignerOpen]);
+    setCopied(copySelectedEntities(sdk));
+  }, [sdk, isUIDesignerOpen]);
 
-  const pasteSelectedEntities = useCallback(() => {
-    if (!sdk || isUIDesignerOpen) return;
-    const selectedEntities = sdk.operations.getSelectedEntities();
-    const preferredGizmo =
-      selectedEntities.length > 0
-        ? sdk.components.Selection.getOrNull(selectedEntities[0])?.gizmo
-        : undefined;
-    sdk.operations.removeSelectedEntities();
-    let insertAfter = copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined;
-    copyEntities.forEach(entity => {
-      const cloned = sdk.operations.duplicateEntity(entity, preferredGizmo, insertAfter);
-      insertAfter = cloned;
-    });
-    void sdk.operations.dispatch();
-  }, [sdk, copyEntities, isUIDesignerOpen]);
+  const handlePasteShortcut = useCallback(() => {
+    if (!sdk || isUIDesignerOpen || !copied?.entities.length) return;
+    const { engine, entities, clip } = copied;
+    if (engine === sdk.engine) return pasteBeside(sdk, entities);
+    if (clip) return void blueprints?.run(async () => blueprints.session?.paste(clip));
+    void pushNotification(
+      'info',
+      'A part of a blueprint can’t be pasted in another tab',
+      'Place the whole blueprint from its card instead',
+    );
+  }, [sdk, blueprints, copied, isUIDesignerOpen, pushNotification]);
 
   const zoomIn = useCallback(() => {
     if (!sdk) return;
@@ -212,8 +216,8 @@ const Renderer: React.FC = () => {
 
   const entityKeys = { enabled: !assetExplorerActive };
   useHotkey([DELETE, BACKSPACE], handleDeleteShortcut, document.body, entityKeys);
-  useHotkey([COPY, COPY_ALT], copySelectedEntities, document.body, entityKeys);
-  useHotkey([PASTE, PASTE_ALT], pasteSelectedEntities, document.body, entityKeys);
+  useHotkey([COPY, COPY_ALT], handleCopyShortcut, document.body, entityKeys);
+  useHotkey([PASTE, PASTE_ALT], handlePasteShortcut, document.body, entityKeys);
   useHotkey([DUPLICATE, DUPLICATE_ALT], handleDuplicateShortcut, document.body, entityKeys);
   const cameraKeys = { enabled: !isUIDesignerOpen };
   useHotkey([ZOOM_IN, ZOOM_IN_ALT], zoomIn, document.body, cameraKeys);
@@ -268,14 +272,7 @@ const Renderer: React.FC = () => {
             y: -(((clientOffset.y - rect.top) / rect.height) * 2 - 1),
           }
         : undefined;
-    const ray = (await sdk!.renderer.getPointerRay?.(ndc)) ?? null;
-    const hit = ray ? raycastGround(ray) : null;
-    const point = hit ?? (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
-    // Plain {x,y,z} throughout — no Babylon Vector3, so this works for any renderer.
-    const snapped = snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
-    // Snapping moves the item off the hit, so it stands on the ground where it lands.
-    const ground = groundHeightAt(snapped.x, snapped.z);
-    return { ...snapped, y: ground === null ? 0 : fixedNumber(ground) };
+    return findDropPosition(sdk!.renderer, ndc);
   };
 
   const addAsset = async (
@@ -403,6 +400,12 @@ const Renderer: React.FC = () => {
     }
   };
 
+  const placeBlueprint = async (id: string) => {
+    const position = await getDropPosition();
+    await blueprints?.actions.place(id, position);
+    canvasRef.current?.focus();
+  };
+
   // A dropped image, sound or video spawns the matching catalog item pointed at that
   // file (#231), so the entity arrives with the components and basic view a
   // hand-placed item has instead of a bare component.
@@ -495,6 +498,11 @@ const Renderer: React.FC = () => {
           void importCustomAsset(item.value);
           return;
         }
+
+        if (isDropType<BlueprintDrop>(item, itemType, DropTypesEnum.Blueprint)) {
+          void placeBlueprint(item.value);
+          return;
+        }
       },
       hover(item: IDrop, monitor) {
         if (isDropType<CatalogAssetDrop>(item, monitor.getItemType(), DropTypesEnum.CatalogAsset)) {
@@ -509,7 +517,7 @@ const Renderer: React.FC = () => {
         }
       },
     }),
-    [addAsset, showSingleTileHint, setShowSingleTileHint],
+    [addAsset, placeBlueprint, showSingleTileHint, setShowSingleTileHint],
   );
 
   // Out-of-process renderers (Bevy) run the viewport in an iframe on top of the
@@ -559,11 +567,16 @@ const Renderer: React.FC = () => {
       )}
       {isLoading && <Loading />}
       <PreviewStatus />
+      <DocumentBar />
+      <ViewportFrame />
       <Warnings />
       <CameraSpeed />
-      <TransformInput />
-      {!hiddenPanels[PanelName.METRICS] && <Metrics />}
-      <SceneMinimap />
+      <TransformInput key={blueprints?.tabs?.active ?? 'scene'} />
+      <SelectionBar />
+      <SdkScope sdk={scene}>
+        {!hiddenPanels[PanelName.METRICS] && <Metrics />}
+        <SceneMinimap />
+      </SdkScope>
       <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts

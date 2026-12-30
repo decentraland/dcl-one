@@ -43,6 +43,15 @@ export interface CameraBridge {
   focus(position: { x: number; y: number; z: number }): void;
   /** Reset the editor camera to a default framing of the given scene-local point. */
   reset(position: { x: number; y: number; z: number }): void;
+  /** Move the editor camera to a scene-local pose in that many seconds (0 = at once). */
+  fly(position: BusVec3, target: BusVec3, seconds: number): void;
+  /**
+   * Put the floor under an open blueprint, or for a picture a backdrop of one color behind it.
+   * Take both away for the scene.
+   */
+  setStageShown(shown: boolean, backdrop?: string): void;
+  /** Resolves once what was posted before is on screen, but for a flight that takes time. */
+  whenDrawn(): Promise<void>;
   /** Dolly the editor fly-camera in/out (delta > 0 = in, < 0 = out; magnitude = steps). */
   zoom(delta: number): void;
   /**
@@ -70,22 +79,35 @@ export function createCameraBridge(options: CameraBridgeOptions = {}): CameraBri
     channel.postMessage(envelope);
   };
 
-  if (options.onPose || options.onReady) {
-    channel.onmessage = ({ data }: { data: unknown }) => {
-      if (!data || typeof data !== 'object') return;
-      const env = data as Partial<BusEnvelope>;
-      if (env.to !== 'page' || !env.msg || typeof env.msg !== 'object') return;
-      const msg = env.msg as AgentToPage;
-      if (msg.kind === 'camera-pose')
-        options.onPose?.({ position: msg.position, target: msg.target });
-      else if (msg.kind === 'editor-ready') options.onReady?.();
-    };
-  }
+  let lastQuery = 0;
+  const drawn = new Map<number, () => void>();
+
+  channel.onmessage = ({ data }: { data: unknown }) => {
+    if (!data || typeof data !== 'object') return;
+    const env = data as Partial<BusEnvelope>;
+    if (env.to !== 'page' || !env.msg || typeof env.msg !== 'object') return;
+    const msg = env.msg as AgentToPage;
+    if (msg.kind === 'camera-pose')
+      options.onPose?.({ position: msg.position, target: msg.target });
+    else if (msg.kind === 'editor-ready') options.onReady?.();
+    else if (msg.kind === 'drawn') {
+      drawn.get(msg.id)?.();
+      drawn.delete(msg.id);
+    }
+  };
 
   return {
     setMode: (mode: CameraMode) => post({ kind: 'set-camera', mode }),
     focus: position => post({ kind: 'focus-camera', position }),
     reset: position => post({ kind: 'reset-camera', position }),
+    fly: (position, target, seconds) => post({ kind: 'fly-camera', position, target, seconds }),
+    setStageShown: (shown, backdrop) => post({ kind: 'set-stage', shown, backdrop }),
+    whenDrawn: () =>
+      new Promise(resolve => {
+        const id = ++lastQuery;
+        drawn.set(id, resolve);
+        post({ kind: 'query-drawn', id });
+      }),
     zoom: (delta: number) => post({ kind: 'zoom-camera', delta }),
     setFlyInput: (input: FlyInput) => post({ kind: 'set-fly-input', ...input }),
     setAvatarVisible: (visible: boolean) => post({ kind: 'set-avatar-visible', visible }),

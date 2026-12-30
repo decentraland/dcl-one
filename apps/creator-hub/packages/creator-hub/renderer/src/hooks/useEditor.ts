@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useStore } from 'react-redux';
 
+import type { RealmOptions } from '/shared/types/ipc';
 import type { PreviewOptions, PreviewStartOptions } from '/shared/types/settings';
 
 import { actions as editorActions, type PublishSceneOptions } from '/@/modules/store/editor';
@@ -84,6 +85,8 @@ export const useEditor = () => {
   );
 
   const saveAndGetThumbnail = useCallback(async (rpcInfo: RPCInfo) => {
+    // The picture of a scene is not that of a blueprint that is open over it.
+    if (await rpcInfo.scene.isBlueprintShown()) return;
     const thumbnail = await generateThumbnail(rpcInfo);
     if (thumbnail) {
       const data = { path: rpcInfo.project.path, thumbnail: stripBase64ImagePrefix(thumbnail) };
@@ -121,8 +124,8 @@ export const useEditor = () => {
   // project-object updates — the realm effect keys on path and must not restart
   // the server on every scene edit.
   const startBevyRealm = useCallback(
-    (path: string) => {
-      return editorApi.startBevyRealm(path);
+    (path: string, options?: RealmOptions) => {
+      return editorApi.startBevyRealm(path, options);
     },
     [editorApi.startBevyRealm],
   );

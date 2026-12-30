@@ -1,0 +1,61 @@
+.dialog:global(.Modal) {
+  width: 520px;
+}
+
+.dialog .body {
+  gap: 20px;
+  padding: 24px 32px 28px;
+}
+
+/* The picture of the blueprint beside what the dialog is about. */
+.about {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 18px;
+}
+
+.picture {
+  width: 180px;
+  height: 130px;
+  border-radius: 10px;
+}
+
+.details {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.text {
+  margin: 0;
+  color: var(--palette-neutral-gray4);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.text strong {
+  color: var(--palette-neutral-softWhite);
+  font-weight: 600;
+}
+
+.parts {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--palette-neutral-gray3);
+  font-size: 12px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.dialog :global(.ModalActions .btn) {
+  padding-inline: var(--s-2);
+  white-space: nowrap;
+}
+
+@media (width < 520px) {
+  .about {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

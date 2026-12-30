@@ -66,4 +66,41 @@ describe('Camera manager', () => {
       expect(cameraManager.getSpeed()).toBe(2);
     });
   });
+
+  describe('when flying the camera to a pose', () => {
+    const MIN_Y = 1;
+    const TARGET = { x: 0, y: 0, z: 0 };
+    let cameraManager: CameraManager;
+
+    const drawFrame = (ms = 16) => {
+      vi.spyOn(engine, 'getDeltaTime').mockReturnValue(ms);
+      scene.render();
+    };
+    const getPosition = () => cameraManager.getCamera().position.asArray();
+
+    beforeEach(() => {
+      cameraManager = new CameraManager(scene, document.createElement('canvas'), [1], 0, MIN_Y, 1);
+    });
+    it.each([0, 0.4])('should go under the lowest height in %d s', seconds => {
+      cameraManager.flyTo({ x: 3, y: 0.5, z: 3 }, TARGET, seconds);
+      [200, 200, 16].forEach(ms => drawFrame(ms));
+      expect(getPosition()).toEqual([3, 0.5, 3]);
+    });
+    it('should keep to the lowest height again once it was over it', () => {
+      cameraManager.flyTo({ x: 3, y: 0.5, z: 3 }, TARGET, 0);
+      drawFrame();
+      cameraManager.getCamera().position.y = 2;
+      drawFrame();
+      cameraManager.getCamera().position.y = 0.5;
+      drawFrame();
+      expect(getPosition()[1]).toBe(MIN_Y);
+    });
+    it('should stop the flight it is on when it goes somewhere at once', () => {
+      cameraManager.flyTo({ x: 9, y: 9, z: 9 }, TARGET, 0.4);
+      drawFrame();
+      cameraManager.flyTo({ x: 3, y: 4, z: 3 }, TARGET, 0);
+      [200, 300].forEach(ms => drawFrame(ms));
+      expect(getPosition()).toEqual([3, 4, 3]);
+    });
+  });
 });

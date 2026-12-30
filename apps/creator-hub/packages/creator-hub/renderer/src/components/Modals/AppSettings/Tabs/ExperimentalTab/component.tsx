@@ -39,6 +39,13 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     [settings, updateSettings],
   );
 
+  const handleBlueprintsChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalBlueprints: checked });
+    },
+    [settings, updateSettings],
+  );
+
   const handleBlocksChange = useCallback(
     (checked: boolean) => {
       updateSettings({ ...settings, experimentalBlocks: checked });
@@ -119,6 +126,19 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
           className="SettingsHint"
         >
           {t('modal.app_settings.fields.experimental_terrain.help')}
+        </Text>
+      </div>
+      <div className="SettingsToggleField">
+        <ToggleRow
+          checked={!!settings.experimentalBlueprints}
+          label={t('modal.app_settings.fields.experimental_blueprints.toggle')}
+          onChange={handleBlueprintsChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.experimental_blueprints.help')}
         </Text>
       </div>
       <div className="SettingsToggleField">
