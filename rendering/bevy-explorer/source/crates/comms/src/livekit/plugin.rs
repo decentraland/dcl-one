@@ -1,6 +1,5 @@
 use bevy::prelude::*;
 use common::{
-    debug_panic,
     inputs::SystemAction,
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
     runtime_analytics::RuntimeAnalytics,
@@ -15,6 +14,7 @@ use system_bridge::SystemApi;
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::livekit::LivekitAudioManager,
+    common::debug_panic,
     kira::{
         manager::{AudioManager, AudioManagerSettings, DefaultBackend},
         track::TrackBuilder,

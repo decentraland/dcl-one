@@ -148,6 +148,10 @@ this engine's design using its requirements and tests.
   ([bevy-fork](bevy-fork.md)).
 - The wasm build, only if the change has platform-sensitive code: `#[cfg]` branches,
   threading, atomics, blocking calls, timers, filesystem or network access, wasm-specific deps.
+  For the same changes run the wasm lint, which CI also requires: the native one skips code behind
+  `cfg(target_arch = "wasm32")`. It needs the `clippy` component of the web build's nightly
+  (`wasm_toolchain` in the `justfile`):
+  `cargo +<nightly> clippy --locked --target wasm32-unknown-unknown --lib -p decentra-bevy -p dcl_scene_wasm --no-default-features --features=decentra-bevy/livekit,decentra-bevy/social -- -D warnings`.
 - A change that limits per-frame work (a budget, slicing) is tried in the web build by hand,
   where frames are slowest and a fixed cost takes the largest share of one: that run is part of
   the case for the change, and CI only shows that it compiles. Say in the description what you

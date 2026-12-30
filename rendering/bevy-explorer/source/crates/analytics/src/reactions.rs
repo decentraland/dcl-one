@@ -78,7 +78,7 @@ fn report_reaction_visualization(
     mut metrics: ResMut<SegmentMetricsEvents>,
 ) {
     let state = app_config.chat_reactions;
-    if !last.replace(state).is_some_and(|last| last != state) {
+    if last.replace(state).is_none_or(|last| last == state) {
         return;
     }
     metrics.add_event(
