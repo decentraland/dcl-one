@@ -3850,6 +3850,67 @@ mod tests {
         }
     }
 
+    fn touch_app(camera: OrbitCamera, dt: f32) -> App {
+        let mut app = App::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(dt));
+        app.insert_resource(time)
+            .insert_resource(camera)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_event::<MouseMotion>()
+            .add_event::<MouseWheel>()
+            .add_event::<TouchInput>()
+            .add_systems(Update, orbit_input);
+        app
+    }
+
+    fn send_touch(app: &mut App, phase: TouchPhase, position: Vec2) {
+        app.world_mut().send_event(TouchInput {
+            phase,
+            position,
+            window: Entity::PLACEHOLDER,
+            force: None,
+            id: 1,
+        });
+    }
+
+    #[test]
+    fn unlocking_yaw_does_not_resume_an_interrupted_touch() {
+        let mut app = touch_app(
+            OrbitCamera {
+                interactive: true,
+                lock_alpha: false,
+                lock_radius: true,
+                ..default()
+            },
+            1.0 / 60.0,
+        );
+        send_touch(&mut app, TouchPhase::Started, Vec2::ZERO);
+        send_touch(&mut app, TouchPhase::Moved, Vec2::X * 64.0);
+        app.update();
+        let camera = app.world().resource::<OrbitCamera>();
+        assert_ne!(camera.velocity, 0.0);
+        let yaw = camera.alpha;
+
+        app.world_mut().resource_mut::<OrbitCamera>().lock_alpha = true;
+        send_touch(&mut app, TouchPhase::Moved, Vec2::X * 128.0);
+        app.update();
+        assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+
+        app.world_mut().resource_mut::<OrbitCamera>().lock_alpha = false;
+        send_touch(&mut app, TouchPhase::Moved, Vec2::X * 192.0);
+        app.update();
+        assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+        send_touch(&mut app, TouchPhase::Ended, Vec2::X * 192.0);
+        app.update();
+        assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+
+        send_touch(&mut app, TouchPhase::Started, Vec2::ZERO);
+        send_touch(&mut app, TouchPhase::Moved, Vec2::X * 64.0);
+        app.update();
+        assert_ne!(app.world().resource::<OrbitCamera>().alpha, yaw);
+    }
+
     #[test]
     fn horizontal_touch_uses_mouse_yaw_and_coasts_only_on_normal_release() {
         for (interactive, lock_alpha, lock_radius, release) in [
@@ -3859,34 +3920,16 @@ mod tests {
             (true, true, true, TouchPhase::Ended),
             (true, false, false, TouchPhase::Ended),
         ] {
-            let mut app = App::new();
-            let mut time = Time::<()>::default();
             let dt = 1.0 / 60.0;
-            time.advance_by(std::time::Duration::from_secs_f32(dt));
             let mut expected = OrbitCamera {
                 interactive,
                 lock_alpha,
                 lock_radius,
                 ..default()
             };
-            app.insert_resource(time)
-                .insert_resource(expected.clone())
-                .init_resource::<ButtonInput<MouseButton>>()
-                .add_event::<MouseMotion>()
-                .add_event::<MouseWheel>()
-                .add_event::<TouchInput>()
-                .add_systems(Update, orbit_input);
-            let send = |app: &mut App, phase, position| {
-                app.world_mut().send_event(TouchInput {
-                    phase,
-                    position,
-                    window: Entity::PLACEHOLDER,
-                    force: None,
-                    id: 1,
-                });
-            };
-            send(&mut app, TouchPhase::Started, Vec2::ZERO);
-            send(&mut app, TouchPhase::Moved, Vec2::new(64.0, 12.0));
+            let mut app = touch_app(expected.clone(), dt);
+            send_touch(&mut app, TouchPhase::Started, Vec2::ZERO);
+            send_touch(&mut app, TouchPhase::Moved, Vec2::new(64.0, 12.0));
             app.update();
             if interactive && !lock_alpha && lock_radius {
                 expected.drag(true, Vec2::new(64.0, 0.0), 768.0, dt);
@@ -3898,7 +3941,7 @@ mod tests {
             assert_eq!(actual.lift, 0.0);
             let yaw = actual.alpha;
             let velocity = actual.velocity;
-            send(&mut app, release, Vec2::new(64.0, 12.0));
+            send_touch(&mut app, release, Vec2::new(64.0, 12.0));
             if release == TouchPhase::Canceled {
                 assert_ne!(velocity, 0.0);
                 app.update();

@@ -1802,6 +1802,19 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     return client;
   };
   /** Through the dialog up to Confirm's Continue: picks the period of `days`, passes Review and types `total`. */
+  /** Confirm's field, with nothing typed and its Continue off. */
+  const emptyTotal = (total: string) => {
+    const field = screen.getByLabelText(`Enter ${total} to confirm`);
+    expect(field).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    return field;
+  };
+  /** From Review into Confirm, or on Confirm again: the total starts empty, and is typed before its Continue. */
+  const typedAgain = async (total: string) => {
+    if (!screen.queryByLabelText(`Enter ${total} to confirm`)) fireEvent.click(await enabledButton("Continue"));
+    fireEvent.change(emptyTotal(total), { target: { value: total } });
+    fireEvent.click(await enabledButton("Continue"));
+  };
   const throughConfirm = async (days: string, total: string) => {
     await pickPeriod(days);
     fireEvent.click(await enabledButton("Continue"));
@@ -2364,6 +2377,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(screen.queryByText(/Your MANA approval is still confirming/)).toBeNull();
       expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
       expect(await screen.findByText(/^Your earlier MANA approval was cleared\. Continue to finish your rental/)).toBeInTheDocument();
+      fireEvent.change(emptyTotal("14"), { target: { value: "14" } });
       expect(await enabledButton("Continue")).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
       expect(lookAtClearing).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals);
@@ -2380,7 +2394,9 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(await screen.findByText(says)).toBeInTheDocument();
       // The step that sent it retries it: Rent for the rental, Confirm's Continue for the approval.
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(await enabledButton(allowance >= 14n * MANA ? "Rent" : "Continue")).toBeInTheDocument();
+      const rents = allowance >= 14n * MANA;
+      if (!rents) fireEvent.change(emptyTotal("14"), { target: { value: "14" } });
+      expect(await enabledButton(rents ? "Rent" : "Continue")).toBeInTheDocument();
     });
 
     it("says to reload if it was cancelled, when nobody told its nonce", async () => {
@@ -2499,7 +2515,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       fireEvent.click(await enabledButton("Rent"));
       expect(await screen.findByText(declined)).toBeInTheDocument();
       fireEvent.click(await enabledButton("Back"));
-      fireEvent.click(await enabledButton("Continue"));
+      await typedAgain("14");
       fireEvent.click(await enabledButton("Rent"));
       expect(await screen.findByText(declined)).toBeInTheDocument();
       expect(sentFns(wallet)).toEqual(["approve"]);
@@ -2529,7 +2545,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       mined = true;
       await screen.findByText("Continue to pay the rent.");
       fireEvent.click(await enabledButton("Back"));
-      fireEvent.click(await enabledButton("Continue"));
+      await typedAgain("14");
       wallet.reject.add("eth_sendTransaction");
       fireEvent.click(await enabledButton("Rent"));
       expect(await screen.findByText("You declined the request in your wallet. The rental wasn't sent, and your MANA approval stays.")).toBeInTheDocument();
@@ -2551,7 +2567,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(await screen.findByText("The node didn't answer. The rental wasn't sent, and your MANA approval stays.")).toBeInTheDocument();
       expect(sentFns(wallet)).toEqual(["approve"]);
       away = false;
-      fireEvent.click(await enabledButton("Continue"));
+      await typedAgain("14");
       await enabledButton("Rent");
       expect(sentFns(wallet)).toEqual(["approve"]);
     });
@@ -2626,6 +2642,24 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
         fireEvent.change(field, { target: { value: same } });
         expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
       }
+    });
+
+    it("asks for the total again after Back, and after an approval that was declined", async () => {
+      const wallet = tenantWallet();
+      renderRent("web3", renting(), { wallet });
+      await pickPeriod("7 days");
+      fireEvent.click(await enabledButton("Continue"));
+      fireEvent.click(await enabledButton("Continue"));
+      fireEvent.change(screen.getByLabelText("Enter 14 to confirm"), { target: { value: "14" } });
+      fireEvent.click(await enabledButton("Back"));
+      fireEvent.click(await enabledButton("Continue"));
+      wallet.reject.add("eth_sendTransaction");
+      await typedAgain("14");
+      await waitFor(() => expect(wallet.calls).toContain("eth_sendTransaction"));
+      await enabledButton("Back");
+      wallet.reject.clear();
+      await typedAgain("14");
+      await waitFor(() => expect(sentFns(wallet)).toEqual(["approve"]));
     });
 
     it("asks for the total again once another operator is named, and shows its whole address until the rent", async () => {

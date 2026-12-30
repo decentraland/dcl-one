@@ -42,6 +42,11 @@ export type WalletView = {
   onSwitchAccount?(): void;
 };
 
+/** What the creator has left to sell, and out of how many; no `max` when that isn't known. */
+export type Stock = { supply: number; max: number | null };
+
+export const stockText = ({ supply, max }: Stock) => [supply, max].flatMap((n) => (n === null ? [] : n.toLocaleString("en-US"))).join("/");
+
 export type PaymentPanelProps = {
   offer: PurchaseOffer | null;
   status: OffersStatus;
@@ -56,7 +61,7 @@ export type PaymentPanelProps = {
   atStockCap?: boolean;
   /** False while the page has no line to add: what it sells isn't known yet, or its read failed. */
   canAdd?: boolean;
-  stock?: { supply: number; max: number } | null;
+  stock?: Stock | null;
   /**
    * A creator's running sale on the Credits price (Figma pdp-buy-section, type=offer): the price before it, struck next
    * to the current one with the time left as a tag, then the coupon's scale when it limits the offer, or the few units
@@ -307,7 +312,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             <div className="shop-pay__stockcol" data-testid="detail-stock">
               <span className="shop-pay__caption">{t("itemDetail.stock")}</span>{" "}
               <span className="shop-pay__stock">
-                {stock.supply.toLocaleString("en-US")}/{stock.max.toLocaleString("en-US")}
+                {stockText(stock)}
               </span>
             </div>
           ) : null}

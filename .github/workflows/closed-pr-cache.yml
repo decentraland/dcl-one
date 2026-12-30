@@ -157,6 +157,8 @@ jobs:
           # A flake hash inside a prefix folds away, so a flake update supersedes the entry.
           namespace = re.compile(r'^foundation-dev-v2-smoke-' + re.escape(repository)
                                  + r'-(Linux|macOS)-(X64|ARM64)-'
+                                 r'|^catalyst-clippy-v1-' + re.escape(repository)
+                                 + r'-Linux-X64-(?=[0-9]+-[0-9a-f]{64}$)'
                                  r'|^catalyst-tests-v1-' + re.escape(repository)
                                  + r'-Linux-X64-[123]-(?=[0-9]+-[0-9a-f]{64}$)'
                                  r'|^v0-rust-.+?-(Linux|Darwin|Windows_NT)-(x64|arm64)-'
