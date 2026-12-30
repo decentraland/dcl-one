@@ -377,7 +377,33 @@ describe('a linked wearable in the Backpack', () => {
     })
   })
 
+  describe('when a base item is worn twice, under two spellings of its urn', () => {
+    beforeEach(async () => {
+      player.wearables = [CASED_SHOES.toLowerCase(), CASED_SHOES]
+      page = [HAT_CARD]
+      bridge = await startBridge()
+      await bridge.open()
+    })
+
+    it('should be equipped once', () => {
+      expect(bridge.equipped().filter((w) => w.category === 'feet').map((w) => w.urn)).toEqual([CASED_SHOES])
+    })
+
+    it('should be deployed once after an item of another category is put on', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
+      expect(await bridge.close()).toEqual([CASED_SHOES, `${HAT}:7`])
+    })
+  })
+
   describe('when a linked item from a saved outfit has its card on the open page', () => {
+    it('should be equipped under the urn its card has', async () => {
+      page = [LINKED_CARD]
+      bridge = await startBridge()
+      await bridge.ask({ kind: 'equipOutfit', slot: 0 })
+      await bridge.open()
+      expect(bridge.equipped().map((w) => w.urn)).toContain(LINKED_HAT)
+    })
+
     it('should leave the deployed profile once it is taken off its card', async () => {
       player.wearables = [SHOES]
       page = [LINKED_CARD]

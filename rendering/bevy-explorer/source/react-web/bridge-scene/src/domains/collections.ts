@@ -36,23 +36,23 @@ export function thumbnailUrl(baseUrl: string, itemUrn: string): string {
   return `${baseUrl}/lambdas/collections/contents/${itemUrn}/thumbnail`
 }
 
-type ItemEntity = { pointers: string[]; metadata?: Pick<ItemDef, 'name' | 'rarity' | 'data' | 'i18n'> }
+type ItemEntity = { pointers: string[]; metadata?: Partial<Pick<ItemDef, 'id' | 'name' | 'rarity' | 'data' | 'i18n'>> }
 
-// Pointers are lower case; a definition is keyed by the urn as the caller spells it.
-async function fetchLinkedDefs(baseUrl: string, urns: string[]): Promise<ItemDef[]> {
+// By the urn as the caller spells it. Pointers are lower case; the entity's metadata has the item's own spelling.
+async function fetchLinkedDefs(baseUrl: string, urns: string[]): Promise<Array<[urn: string, def: ItemDef]>> {
   if (urns.length === 0) return []
   const pointers = urns.map((u) => u.toLowerCase())
   const entities = (await signedBody<ItemEntity[]>(`${baseUrl}/content/entities/active`, 'POST', { pointers })) ?? []
-  return urns.flatMap((id, i) => {
+  return urns.flatMap((urn, i): Array<[string, ItemDef]> => {
     const metadata = entities.find((e) => e.pointers.includes(pointers[i]))?.metadata
     if (metadata == null) return []
-    const { name, rarity, data, i18n } = metadata
-    return [{ id, name, rarity, data, i18n }]
+    const { id = urn, name, rarity, data, i18n } = metadata
+    return [[urn, { id, name, rarity, data, i18n }]]
   })
 }
 
-/** Resolve item definitions by item urn, keyed by the urn as asked. The lambdas find an item in any case and
- *  answer with its own spelling, so a definition's `id` can differ from its key in case. Cached hits skip
+/** Resolve item definitions by item urn, keyed by the urn as asked. The catalyst finds an item in any case and
+ *  answers with its own spelling, so a definition's `id` can differ from its key in case. Cached hits skip
  *  the network; only misses are fetched, batched. An empty input costs nothing. */
 export async function resolveDefsByUrn(kind: ItemKind, baseUrl: string, itemUrns: string[]): Promise<Map<string, ItemDef>> {
   return (await resolveDefsByUrnChecked(kind, baseUrl, itemUrns)).defs
@@ -98,9 +98,9 @@ export async function resolveDefsByUrnChecked(
       out.set(u, d)
     }
   }
-  for (const d of await linkedDefs) {
-    cache.set(d.id, d)
-    out.set(d.id, d)
+  for (const [u, d] of await linkedDefs) {
+    cache.set(u, d)
+    out.set(u, d)
   }
   return { defs: out, failed }
 }

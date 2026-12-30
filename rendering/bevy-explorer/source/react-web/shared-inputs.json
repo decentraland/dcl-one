@@ -14259,7 +14259,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/collections.ts",
-      "sha256": "e7a1d166a56ae3d338801b56adcf18df06f1991909e9a79e34759157e2efce32"
+      "sha256": "ecec5b8a62f599b58d647c794c2d1f3a78d16afaa4a39171db38d40fc4e8af4c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
@@ -14415,7 +14415,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "5210429e74339021ac1ba7a062b0e82046ce144e52de596d40c6ae76493c7ae4"
+      "sha256": "63a064597f5c0a0b6244048ea9e4ab73ce622424b377df8b479c2c5050414110"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14655,7 +14655,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
-      "sha256": "175dd8017d77d3495c65bb8f0719e653d2fb2dbe98acf82c2106851064d06c39"
+      "sha256": "0fc2361695cd4d38df16d46b72b6e91c793141c593c374613d3665d23f74bf9e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLobbyStage.test.ts",
@@ -20166,7 +20166,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "3bf5d7d5e7cfcf20381104172720595877104c3e54e88f7ba42600d7a7a15e0b"
+      "sha256": "2d83f4150323ddccbb77372060130faec621e0fd8040e2c18193ddcad10ffe07"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",

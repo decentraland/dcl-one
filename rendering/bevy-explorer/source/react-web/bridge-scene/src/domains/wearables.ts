@@ -155,7 +155,9 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
   const baseUrl = await catalystBase()
   const requested = [...new Set(urns.map(itemUrn))]
   const { defs: resolved, failed } = await resolveDefsByUrnChecked('wearables', baseUrl, requested)
-  const equippedItemUrns = opts.dropFailed === true ? requested.filter((u) => !failed.has(u)) : requested
+  // Two spellings of one item are one item: a profile that names it twice is rejected.
+  const distinct = [...new Map(requested.map((u) => [(resolved.get(u)?.id ?? u).toLowerCase(), u])).values()]
+  const equippedItemUrns = opts.dropFailed === true ? distinct.filter((u) => !failed.has(u)) : distinct
   if (equippedItemUrns.length === 0 && requested.length > 0) throw new Error('wearables resolve failed')
   const shopUrls =
     opts.shopUrls === true
