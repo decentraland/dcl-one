@@ -62,7 +62,7 @@ import { ListingNotShownError, matchListing, matchOrder, preparedPrice, samePrep
 import { patchManageCaches } from "../lib/manage-cache";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
-import { RemoveEthereumListing, useRemovesOnEthereum } from "./RemoveEthereumListing";
+import { RemoveEthereumListing, useRemovesAfterSignIn, useRemovesOnEthereum } from "./RemoveEthereumListing";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
 class ListingGoneError extends Error {
@@ -113,7 +113,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   if (callRejected(error)) return rejectedRemoval(token);
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: `Removing it with no network fee isn't available right now.${after}` };
   if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
-  if (declined(error)) return { kind: "error", retry: true, message: `You cancelled the request in your wallet.${after}` };
+  if (declined(error)) return { kind: "error", retry: true, message: `The request was cancelled.${after}` };
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.${after}` };
   return { kind: "error", retry: true, message: `${(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")}${after}` };
@@ -527,7 +527,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
 
 function RemoveListingBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
   const { wait, env, keep: hold, ...rest } = props;
-  const { onEthereum, keep } = useEthereumScreen(useRemovesOnEthereum(props.token), hold);
+  const removes = useRemovesOnEthereum(props.token);
+  const signsIn = useRemovesAfterSignIn(props.token);
+  const { onEthereum, keep } = useEthereumScreen(removes || signsIn, hold);
   return onEthereum ? <RemoveEthereumListing {...rest} keep={keep} env={env} /> : <RemoveListing {...rest} keep={keep} wait={wait} />;
 }
 

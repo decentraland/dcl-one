@@ -546,6 +546,15 @@ async fn missing_name_and_private_flags_have_the_public_grant_responses() {
         refusal_bytes.push(bytes);
     }
     assert_eq!(refusal_bytes[0], refusal_bytes[1]);
+    let blocked = "0x00000000000000000000000000000000000000f3";
+    evidence.hold(blocked, &["55", "56"]);
+    sqlx::query("INSERT INTO credits.wallets (address, is_blocked_for_claiming) VALUES ($1, true)")
+        .bind(blocked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, _, response) = request("o1", blocked).await;
+    assert_eq!(flagged, response);
     evidence.roles.lock().unwrap().push(OTHER.into());
     let (_, _, controller) = request("o1", OTHER).await;
     assert_eq!(flagged, controller);
@@ -682,7 +691,8 @@ async fn missing_name_and_private_flags_have_the_public_grant_responses() {
         .collect();
     for (code, reason, recipient, outcome) in [
         ("REQUIREMENT_NOT_MET", "REQUIREMENT_NOT_MET", player, "o1"),
-        ("RECIPIENT_NOT_ELIGIBLE", "wallet_flag", player, "o1"),
+        ("RECIPIENT_NOT_ELIGIBLE", "wallet_restricted", player, "o1"),
+        ("RECIPIENT_NOT_ELIGIBLE", "wallet_restricted", blocked, "o1"),
         ("RECIPIENT_NOT_ELIGIBLE", "program_deployer", DEPLOYER, "o1"),
         ("RECIPIENT_NOT_ELIGIBLE", "program_denylist", OTHER, "o1"),
         ("RECIPIENT_NOT_ELIGIBLE", "location_controller", OTHER, "o1"),

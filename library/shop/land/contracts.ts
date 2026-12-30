@@ -75,6 +75,12 @@ export function landCategoryOf(contract: string): { category: LandCategory; netw
   return null;
 }
 
+/** The registrar of the NAMEs of `chainId` when `contract` is it, as the book writes it; null for any other contract or chain. */
+export function nameRegistrarOn(chainId: number, contract: string): string | null {
+  const registrar = LAND_NETWORKS[chainId as ChainId]?.nameRegistrar;
+  return registrar !== undefined && registrar === contract.toLowerCase() ? registrar : null;
+}
+
 export function isNameRegistrar(contract: string): boolean {
   const lower = contract.toLowerCase();
   return Object.values(LAND_NETWORKS).some((n) => n.nameRegistrar === lower);

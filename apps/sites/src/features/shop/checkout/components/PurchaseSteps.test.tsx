@@ -54,7 +54,7 @@ describe("a purchase that has to authorize its MANA", () => {
     const { grant } = heldGrant();
     render(<Dialog asked={asking({ grant })} />);
     expect(step()).toBe("1Authorize");
-    expect(screen.getByRole("group", { name: "Authorize MANA" })).toHaveTextContent("First, authorize the Decentraland Collection Store on Polygon to use your MANA when you buy. Nothing is charged now.");
+    expect(screen.getByRole("group", { name: "Authorize MANA" })).toHaveTextContent("First, authorize the Decentraland Collection Store on Polygon to use your MANA when you buy. No MANA is charged now.");
     expect(screen.getByRole("link", { name: "Decentraland Collection Store (opens in a new tab)" })).toHaveAttribute("href", `https://polygonscan.com/address/${auth.spenderAddress}`);
     expect(grant).not.toHaveBeenCalled();
     await press();

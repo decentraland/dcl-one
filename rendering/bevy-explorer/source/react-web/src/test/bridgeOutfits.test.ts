@@ -1535,11 +1535,67 @@ describe('the bridge outfits domain', () => {
     })
 
     describe('and the look is saved into an empty slot meanwhile', () => {
-      it('should save the previewed look', async () => {
+      const saved = (slot: number) => deployOutfits.mock.calls.at(-1)?.[1].outfits.find((o) => o.slot === slot)?.outfit
+
+      it("should save the player's own look and leave it on the avatar", async () => {
         const { request } = await bridge()
         await request({ kind: 'previewOutfit', slot: 0 })
+        await request({ kind: 'previewOutfit', slot: 1 })
         await request({ kind: 'saveOutfit', slot: 2 })
-        expect(deployOutfits.mock.calls.at(-1)?.[1].outfits.find((o) => o.slot === 2)?.outfit.wearables).toEqual(['urn:old'])
+        expect(saved(2)).toMatchObject({ bodyShape: FEMALE, wearables: ['urn:mine'], forceRender: ['hat'] })
+        expect(look).toEqual({ ...before, emotes: ['urn:wave'] })
+      })
+
+      it('should picture that look once the avatar shows it', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        const steps: string[] = []
+        lookShown.mockImplementationOnce(async () => {
+          steps.push(`shown ${look?.wearables.join()}`)
+        })
+        captureAvatarThumbnail.mockImplementationOnce(async () => {
+          steps.push(`pictured ${look?.wearables.join()}`)
+          return PICTURE
+        })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(steps).toEqual(['shown urn:mine', 'pictured urn:mine'])
+      })
+
+      it('should save a look put on over the preview', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        editLook({ wearables: ['urn:rolled'] })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:rolled'])
+      })
+
+      it('should save a look put on between two previews', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        editLook({ wearables: ['urn:rolled'] })
+        await request({ kind: 'previewOutfit', slot: 1 })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:rolled'])
+      })
+
+      it('should keep no picture when the look changes before it is taken', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        pictureWrites.length = 0
+        lookShown.mockImplementationOnce(async () => {
+          editLook({ wearables: ['urn:rolled'] })
+        })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:mine'])
+        expect(pictureWrites).not.toContainEqual(['outfit-thumb:0xa:2', PICTURE])
+      })
+
+      it('should save an equipped outfit', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        await request({ kind: 'equipOutfit', slot: 0 })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:old'])
       })
     })
 

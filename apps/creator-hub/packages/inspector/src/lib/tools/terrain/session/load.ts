@@ -14,6 +14,7 @@ import { lockOutline } from '../masks';
 import { STAMP_PRESETS } from '../stamps';
 import { GRASS_CARD_PATH } from '../grass';
 import { readHeightmap } from '../heightmap';
+import type { ScatterCopies } from '../scatter';
 import { WATER_NORMAL_PATH } from '../water';
 import { BUILTIN_TEXTURES, starterTextureBytes } from '../layers';
 import { fitTexture, readImageInfo, textureProblem } from '../image';
@@ -28,6 +29,8 @@ import {
   parcelOfChunkPath,
   sourcePath,
 } from '../codec';
+import { bakeField } from '../bake';
+import { moveDryPoints } from './water-points';
 import type { GltfValue, TerrainScatterView, TerrainWaterView, LayerImage } from './state';
 import {
   GLTF,
@@ -243,12 +246,26 @@ export function installLoad(shared: Shared): void {
       ],
     });
 
+  /**
+   * Read a terrain file; null when the scene has none. One it has but can't read now stops the
+   * load: taken as missing, the next save would write it empty. `expected` tells that the file
+   * must be there, for when the listing failed too.
+   */
+  const readListed = async (path: string, expected = false) => {
+    const bytes = await ctx.files.read(path);
+    const { knownFiles } = shared;
+    if (!bytes && (knownFiles.has(path) || (expected && knownFiles.size === 0))) {
+      throw new Error(`The terrain file ${path} could not be read. Try again.`);
+    }
+    return bytes;
+  };
+
   const loadField = async (layout: { base: Coords; parcels: Coords[] }) => {
     const next = new TerrainField(layout, shared.settings.edges, shared.settings.cellSize);
     const problems: string[] = [];
     await Promise.all(
       layout.parcels.map(async parcel => {
-        const bytes = await ctx.files.read(sourcePath(parcel));
+        const bytes = await readListed(sourcePath(parcel), shared.chunks.has(parcelKey(parcel)));
         if (!bytes) return;
         try {
           decodeParcelInto(next, parcel, bytes);
@@ -264,7 +281,9 @@ export function installLoad(shared: Shared): void {
   const loadOrFail = async () => {
     try {
       await load();
+      shared.loadFailed = false;
     } catch (e) {
+      shared.loadFailed = true;
       shared.field = null;
       shared.setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
     }
@@ -348,22 +367,23 @@ export function installLoad(shared: Shared): void {
     shared.generateBackup = null;
     shared.hideForGenerate(false);
     const layout = await ctx.scene.layout();
-    const settingsBytes = await ctx.files.read(SETTINGS_PATH);
+    const baked = await readBaked();
+    shared.knownFiles.clear();
+    for (const path of await ctx.files.list(TERRAIN_DIR)) {
+      shared.knownFiles.add(path);
+      shared.keptFiles.add(path);
+    }
+    const settingsBytes = await readListed(SETTINGS_PATH, baked.ground.size > 0);
     shared.settingsText = textOf(settingsBytes);
     shared.settings = decodeSettings(settingsBytes);
+    shared.waterMoves = new Map();
     await loadLayers();
-    const baked = await readBaked();
     shared.chunks = baked.ground;
     shared.scatterEntities = baked.scatter;
     shared.waterEntities = baked.water;
     shared.rippleEntities = await readRipples();
     shared.grassEntities = baked.grass;
     shared.grassTriangles.clear();
-    shared.knownFiles.clear();
-    for (const path of await ctx.files.list(TERRAIN_DIR)) {
-      shared.knownFiles.add(path);
-      shared.keptFiles.add(path);
-    }
     const ground = await ctx.scene.query(GROUND);
     shared.root = null;
     const common = {
@@ -391,18 +411,28 @@ export function installLoad(shared: Shared): void {
     const transform = await ctx.scene.get<{ parent?: Entity }>(first.entity, TRANSFORM);
     shared.root = transform?.parent ?? null;
     const loaded = await loadField(layout);
-    shared.field = loaded.field;
-    shared.chunkTriangles.clear();
-    clampPaint(shared.field, shared.settings.layers.length);
-    shared.scatterCopies = new Map();
-    shared.scatterDirty.clear();
+    clampPaint(loaded.field, shared.settings.layers.length);
+    // The ground in the files, before the edits not saved yet are made on it again: each one's
+    // save then moves the water points from the ground it changed.
+    const settled = bakeField(loaded.field, shared.settings).clone();
+    const lost = [...shared.chunks.values()].map(c => c.parcel);
+    if (shared.settings.water.length > 0 && lost.some(p => !loaded.field.isOwned(p))) {
+      // Water may fill from a parcel the scene lost: find what it covered with that one there.
+      const parcels = [...layout.parcels, ...lost.filter(p => !loaded.field.isOwned(p))];
+      const whole = (await loadField({ base: layout.base, parcels })).field;
+      clampPaint(whole, shared.settings.layers.length);
+      moveDryPoints(shared, settled, bakeField(whole, shared.settings));
+    }
+    const copies: ScatterCopies = new Map();
     await Promise.all(
       layout.parcels.map(async parcel => {
-        const bytes = await ctx.files.read(scatterPath(parcel));
+        const bytes = await readListed(scatterPath(parcel));
         if (!bytes) return;
         try {
-          const copies = decodeScatter(bytes).filter(c => c.model < shared.settings.scatter.length);
-          shared.scatterCopies.set(parcelKey(parcel), copies);
+          copies.set(
+            parcelKey(parcel),
+            decodeScatter(bytes).filter(c => c.model < shared.settings.scatter.length),
+          );
         } catch (e) {
           loaded.problems.push(
             `${parcelKey(parcel)}: ${e instanceof Error ? e.message : String(e)}`,
@@ -410,6 +440,9 @@ export function installLoad(shared: Shared): void {
         }
       }),
     );
+    shared.chunkTriangles.clear();
+    shared.settled = settled;
+    shared.takeGround(loaded.field, copies);
     shared.setState({
       status: 'ready',
       ...common,

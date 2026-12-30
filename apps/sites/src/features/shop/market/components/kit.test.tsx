@@ -21,7 +21,7 @@ describe("WriteStatus", () => {
     ["one whose own message covers a pending transaction", new Error("Still confirming.", { cause: new TxPendingError(HASH, "The approval") }), /^Still confirming\.$/, "warning"],
     ["one the relay never answered for", new MetaTransactionError("timed out", "timeout"), /^We couldn't confirm whether the transaction went through\./, "warning"],
     ["one reverted", new TxRevertedError(HASH), /^The transaction was reverted on chain\./, "error"],
-    ["one declined", Object.assign(new Error("rejected"), { code: 4001 }), /^You declined in your wallet\./, "error"],
+    ["one declined", Object.assign(new Error("rejected"), { code: 4001 }), /^The request was declined\./, "error"],
     ["one that failed for another reason", new Error("The listing ended."), /^The listing ended\.$/, "error"],
   ])("warns of a write that may still complete, and says that the others failed: %s", (_, error, text, tone) => {
     render(<WriteStatus state={{ kind: "failed", error }} />);

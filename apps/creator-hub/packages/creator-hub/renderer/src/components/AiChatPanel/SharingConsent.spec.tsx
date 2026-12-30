@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AiSharingView } from '/shared/types/ai';
 
@@ -331,5 +331,35 @@ describe('when rating a shared reply', () => {
     renderRating({ sharing: { status: 'on', conversationExcluded: true } });
 
     expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+describe('when the pointer is on the close button of the sharing card', () => {
+  const TIP_WIDTH = 95;
+
+  // The test DOM has no layout: put every trigger at the window's right edge.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this.getAttribute('role') === 'tooltip'
+        ? new DOMRect(0, 0, TIP_WIDTH, 26)
+        : new DOMRect(window.innerWidth - 28, 9, 18, 18);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should show the whole "Not now" tooltip inside the window', () => {
+    renderBoth({ status: 'ask', conversationExcluded: false });
+
+    fireEvent.mouseEnter(screen.getByRole('button', { name: copy.not_now }).parentElement!);
+
+    const tip = screen.getByRole('tooltip');
+    expect(tip.textContent).toBe(copy.not_now);
+    expect(tip.style.transform).toBe('none');
+    expect(parseFloat(tip.style.left) + TIP_WIDTH).toBeLessThanOrEqual(window.innerWidth);
   });
 });
