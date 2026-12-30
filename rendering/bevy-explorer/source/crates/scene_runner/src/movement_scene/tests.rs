@@ -251,6 +251,29 @@ fn another_scenes_reply_stays_for_the_next_loop() {
 }
 
 #[test]
+fn a_late_look_takes_one_reply_and_leaves_the_rest_in_order() {
+    let mut app = app(Answers::Never);
+    let world = app.world_mut();
+    let scene = world.resource::<Runtime>().scene;
+    let (other, _ticks) = running_scene(world);
+    // the scene has sent its tick in parts, with another scene's reply among them
+    for scene in [scene, other, scene, scene] {
+        answer(world.resource::<SceneUpdates>(), scene);
+    }
+    let ticks = |world: &World, scene: Entity| {
+        let context = world.get::<RendererSceneContext>(scene).unwrap();
+        context.tick_number - 10
+    };
+    take_late_reply(world);
+    assert_eq!((ticks(world, scene), ticks(world, other)), (1, 0));
+    let held = &world.resource::<SceneUpdates>().movement_scene.held;
+    let held: Vec<_> = held.iter().map(|(id, _)| id.0).collect();
+    assert_eq!(held, [other, scene, scene]);
+    take_late_reply(world);
+    assert_eq!((ticks(world, scene), ticks(world, other)), (2, 0));
+}
+
+#[test]
 fn no_more_replies_are_held_than_the_channel_takes() {
     let mut app = app(Answers::Never);
     let world = app.world_mut();

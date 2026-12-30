@@ -227,7 +227,7 @@ struct UnplayedAnimation(Option<(Entity, MovementAnimation)>);
 
 /// Picks the player's movement, in `SceneSets::PostLoop` and again by a late reply. Both run the one
 /// cached system: a second one would take a movement the first has already seen for a new one.
-fn pick_movement(world: &mut World) {
+pub fn pick_movement(world: &mut World) {
     let pick = ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority;
     world.run_system_cached(pick).unwrap();
 }
