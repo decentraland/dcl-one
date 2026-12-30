@@ -469,27 +469,6 @@ mod tests {
 
     #[cfg(not(feature = "webgl2"))]
     #[test]
-    fn repeated_material_setup_preserves_the_shared_tile() {
-        let mut world = World::new();
-        type Buffers = Assets<bevy::render::storage::ShaderStorageBuffer>;
-        world.init_resource::<Buffers>();
-        crate::init_lod_buffer(&mut world);
-        let id = crate::lod_noise_buffer().id();
-        world
-            .resource_mut::<Buffers>()
-            .get_mut(id)
-            .unwrap()
-            .data
-            .as_mut()
-            .unwrap()[4096] = 42;
-        crate::init_lod_buffer(&mut world);
-        let buffers = world.resource::<Buffers>();
-        assert_eq!(buffers.len(), 1);
-        assert_eq!(buffers.get(id).unwrap().data.as_ref().unwrap()[4096], 42);
-    }
-
-    #[cfg(not(feature = "webgl2"))]
-    #[test]
     fn a_plaza_sized_fade_keeps_meshes_and_tags_stable() {
         let mut app = App::new();
         app.add_plugins((TransformPlugin, LodPlugin))

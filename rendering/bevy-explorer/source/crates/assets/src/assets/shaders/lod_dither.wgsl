@@ -13,10 +13,6 @@ fn lod_rank_byte(pixel: vec2<f32>) -> u32 {
     return (word >> (8u * (texel.x % 4u))) & 255u;
 }
 
-fn lod_rank(pixel: vec2<f32>) -> u32 {
-    return lod_rank_byte(pixel) * 257u;
-}
-
 fn lod_slot_threshold(slot: u32) -> u32 {
     return lod_noise[1024u + slot];
 }

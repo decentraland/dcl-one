@@ -2030,12 +2030,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Over the last tenth of its range a model dithers out. Its impostor starts and ends its fade
     two percent of the model's range earlier so rounding can draw both at a pixel without a gap.
     Bevy gives both draws a signed fade level in sixteenths, measured from the instance's origin
-    in each view. By default both draws use Bevy's ordered pattern. The native
-    `visuals/ranked-landscape` feature switches both to the scene materials' blue noise and
-    applies the same test in the model's depth and normal prepasses. The default depth-only
-    pass still writes solid depth through holes in a fading model. The experiment adds a
-    fragment stage to every model with a fade margin, including nearby trunks and stones
-    at full coverage. It stays off because matching depth slowed dense overlapping fades.
+    in each view. Both draws use Bevy's ordered pattern. The depth-only pass still writes
+    solid depth through holes in a fading model.
+    We kept the ranked landscape experiment on a branch. Matching the prepass to the
+    colour pass added a fragment stage to all models with fade margins, including fully
+    visible trees and stones. In the [#5640](https://github.com/decentraland/dcl-one/pull/5640)
+    dense 1080p depth-only test, paired median frame time rose 37.86% with the ranked
+    mask and 37.80% with matched Bayer dithering. Changing the pattern alone did little
+    to recover the cost. Reconsider matching depth when both steady and dense fading
+    views meet the frame budget, including tail latency.
     A model's range uses its impostor's scale step, so the renderer's table of ranges, which keeps
     every range it has seen (bevy patch 0136), holds about two hundred. Each child is spawned a
     little past its range, by the reference point's offset and how late its class may be worked

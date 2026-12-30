@@ -1,23 +1,17 @@
 //! The surfaces of the trees, bushes and stones: their authored values on bevy's lit material, the
 //! leaves swaying in the wind, and the stones taking the ground's colour and moss.
 
-#[cfg(ranked_landscape)]
-use bevy::render::storage::ShaderStorageBuffer;
 use bevy::{
     image::{
         ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
         ImageSamplerDescriptor,
     },
-    pbr::{
-        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-        MeshPipelineKey,
-    },
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::{
         mesh::MeshVertexBufferLayoutRef,
         render_resource::{
-            AsBindGroup, Face, FragmentState, RenderPipelineDescriptor, ShaderRef,
-            SpecializedMeshPipelineError,
+            AsBindGroup, Face, RenderPipelineDescriptor, ShaderRef, SpecializedMeshPipelineError,
         },
     },
 };
@@ -209,7 +203,7 @@ impl Surface {
 pub(crate) type TreeMaterial = ExtendedMaterial<TreeSway>;
 
 /// The wind of `landscape_tree.wgsl`.
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
+#[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
 pub(crate) struct TreeSway {
     /// Speed, strength, frequency and turbulence of the sway.
     #[uniform(100, visibility(vertex))]
@@ -223,22 +217,6 @@ pub(crate) struct TreeSway {
     /// The shares of a model's range over which its sway fades out ([`super::lod::wind_rest`]).
     #[uniform(103)]
     rest: Vec4,
-    #[cfg(ranked_landscape)]
-    #[storage(104, read_only, visibility(fragment))]
-    lod_noise: Handle<ShaderStorageBuffer>,
-}
-
-impl Default for TreeSway {
-    fn default() -> Self {
-        Self {
-            sway: Vec4::ZERO,
-            direction: Vec4::ZERO,
-            flutter: Vec4::ZERO,
-            rest: Vec4::ZERO,
-            #[cfg(ranked_landscape)]
-            lod_noise: scene_material::lod_noise_buffer(),
-        }
-    }
 }
 
 impl TreeSway {
@@ -257,39 +235,7 @@ impl TreeSway {
                 f32::from(u8::from(enabled)),
             ),
             rest: Vec4::new(fading, still, 0.0, 0.0),
-            #[cfg(ranked_landscape)]
-            lod_noise: scene_material::lod_noise_buffer(),
         }
-    }
-}
-
-/// Bevy omits the fragment stage on opaque depth-only draws. A fading trunk or stone
-/// would then write depth through every hole in its colour, hiding the incoming impostor.
-/// Bevy selects this pipeline by range, even when the model is close enough to draw
-/// at full coverage. Every tree and stone with a fade margin pays for the fragment
-/// stage in a depth-only view. Shadow maps do not use the range key.
-fn range_prepass(
-    pipeline: &MaterialExtensionPipeline,
-    descriptor: &mut RenderPipelineDescriptor,
-    key: MeshPipelineKey,
-) {
-    if !super::RANKED_LANDSCAPE {
-        return;
-    }
-    if descriptor.fragment.is_none() && key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER) {
-        descriptor.fragment = Some(FragmentState {
-            // Both materials use the same shader in the forward and prepass pipelines.
-            shader: pipeline
-                .fragment_shader
-                .clone()
-                .expect("landscape fragment shader"),
-            entry_point: "fragment".into(),
-            shader_defs: descriptor.vertex.shader_defs.clone(),
-            targets: Vec::new(),
-        });
-    }
-    if let Some(fragment) = &mut descriptor.fragment {
-        fragment.shader_defs.push("RANKED_LANDSCAPE".into());
     }
 }
 
@@ -307,19 +253,6 @@ impl MaterialExtension for TreeSway {
     }
     fn fragment_shader() -> ShaderRef {
         super::soft_shadows_fragment()
-    }
-    #[cfg(ranked_landscape)]
-    fn prepass_fragment_shader() -> ShaderRef {
-        super::soft_shadows_fragment()
-    }
-    fn specialize(
-        pipeline: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        key: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        range_prepass(pipeline, descriptor, key.mesh_key);
-        Ok(())
     }
 }
 
@@ -351,9 +284,6 @@ pub(crate) struct StoneBlend {
     #[texture(102)]
     #[sampler(103)]
     pub(crate) terrain_texture: Handle<Image>,
-    #[cfg(ranked_landscape)]
-    #[storage(104, read_only, visibility(fragment))]
-    lod_noise: Handle<ShaderStorageBuffer>,
 }
 
 impl MaterialExtension for StoneBlend {
@@ -363,18 +293,12 @@ impl MaterialExtension for StoneBlend {
         super::soft_shadows_fragment()
     }
 
-    #[cfg(ranked_landscape)]
-    fn prepass_fragment_shader() -> ShaderRef {
-        super::soft_shadows_fragment()
-    }
-
     fn specialize(
-        pipeline: &MaterialExtensionPipeline,
+        _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        key: MaterialExtensionKey<Self>,
+        _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        range_prepass(pipeline, descriptor, key.mesh_key);
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("LANDSCAPE_STONE".into());
         }
@@ -434,8 +358,6 @@ pub(crate) fn stone_material(
             moss: Vec4::new(moss.red, moss.green, moss.blue, 0.0),
             terrain: Vec4::new(stone.moss_mask, TERRAIN_TILING, TERRAIN_OFFSET, 0.0),
             terrain_texture,
-            #[cfg(ranked_landscape)]
-            lod_noise: scene_material::lod_noise_buffer(),
         },
     };
     (material, textures)

@@ -111,12 +111,12 @@ pub fn render_target(app: &mut App) -> Handle<Image> {
 /// Read the next frame from a target created with `TextureUsages::COPY_SRC`.
 /// Bytes retain the texture format and row padding supplied by the GPU.
 pub fn read_target(app: &mut App, target: &Handle<Image>) -> Vec<u8> {
-    let (sink, data) = std::sync::mpsc::channel();
+    let (sink, data) = std::sync::mpsc::sync_channel(1);
     let readback = app
         .world_mut()
         .spawn(Readback::texture(target.clone()))
         .observe(move |event: Trigger<ReadbackComplete>| {
-            let _ = sink.send(event.event().0.clone());
+            let _ = sink.try_send(event.event().0.clone());
         })
         .id();
 

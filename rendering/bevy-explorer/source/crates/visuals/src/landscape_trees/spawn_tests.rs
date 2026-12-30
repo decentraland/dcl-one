@@ -880,7 +880,7 @@ fn every_surface_is_used() {
 /// The tree and stone shaders compile on this machine's adapter, in a renderer with no window: a
 /// swaying leaf surface (cut out, both faces), the trunk (opaque, normal-mapped) and a stone (its
 /// terrain colour and moss) in front of a camera with the prepasses and a shadowing light. Needs a
-/// GPU. Linux CI runs it explicitly with both the default and ranked materials.
+/// GPU, so `#[ignore]`d and skipped by CI:
 ///
 /// ```text
 /// cargo test -p visuals landscape_tree_shader_compiles -- --ignored --nocapture
@@ -888,13 +888,18 @@ fn every_surface_is_used() {
 #[test]
 #[ignore = "needs a GPU; run with --ignored"]
 fn landscape_tree_shader_compiles() {
-    use bevy::render::{
-        render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal},
-        view::VisibilityRange,
-        RenderApp,
+    use bevy::{
+        core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+        render::{
+            camera::RenderTarget,
+            render_resource::{
+                CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderDefVal,
+            },
+            RenderApp,
+        },
     };
     use pipeline_test::{
-        assert_web_binding_budget, compile_pipelines, spawn_prepass_cameras, web_limited_app,
+        assert_web_binding_budget, compile_pipelines, headless_app, render_target,
     };
 
     use super::{
@@ -903,7 +908,7 @@ fn landscape_tree_shader_compiles() {
         TreeMaterial,
     };
 
-    let mut app = web_limited_app();
+    let mut app = headless_app();
     app.add_plugins((
         MaterialPlugin::<TreeMaterial>::default(),
         MaterialPlugin::<StoneMaterial>::default(),
@@ -913,7 +918,7 @@ fn landscape_tree_shader_compiles() {
     app.cleanup();
 
     let server = app.world().resource::<AssetServer>().clone();
-    spawn_prepass_cameras(&mut app, Vec3::new(0.0, 1.0, 4.0), Vec3::Y);
+    let target = render_target(&mut app);
     let mut textures = Vec::new();
     let world = app.world_mut();
     let mut materials = Vec::new();
@@ -931,23 +936,33 @@ fn landscape_tree_shader_compiles() {
             .with_generated_tangents()
             .unwrap(),
     );
-    let range = VisibilityRange {
-        start_margin: 0.0..0.0,
-        end_margin: 3.0..6.0,
-        use_aabb: false,
-    };
+    world.spawn((
+        Camera3d::default(),
+        Camera {
+            target: RenderTarget::Image(target.into()),
+            ..default()
+        },
+        DepthPrepass,
+        NormalPrepass,
+        Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::Y, Vec3::Y),
+    ));
+    world.spawn((
+        DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(1.0, 3.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
     for (x, material) in [-1.0, 1.0].into_iter().zip(materials) {
         world.spawn((
             Mesh3d(cube.clone()),
             MeshMaterial3d(material),
-            range.clone(),
             Transform::from_xyz(x, 0.5, 0.0),
         ));
     }
     world.spawn((
         Mesh3d(cube.clone()),
         MeshMaterial3d(stone),
-        range,
         Transform::from_xyz(0.0, 0.5, -1.0),
     ));
 
@@ -978,8 +993,10 @@ fn landscape_tree_shader_compiles() {
             )
         })
     };
-    let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
-    let stone_ok = cache
+    let stone_ok = app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<PipelineCache>()
         .pipelines()
         .filter(|pipeline| {
             matches!(pipeline.state, CachedPipelineState::Ok(_)) && is_stone(&pipeline.descriptor)
