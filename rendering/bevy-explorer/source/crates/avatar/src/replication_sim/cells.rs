@@ -24,9 +24,12 @@
 //! stands off it are printed, not held.
 //!
 //! Each cell also holds the perception measures with a bar (M1 to M13, [`HELD`], from
-//! [`perception`]), past their bars like any other measure, and prints all of them. The
-//! `*_shared` cells are twins of others, through the receive path drawing its pairs with the
-//! shared-tangent edges, so the two edges compare cell by cell.
+//! [`perception`]), past their bars like any other measure, and prints all of them.
+//!
+//! The receive path draws its pairs with the shipped edges. [`EDGES_VAR`] runs every cell with
+//! other edges instead, any name `/remote_playback edges` takes (`RIG_EDGES=shared`): the cells
+//! print their lines and hold nothing, since what they list is the shipped edges' record, and
+//! `rig-table.py --edges` sets two such runs side by side.
 //!
 //! The `*_warm` cells play their scenario twice over and measure the second play only: the Pulse
 //! server and the receiver have each clip's scene file registered by then, and the receiver has
@@ -37,7 +40,10 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    foreign_dynamics::{remote_playback::edges_name, PlaybackProbe},
+    foreign_dynamics::{
+        remote_playback::{edges_name, edges_named},
+        PlaybackProbe,
+    },
     link_sim::LinkSpec,
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
@@ -58,8 +64,6 @@ struct Bar {
     /// The network's level, N0 to N10 ([`level`]), which the perception bars that hold only up to
     /// a level read; `None` for conditions of no level, where every one holds.
     level: Option<u8>,
-    /// The edges the receiver draws its pairs with, which M5 reads.
-    edges: EdgeMode,
     latency_past_network_ms: f64,
     pos_p50_cm: f64,
     pos_p95_cm: f64,
@@ -83,7 +87,6 @@ struct Bar {
 
 const CLEAN: Bar = Bar {
     level: Some(0),
-    edges: EdgeMode::TwoPiece,
     latency_past_network_ms: 150.0,
     pos_p50_cm: 4.0,
     pos_p95_cm: 10.0,
@@ -103,7 +106,6 @@ const CLEAN: Bar = Bar {
 
 const POOR: Bar = Bar {
     level: None,
-    edges: EdgeMode::TwoPiece,
     latency_past_network_ms: 170.0,
     pos_p50_cm: f64::INFINITY,
     pos_p95_cm: 25.0,
@@ -181,7 +183,7 @@ enum Miss {
 ///   the strict one);
 /// - M4: the perceived velocity's error at most 0.4 m/s;
 /// - M5: under 5 % of the pairs on smooth motion not drawn as one cubic, and their steps at most
-///   0.13 m/s; through the shared edges, under 5 % of them clamped, and no step;
+///   0.13 m/s;
 /// - M6: a stop's overshoot and return at most 5 cm each, its speed back at most 0.4 m/s;
 /// - M7: a take-off's lag at most a frame, its dip at most 1 cm, g_eff 0.92 to 1.30 of the
 ///   source's;
@@ -511,12 +513,7 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
     // the perception measures a cell has: one with nothing to measure, as the stops of a run
     // without one, is no miss
     for held in HELD {
-        // the shared edges draw no step: a pair broken there is one they clamp
-        let key = match (held.miss, bar.edges) {
-            (Miss::PairSteps, EdgeMode::SharedTangent) => continue,
-            (Miss::PairsBroken, EdgeMode::SharedTangent) => "m5_shared_break_pct",
-            _ => held.key,
-        };
+        let key = held.key;
         let value = m.perception.get(key);
         let holds = match (held.up_to, bar.level) {
             (Some(up_to), Some(level)) => level <= up_to,
@@ -624,13 +621,29 @@ fn measure_cell<R: Receiver>(
         .expect("a cell has runs")
 }
 
-fn bar(net: &Net, edges: EdgeMode) -> Bar {
+fn bar(net: &Net) -> Bar {
     let base = if net.clean() { CLEAN } else { POOR };
     Bar {
         level: level(net),
-        edges,
         ..base
     }
+}
+
+/// The environment variable that runs every cell with other edges than the shipped ones: a name
+/// `/remote_playback edges` takes.
+const EDGES_VAR: &str = "RIG_EDGES";
+
+/// The edges [`EDGES_VAR`] names, `value`; the shipped ones when it is unset or empty.
+fn edges_from(value: Option<&str>) -> EdgeMode {
+    match value.map(str::trim) {
+        None | Some("") => EdgeMode::default(),
+        Some(name) => edges_named(name).unwrap_or_else(|error| panic!("{EDGES_VAR}: {error}")),
+    }
+}
+
+/// The edges this run of the rig draws its pairs with ([`EDGES_VAR`]).
+fn rig_edges() -> EdgeMode {
+    edges_from(std::env::var(EDGES_VAR).ok().as_deref())
 }
 
 /// How a cell's measures stand against its bar and the misses it lists.
@@ -741,7 +754,7 @@ fn print_cell(
             receiver
         }
     });
-    let bar = &bar(net, edges);
+    let bar = &bar(net);
     let mut missed = misses(&m, bar, 0.0);
     missed.sort_by_key(|(miss, _, _)| *miss);
     let list: Vec<String> = missed
@@ -762,7 +775,8 @@ fn print_cell(
 }
 
 /// Hold the cell `name` through the current receiver: it misses `expected`, each within the band
-/// of its recorded value, and nothing else, but for measures within the band of their bar.
+/// of its recorded value, and nothing else, but for measures within the band of their bar. With
+/// other edges than the shipped ones ([`EDGES_VAR`]) it prints the cell and holds nothing.
 fn hold(
     name: &str,
     scenario: Scenario,
@@ -770,21 +784,13 @@ fn hold(
     runs: &[(u64, Frames)],
     expected: &[(Miss, f64)],
 ) {
-    hold_with(name, scenario, net, EdgeMode::default(), runs, expected);
-}
-
-/// [`hold`], with the receiver drawing its pairs with `edges`.
-fn hold_with(
-    name: &str,
-    scenario: Scenario,
-    net: Net,
-    edges: EdgeMode,
-    runs: &[(u64, Frames)],
-    expected: &[(Miss, f64)],
-) {
     assert_in_the_spec(&scenario, &net);
+    let edges = rig_edges();
     let (m, words) = print_cell(name, &scenario, &net, edges, runs);
-    let verdict = judge(&m, &bar(&net, edges), expected);
+    if edges != EdgeMode::default() {
+        return;
+    }
+    let verdict = judge(&m, &bar(&net), expected);
     assert!(
         verdict.passes(),
         "new misses {:?}, fixed {:?}, worse than listed {:?}, better than listed {:?}; \
@@ -845,13 +851,7 @@ fn print_looped(name: &str, scenario: Scenario, net: Net) {
             .or(net.observer_stall.map(|_| scenario.duration * 1000.0)),
         ..net
     };
-    print_cell(
-        name,
-        &scenario.repeated(LOOPS),
-        &net,
-        EdgeMode::default(),
-        &RUNS,
-    );
+    print_cell(name, &scenario.repeated(LOOPS), &net, rig_edges(), &RUNS);
 }
 
 /// Each cell is a test that holds it, and under `looped` an ignored test of the same name that
@@ -1019,52 +1019,6 @@ cells! {
     platform_walk_clean: Scenario::platform_walk(), Net::N0 => [Latency(165.0), LagPeak(202.3), ClipOffset(200.0), DvEvents(0.966), DvStrictRate(6.00), PerceivedDv(0.594), GhostMove(1.0), RestDrift(1.45), TempoHigh(1.08)];
     platform_walk_n1: Scenario::platform_walk(), Net::N1 => [ClipOffset(183.3), DvSmooth(0.459), DvEvents(1.07), DvStrictRate(6.00), DvSeenRate(2.06), PerceivedDv(0.559), GhostMove(1.0), RestDrift(2.17), TempoHigh(1.08)];
     platform_walk_n3: Scenario::platform_walk(), Net::N3 => [Latency(175.0), VelocityJumps(3.36), WeightsP95(0.417), ClipOffset(180.6), MissedChanges(1.0), DvSmooth(0.408), DvEvents(3.38), DvStart(1.68), DvStrictRate(8.18), DvSeenRate(2.00), PerceivedDv(2.08), StopOvershoot(15.0), StopReturn(12.8), StopBack(0.712), TempoHigh(1.11)];
-}
-
-/// Each cell is a test that holds it through the receive path drawing its pairs with the shared
-/// tangent edges (`/remote_playback edges shared`) instead of the shipped ones: the twin of the
-/// cell of the same name without `_shared`, so the two edges compare cell by cell, run by run.
-/// `rig-table.py --edges` prints them side by side.
-macro_rules! shared_cells {
-    ($($(#[$attr:meta])* $name:ident: $scenario:expr, $net:expr
-        => [$($miss:ident($worst:expr)),*];)*) => {
-        $(
-            #[test]
-            $(#[$attr])*
-            fn $name() {
-                hold_with(
-                    stringify!($name),
-                    $scenario,
-                    $net,
-                    EdgeMode::SharedTangent,
-                    &RUNS,
-                    &[$((Miss::$miss, $worst)),*],
-                );
-            }
-        )*
-    };
-}
-
-shared_cells! {
-    walk_clean_shared: Scenario::walk(), Net::N0 => [Latency(160.0), LagPeak(202.3), WeightsP95(0.333), ClipOffset(183.3), DvEvents(0.626), DvStrictRate(1.25), SpeedModulation(21.1), SpeedModulationMax(21.1), GhostMove(1.0), RestDrift(0.677), TempoHigh(1.08)];
-    walk_u150_up_shared: Scenario::walk(), U150_UP => [WeightsP95(0.375), ClipOffset(200.0), DvSmooth(1.13), DvEvents(0.670), DvStrictRate(4.56), DvSeenRate(2.90), SpeedModulation(48.3), SpeedModulationMax(65.6), PerceivedDv(0.476), TempoHigh(1.08)];
-    jog_clean_shared: Scenario::jog_start_stop(false), Net::N0 => [Latency(185.0), LagPeak(207.3), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.08), PerceivedDv(0.811), TempoHigh(1.06)];
-    jog_n1_shared: Scenario::jog_start_stop(false), Net::N1 => [Latency(160.0), VelocityJumps(1.59), WeightsP95(0.434), ClipOffset(291.7), DvSmooth(1.64), DvEvents(1.66), DvStrictRate(6.71), DvSeenRate(6.67), SpeedModulation(22.1), SpeedModulationMax(27.3), PerceivedDv(0.961)];
-    jog_n2_shared: Scenario::jog_start_stop(false), Net::N2 => [VelocityJumps(6.17), WeightsP95(0.542), ClipOffset(316.7), MissedChanges(1.0), DvSmooth(6.61), DvEvents(4.49), DvStart(5.11), DvStrictRate(5.04), DvSeenRate(7.80), SpeedModulation(106.8), SpeedModulationMax(115.3), PerceivedDv(2.64), GhostMove(1.0), RestDrift(0.500), TempoHigh(1.09)];
-    jog_n4_shared: Scenario::jog_start_stop(false), Net::N4 => [Latency(205.0), PosP95(164.9), VelocityJumps(8.99), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0), DvSmooth(2.53), DvEvents(9.92), DvStrictRate(7.89), DvSeenRate(5.53), SpeedModulation(69.3), SpeedModulationMax(69.3), PerceivedDv(5.78), TempoHigh(1.06)];
-    jog_u150_up_shared: Scenario::jog_start_stop(false), U150_UP => [VelocityJumps(5.09), WeightsP95(0.434), ClipOffset(283.3), DvSmooth(5.36), DvEvents(3.99), DvStrictRate(4.90), DvSeenRate(8.02), SpeedModulation(95.5), SpeedModulationMax(109.0), PerceivedDv(2.10)];
-    jog_gap_2s_shared: Scenario::jog_start_stop(false), GAP_2S => [Latency(1420.0), PosP95(1053.7), VelocityJumps(9.44), Extrapolating(62.9), WeightsP95(0.427), ClipOffset(284.7), DvEvents(10.0), DvStrictRate(8.57), PerceivedDv(6.00), Freeze(1.0), TempoHigh(1.07), PosAcross(1063.6)];
-    jog_from_the_start_clean_shared: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), LagPeak(204.7), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.968), DvStart(1.09)];
-    reverse_clean_shared: Scenario::reverse(), Net::N0 => [Latency(185.0), LagPeak(207.3), ClipMismatch(6.32), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.05), DvStrictRate(2.54), PerceivedDv(0.811), TempoHigh(1.06)];
-    turn_clean_shared: Scenario::turn(), Net::N0 => [Latency(185.0), LagPeak(207.3), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(1.05), DvStrictRate(2.22), PerceivedDv(0.811), GhostMove(1.0), TempoHigh(1.06)];
-    turn_n1_shared: Scenario::turn(), Net::N1 => [Latency(160.0), VelocityJumps(1.59), ClipMismatch(3.03), WeightsP95(0.469), ClipOffset(291.7), DvSmooth(1.73), DvEvents(1.59), DvStrictRate(8.86), DvSeenRate(5.91), PerceivedDv(0.961), StopBack(0.751), GhostMove(1.0)];
-    zigzag_clean_shared: Scenario::zigzag(), Net::N0 => [Latency(185.0), LagPeak(206.0), Yaw(6.52), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0), DvEvents(0.797), PerceivedDv(0.788), GhostMove(1.0), TempoHigh(1.06)];
-    jump_standing_clean_shared: Scenario::jump_standing(), Net::N0 => [Latency(215.0), LagPeak(218.6), ClipOffset(66.7)];
-    jump_running_clean_shared: Scenario::jump_running(false), Net::N0 => [Latency(180.0), LagPeak(236.3), ClipMismatch(3.59), WeightsP95(0.514), ClipOffset(284.7), DvEvents(0.469), DvStart(1.08), PerceivedDv(0.558), TakeOffLag(1.87)];
-    double_jump_clean_shared: Scenario::double_jump(), Net::N0 => [Latency(170.0), LagPeak(212.8), Peak(17.4), WeightsP95(0.694), ClipOffset(145.8), TakeOffLag(2.04), GravityLow(-0.646)];
-    glide_clean_shared: Scenario::glide(), Net::N0 => [Latency(165.0), LagPeak(211.6), Peak(17.4), WeightsP95(0.556), ClipOffset(145.8), DvEvents(1.13), PerceivedDv(0.637), TakeOffLag(2.04), GravityLow(-0.646), TempoHigh(1.07)];
-    platform_ride_clean_shared: Scenario::platform_ride(false), Net::N0 => [Latency(180.0), LagPeak(210.2), DvEvents(0.557), TempoHigh(1.07)];
-    platform_walk_clean_shared: Scenario::platform_walk(), Net::N0 => [Latency(165.0), LagPeak(202.3), ClipOffset(200.0), DvEvents(0.966), DvStrictRate(6.00), PerceivedDv(0.594), GhostMove(1.0), RestDrift(1.45), TempoHigh(1.08)];
 }
 
 fn every_scenario() -> [Scenario; 18] {
@@ -1566,6 +1520,18 @@ fn the_perception_measures_are_held() {
     assert_eq!(level(&Net::N3), Some(3));
     assert_eq!(level(&U150_UP), Some(6));
     assert_eq!(level(&Net::WEAK_SENDER), None);
+}
+
+/// The rig's edges: the shipped ones unless [`EDGES_VAR`] names others, by the names
+/// `/remote_playback edges` takes; a name it does not take stops the run.
+#[test]
+fn the_rig_runs_the_edges_its_variable_names() {
+    assert_eq!(edges_from(None), EdgeMode::default());
+    assert_eq!(edges_from(Some("")), EdgeMode::default());
+    assert_eq!(edges_from(Some("shared")), EdgeMode::SharedTangent);
+    assert_eq!(edges_from(Some(" two-piece ")), EdgeMode::TwoPiece);
+    assert_eq!(edges_from(Some("linear")), EdgeMode::Straight);
+    assert!(std::panic::catch_unwind(|| edges_from(Some("cubic"))).is_err());
 }
 
 /// A missed clip change is held exactly: one the cell does not list is a new miss, and a listed
