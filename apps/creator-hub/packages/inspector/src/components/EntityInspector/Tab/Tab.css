@@ -1,5 +1,6 @@
 /* A tab with an optional 14px icon before its label (label/xs-caps, bold). The
-   resting tab is Silver; the active one is Snow, underlined 1.5px edge to edge. */
+   resting tab is Silver; the active one is Snow, underlined 1.5px edge to edge. The tabs share the width
+   equally, but none gets narrower than its label, which is long in some languages. */
 .Tab {
   flex: 1 1 0;
   display: flex;
@@ -7,7 +8,7 @@
   justify-content: center;
   gap: 6px;
   box-sizing: border-box;
-  min-width: 0;
+  min-width: min-content;
   padding: 10px 4px 8.5px;
   border-bottom: 1.5px solid transparent;
   color: var(--palette-neutral-gray3);
