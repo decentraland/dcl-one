@@ -3,10 +3,12 @@ import { Transform } from '@dcl/ecs';
 import type { FileSystemInterface } from '../../../data-layer/types';
 import { hashBytes } from '../../../utils/hash';
 import { isSafeResourcePath } from '../../../utils/path-utils';
+import type { LevelInstanceComponent } from '../../components';
 import type { LevelFile } from '../format';
 import { FILE_NAME, parseLevelFile, toSlug } from '../format';
 import type { Level } from '../level';
 import { copyLevel, openLevel, saveLevel } from '../level';
+import { LEVEL_INSTANCE } from '../links';
 import type { LevelPackage } from './package';
 
 /** The host leads this folder to one that all scenes of the user share. */
@@ -36,7 +38,7 @@ export type MyLevel = {
   id: string;
   name: string;
   folder: string;
-  /** How many entities a copy has. */
+  /** How many parts it has. */
   parts: number;
   file: LevelFile;
   /** The levels that came along with it. */
@@ -55,9 +57,18 @@ const encode = (text: string) => Buffer.from(new TextEncoder().encode(text));
 // The host hands over plain bytes, whose `toString` is not their text.
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-const countParts = ({ composite }: LevelFile) =>
-  Object.keys(composite.components.find(({ name }) => name === Transform.componentName)?.data ?? {})
-    .length;
+/** As `getPartNames` has them: what is in the level, with one inside it as one part. */
+function countParts({ composite }: LevelFile): number {
+  const getData = (component: string) =>
+    composite.components.find(({ name }) => name === component)?.data ?? {};
+  const inside = new Set<number>();
+  for (const [top, entry] of Object.entries(getData(LEVEL_INSTANCE))) {
+    const { parts } = (entry as { json: LevelInstanceComponent }).json;
+    for (const { entity } of parts) if (entity !== Number(top)) inside.add(entity);
+  }
+  const count = Object.keys(getData(Transform.componentName)).length;
+  return Math.max(count - 1 - inside.size, 1);
+}
 
 const toSafeName = (id: string) => id.replace(/[^\w-]/g, '_');
 

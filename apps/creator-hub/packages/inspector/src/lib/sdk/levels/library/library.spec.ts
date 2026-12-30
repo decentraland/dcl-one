@@ -103,7 +103,7 @@ describe('levels that all scenes share', () => {
     it('should be listed with its name and size', async () => {
       const { levels, problems } = await openStore(scene).read();
       expect(problems).toEqual([]);
-      expect(levels.get(id)).toMatchObject({ name: 'Red Door', folder: 'red-door', parts: 2 });
+      expect(levels.get(id)).toMatchObject({ name: 'Red Door', folder: 'red-door', parts: 1 });
     });
 
     it('should be the same as the one in the scene', async () => {

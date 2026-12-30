@@ -278,7 +278,7 @@ describe('the dialog that gets the version from My levels', () => {
       createPanel(),
     );
     expect(screen.getByRole('dialog').textContent).toContain(
-      'Door in Harbor changes to this one. What you changed on a single copy stays. This changes Handle too',
+      'Door in Harbor changes to this one. What you changed on a single copy stays. It has Handle inside, which gets the version from My levels too.',
     );
   });
 });

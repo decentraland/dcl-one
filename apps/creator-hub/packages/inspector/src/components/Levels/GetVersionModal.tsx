@@ -50,7 +50,8 @@ export function GetVersionModal(props: Props) {
           <p className={styles.text}>
             {name} in {sceneName} changes to this one{copies}. What you changed on a single copy
             stays.
-            {others.length > 0 && ` This changes ${others.join(', ')} too, which it has inside.`}
+            {others.length > 0 &&
+              ` It has ${others.join(', ')} inside, which gets the version from My levels too.`}
           </p>
         </div>
         <div className="ModalActions">

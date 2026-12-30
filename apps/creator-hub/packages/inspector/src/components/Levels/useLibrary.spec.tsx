@@ -6,6 +6,7 @@ import type { TestScene } from '../../lib/sdk/levels/library/library.testing';
 import { addDoor, DOOR_FILES, openScene } from '../../lib/sdk/levels/library/library.testing';
 import type { Storage } from '../../lib/logic/storage';
 import { createInMemoryStorage } from '../../lib/logic/storage';
+import { refreshUndoRedoState } from '../../redux/data-layer';
 import { getMyCard } from './context';
 import { useLibrary } from './useLibrary';
 
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   dataLayer: undefined as unknown,
   scene: null as unknown,
   toast: vi.fn(),
+  dispatch: vi.fn(),
 }));
 
 vi.mock('../../hooks/sdk/useSceneSdk', () => ({ useSceneSdk: () => mocks.scene }));
@@ -20,7 +22,10 @@ vi.mock('../../hooks/useSnackbar', () => {
   const snackbar = { pushNotification: mocks.toast };
   return { useSnackbar: () => snackbar };
 });
-vi.mock('../../redux/hooks', () => ({ useAppSelector: () => undefined }));
+vi.mock('../../redux/hooks', () => ({
+  useAppDispatch: () => mocks.dispatch,
+  useAppSelector: () => undefined,
+}));
 vi.mock('../../redux/data-layer', async original => ({
   ...(await original<object>()),
   getDataLayerInterface: () => mocks.dataLayer,
@@ -35,7 +40,9 @@ const run = async (edit: () => Promise<unknown>) => void (await edit());
 /** The hook in a scene, with the levels of the scene as they are at each render. */
 async function open(shared: Storage) {
   const scene = await openScene(DOOR_FILES, shared);
-  mocks.dataLayer = scene.dataLayer;
+  // The engine of the test is not connected to the host, which would file the edit.
+  const getUndoRedoState = async () => ({ canUndo: true, canRedo: false });
+  mocks.dataLayer = { ...scene.dataLayer, getUndoRedoState };
   mocks.scene = { engine: scene.engine, events: { on: () => {}, off: () => {} } };
   let active: string | null = null;
   const documents = {
@@ -122,6 +129,7 @@ describe('My levels in the panel', () => {
       'Change it here without touching your other scenes',
     );
     expect(other.scene.session.getState().levels.get(id)?.name).toBe('Door');
+    await waitFor(() => expect(mocks.dispatch).toHaveBeenCalledWith(refreshUndoRedoState()));
   });
 
   it('should place nothing while a level is on screen', async () => {

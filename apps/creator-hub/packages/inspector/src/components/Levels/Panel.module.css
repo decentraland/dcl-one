@@ -18,10 +18,16 @@
   overflow-y: auto;
 }
 
+/* No box of its own, so its title sticks to the edges of the panel and not to its own. */
+.section {
+  display: contents;
+}
+
 .sectionHead {
   position: sticky;
   z-index: 1;
   top: 0;
+  bottom: 0;
   display: flex;
   min-height: 32px;
   align-items: center;
@@ -108,6 +114,7 @@
   box-sizing: border-box;
   width: var(--card-width);
   overflow: hidden;
+  scroll-margin: 36px 0 10px;
   border: 2px solid transparent;
   border-radius: 9px;
   background-color: var(--palette-neutral-onyxDark1);
@@ -327,7 +334,7 @@
 .previewPicture {
   flex: 1 1 92px;
   width: 100%;
-  min-height: 72px;
+  min-height: 48px;
   border-radius: 7px;
 }
 

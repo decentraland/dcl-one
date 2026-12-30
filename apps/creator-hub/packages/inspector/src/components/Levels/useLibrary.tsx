@@ -3,10 +3,11 @@ import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore 
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { canOpenDocuments } from '../../lib/data-layer/host';
+import { waitForUndo } from '../../lib/data-layer/wait-for-undo';
 import type { Documents, LevelSession, LevelsState, MyLevels } from '../../lib/sdk/levels';
 import { canHaveMyLevels, createMyLevels, NO_MY_LEVELS, readOverview } from '../../lib/sdk/levels';
-import { getDataLayerInterface } from '../../redux/data-layer';
-import { useAppSelector } from '../../redux/hooks';
+import { getDataLayerInterface, refreshUndoRedoState } from '../../redux/data-layer';
+import { useAppDispatch, useAppSelector } from '../../redux/hooks';
 import { selectAssetCatalog } from '../../redux/app';
 import type { CardState, MyLevelsPanel } from './context';
 import { getMyCard } from './context';
@@ -45,6 +46,16 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
     mine?.getState ?? (() => NO_MY_LEVELS),
   );
   const { isLoaded } = state;
+  const dispatch = useAppDispatch();
+
+  /** For after an edit that wrote files. */
+  const refreshUndo = useCallback(() => {
+    const dataLayer = getDataLayerInterface();
+    if (!dataLayer) return;
+    waitForUndo(dataLayer)
+      .then(() => dispatch(refreshUndoRedoState()))
+      .catch(error => console.error('Failed to look for the undo of a level:', error));
+  }, [dispatch]);
 
   useEffect(() => {
     const dataLayer = getDataLayerInterface();
@@ -127,6 +138,7 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
             return;
           }
           const { isNew, isOther } = await mine.place(id, await getPlacePosition(scene, position));
+          refreshUndo();
           if (isNew) {
             void pushNotification(
               'success',
@@ -174,7 +186,18 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
       closeNotice: () => void run(mine.closeNotice),
       setSavesNewLevels: isOn => void run(() => mine.setSavesNewLevels(isOn)),
     };
-  }, [mine, documents, session, scene, sceneName, own, setCard, run, pushNotification]);
+  }, [
+    mine,
+    documents,
+    session,
+    scene,
+    sceneName,
+    own,
+    setCard,
+    run,
+    pushNotification,
+    refreshUndo,
+  ]);
 
   const handleAnswer = useCallback(() => {
     setQuestion(null);
@@ -186,11 +209,12 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
         return mine.remove(id);
       }
       await mine.get(id);
+      refreshUndo();
       if (!scene) return;
       const copies = readOverview(scene.engine).copies.get(id) ?? [];
       documents?.showChanged(copies.map(({ top }) => top));
     });
-  }, [mine, question, scene, documents, setCard, run]);
+  }, [mine, question, scene, documents, setCard, run, refreshUndo]);
 
   const asked = question && own.levels.get(question.id);
   const dialog =
