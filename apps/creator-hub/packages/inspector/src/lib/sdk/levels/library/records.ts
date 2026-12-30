@@ -1,12 +1,14 @@
-import { LIBRARY_DIR, type LibraryFs } from './store';
+import type { LibraryFs } from './store';
+import { LIBRARY_DIR, listFolder } from './store';
 
 /** What is known about the custom items of the user, and what was chosen for My levels. */
 export type Records = {
-  /** The items that became a level once. One that was deleted since doesn't come back. */
-  done: string[];
-  /** The items that can't be used, whose cards were put away. */
-  hidden: string[];
-  /** What the creator should know about a level that was an item, by its id. */
+  /**
+   * The items that became a level once, by their id. One that was deleted since doesn't come back.
+   * `isHidden`: it can't be used, and its card was put away.
+   */
+  items: Record<string, { folder: string; isHidden?: boolean }>;
+  /** What the creator should know about a level, by its id. */
   notes: Record<string, string>;
   /** Whether the creator read that the items are now here. */
   isNoticeRead: boolean;
@@ -14,27 +16,31 @@ export type Records = {
   savesNewLevels: boolean;
 };
 
-const PATH = `${LIBRARY_DIR}/converted.json`;
-const NEW_PATH = `${LIBRARY_DIR}/~converted.json`;
+const NAME = 'converted.json';
+const PATH = `${LIBRARY_DIR}/${NAME}`;
+const NEW_PATH = `${LIBRARY_DIR}/~${NAME}`;
 
 export const NO_RECORDS: Records = {
-  done: [],
-  hidden: [],
+  items: {},
   notes: {},
   isNoticeRead: false,
   savesNewLevels: false,
 };
 
-/** Reads and changes the records, which another window can have changed too. */
+/**
+ * Reads and changes the records, which another window can have changed too. Throws when they are
+ * there and can't be read: items that were deleted would come back, and the rest would be lost.
+ */
 export function createRecords(fs: LibraryFs) {
   const read = async (): Promise<Records> => {
-    if (!(await fs.existFile(PATH))) return NO_RECORDS;
+    const isThere = (await listFolder(fs, LIBRARY_DIR)).some(({ name }) => name === NAME);
+    if (!isThere) return NO_RECORDS;
+    const text = new TextDecoder().decode(await fs.readFile(PATH));
     try {
-      const text = new TextDecoder().decode(await fs.readFile(PATH));
       return { ...NO_RECORDS, ...(JSON.parse(text) as Partial<Records>) };
     } catch (error) {
-      // The items become levels again, which loses nothing.
-      console.error('Failed to read what became of the custom items:', error);
+      // Nothing can be made of it any more, now or later.
+      console.error('What became of the custom items is not valid:', error);
       return NO_RECORDS;
     }
   };

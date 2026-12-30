@@ -1,9 +1,11 @@
 import type { Entity } from '@dcl/ecs';
+import { Tags as TagsEngine } from '@dcl/ecs';
 import type { AssetComposite } from '@dcl/asset-packs';
 import { ActionType, ComponentName } from '@dcl/asset-packs';
 
 import type { Storage } from '../../../logic/storage';
 import { createInMemoryStorage } from '../../../logic/storage';
+import { connectCrdtToEngine } from '../../connect-stream';
 import { createCustomAsset } from '../../operations/create-custom-asset';
 import { ROOT } from '../../tree';
 import { addDoor, DOOR_FILES, listFiles, openScene } from './library.testing';
@@ -75,6 +77,22 @@ const compositeOf = (components: Record<string, Record<string, unknown>>): Asset
     data: Object.fromEntries(Object.entries(data).map(([entity, json]) => [entity, { json }])),
   })),
 });
+
+/** Something else has the file open, as it happens on Windows. Returns what lets go of it. */
+function lock(
+  fs: TestScene['fs'],
+  method: 'readFile' | 'move',
+  isLocked: (path: string) => boolean,
+) {
+  const own = fs[method] as (...paths: string[]) => Promise<unknown>;
+  Object.assign(fs, {
+    [method]: async (...paths: string[]) => {
+      if (isLocked(paths.at(-1)!)) throw new Error('EBUSY');
+      return own(...paths);
+    },
+  });
+  return () => void Object.assign(fs, { [method]: own });
+}
 
 const LAMP = compositeOf({ 'core::GltfContainer': { 0: { src: '{assetPath}/lamp.glb' } } });
 const LAMP_FILES = { 'lamp.glb': 'lamp' };
@@ -276,6 +294,146 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect([...mine.getState().levels.keys()].sort()).toEqual(['lamp', 'lamp-b']);
     });
 
+    describe('and one has a folder that was copied by hand', () => {
+      const add = (folder: string) =>
+        addItem(shared, folder, LAMP, {
+          id: 'lamp',
+          name: folder,
+          files: { 'lamp.glb': `lamp of ${folder}` },
+        });
+      const openLater = async () => {
+        const { mine: later } = await openMyLevels(scene);
+        await later.convertItems();
+        return later;
+      };
+      const readNames = ({ getState }: MyLevels) =>
+        Object.fromEntries([...getState().levels].map(([id, { name }]) => [id, name]));
+
+      beforeEach(() => add('lamp'));
+
+      it('should have both once, also when the copy is the first by name', async () => {
+        await mine.convertItems();
+        await add('a-lamp');
+        expect(readNames(await openLater())).toEqual({ lamp: 'lamp', 'lamp-a-lamp': 'a-lamp' });
+        expect(readNames(await openLater())).toEqual({ lamp: 'lamp', 'lamp-a-lamp': 'a-lamp' });
+      });
+
+      it('should not bring the first back after it was deleted', async () => {
+        await mine.convertItems();
+        await mine.remove('lamp');
+        await add('a-lamp');
+        expect(readNames(await openLater())).toEqual({ 'lamp-a-lamp': 'a-lamp' });
+      });
+
+      it('should not show one again that was hidden', async () => {
+        await shared.delete('custom/lamp/lamp.glb');
+        await mine.convertItems();
+        await mine.hide('lamp');
+        await add('a-lamp');
+        const later = await openLater();
+        expect(readNames(later)).toEqual({ 'lamp-a-lamp': 'a-lamp' });
+        expect(later.getState().failed).toEqual([]);
+      });
+
+      it('should know the first by a new name of its folder too', async () => {
+        await mine.convertItems();
+        await mine.remove('lamp');
+        await shared.move('custom/lamp', 'custom/old-lamp');
+        expect(readNames(await openLater())).toEqual({});
+        await add('a-lamp');
+        expect(readNames(await openLater())).toEqual({ 'lamp-a-lamp': 'a-lamp' });
+      });
+
+      it('should add another item that has the folder by now', async () => {
+        await mine.convertItems();
+        await addItem(shared, 'lamp', LAMP, { id: 'other', name: 'Other', files: LAMP_FILES });
+        expect(readNames(await openLater())).toEqual({ lamp: 'lamp', other: 'Other' });
+      });
+    });
+
+    it('should say what one lacks that its model names', async () => {
+      const composite = compositeOf({
+        'core::GltfContainer': { 0: { src: '{assetPath}/door.gltf' } },
+      });
+      const files = { 'door.gltf': DOOR_FILES['assets/models/door.gltf'], 'door.bin': 'geometry' };
+      await addItem(shared, 'door', composite, { files });
+      await mine.convertItems();
+      expect(mine.getState().notes.get('door')).toBe(
+        'red wood.png was missing when it was saved, so it may not look right.',
+      );
+    });
+
+    it('should add their tags to the ones of the scene, and take them off with the undo', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const Tags = scene.engine.getComponent(TagsEngine.componentName) as typeof TagsEngine;
+      const settle = () => new Promise(resolve => setTimeout(resolve, 150));
+      connectCrdtToEngine(scene.engine, scene.dataLayer.crdtStream, 'Inspector');
+      await settle();
+      Tags.createOrReplace(ROOT, { tags: ['Friend', 'Friend'] });
+      await scene.operations.dispatch();
+      await settle();
+      const composite = compositeOf({
+        'core::GltfContainer': { 0: { src: '{assetPath}/lamp.glb' } },
+        'core-schema::Tags': { 0: { tags: ['Enemy', 'Friend'] } },
+      });
+      await addItem(shared, 'lamp', composite, { files: LAMP_FILES });
+      await mine.convertItems();
+
+      const { top } = await mine.place('lamp', AT);
+      await settle();
+      expect(Tags.get(top).tags).toEqual(['Enemy', 'Friend']);
+      expect(Tags.get(ROOT).tags).toEqual(['Friend', 'Friend', 'Enemy']);
+      await scene.dataLayer.undo({});
+      await settle();
+      expect(Tags.has(top)).toBe(false);
+      expect(Tags.get(ROOT).tags).toEqual(['Friend', 'Friend']);
+
+      // The scene has the level by now, and the creator took its tag off the list.
+      await mine.place('lamp', AT);
+      Tags.createOrReplace(ROOT, { tags: [] });
+      await mine.place('lamp', AT);
+      expect(Tags.get(ROOT).tags).toEqual(['Enemy', 'Friend']);
+    });
+
+    describe('and what became of them can’t be written or read for a moment', () => {
+      beforeEach(() => addItem(shared, 'lamp', LAMP, { files: LAMP_FILES }));
+      const isRecords = (path: string) => path === '~my-levels/converted.json';
+
+      it('should show one that is a level only as that, and note it the next time', async () => {
+        const unlock = lock(scene.fs, 'move', isRecords);
+        await mine.convertItems();
+        expect(getNames()).toEqual(['lamp']);
+        expect(mine.getState().failed).toEqual([]);
+        await expect(mine.remove('lamp')).rejects.toThrow('EBUSY');
+        expect(getNames()).toEqual(['lamp']);
+
+        unlock();
+        const { mine: later } = await openMyLevels(scene);
+        await later.convertItems();
+        await later.remove('lamp');
+        await later.convertItems();
+        expect(later.getState().levels.size).toBe(0);
+      });
+
+      it('should bring none back, and forget nothing', async () => {
+        await mine.convertItems();
+        await mine.remove('lamp');
+        await mine.closeNotice();
+        const before = await scene.read('~my-levels/converted.json');
+
+        const unlock = lock(scene.fs, 'readFile', isRecords);
+        await expect(openMyLevels(scene)).rejects.toThrow('EBUSY');
+        await expect(mine.convertItems()).rejects.toThrow('EBUSY');
+        await expect(mine.setSavesNewLevels(true)).rejects.toThrow('EBUSY');
+        unlock();
+        expect(await scene.read('~my-levels/converted.json')).toBe(before);
+        const { mine: later } = await openMyLevels(scene);
+        await later.convertItems();
+        expect(later.getState()).toMatchObject({ hasNotice: false, failed: [] });
+        expect(later.getState().levels.size).toBe(0);
+      });
+    });
+
     it('should have each once when two windows convert at the same time', async () => {
       for (let index = 0; index < 5; index++) {
         await addItem(shared, `lamp${index}`, LAMP, { files: LAMP_FILES });
@@ -334,12 +492,26 @@ export class A { constructor(public src: string, public entity: Entity, public t
 
     it('should be there for another scene, with its picture', async () => {
       await scene.fs.writeFile(`.editor/levels/${id}.jpg`, Buffer.from(PICTURE));
-      expect(await mine.save(id)).toEqual({ name: 'Red Door', isUpdate: false, named: [] });
+      expect(await mine.save(id)).toEqual({
+        name: 'Red Door',
+        isUpdate: false,
+        named: [],
+        missing: [],
+      });
       expect(mine.getState().isSame.get(id)).toBe(true);
 
       await openOther();
       expect(await others.place(id, AT)).toMatchObject({ isOther: false });
       expect(tabs.pictures.get(id)).toEqual(Buffer.from(PICTURE));
+    });
+
+    it('should keep its picture while the scene has none', async () => {
+      const path = `.editor/levels/${id}.jpg`;
+      await scene.fs.writeFile(path, Buffer.from(PICTURE));
+      await mine.save(id);
+      await scene.fs.rm(path);
+      await mine.save(id);
+      expect(mine.getState().pictures.has(id)).toBe(true);
     });
 
     it('should differ after an edit, until it is saved again, under its name there', async () => {
@@ -351,6 +523,84 @@ export class A { constructor(public src: string, public entity: Entity, public t
       expect(await mine.save(id)).toMatchObject({ name: 'Blue Door', isUpdate: true });
       expect(mine.getState().isSame.get(id)).toBe(true);
       expect(getNames()).toEqual(['Blue Door']);
+    });
+
+    describe('and a file that its model names is not there', () => {
+      const TEXTURE = 'assets/textures/red wood.png';
+
+      it('should say so the first time, also on its card, until it is saved with it', async () => {
+        await scene.fs.rm(TEXTURE);
+        expect(await mine.save(id)).toMatchObject({ missing: [TEXTURE] });
+        expect(mine.getState().notes.get(id)).toBe(
+          'red wood.png was missing when it was saved, so it may not look right.',
+        );
+        // The one that is there has no better version of it.
+        expect(await mine.save(id)).toMatchObject({ isUpdate: true, missing: [TEXTURE] });
+
+        expect(mine.getState().isSame.get(id)).toBe(true);
+        await scene.write(TEXTURE, 'wood');
+        await mine.compare();
+        expect(mine.getState().isSame.get(id)).toBe(false);
+        expect(await mine.save(id)).toMatchObject({ missing: [] });
+        expect(mine.getState().isSame.get(id)).toBe(true);
+        expect(mine.getState().notes.has(id)).toBe(false);
+      });
+
+      it.each([TEXTURE, 'assets/models/door.bin'])(
+        'should keep the version that has it, and name the file: %s',
+        async path => {
+          await mine.save(id);
+          const before = await listFiles(shared);
+          await scene.fs.rm(path);
+          await expect(mine.save(id)).rejects.toThrow(`${path} is missing`);
+          expect(await listFiles(shared)).toEqual(before);
+        },
+      );
+
+      it('should keep the version that has it when an input of a script names it', async () => {
+        const path = 'assets/images/map.png';
+        await scene.write(path, 'map');
+        const script = scene.Script.getMutable(top).value[0];
+        const layout = JSON.parse(script.layout!);
+        layout.params.src = { type: 'string', value: path };
+        script.layout = JSON.stringify(layout);
+        await scene.operations.dispatch();
+        await scene.session.applyToLevel(top);
+        await mine.save(id);
+        await scene.fs.rm(path);
+        await expect(mine.save(id)).rejects.toThrow(`${path} is missing`);
+      });
+
+      it('should not take one that can’t be read for a missing one', async () => {
+        const unlock = lock(scene.fs, 'readFile', path => path === TEXTURE);
+        await expect(mine.save(id)).rejects.toThrow(`${TEXTURE} can’t be read. Try again`);
+        expect(await listFiles(shared)).toEqual([]);
+        unlock();
+        expect(await mine.save(id)).toMatchObject({ missing: [] });
+      });
+    });
+
+    it('should not become two when the one from before can’t be read for a moment', async () => {
+      await mine.save(id);
+      const before = await listFiles(shared);
+      const unlock = lock(scene.fs, 'readFile', path => path === '~my-levels/red-door/level.json');
+      const message = '“red-door” of My levels can’t be read. Try again';
+      await expect(mine.save(id)).rejects.toThrow(message);
+      await expect(mine.rename(id, 'Blue Door')).rejects.toThrow(message);
+      await expect(mine.remove(id)).rejects.toThrow(message);
+      unlock();
+      expect(await listFiles(shared)).toEqual(before);
+      expect(await mine.save(id)).toMatchObject({ isUpdate: true });
+      expect(await listFiles(shared)).toEqual(before);
+    });
+
+    it('should say nothing of custom items to who never had one', async () => {
+      await mine.save(id);
+      await mine.remove(id);
+      expect(mine.getState().hasNotice).toBe(false);
+      await openOther();
+      await others.convertItems();
+      expect(others.getState().hasNotice).toBe(false);
     });
 
     it('should place the scene’s one when that is another version, and say so', async () => {

@@ -182,6 +182,18 @@ describe('levels that all scenes share', () => {
     });
   });
 
+  it('should keep an old version that is all there is while it can’t be read', async () => {
+    await save(scene, id);
+    const long = Date.now() - 2 * 60 * 60 * 1000;
+    await shared.move('~my-levels/red-door', `~my-levels/~old-${long}-1`);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const read = vi.spyOn(scene.fs, 'readFile').mockRejectedValue(new Error('EBUSY'));
+    expect((await openStore(scene).read()).levels.size).toBe(0);
+    read.mockRestore();
+    expect((await openStore(scene).read()).levels.has(id)).toBe(true);
+    vi.restoreAllMocks();
+  });
+
   describe('when it is placed in a scene that never had it', () => {
     let other: TestScene;
 

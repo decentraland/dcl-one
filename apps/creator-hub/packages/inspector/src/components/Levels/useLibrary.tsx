@@ -107,7 +107,7 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
     const isFailed = (id: string) => mine.getState().failed.some(item => item.id === id);
 
     const save = async (id: string) => {
-      const { name, isUpdate, named } = await mine.save(id);
+      const { name, isUpdate, named, missing } = await mine.save(id);
       setCard({ fresh: getMyCard(id), isMineFolded: false });
       const [message, description] = isUpdate
         ? [`${name} updated in My levels`, 'Other scenes keep theirs until you update them there']
@@ -118,6 +118,13 @@ export function useLibrary({ session, documents, state, setCard, run }: Options)
           'warning',
           `The code of ${name} names files that stay in this scene`,
           `It may not work elsewhere without ${named.join(', ')}`,
+        );
+      }
+      if (missing.length) {
+        void pushNotification(
+          'warning',
+          `${name} was saved without files that are missing here`,
+          `It may not look right without ${missing.join(', ')}`,
         );
       }
     };

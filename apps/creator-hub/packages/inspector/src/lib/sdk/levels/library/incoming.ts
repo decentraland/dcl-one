@@ -6,7 +6,7 @@ import { copyLevel, toFile } from '../level';
 import type { Levels } from '../sync';
 import { readTexts } from './component-files';
 import type { FoundFiles, ReadFile } from './find-files';
-import { findFiles, LevelFilesError } from './find-files';
+import { findFiles, LevelFilesError, nameOf } from './find-files';
 import { ASSET_PATH, gatherLevels, packLevel } from './package';
 import type { ScriptMove } from './relocate';
 import { moveScripts, relocateLevels } from './relocate';
@@ -39,15 +39,22 @@ export type Source = {
 
 type Target = { path: string; isThere: boolean };
 
+async function isFolder(fs: FileSystemInterface, path: string): Promise<boolean> {
+  const name = nameOf(path);
+  const siblings = await fs.readdir(path.slice(0, -name.length)).catch(() => []);
+  // An import can have other capitals than the folder, where the system doesn't mind.
+  return siblings.some(item => item.isDirectory && item.name.toLowerCase() === name.toLowerCase());
+}
+
 export const createSceneReader =
   (fs: FileSystemInterface): ReadFile =>
   async path => {
     if (path.startsWith('..') || !(await fs.existFile(path))) return null;
     try {
       return await fs.readFile(path);
-    } catch {
-      // A folder, or a file that this user may not read.
-      return null;
+    } catch (cause) {
+      if (await isFolder(fs, path)) return null;
+      throw new LevelFilesError(`${path} can’t be read. Try again`, { cause });
     }
   };
 

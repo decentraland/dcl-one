@@ -35,9 +35,11 @@ entity inside it, and an **override** is a value changed on one copy.
    keep meaning the scene, the player and the camera. A part's number never changes. One that is
    added gets a random number, so that two scenes never give the same number to different parts, and
    a deleted part's number is not used again. A part that comes from a level inside gets a number
-   made from its place there, which is the same in every scene. Entity 0 holds only the order
-   of the tree and the counter for action ids. Files are named by their path in the project and are
-   not duplicated.
+   made from its place there, which is the same in every scene. Both stay below 16,744,448
+   (511 × 32,768): when a scene loads a level during play, the SDK has no name between players for
+   a part from there on. A test on each side fails when one of them moves. Entity 0 holds only the
+   order of the tree and the counter for action ids. Files are named by their path in the project
+   and are not duplicated.
 4. **The revision is a hash of the contents,** independent of formatting and key order. A copy
    whose revision differs from the file's is out of date. Copies are brought up to date when the
    scene opens and when the file changes while it is open. A copy keeps its entity numbers and
@@ -135,12 +137,18 @@ entity inside it, and an **override** is a value changed on one copy.
     trash of the system.
 20. **A level takes the files it names, and says what it can't take.** Those are the files named by
     its components, the files a model names, and the files a script imports with a relative path.
-    It isn't saved when one is missing, or when a script imports a file by its path in the project,
-    since it would break in the other scene. Files that code only names in a text stay behind, and
-    the creator is told. A level isn't placed in a scene that lacks an npm package its scripts use.
+    It isn't saved when one that a component names or a script imports is missing, or when a script
+    imports a file by its path in the project, since it would break in the other scene. A missing
+    file that a model names, such as a texture, or that an input or an action names, stops an update
+    when the version in My levels has it, so a better version is never lost. Without such a version
+    the level is saved, and the creator is told, also on the card until it is saved with the file.
+    A file that is there and can't be read always stops it. Files that code only names in a text
+    stay behind, and the creator is told. A level isn't placed in a scene that lacks an npm package
+    its scripts use.
 21. **Nothing moves between scenes by itself.** Placing a level that the scene lacks writes it to
     `assets/levels/<slug>/` with its files in `files/` there, under the same id, in one undo step
-    with the copy. When the scene has the level, its own version is placed. The creator updates My
+    with the copy. The tags of its parts are added to the ones that the scene offers, in the same
+    step. When the scene has the level, its own version is placed. The creator updates My
     levels from a scene, or a scene from My levels, by asking for it; both refuse while the
     level has edits that are not saved. Whether both are the same is told by their contents and the
     contents of their files, not by the revision, which also depends on where the files are. Of
@@ -151,7 +159,9 @@ entity inside it, and an **override** is a value changed on one copy.
     that says why, with Try again and Hide. It is tried again each time the editor opens. A
     reference to an entity that the item never had is cleared, and the card says so. What was
     placed from an item stays as it is: it holds no trace of the item that a link could be made
-    from. `converted.json` in `My Levels` records what was done.
+    from. `converted.json` in `My Levels` records what was done, with the folder of each item: a
+    folder that was copied by hand has the id of the item too, and becomes a level of its own.
+    When that file can't be read, nothing is converted or recorded.
 
 ### Alternatives
 

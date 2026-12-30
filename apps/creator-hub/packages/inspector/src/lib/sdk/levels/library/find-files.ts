@@ -6,7 +6,7 @@ import type { TextKind } from './component-files';
 import { readTexts } from './component-files';
 import { getImportCandidates, getPackageName, readScript } from './script-files';
 
-/** Null for a file that isn't there. */
+/** Null for a file that isn't there. Throws for one that is there and can't be read. */
 export type ReadFile = (path: string) => Promise<Uint8Array | null>;
 
 export type FoundFile = {
@@ -22,7 +22,7 @@ export type FoundFiles = {
   paths: Map<string, string>;
   /** The packages that scripts import. */
   packages: Set<string>;
-  /** What models name and isn't there. They show without it, as they do now. */
+  /** What is named and isn't there, where the level is of use without it, such as a texture. */
   missing: Set<string>;
   /** What the code of scripts names in a text. It is not one of `files` for that. */
   named: Set<string>;
@@ -31,7 +31,7 @@ export type FoundFiles = {
 /** Says what is wrong with the files of a level, in words for the creator. */
 export class LevelFilesError extends Error {}
 
-const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /** An address such as `https:` or `data:`. */
 export const isAddress = (text: string) => /^([a-z][a-z\d+.-]*:|\/\/)/i.test(text);
@@ -135,6 +135,7 @@ export async function findFiles(
     if (path === null) continue;
     if (await add(path)) found.paths.set(text, path);
     else if (kind === 'file') throw new LevelFilesError(`${path} is missing`);
+    else found.missing.add(path);
   }
   return found;
 }

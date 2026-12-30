@@ -51,8 +51,20 @@ const pathOf = (folder: string, name: string) => `${DIRECTORY.CUSTOM}/${folder}/
 const readJson = async (fs: FileSystemInterface, path: string): Promise<unknown> =>
   JSON.parse(new TextDecoder().decode(await fs.readFile(path)));
 
-/** Every item, also the ones that can't be used. The same item always gets the same id. */
-export async function listCustomItems(fs: FileSystemInterface): Promise<CustomItem[]> {
+/** By the id that an item got, the folder it was in then. */
+type KnownItems = Readonly<Record<string, { folder: string }>>;
+
+// A folder that was copied by hand is another item, and has the same id in its file.
+const getCopyId = ({ id, folder }: CustomItem) => `${id}-${folder}`;
+
+/**
+ * Every item, also the ones that can't be used. One of `known` keeps its id, whatever copies of its
+ * folder there are since.
+ */
+export async function listCustomItems(
+  fs: FileSystemInterface,
+  known: KnownItems = {},
+): Promise<CustomItem[]> {
   if (!(await fs.existFile(DIRECTORY.CUSTOM))) return [];
   const folders = (await fs.readdir(DIRECTORY.CUSTOM))
     .filter(({ name, isDirectory }) => isDirectory && !name.startsWith('.'))
@@ -72,13 +84,18 @@ export async function listCustomItems(fs: FileSystemInterface): Promise<CustomIt
       }
     }),
   );
-  const ids = new Set<string>();
-  return found.flatMap(item => {
-    if (!item) return [];
-    // A folder that was copied by hand is another item with the same id.
-    const id = ids.has(item.id) ? `${item.id}-${item.folder}` : item.id;
-    ids.add(id);
-    return [{ ...item, id }];
+  const items = found.filter(item => item !== null);
+  const ids = new Map<string, string>();
+  for (const [id, { folder }] of Object.entries(known)) {
+    const item = items.find(other => other.folder === folder);
+    // The folder can have another item by now.
+    if (item && (item.problem || id === item.id || id === getCopyId(item))) ids.set(folder, id);
+  }
+  const taken = new Set(ids.values());
+  return items.map(item => {
+    const id = ids.get(item.folder) ?? (taken.has(item.id) ? getCopyId(item) : item.id);
+    taken.add(id);
+    return { ...item, id };
   });
 }
 

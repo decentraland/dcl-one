@@ -89,6 +89,23 @@ function parseManifest(text: string): Map<string, string> {
   return hashes;
 }
 
+/** What is in a folder, which is nothing when it isn't there. Throws when that can't be told. */
+export async function listFolder(fs: FileSystemInterface, path: string) {
+  try {
+    return await fs.readdir(path);
+  } catch (error) {
+    if (!(await fs.existFile(path))) return [];
+    throw error;
+  }
+}
+
+/** It is there, but something keeps it from being read, which can be over in a moment. */
+class UnreadableError extends Error {
+  constructor(folder: string, cause: unknown) {
+    super(`“${folder}” of My levels can’t be read. Try again`, { cause });
+  }
+}
+
 export type LevelStore = ReturnType<typeof createStore>;
 
 /** The levels of the user on disk. Another window can change them at any time. */
@@ -97,14 +114,7 @@ export function createStore(fs: LibraryFs) {
   const known = new Map<string, string>();
   const pathOf = (...names: string[]) => [LIBRARY_DIR, ...names].join('/');
 
-  const list = async (path: string) => {
-    try {
-      return await fs.readdir(path);
-    } catch (error) {
-      if (!(await fs.existFile(path))) return [];
-      throw error;
-    }
-  };
+  const list = (path: string) => listFolder(fs, path);
 
   const removeTree = async (path: string) => {
     for (const { name, isDirectory } of await list(path)) {
@@ -125,14 +135,22 @@ export function createStore(fs: LibraryFs) {
     }
   };
 
+  const readText = async (folder: string, ...names: string[]): Promise<string> => {
+    try {
+      return decode(await fs.readFile(pathOf(folder, ...names)));
+    } catch (error) {
+      throw new UnreadableError(folder, error);
+    }
+  };
+
   const readFolder = async (folder: string): Promise<MyLevel> => {
-    const file = parseLevelFile(decode(await fs.readFile(pathOf(folder, FILE_NAME))));
-    const hashes = parseManifest(decode(await fs.readFile(pathOf(folder, MANIFEST_NAME))));
+    const file = parseLevelFile(await readText(folder, FILE_NAME));
+    const hashes = parseManifest(await readText(folder, MANIFEST_NAME));
     const inner = await Promise.all(
       (await list(pathOf(folder, LEVELS_DIR)))
         .filter(({ isDirectory }) => isDirectory)
         .map(async ({ name }) =>
-          parseLevelFile(decode(await fs.readFile(pathOf(folder, LEVELS_DIR, name, FILE_NAME)))),
+          parseLevelFile(await readText(folder, LEVELS_DIR, name, FILE_NAME)),
         ),
     );
     known.set(folder, file.id);
@@ -145,15 +163,36 @@ export function createStore(fs: LibraryFs) {
       .map(({ name }) => name)
       .sort();
 
-  /** The folders with the level of that id. Only reads the ones that can have it. */
+  /** The id of the level in a folder, or null when there is none in it that can be used. */
+  const readId = async (folder: string): Promise<string | null> => {
+    let text: string;
+    try {
+      text = await readText(folder, FILE_NAME);
+    } catch (error) {
+      // Another window can have moved it just now.
+      const isThere = (await list(pathOf(folder))).some(({ name }) => name === FILE_NAME);
+      if (!isThere) return null;
+      throw error;
+    }
+    try {
+      return parseLevelFile(text).id;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * The folders with the level of that id. Only reads the ones that can have it, and throws when
+   * one of those can't be read: a second level with the same id would come of taking it for gone.
+   */
   const findFolders = async (id: string): Promise<string[]> => {
     const folders = (await listFolders()).filter(
       name => !name.startsWith(NEW_PREFIX) && (known.get(name) ?? id) === id,
     );
-    const levels = await Promise.all(folders.map(name => readFolder(name).catch(() => null)));
+    const ids = await Promise.all(folders.map(readId));
     const isOld = (name: string) => name.startsWith(OLD_PREFIX);
     return folders
-      .filter((_, index) => levels[index]?.id === id)
+      .filter((_, index) => ids[index] === id)
       .sort((a, b) => Number(isOld(a)) - Number(isOld(b)));
   };
 
@@ -179,14 +218,21 @@ export function createStore(fs: LibraryFs) {
         levels.set(level.id, level);
       } catch (error) {
         console.error(`Failed to read "${folder}" of My levels:`, error);
-        problems.push({ folder, message: error instanceof Error ? error.message : `${error}` });
+        const reason = error instanceof Error ? error.message : `${error}`;
+        const message = error instanceof UnreadableError ? 'it can’t be read' : reason;
+        problems.push({ folder, message });
       }
     }
     // The editor can have closed after an old version was moved away and before the new one came.
     for (const folder of folders.filter(isOld).reverse()) {
-      const level = await readFolder(folder).catch(() => null);
-      if (level && !levels.has(level.id)) levels.set(level.id, level);
-      else if (isLeftover(folder)) await tidy(folder);
+      try {
+        const id = await readId(folder);
+        if (id !== null && !levels.has(id)) levels.set(id, await readFolder(folder));
+        else if (isLeftover(folder)) await tidy(folder);
+      } catch (error) {
+        // It may be all there is of that level.
+        console.error(`Failed to read "${folder}" of My levels:`, error);
+      }
     }
     for (const folder of folders) {
       if (folder.startsWith(NEW_PREFIX) && isLeftover(folder)) await tidy(folder);
@@ -311,8 +357,12 @@ export function createStore(fs: LibraryFs) {
       return { main, levels: new Map([...others, main].map(level => [level.id, level])) };
     },
 
-    readFile: async ({ folder, hashes }: MyLevel, path: string): Promise<Uint8Array | null> =>
-      hashes.has(path) ? await fs.readFile(pathOf(folder, FILES_DIR, path)) : null,
+    async readFile({ folder, hashes }: MyLevel, path: string): Promise<Uint8Array | null> {
+      if (!hashes.has(path)) return null;
+      return await fs.readFile(pathOf(folder, FILES_DIR, path)).catch(error => {
+        throw new UnreadableError(folder, error);
+      });
+    },
 
     /** The picture of the level, or of one that came along with it. */
     async readPicture({ folder, id }: MyLevel, of = id): Promise<Uint8Array | null> {

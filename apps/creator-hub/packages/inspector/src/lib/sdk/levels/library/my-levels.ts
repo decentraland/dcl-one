@@ -9,8 +9,9 @@ import { contains } from '../sync';
 import { createComparer } from './compare';
 import type { CustomItem } from './custom-items';
 import { convertCustomItem, listCustomItems, readThumbnail } from './custom-items';
-import { LevelFilesError } from './find-files';
+import { LevelFilesError, nameOf } from './find-files';
 import { createSceneReader, prepareIncoming } from './incoming';
+import type { LevelPackage } from './package';
 import { gatherLevels, packLevel } from './package';
 import type { Records } from './records';
 import { createRecords, NO_RECORDS } from './records';
@@ -26,7 +27,7 @@ export type MyLevelsState = {
   /** The folders that can't be used, with the reason. */
   problems: Listed['problems'];
   failed: readonly FailedItem[];
-  /** What to know about a level that was a custom item, by its id. */
+  /** What to know about a level, by its id. */
   notes: ReadonlyMap<string, string>;
   /** The ones that the scene has too, and whether they are the same there. */
   isSame: ReadonlyMap<string, boolean>;
@@ -54,6 +55,8 @@ export type SaveResult = {
   isUpdate: boolean;
   /** Files that the code names in a text. They stay behind, and it may not work without them. */
   named: string[];
+  /** Files that weren't there. It is of use without them, but may not look right. */
+  missing: string[];
 };
 
 export type PlaceResult = {
@@ -76,6 +79,25 @@ export type MyLevels = ReturnType<typeof createMyLevels>;
 
 export const LOST_REFERENCES_NOTE =
   'It pointed at an entity of the scene it was made in. Choose another one after you place it.';
+
+const describeMissing = (missing: Iterable<string>) => {
+  const names = [...new Set([...missing].map(nameOf))];
+  if (!names.length) return '';
+  const verb = names.length === 1 ? 'was' : 'were';
+  return `${names.join(', ')} ${verb} missing when it was saved, so it may not look right.`;
+};
+
+/** Throws when a file is missing that the version from before has: that one is better. */
+function checkNothingLost(before: MyLevel, { files, found }: LevelPackage) {
+  const count = (paths: Iterable<string>, name: string) =>
+    [...paths].filter(path => nameOf(path) === name).length;
+  const lost = [...found.missing].filter(path => {
+    const name = nameOf(path);
+    return count(before.hashes.keys(), name) > count(files.keys(), name);
+  });
+  if (!lost.length) return;
+  throw new LevelFilesError(`${lost.join(' and ')} ${lost.length === 1 ? 'is' : 'are'} missing`);
+}
 
 /** Leaves the editor time to draw and to answer between two items. */
 const PAUSE_MS = 30;
@@ -108,9 +130,10 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
   };
   const setKnown = (next: Records) => {
     known = next;
+    const hasConverted = Object.values(next.items).some(({ isHidden }) => !isHidden);
     setState({
       notes: new Map(Object.entries(next.notes)),
-      hasNotice: !next.isNoticeRead && (next.done.length > 0 || state.failed.length > 0),
+      hasNotice: !next.isNoticeRead && (hasConverted || state.failed.length > 0),
       savesNewLevels: next.savesNewLevels,
     });
   };
@@ -172,7 +195,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
   };
 
   const load = async () => {
-    const [read, next] = await Promise.all([store.read(), records.read()]);
+    const read = await store.read();
     // The same one again is no change, for whatever shows it or compares it.
     const levels = new Map(
       [...read.levels].map(([id, level]) => {
@@ -183,35 +206,60 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     const changed = [...levels.values()].filter(level => state.levels.get(level.id) !== level);
     const hasChanged = changed.length > 0 || levels.size !== state.levels.size;
     setState({ ...(hasChanged && { levels }), problems: read.problems, isLoaded: true });
-    setKnown(next);
     await Promise.all(
       changed.map(async level =>
         setPicture(level.id, await store.readPicture(level).catch(() => null)),
       ),
     );
+    setKnown(await records.read());
   };
 
+  const listItems = async () => {
+    setKnown(await records.read());
+    return await listCustomItems(fs, known.items);
+  };
+
+  const setNote = (notes: Records['notes'], id: string, note: string) => {
+    const { [id]: _, ...others } = notes;
+    return note ? { ...others, [id]: note } : others;
+  };
+
+  /** Makes a level of the item, or only notes that it is one when that failed before. */
   const convert = async (item: CustomItem) => {
-    const { id, name } = item;
+    const { id, name, folder } = item;
     const thumbnail = await readThumbnail(fs, item).catch(() => null);
     const picture = thumbnail && (await drawThumbnail(thumbnail).catch(() => null));
+    let note = '';
     try {
       const { content, hasLostReferences } = await convertCustomItem(fs, item);
-      const pictures = new Map(picture ? [[id, picture]] : []);
-      const level = await store.write(content, pictures, { isNew: true });
-      setFailed(id, null);
-      await setLevel(level);
+      note = [hasLostReferences && LOST_REFERENCES_NOTE, describeMissing(content.found.missing)]
+        .filter(Boolean)
+        .join(' ');
+      if (!state.levels.has(id)) {
+        const pictures = new Map(picture ? [[id, picture]] : []);
+        const level = await store.write(content, pictures, { isNew: true });
+        setFailed(id, null);
+        await setLevel(level);
+      }
+    } catch (error) {
+      console.error(`Failed to make a level of the custom item "${name}":`, error);
+      if (!state.levels.has(id)) {
+        setFailed(id, { id, name, reason: describeProblem(error) });
+        setPicture(id, picture);
+        setKnown(known);
+        return;
+      }
+    }
+    try {
       setKnown(
-        await records.change(({ done, notes }) => ({
-          done: [...new Set([...done, id])],
-          ...(hasLostReferences && { notes: { ...notes, [id]: LOST_REFERENCES_NOTE } }),
+        await records.change(({ items, notes }) => ({
+          items: { ...items, [id]: { folder } },
+          notes: setNote(notes, id, note),
         })),
       );
     } catch (error) {
-      console.error(`Failed to make a level of the custom item "${name}":`, error);
-      setFailed(id, { id, name, reason: describeProblem(error) });
-      setPicture(id, picture);
-      setKnown(known);
+      // The level is there all the same. The next time the scene opens tries this again.
+      console.error(`Failed to note that "${name}" is a level now:`, error);
     }
   };
 
@@ -258,14 +306,16 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
 
     /** Makes a level of every custom item that isn't one yet, one after the other. */
     async convertItems(): Promise<void> {
-      const items = await listCustomItems(fs);
+      const items = await enqueue(listItems);
       for (const item of items) {
         if (isDisposed) return;
         await enqueue(async () => {
-          const { id } = item;
-          if (isDisposed || state.levels.has(id)) return;
-          if (known.done.includes(id) || known.hidden.includes(id)) return;
-          await convert(item);
+          const { id, folder } = item;
+          if (isDisposed || known.items[id]?.folder === folder) return;
+          if (!known.items[id]) return await convert(item);
+          // Its folder has another name since.
+          const moved = { ...known.items[id], folder };
+          setKnown(await records.change(({ items }) => ({ items: { ...items, [id]: moved } })));
         });
         await new Promise(resolve => setTimeout(resolve, PAUSE_MS));
       }
@@ -274,7 +324,7 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     /** Tries an item again that could not become a level. Returns whether it is one now. */
     retry: (id: string) =>
       enqueue(async () => {
-        const item = (await listCustomItems(fs)).find(other => other.id === id);
+        const item = (await listItems()).find(other => other.id === id);
         if (item) await convert(item);
         else setFailed(id, null);
         return state.levels.has(id);
@@ -283,8 +333,11 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     /** Puts the card of an item away that can't become a level. */
     hide: (id: string) =>
       enqueue(async () => {
-        setKnown(await records.change(({ hidden }) => ({ hidden: [...hidden, id] })));
+        const { folder } = (await listItems()).find(other => other.id === id) ?? {};
+        const hidden = folder !== undefined && { [id]: { folder, isHidden: true } };
+        const next = await records.change(({ items }) => ({ items: { ...items, ...hidden } }));
         setFailed(id, null);
+        setKnown(next);
       }),
 
     closeNotice: () =>
@@ -306,27 +359,35 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
         const gathered = gatherLevels(levels, id);
         await checkSaved(new Set(gathered.map(level => level.id)));
         const content = await packLevel(levels, id, readScene);
-        const before = state.levels.get(id);
+        const before = await store.find(id);
         if (before) {
+          checkNothingLost(before, content);
           const { level: main } = copyLevel(content.main, { name: before.name });
           content.levels = content.levels.map(level => (level === content.main ? main : level));
           content.main = main;
         }
         const pictures = new Map<string, Uint8Array>();
         for (const level of gathered) {
-          const picture = await readPicture(fs, level.id).catch(() => null);
+          const picture =
+            (await readPicture(fs, level.id).catch(() => null)) ??
+            (before && (await store.readPicture(before, level.id).catch(() => null)));
           if (picture) pictures.set(level.id, picture);
         }
         await setLevel(await store.write(content, pictures));
-        if (known.notes[id]) {
-          const { [id]: _, ...notes } = known.notes;
-          setKnown(await records.change(() => ({ notes })));
+        const note = describeMissing(content.found.missing);
+        if (note !== (known.notes[id] ?? '')) {
+          await records
+            .change(({ notes }) => ({ notes: setNote(notes, id, note) }))
+            .then(setKnown)
+            // The level is saved all the same.
+            .catch(error => console.error('Failed to keep the note of a level:', error));
         }
         await compare();
         return {
           name: content.main.name,
           isUpdate: !!before,
           named: [...content.found.named].filter(path => !content.found.files.has(path)),
+          missing: [...content.found.missing],
         };
       }),
 
@@ -376,13 +437,18 @@ export function createMyLevels({ fs, session, documents, drawThumbnail }: Option
     /** Moves it to the trash of the system. The scenes that have it keep it. */
     remove: (id: string) =>
       enqueue(async () => {
+        // First, or the custom item that it was, which is still there, would come back.
+        const { folder } = (await listItems()).find(item => item.id === id) ?? {};
+        if (folder !== undefined && !known.items[id]) {
+          setKnown(
+            await records.change(({ items }) => ({ items: { ...items, [id]: { folder } } })),
+          );
+        }
         await store.remove(id);
         const levels = new Map(state.levels);
         levels.delete(id);
         setState({ levels });
         setPicture(id, null);
-        // The custom item it may have been is still there.
-        setKnown(await records.change(({ done }) => ({ done: [...new Set([...done, id])] })));
       }),
   };
 }

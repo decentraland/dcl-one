@@ -30,6 +30,7 @@ import { readInputs, refreshInputs } from './scripts';
 import type { Levels } from './sync';
 import { guardParts } from './switch';
 import { applySync, contains, findLoops, planSync, syncLevels } from './sync';
+import { addSceneTags } from './tags';
 import { createNamer, writeCopies, writeValues } from './write-copies';
 
 type Sdk = Pick<SdkContextValue, 'engine' | 'operations'>;
@@ -274,6 +275,7 @@ export function createLevelSession(
       edit: () => {
         move.applyTo(engine);
         edit();
+        addSceneTags(engine, incoming.levels);
       },
     });
   };
@@ -433,8 +435,13 @@ export function createLevelSession(
         let top!: Entity;
         const edit = () => void (top = place(id, position, parent));
         if (!state.isLoaded) await load();
-        if (state.levels.has(id)) await update(state.levels, new Map(), { edit });
-        else await bring(prepare, edit);
+        if (state.levels.has(id)) {
+          const editWithTags = () => {
+            edit();
+            addSceneTags(engine, [getLevel(id)]);
+          };
+          await update(state.levels, new Map(), { edit: editWithTags });
+        } else await bring(prepare, edit);
         return top;
       }),
 

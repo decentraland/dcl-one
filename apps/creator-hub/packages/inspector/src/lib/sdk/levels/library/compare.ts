@@ -9,6 +9,8 @@ import type { MyLevel } from './store';
 type Seen = {
   revisions: string;
   files: Map<string, { changedAt: number | undefined; hash: string }>;
+  /** What it names and wasn't there. */
+  missing: ReadonlySet<string>;
   fingerprint: string;
 };
 
@@ -20,7 +22,8 @@ export function createComparer(fs: FileSystemInterface) {
 
   const readTime = async (path: string) => (await fs.stat(path).catch(() => null))?.changedAt;
 
-  const isUnchanged = async ({ files }: Seen) => {
+  const isUnchanged = async ({ files, missing }: Seen) => {
+    for (const path of missing) if (await fs.existFile(path)) return false;
     for (const [path, file] of files) {
       const changedAt = await readTime(path);
       if (changedAt !== undefined && changedAt === file.changedAt) continue;
@@ -60,7 +63,7 @@ export function createComparer(fs: FileSystemInterface) {
       packed.map(level => ({ id: level.id, composite: toFile(level).composite })),
       hashes,
     );
-    seen.set(id, { revisions, files: contents, fingerprint });
+    seen.set(id, { revisions, files: contents, missing: found.missing, fingerprint });
     return fingerprint;
   };
 
