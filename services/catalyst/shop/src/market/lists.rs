@@ -93,21 +93,16 @@ const PICK_AND_UNPICK_IN_BULK_SQL: &str = "WITH requested AS (
             OR EXISTS (SELECT 1 FROM shop.picks WHERE item_id = $1 AND user_address = $2
                        AND NOT (list_id = ANY($6::uuid[]))) AS picked_by_user";
 
-/// Each pick is unique by item, user and list. Preserve the legacy joined
-/// count: own picks count every grant (once on a private list without grants),
-/// other picks count matching grants. Only visible picks enter the page. The
-/// caller's own picks are read apart: the default list holds everybody's.
-const PICKS_BY_LIST_SQL: &str = "WITH acl AS MATERIALIZED (
-       SELECT count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
-       FROM shop.list_acl WHERE list_id = $1::uuid
-     )
-     SELECT p.item_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at,
+/// The caller's own picks of a list, and everybody's where a grant shares it.
+/// They are read apart: the default list holds every user's.
+const PICKS_BY_LIST_SQL: &str = "SELECT p.item_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at,
             count(*) OVER () AS picks_count
      FROM (
        SELECT item_id, user_address, created_at FROM shop.picks WHERE list_id = $1::uuid AND user_address = $2
        UNION ALL
        SELECT item_id, user_address, created_at FROM shop.picks
-       WHERE list_id = $1::uuid AND user_address IS DISTINCT FROM $2 AND (SELECT matching FROM acl) > 0
+       WHERE list_id = $1::uuid AND user_address IS DISTINCT FROM $2
+         AND EXISTS (SELECT 1 FROM shop.list_acl WHERE list_id = $1::uuid AND grantee IN ($2, $3))
      ) p
      ORDER BY created_at DESC, p.item_id, p.user_address LIMIT $4 OFFSET $5";
 
@@ -1886,17 +1881,20 @@ mod tests {
             + plan[0]["Plan"]["Shared Read Blocks"].as_i64().unwrap();
         assert!(blocks < 20, "{plan:#}");
 
-        sqlx::query(
-            "INSERT INTO shop.list_acl(list_id,permission,grantee) VALUES($1::uuid,'view',$2)",
-        )
-        .bind(&list)
-        .bind(GRANTED_TO_ALL)
-        .execute(&pool)
-        .await
-        .unwrap();
-        for who in [Some(user), None] {
-            let (rows, total) = page(who).await;
-            assert_eq!((rows, total), (vec!["own-2".into(), "own-1".into()], 5003));
+        let everybodys = (vec!["own-2".to_string(), "own-1".to_string()], 5003);
+        let friend = "0x0000000000000000000000000000000000000003";
+        for (grantee, open_to_all) in [(friend, false), (GRANTED_TO_ALL, true)] {
+            sqlx::query(
+                "INSERT INTO shop.list_acl(list_id,permission,grantee) VALUES($1::uuid,'view',$2)",
+            )
+            .bind(&list)
+            .bind(grantee)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(page(Some(friend)).await, everybodys);
+            assert_eq!(page(Some(user)).await.1, if open_to_all { 5003 } else { 3 });
+            assert_eq!(page(None).await.1, if open_to_all { 5003 } else { 0 });
         }
     }
 

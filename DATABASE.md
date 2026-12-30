@@ -9533,14 +9533,14 @@ table. A heart is one insert or delete by primary key. The frequent read is a
 page of a wallet's own picks, newest first.
 
 The page (`shop/src/market/lists.rs`, `PICKS_BY_LIST_SQL`) reads the caller's
-picks of the list through `picks_list_id_idx` (`list_id`, `user_address`,
-`created_at DESC`). It reads other wallets' picks, through the same index's
-`list_id`, only when a grant in `shop.list_acl` shares the list. With 94,063
-picks of 3,000 wallets in one list, the page of a wallet with 55 picks reads
-55 blocks, and 3,250 with an index on the list alone. The index is 1.8 MB
-there, and 1.4 MB without the user. Step `0153_shop_picks_list_user_index`
-drops the old one and the object pass creates the new one under the same name,
-so the build still running finds it. A heart still writes three indexes.
+picks of the list through `picks_list_id_idx` (`list_id`, `user_address`) and
+sorts them, as it counts them all anyway. It reads other wallets' picks,
+through the same index's `list_id`, only when a grant in `shop.list_acl`
+shares the list. With 94,063 picks of 3,000 wallets in one list, the page of a
+wallet with 55 picks reads 58 blocks, and 1,623, the whole table, with an
+index on the list and the time. The index is 0.9 MB there, and that one was
+3.7 MB. It keeps its name and is in `CONCURRENT_INDEXES`, so a migration
+builds it beside the writers and the build still running finds it.
 
 ## Shop open-trades reads that name a contract or a creator
 
