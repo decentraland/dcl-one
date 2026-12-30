@@ -2,7 +2,8 @@ name: APIs + Sites / Images
 on:
   workflow_call:
   workflow_run:
-    workflows: ['APIs + Sites / Main']
+    # Names here are glob patterns, so a literal plus is escaped.
+    workflows: ['APIs \+ Sites / Main']
     types: [completed]
   push:
     tags: ['v*']
