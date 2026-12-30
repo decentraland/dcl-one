@@ -205,7 +205,10 @@ jobs:
           toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
+      # The dependency cache restores Cargo's registry and target. The snapshot
+      # downloads to RUNNER_TEMP. Join both before inspecting or moving either tree.
       - name: Restore the Rust dependency cache
+        background: true
         id: deps
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
@@ -226,21 +229,6 @@ jobs:
           shared-key: dev-tests-${{ hashFiles('flake.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.shard == 1 }}
           cache-on-failure: true
-      # cache-hit is false for a partial match too, which is every PR whose manifests differ
-      # from main's last save; the restored target directory tells it apart from a miss.
-      - name: Check whether the dependency cache restored an entry
-        id: deps-restored
-        run: |
-          if [ -d services/catalyst/target/debug/deps ]; then restored=true; else restored=false; fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
-          # The v8 build script copies the prebuilt library to target/debug/gn_out, which the
-          # dependency cache does not keep, while it keeps the script's fingerprint. When a
-          # changed Cargo.lock makes v8 itself recompile, the script counts as fresh and the
-          # link finds no rusty_v8; dropping its fingerprint makes it copy the library again.
-          # An exact cache hit has nothing to recompile, so it keeps the fingerprint.
-          if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
-            rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
-          fi
       - name: Select a Linux Rust test snapshot
         id: test-key
         if: >-
@@ -272,6 +260,23 @@ jobs:
           path: ${{ runner.temp }}/catalyst-tests
           key: ${{ steps.test-key.outputs.key }}
           lookup-only: ${{ github.event_name == 'push' }}
+      - name: Wait for the Rust dependency cache
+        wait: deps
+      # cache-hit is false for a partial match too, which is every PR whose manifests differ
+      # from main's last save; the restored target directory tells it apart from a miss.
+      - name: Check whether the dependency cache restored an entry
+        id: deps-restored
+        run: |
+          if [ -d services/catalyst/target/debug/deps ]; then restored=true; else restored=false; fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+          # The v8 build script copies the prebuilt library to target/debug/gn_out, which the
+          # dependency cache does not keep, while it keeps the script's fingerprint. When a
+          # changed Cargo.lock makes v8 itself recompile, the script counts as fresh and the
+          # link finds no rusty_v8; dropping its fingerprint makes it copy the library again.
+          # An exact cache hit has nothing to recompile, so it keeps the fingerprint.
+          if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
+            rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
+          fi
       - name: Install the exact Rust test snapshot
         if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'
         shell: bash
