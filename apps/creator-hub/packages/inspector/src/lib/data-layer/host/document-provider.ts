@@ -6,7 +6,7 @@ import { OperationType } from './state-manager';
 
 /**
  * Stands in for the composite of the scene where a document is edited that is only written when
- * the creator saves it. It keeps the values that an undo goes back to.
+ * the creator saves it.
  */
 export class DocumentProvider implements StateProvider {
   readonly name = 'composite';

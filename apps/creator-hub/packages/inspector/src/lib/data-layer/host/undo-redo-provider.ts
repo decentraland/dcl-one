@@ -7,7 +7,7 @@ import type {
 import { CrdtMessageType } from '@dcl/ecs';
 import type { FileSystemInterface } from '../types';
 import upsertAsset from './upsert-asset';
-import { findPrevValue, isEqual } from './utils/component';
+import { isEqual } from './utils/component';
 import { DEFAULT_UNDO_MAX_SIZE, UndoRedoArray } from './utils/undo-redo-array';
 import { isFileInAssetDir, withAssetDir } from './fs-utils';
 import {
@@ -437,17 +437,12 @@ export class UndoRedoProvider implements StateProvider {
     operation: Operation,
     transaction: Transaction,
   ): Promise<void> {
-    const composite = this.getComposite();
-    if (!composite) return;
-
     // Skip capturing undo operation if component is in ignore list
     if (this.options.ignoredComponents.includes(operation.componentName)) {
       return;
     }
 
-    const prevValue = findPrevValue(composite, operation.componentName, operation.entity);
-
-    if (!this.options.shouldCapture(operation, prevValue)) {
+    if (!this.options.shouldCapture(operation, operation.previousValue)) {
       return;
     }
 
@@ -455,7 +450,7 @@ export class UndoRedoProvider implements StateProvider {
       entity: operation.entity,
       operation: operation.operation,
       componentName: operation.componentName,
-      prevValue,
+      prevValue: operation.previousValue,
       newValue: operation.componentValue,
     };
 

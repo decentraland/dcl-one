@@ -131,8 +131,6 @@ export async function initRpcMethods(
     compositePath: currentCompositeResourcePath,
   });
 
-  addEngineListener(stateManager.createOnChangeHandler()); // register state manager to engine changes
-
   const sceneProvider = document ? null : await SceneProvider.create(fs);
   const compositeProvider =
     document ??
@@ -142,6 +140,8 @@ export async function initRpcMethods(
       getInspectorPreferences,
       currentCompositeResourcePath,
     ));
+  addEngineListener(stateManager.createOnChangeHandler());
+
   const undoRedoProvider = await UndoRedoProvider.create(fs, engine, getComposite, {
     enableValidation: true,
     enableStateVerification: true,

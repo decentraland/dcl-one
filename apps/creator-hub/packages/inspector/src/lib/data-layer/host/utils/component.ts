@@ -1,9 +1,4 @@
-import type {
-  ComponentDefinition,
-  CompositeDefinition,
-  DeepReadonlyObject,
-  Entity,
-} from '@dcl/ecs';
+import type { ComponentDefinition, DeepReadonlyObject } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import { dataCompare } from '@dcl/ecs/dist/systems/crdt/utils';
 import type { Scene } from '@dcl/schemas';
@@ -31,19 +26,6 @@ export function isEqual(
   component.schema.serialize(prevValue as DeepReadonlyObject<unknown>, prevBuffer);
   component.schema.serialize(newValue as DeepReadonlyObject<unknown>, newBuffer);
   return dataCompare(prevBuffer.toBinary(), newBuffer.toBinary()) === 0;
-}
-
-export function findPrevValue(
-  composite: CompositeDefinition,
-  componentName: string,
-  entity: Entity,
-) {
-  const component = composite.components.find(c => c.name === componentName);
-  const value = component?.data.get(entity);
-  if (value?.data?.$case !== 'json') {
-    return null;
-  }
-  return value.data.json;
 }
 
 const parseCoords = (coords: string) => {
