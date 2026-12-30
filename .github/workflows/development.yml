@@ -240,6 +240,30 @@ jobs:
           if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
             rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
           fi
+      - name: Identify the Rust transfer trial
+        id: transfer
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.draft
+          && github.head_ref == 'ci/measure-rust-target-transfer'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && runner.os == 'Linux' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          # Only the Builder test input may differ between the two checkouts.
+          tree=$(git ls-tree -r HEAD | awk -F '\t' '$2 != "services/catalyst/builder/src/tests/cells.rs"' | sha256sum | cut -d' ' -f1)
+          echo "key=rust-transfer-v1-${{ github.event.pull_request.number }}-${{ matrix.shard }}-$RUNNER_ARCH-$tree" >> "$GITHUB_OUTPUT"
+      - name: Restore trial test binaries
+        id: trial-cache
+        if: steps.transfer.outputs.key != '' && (github.event.action == 'synchronize' || github.run_attempt != '1')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.transfer.outputs.key }}
+          path: |
+            services/catalyst/target/debug
+            services/catalyst/target/cargo-mtimes.json
+      - name: Restore source times for the trial
+        if: steps.trial-cache.outputs.cache-hit == 'true'
+        run: python3 tooling/cargo-mtimes.py restore services/catalyst/target
       # Optional: without the tool, or without its server, the tests compile as before.
       - name: Install the optional compiler cache
         id: compiler-cache
@@ -312,6 +336,18 @@ jobs:
           prepare_catalyst_test_resources
           python3 tooling/dev-regressions.py --auth-stress
           '
+      - name: Record source times for the trial
+        id: record-trial
+        if: steps.transfer.outputs.key != '' && github.event.action == 'opened' && github.run_attempt == '1'
+        run: python3 tooling/cargo-mtimes.py record services/catalyst/target
+      - name: Save trial test binaries
+        if: steps.transfer.outputs.key != '' && github.event.action == 'opened' && steps.record-trial.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.transfer.outputs.key }}
+          path: |
+            services/catalyst/target/debug
+            services/catalyst/target/cargo-mtimes.json
       - name: Preserve database logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
