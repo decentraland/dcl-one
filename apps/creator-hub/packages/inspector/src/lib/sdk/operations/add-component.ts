@@ -5,6 +5,7 @@ import { CoreComponents } from '../components/types';
 import { addNetworkEntity } from '../enum-entity';
 import { PLAYER } from '../tree';
 import { DEFAULT_BODY_SHAPE, getBaseOutfitUrns } from '../../logic/wearables';
+import { isSyncedByAdmin, syncAdminItems } from './admin-items';
 import { getEntityScale, isAreaComponent } from './area-size';
 
 /**
@@ -63,6 +64,9 @@ export function addComponent(engine: IEngine) {
       }
       if (component.componentName === CoreComponents.SYNC_COMPONENTS) {
         addNetworkEntity(engine, entity);
+      }
+      if (isSyncedByAdmin(component)) {
+        syncAdminItems(engine, entity);
       }
     } else {
       throw new Error('Cannot add component: it must be an LWW component');

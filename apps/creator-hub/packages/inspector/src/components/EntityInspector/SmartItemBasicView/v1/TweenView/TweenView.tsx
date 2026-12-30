@@ -4,6 +4,10 @@ import { type Action, type ActionPayload, type ActionType, getJson } from '@dcl/
 import { type WithSdkProps, withSdk } from '../../../../../hoc/withSdk';
 import { useArrayState } from '../../../../../hooks/useArrayState';
 import { useComponentValue } from '../../../../../hooks/sdk/useComponentValue';
+import {
+  getPlatformDistance,
+  toPlatformMove,
+} from '../../../../../lib/sdk/operations/platform-tween';
 import { Block } from '../../../../Block';
 import { CheckboxField, RangeField } from '../../../../ui';
 import { getPartialPayload } from '../../../ActionInspector/utils';
@@ -15,10 +19,7 @@ type TweenActionsMap = Map<string, TweenAction>;
 export default React.memo(
   withSdk<WithSdkProps & { entity: Entity }>(({ sdk, entity }) => {
     const { Actions, Config, Transform, Tween, TweenSequence } = sdk.components;
-    const [tweenComponent, setTweenComponentValue, isTweenComponentEqual] = useComponentValue(
-      entity,
-      Tween,
-    );
+    const [tweenComponent, setTweenComponentValue] = useComponentValue(entity, Tween);
     const [tweenSequenceComponent, setTweenSequenceComponentValue] = useComponentValue(
       entity,
       TweenSequence,
@@ -30,7 +31,6 @@ export default React.memo(
     const [actions, _, modifyAction] = useArrayState<Action>(
       actionComponent === null ? [] : actionComponent.value,
     );
-    const [transformComponent] = useComponentValue(entity, Transform);
     const config = useMemo(() => Config.get(entity), [entity]);
     const isHorizontal = config.componentName === 'Horizontal Platform';
 
@@ -105,86 +105,42 @@ export default React.memo(
       [availableTweenActions, modifyAction],
     );
 
-    useEffect(() => {
-      if (!tweenComponent || tweenComponent.mode?.$case !== 'move' || !transformComponent?.position)
-        return;
+    const distance = useMemo(
+      () =>
+        tweenComponent?.mode?.$case === 'move'
+          ? getPlatformDistance(tweenComponent.mode.move, isHorizontal)
+          : 0,
+      [tweenComponent, isHorizontal],
+    );
 
-      const start = {
-        x: transformComponent.position.x ?? 0,
-        y: transformComponent.position.y ?? 0,
-        z: transformComponent.position.z ?? 0,
-      };
-
-      let distance = 10;
-
-      // Calculate distance if start and end points exist
-      if (tweenComponent.mode.move.start && tweenComponent.mode.move.end) {
-        distance = isHorizontal
-          ? tweenComponent.mode.move.end.x - tweenComponent.mode.move.start.x
-          : tweenComponent.mode.move.end.y - tweenComponent.mode.move.start.y;
-      }
-
-      const end = {
-        x: isHorizontal ? start.x + distance : start.x,
-        y: !isHorizontal ? start.y + distance : start.y,
-        z: start.z,
-      };
-
-      const newTweenComponent = {
-        ...tweenComponent,
-        mode: { $case: 'move', move: { start, end } },
-      };
-
-      if (!isTweenComponentEqual(newTweenComponent as PBTween)) {
-        setTweenComponentValue(newTweenComponent as PBTween);
-        handleUpdateActionsDistance(distance);
-      }
-    }, [
-      entity,
-      tweenComponent,
-      transformComponent,
-      setTweenComponentValue,
-      handleUpdateActionsDistance,
-      isHorizontal,
-      isTweenComponentEqual,
-    ]);
+    // A platform saved by an older editor can have a Tween that starts where it no longer stands,
+    // so each edit also sets the start.
+    const editTween = useCallback(
+      (changes: Partial<PBTween>, newDistance = distance) => {
+        if (!tweenComponent) return;
+        const position = Transform.getOrNull(entity)?.position;
+        const mode: PBTween['mode'] =
+          tweenComponent.mode?.$case === 'move' && position
+            ? { $case: 'move', move: toPlatformMove(position, newDistance, isHorizontal) }
+            : tweenComponent.mode;
+        setTweenComponentValue({ ...tweenComponent, ...changes, mode });
+      },
+      [Transform, distance, entity, isHorizontal, setTweenComponentValue, tweenComponent],
+    );
 
     const handleTweenChangeDistance = useCallback(
       (e: React.ChangeEvent<HTMLElement>) => {
-        if (!tweenComponent || tweenComponent.mode?.$case !== 'move') return;
+        if (tweenComponent?.mode?.$case !== 'move') return;
 
         const { value } = e.target as HTMLInputElement;
         const distance = parseFloat(value);
 
-        const transformComponent = Transform.get(entity);
-        const start = {
-          x: transformComponent.position.x,
-          y: transformComponent.position.y,
-          z: transformComponent.position.z,
-        };
-
-        const end = {
-          x: isHorizontal ? start.x + distance : start.x,
-          y: !isHorizontal ? start.y + distance : start.y,
-          z: start.z,
-        };
-
-        setTweenComponentValue({
-          ...tweenComponent,
-          mode: { $case: 'move', move: { start: { ...start }, end: { ...end } } },
-        });
+        editTween({}, distance);
 
         // Sync Actions distance with the TweenComponent distance
         handleUpdateActionsDistance(distance);
       },
-      [
-        tweenComponent,
-        setTweenComponentValue,
-        handleUpdateActionsDistance,
-        entity,
-        Transform,
-        isHorizontal,
-      ],
+      [tweenComponent, editTween, handleUpdateActionsDistance],
     );
 
     const handleTweenChangeDuration = useCallback(
@@ -194,22 +150,20 @@ export default React.memo(
         const { value } = e.target as HTMLInputElement;
         const duration = parseFloat(value);
 
-        setTweenComponentValue({ ...tweenComponent, duration: duration * 1000 });
+        editTween({ duration: duration * 1000 });
 
         // Sync Actions duration with the TweenComponent duration
         handleUpdateActionsDuration(duration);
       },
-      [tweenComponent, setTweenComponentValue, handleUpdateActionsDuration],
+      [tweenComponent, editTween, handleUpdateActionsDuration],
     );
 
     const handleTweenChangeAutoStart = useCallback(
       (e: React.ChangeEvent<HTMLElement>) => {
-        if (!tweenComponent) return;
-
         const { checked } = e.target as HTMLInputElement;
-        setTweenComponentValue({ ...tweenComponent, playing: checked });
+        editTween({ playing: checked });
       },
-      [tweenComponent, setTweenComponentValue],
+      [editTween],
     );
 
     const handleTweenChangeLoop = useCallback(
@@ -225,14 +179,6 @@ export default React.memo(
       },
       [sdk, entity, tweenSequenceComponent, setTweenSequenceComponentValue],
     );
-
-    const distance = useMemo(() => {
-      if (tweenComponent?.mode?.$case !== 'move') return 0;
-
-      return isHorizontal
-        ? (tweenComponent.mode.move.end?.x ?? 0) - (tweenComponent.mode.move.start?.x ?? 0)
-        : (tweenComponent.mode.move.end?.y ?? 0) - (tweenComponent.mode.move.start?.y ?? 0);
-    }, [tweenComponent, isHorizontal]);
 
     const duration = tweenComponent?.duration ?? 0;
     const isPlaying = tweenComponent?.playing ?? false;

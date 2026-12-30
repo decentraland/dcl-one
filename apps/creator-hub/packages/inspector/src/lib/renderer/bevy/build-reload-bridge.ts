@@ -1,5 +1,6 @@
 import { normalize } from '../../logic/own-writes';
 import type { SceneBuildEvent } from '../../logic/scene-build-events';
+import type { PendingEdits } from './pending-edits';
 
 /**
  * Hot-reload the engine scene for code changes, and only for those.
@@ -14,23 +15,19 @@ import type { SceneBuildEvent } from '../../logic/scene-build-events';
  *
  * The host relays the bundler's own per-cycle events (the trigger files, then "bundle
  * saved"), so the two cases are told apart by the files a cycle names, never by timing.
- * Elapsed time decides only whether a bundle has the last edit, when their order can't tell
- * (`settle`, below).
  * Edits that the forward bridge doesn't send (scripts, smart items, tags and so on, see
  * `watchUnforwardedEdits`) need a reload of their own: `noteEdit()` marks the bundle that
- * gets them as one to reload on. While the scene is frozen that reload is deferred — a paused scene shows
- * nothing such an edit does, so reloading it mid-edit only disrupts — and Play consumes it
- * (`takeDeferredReload`), the way the standalone bevy-editor reloads a stale scene on
+ * gets them as one to reload on. While the scene is frozen that reload is deferred — a paused
+ * scene shows nothing such an edit does, so reloading it mid-edit only disrupts — and Play
+ * consumes it (`takeDeferredReload`), the way the standalone bevy-editor reloads a stale scene on
  * Play. A Play pressed before that bundle is there waits for it (`awaitBuild`).
  *
- * A save made during a build gets a bundle of its own, yet the build under way takes its
- * trigger line. And the line of an edit's save can come just before the edit does, so a
- * bundle built from an earlier save can look like the one with the edit. Such an edit stays
- * pending until the next bundle, or until none is expected any more (`settle`): `QUIET_MS`
- * after the bundle, longer by one build if a save came during that build, and not before
- * `SAVE_MS` after the edit if its save was reported neither since nor just before. A Play
- * waits that long too, `BUILD_WAIT_MS` at most, so a save or a build that fails never keeps the
- * scene from running. An edit whose save is reported later than that shows on the next reload.
+ * The build events don't tell which bundle has an edit: the save of an edit can be reported
+ * just before the edit or long after it, and a save made during a build gets a bundle of its
+ * own, although the build under way takes its trigger line. So with every bundle the built scene
+ * itself is asked (`PendingEdits`). An edit that it lacks waits for a later bundle, and so does
+ * a Play, `BUILD_WAIT_MS` at most: a save or a build that fails never keeps the scene from
+ * running, and an edit that is built after that wait reloads the running scene.
  *
  * Same-origin writes the inspector makes itself (code mode splicing `src/ui/*.tsx`) are
  * excluded through `isOwnWrite`.
@@ -51,18 +48,6 @@ const QUIET_MS = 300;
 
 /** The longest a requested reload waits for the bundle of a rebuild under way. */
 const BUILD_WAIT_MS = 5000;
-
-/** How long a build is taken to last, from its trigger, until one is measured. */
-const BUILD_MS = 1000;
-
-/**
- * How long after an edit its save can still be reported. Measured: up to 210 ms for a scene of
- * 4000 items on a fast computer.
- */
-const SAVE_MS = 2000;
-
-/** A save reported this shortly before an edit is likely the edit's own. Measured: 1 ms. */
-const SAVE_LEAD_MS = 50;
 
 export function isEditorOutput(file: string): boolean {
   return EDITOR_OUTPUT_FILES.includes(normalize(file));
@@ -92,6 +77,8 @@ export interface BuildReloadBridgeOptions {
   subscribe: (listener: (event: SceneBuildEvent) => void) => () => void;
   /** Was this trigger file written by the inspector itself? */
   isOwnWrite: (file: string) => boolean;
+  /** The edits that the forward bridge doesn't send and the built scene doesn't have yet. */
+  edits: PendingEdits;
   /** Reload the engine scene (the Stop/reset path, preserving the run state). `reason`
    * names what made the bundle stale, for the console. */
   reload: (reason: string) => void;
@@ -105,9 +92,9 @@ export interface BuildReloadBridgeOptions {
 
 export interface BuildReloadBridge {
   /** The scene was edited in a way that shows only once it is loaded from a bundle with the edit. */
-  noteEdit(): void;
+  noteEdit: PendingEdits['add'];
   /**
-   * Call on Play, before `takeDeferredReload`. True when an edit may be in no bundle yet:
+   * Call on Play, before `takeDeferredReload`. True when an edit is in no bundle yet:
    * the caller must not run the scene, which reloads as `requestReload` says. True until that
    * reload, and then no more for the edit, so that a build that fails doesn't keep the scene
    * from running.
@@ -129,28 +116,18 @@ export interface BuildReloadBridge {
 }
 
 export function createBuildReloadBridge(options: BuildReloadBridgeOptions): BuildReloadBridge {
-  const { subscribe, isOwnWrite, reload, isRunning } = options;
+  const { subscribe, isOwnWrite, edits, reload, isRunning } = options;
   const quietMs = options.quietMs ?? QUIET_MS;
   const buildWaitMs = options.buildWaitMs ?? BUILD_WAIT_MS;
 
   let triggers: string[] = [];
-  // An edit that no bundle surely has yet: a Play waits for it, but only until one reload.
-  let edit: 'none' | 'new' | 'awaited' = 'none';
-  // Whether a save was reported since the edit, and how many bundles can come before its own.
-  let isEditSaved = false;
-  let bundlesBeforeEdit = 0;
-  // Until when the save of the edit is expected to be reported, if it wasn't just before the edit.
-  let saveDueUntil = 0;
-  // The last bundle has the edit, or is the last one without it.
-  let isEditUnsure = false;
-  // Bundles that can still come: at most one for each trigger. The two files of an autosave
-  // are written together, so they count as one.
-  let bundlesDue = 0;
-  let lastTriggerAt = -Infinity;
-  // When the build under way was triggered: before the last trigger, if that one came during it.
-  let buildTriggeredAt = 0;
-  let buildMs = BUILD_MS;
-  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  // Whether a Play waits for the pending edits: only until one reload.
+  let isEditAwaited = false;
+  // A bundle built from a save lacks some of them, so another one is due.
+  let isEditMissing = false;
+  // Bundles whose scene is being read for the pending edits.
+  let checks = 0;
+  let isConnected = true;
   // A Play waits for the pending reload.
   let isPlayWaiting = false;
   // A reload was due but a new cycle started first: reload on THAT cycle's bundle instead,
@@ -171,7 +148,7 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     timer = null;
     timerRequest = null;
     deferredReload = false;
-    if ((isPlayWaiting || isEditUnsure) && edit === 'new') edit = 'awaited';
+    if (isPlayWaiting) isEditAwaited = false;
     isPlayWaiting = false;
     reload(reason);
   };
@@ -190,23 +167,6 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
     buildWaitTimer = null;
     return requested;
-  };
-
-  /** After `delayMs` with no build event, no bundle is due any more. */
-  const settle = (delayMs: number) => {
-    if (settleTimer !== null) clearTimeout(settleTimer);
-    settleTimer = setTimeout(
-      () => {
-        settleTimer = null;
-        bundlesDue = 0;
-        if (!isEditUnsure) return;
-        isEditUnsure = false;
-        edit = 'none';
-        const requested = takeRequest();
-        if (requested !== null) reloadNow(requested);
-      },
-      Math.min(delayMs, buildWaitMs),
-    );
   };
 
   const decide = (editOnly: boolean, reason: string) => {
@@ -229,24 +189,29 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     }, buildWaitMs);
   };
 
+  /** A reload that is scheduled when a new cycle starts waits for the bundle of that cycle. */
+  const carryReload = () => {
+    if (timer === null) return;
+    clearTimeout(timer);
+    timer = null;
+    if (timerRequest !== null) awaitBundle(timerRequest);
+    else reloadCarried = true;
+    timerRequest = null;
+  };
+
   const requestReload = (reason: string) => {
     if (requestedReason !== null) return;
-    if (timer !== null) timerRequest ??= reason;
-    else if (triggers.length > 0 || isEditUnsure) awaitBundle(reason);
+    const isBundleDue = triggers.length > 0 || checks > 0 || (isEditMissing && isEditAwaited);
+    if (timer !== null) {
+      timerRequest ??= reason;
+      if (isBundleDue) carryReload();
+    } else if (isBundleDue) awaitBundle(reason);
     else scheduleReload(reason, reason);
   };
 
-  /** Whether the bundle that landed can have the edit, which then stays pending if it is unsure. */
-  const takeEdit = (): boolean => {
-    if (edit === 'none' || !(isEditSaved || triggers.some(isSceneSave))) return false;
-    isEditUnsure = !isEditSaved || bundlesBeforeEdit > 0;
-    if (isEditUnsure) bundlesBeforeEdit--;
-    else edit = 'none';
-    return true;
-  };
-
-  const onBundleSaved = (hasEdit: boolean) => {
-    if (triggers.length === 0 && !reloadCarried) {
+  const decideOnBundle = (files: string[], hasEdit: boolean) => {
+    const isFirstWithEdit = hasEdit && lastDecision !== 'reload';
+    if (files.length === 0 && !reloadCarried && !isFirstWithEdit) {
       // A bundle with no trigger of its own is a rebuild that was already queued when
       // the previous bundle landed — the bundler serialises overlapping rebuilds, and
       // the previous bundle-saved took this cycle's trigger lines with it. Whatever
@@ -256,11 +221,10 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       decide(lastEditOnly, 'a rebuild queued behind the previous bundle finished');
       return;
     }
-    const changedSources = triggers.filter(
+    const changedSources = files.filter(
       file => !isEditorOutput(file) && !isOutsideSceneCode(file) && !isOwnWrite(file),
     );
     const codeChanged = changedSources.length > 0;
-    triggers = [];
     if (!codeChanged && !hasEdit && !reloadCarried) {
       lastDecision = 'none';
       return;
@@ -275,70 +239,54 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     decide(editOnly, reason);
   };
 
-  const unsubscribe = subscribe(event => {
-    if (event.kind === 'rebuild') {
-      if (isSceneSave(event.file)) {
-        if (!isEditSaved) bundlesBeforeEdit = bundlesDue;
-        isEditSaved = true;
-        isEditUnsure = false;
-        saveDueUntil = 0;
-      }
-      if (isSceneSave(event.file) || !isEditorOutput(event.file)) {
-        const now = performance.now();
-        buildTriggeredAt = bundlesDue > 0 ? lastTriggerAt : now;
-        lastTriggerAt = now;
-        bundlesDue++;
-      }
-      triggers.push(event.file);
-      settle(buildWaitMs);
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-        if (timerRequest !== null) awaitBundle(timerRequest);
-        else reloadCarried = true;
-        timerRequest = null;
-      }
-      return;
-    }
-    bundlesDue = Math.max(0, bundlesDue - 1);
-    if (triggers.length > 0) {
-      const tookMs = performance.now() - buildTriggeredAt;
-      // Of three triggers or more, the build can be that of an earlier one, and longer.
-      buildMs = triggers.length < 3 ? tookMs : Math.max(buildMs, tookMs);
-    }
-    const bundleDueMs = bundlesDue > 0 ? buildMs + quietMs : quietMs;
-    settle(Math.max(bundleDueMs, saveDueUntil - performance.now()));
-    const hasEdit = takeEdit();
-    if (isEditUnsure && requestedReason !== null) {
+  /** `files` started the build of the bundle, and `hasEdit` tells if it brings a pending edit. */
+  const onBundleSaved = (files: string[], hasEdit: boolean) => {
+    isEditMissing = edits.size > 0 && (isEditMissing || files.some(isSceneSave));
+    if (edits.size === 0) isEditAwaited = false;
+    if (isEditMissing && isEditAwaited && requestedReason !== null) {
       // The reload waits on, and covers whatever else this bundle brought.
-      triggers = [];
       reloadCarried = false;
       lastDecision = 'reload';
       lastEditOnly = true;
       return;
     }
     const requested = takeRequest();
-    onBundleSaved(hasEdit);
-    if (requested === null) return;
-    if (timer === null) scheduleReload(requested, requested);
-    else timerRequest = requested;
+    decideOnBundle(files, hasEdit);
+    if (requested !== null) {
+      if (timer === null) scheduleReload(requested, requested);
+      else timerRequest = requested;
+    }
+    // A cycle that started while the built scene was read.
+    if (triggers.length > 0) carryReload();
+  };
+
+  const unsubscribe = subscribe(event => {
+    if (event.kind === 'rebuild') {
+      triggers.push(event.file);
+      carryReload();
+      return;
+    }
+    const files = triggers;
+    triggers = [];
+    if (edits.size === 0) {
+      onBundleSaved(files, false);
+      return;
+    }
+    checks++;
+    void edits.takeBuilt().then(hasEdit => {
+      checks--;
+      if (isConnected) onBundleSaved(files, hasEdit);
+    });
   });
 
   return {
-    noteEdit: () => {
-      edit = 'new';
-      isEditSaved = false;
-      isEditUnsure = false;
-      const now = performance.now();
-      saveDueUntil = now - lastTriggerAt > SAVE_LEAD_MS ? now + SAVE_MS : 0;
-      if (triggers.length > 0) return;
-      // With no build under way, a reload that waits is due unless one starts now.
-      const requested = takeRequest();
-      if (requested !== null) scheduleReload(requested, requested);
+    noteEdit: (entity, component) => {
+      edits.add(entity, component);
+      isEditAwaited = true;
     },
     awaitBuild: () => {
       const isBuilding = deferredReload && triggers.length > 0;
-      if (edit !== 'new' && !isPlayWaiting && !isBuilding) return false;
+      if (!isEditAwaited && !isPlayWaiting && !isBuilding) return false;
       isPlayWaiting = true;
       requestReload('Play waited for the last edit');
       return true;
@@ -350,11 +298,10 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     },
     requestReload,
     disconnect: () => {
+      isConnected = false;
       unsubscribe();
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      if (settleTimer !== null) clearTimeout(settleTimer);
-      settleTimer = null;
       takeRequest();
     },
   };

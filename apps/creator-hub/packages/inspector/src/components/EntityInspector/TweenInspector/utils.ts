@@ -1,5 +1,6 @@
 import { Quaternion } from '@babylonjs/core';
 import type { Entity, PBTween, PBTweenSequence } from '@dcl/ecs';
+import { TweenLoop } from '@dcl/ecs';
 import { TweenType } from '@dcl/asset-packs';
 
 import type { SdkContextValue } from '../../../lib/sdk/context';
@@ -221,13 +222,14 @@ export const addTweenSequence = (sdk: SdkContextValue, entity: Entity) => {
 
 export const fromTweenSequence = (value: PBTweenSequence): TweenSequenceInput => {
   return {
-    loop: value?.loop === 1,
+    loop: value?.loop === TweenLoop.TL_YOYO,
   };
 };
 
 export const toTweenSequence = (value: TweenSequenceInput): PBTweenSequence => {
   return {
     sequence: [], // Default use the same entity to go and return
-    loop: value.loop ? 1 : 0,
+    // The SDK loops at any value, 0 (TL_RESTART) included, so not to loop is to have none.
+    loop: value.loop ? TweenLoop.TL_YOYO : undefined,
   };
 };

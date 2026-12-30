@@ -2,6 +2,7 @@ import type { SceneBuildEvent } from '../../logic/scene-build-events';
 import type { BevyRenderer } from './BevyRenderer';
 import type { BuildReloadBridge } from './build-reload-bridge';
 import { createBuildReloadBridge } from './build-reload-bridge';
+import type { PendingEdits } from './pending-edits';
 import type { SceneRunPosterOptions } from './scene-run-poster';
 import { createSceneRunPoster } from './scene-run-poster';
 
@@ -13,6 +14,8 @@ export interface SceneReloadOptions
   subscribe: (listener: (event: SceneBuildEvent) => void) => () => void;
   /** Was this trigger file written by the inspector itself? */
   isOwnWrite: (file: string) => boolean;
+  /** The edits that the built scene doesn't have yet. */
+  edits: PendingEdits;
   /** Is the scene at its start, rather than paused after it ran? */
   isStopped: () => boolean;
 }
@@ -22,7 +25,7 @@ export function connectSceneReload(
   bevy: Pick<BevyRenderer, 'sceneRun' | 'hasPendingRun' | 'setSceneRunPoster' | 'setEngineFocuser'>,
   options: SceneReloadOptions,
 ): BuildReloadBridge {
-  const { iframe, subscribe, isOwnWrite, isStopped, ...poster } = options;
+  const { iframe, subscribe, isOwnWrite, edits, isStopped, ...poster } = options;
   const { sceneRun } = bevy;
   // Hot-reload on code changes (#1419) — decided from the bundler's own per-file
   // build events the host relays, so the editor's autosave rebuilds never reload
@@ -30,6 +33,7 @@ export function connectSceneReload(
   const buildReload = createBuildReloadBridge({
     subscribe,
     isOwnWrite,
+    edits,
     isRunning: () => sceneRun.isRunning(),
     reload: reason => {
       console.info(`[bevy] hot-reloading the scene (${reason})`);
