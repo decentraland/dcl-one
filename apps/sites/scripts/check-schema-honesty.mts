@@ -353,6 +353,9 @@ function fallbackFabricates(expr: TSNamespace.Expression): boolean {
 
 function scan(file: string): Violation[] {
   const text = readFileSync(file, "utf8");
+  // Every rule below needs a catch clause or one of these method names.
+  // Parse escaped identifiers too, including forms such as safe\u0050arse.
+  if (!/transform|default|catch|safeParse|\\u/.test(text)) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const found: Violation[] = [];
   const seen = new Set<number>();
