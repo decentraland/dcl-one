@@ -48,6 +48,9 @@ export type SaveWhat = {
 export type SaveSnapshot = {
   field: TerrainField;
   baked: TerrainField | null;
+  /** The ground as its water lies on it, when the save writes water, and `groundChanges` then. */
+  waterGround: TerrainField | null;
+  groundChanges: number;
   bake: Promise<EngineBake>;
   /** The edits not saved yet that the ground already had. */
   edits: ReadonlySet<GroundEdit>;
@@ -189,6 +192,8 @@ export interface Shared {
   heldEdit: GroundEdit | null;
   /** Edits whose saves wait in the queue, oldest first. */
   waitingEdits: GroundEdit[];
+  /** How many times a queued action changed the whole ground, strokes apart. */
+  groundChanges: number;
   /** Remember the ground as it is before an edit changes it. */
   beginEdit: () => GroundEdit;
   /** Queue the save of an edit just made; `done` follows once it is saved. */

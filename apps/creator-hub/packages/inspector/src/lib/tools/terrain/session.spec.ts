@@ -990,6 +990,96 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  /** A pond in a hollow, and the water files of each commit made from then on. */
+  const startWithPond = async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    const first = dataLayer.importAsset.mock.calls.length;
+    const pondFiles = () =>
+      dataLayer.importAsset.mock.calls
+        .slice(first)
+        .map(([{ content }]) => [...content.keys()].filter((p: string) => /water-pond/.test(p)));
+    return { session, pondFiles };
+  };
+
+  /** Raise a little ground without waiting for its save. */
+  const raiseSpot = async (x: number, z: number, ms: number) => {
+    pointer('move', x, z);
+    pointer('down', x, z);
+    await new Promise(r => setTimeout(r, ms));
+    pointer('up', x, z);
+  };
+
+  it('should save a queued stroke with the water of its own ground, not of the next stroke', async () => {
+    const { session, pondFiles } = await startWithPond();
+    const [point] = settings().water;
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    const held = holdSave();
+    const running = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 1, strength: 1 } });
+    await raiseSpot(14, 14, 100);
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 2, strength: 1 } });
+    await raiseSpot(point.x, point.z, 1000);
+    held.release();
+    await running;
+    await session.settled!();
+    // The second stroke moved the pond's point, and only that stroke changed its shape.
+    const [moved] = settings().water;
+    expect([moved.x, moved.z]).not.toEqual([point.x, point.z]);
+    expect(pondFiles().map(paths => paths.length)).toEqual([0, 0, 1]);
+    session.dispose();
+  });
+
+  it('should keep the water raised with the whole ground when a stroke waited behind it', async () => {
+    const { session, pondFiles } = await startWithPond();
+    const [{ level }] = settings().water;
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    const held = holdSave();
+    const running = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    const raised = session.perform({ type: 'raiseBase', amount: 2, moveItems: false });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 1, strength: 1 } });
+    await raiseSpot(14, 14, 100);
+    held.release();
+    await Promise.all([running, raised]);
+    await session.settled!();
+    expect(settings().water[0].level).toBeCloseTo(level + 2);
+    // The raise saved the pond; the stroke away from it has nothing to change there.
+    expect(pondFiles().map(paths => paths.length)).toEqual([0, 1, 0]);
+    session.dispose();
+  });
+
+  it('should show the totals of the last count when an earlier one ends after it', async () => {
+    const first = await start();
+    await until(() => first.getState().materials > 0);
+    const dry = first.getState().materials;
+    await placeWater(first, 8, 8);
+    first.dispose();
+    // The count made on opening waits for the water's file while the water is removed.
+    let release = () => {};
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const read = dataLayer.getFile.getMockImplementation()!;
+    let reading = false;
+    dataLayer.getFile.mockImplementation(async (req: { path: string }) => {
+      const file = await read(req);
+      if (/water-sea.*\.glb$/.test(req.path)) {
+        reading = true;
+        await gate;
+      }
+      return file;
+    });
+    const session = await reopen();
+    await until(() => reading);
+    await session.perform({ type: 'removeWater', id: 'sea' });
+    await until(() => session.getState().materials === dry);
+    release();
+    await new Promise(r => setTimeout(r, 50));
+    expect(session.getState().materials).toBe(dry);
+    session.dispose();
+  });
+
   it('should keep the sea when a layer cover lifts the ground over its point', async () => {
     const session = await start();
     await placeWater(session, 8, 8);

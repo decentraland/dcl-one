@@ -188,12 +188,16 @@ export function installLoad(shared: Shared): void {
     return count;
   };
 
+  /** The count begun last: an earlier one that ends after it must not overwrite its totals. */
+  let lastCount = 0;
+
   /**
    * The textures and materials the baked files use (ground layers drawn, water, grass), the
    * highest ground, and the grass of parcels not baked this session, as the engine counts them.
    */
   const countUse = async () => {
     if (!shared.field) return;
+    const count = ++lastCount;
     const live = shared.field;
     const missing = [...shared.chunks.values()]
       .map(c => c.parcel)
@@ -212,7 +216,7 @@ export function installLoad(shared: Shared): void {
       if (shared.waterEntities.has(body.id) && depthColours(body)) textures.add(`depth:${body.id}`);
     }
     const water = await waterMaterialCount();
-    if (shared.disposed || shared.field !== live) return;
+    if (shared.disposed || shared.field !== live || count !== lastCount) return;
     const grass = totalGrassTriangles() > 0;
     if (grass) textures.add(GRASS_CARD_PATH);
     const n = shared.chunks.size || 1;

@@ -611,7 +611,7 @@ describe('water', () => {
         x: i % parcels,
         y: Math.floor(i / parcels),
       }));
-      const f = new TerrainField({ base: { x: 0, y: 0 }, parcels: layout }, 0.25);
+      const f = new TerrainField({ base: { x: 0, y: 0 }, parcels: layout }, undefined, 0.25);
       const body: WaterBody = { id: 'sea', x: 8, z: 8, level: 0.5, style: 'lake' };
       return waterMesh(f, body)!;
     };
