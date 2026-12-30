@@ -99,6 +99,9 @@ A level is a group of entities that you make once in the Creator Hub and place a
 
 Levels are experimental. They need a version of `@dcl/sdk` that includes `@dcl/sdk/levels`.
 
+> [!WARNING]
+> **📔 Note**: In a scene with an [authoritative server](/docs/creator/sdk7/networking/authoritative-servers/), players can't share levels. Use `shared: false` there, which loads a level for one player.
+
 ### A place for one level at a time
 
 Use `levels.slot()` for the part of a scene that changes for everyone, such as the current stage of a game:
@@ -147,16 +150,16 @@ Each call makes a copy that all players see. Code that every player runs, such a
 | Option | What it does |
 | --- | --- |
 | `position`, `rotation`, `scale` | Where the level stands. |
-| `parent` | The entity it hangs from. For a copy that players share, the parent must be shared too, with `syncEntity`. |
+| `parent` | The entity it hangs from. For a level that players share, every player must have the parent: use an entity shared with `syncEntity`. A shared slot can also hang from an entity made in the Creator Hub, or from a part of the level whose script makes the slot. |
 | `shared` | `false` loads it only for this player. `true` by default. |
 | `initial` | For a slot: the level that is there until somebody loads another. |
 
 ### Scripts
 
-The scripts of a level start when it loads. A script can have a `stop()` method, which runs when the level is unloaded. Entities, systems, timers and event handlers that a script makes go away with the level.
+The scripts of a level start when it loads. A script can have a `stop()` method, which runs when the level is unloaded. Entities, systems, timers and handlers of clicks, triggers, component changes and players who enter or leave go away with the level.
 
 > [!WARNING]
-> **📔 Note**: This doesn't cover what a script makes after an `await`. Remove those things in `stop()`.
+> **📔 Note**: This doesn't cover what a script makes after an `await`, nor handlers of messages, such as those of a `MessageBus`. Remove those things in `stop()`.
 
 ## Related pages
 

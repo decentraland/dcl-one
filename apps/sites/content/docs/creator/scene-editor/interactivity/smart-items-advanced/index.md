@@ -286,11 +286,16 @@ Levels are experimental. To see them, turn on **Levels** under **Experimental** 
 A **Load Level** action has two fields:
 
 - **Level**: The level to load. Pick from the levels of your scene.
-- **Visible to**: **Everyone** loads it for all players, and those who arrive later see it too. **Only the player who triggers it** leaves the other players as they were.
+- **Visible to**: **Everyone** loads it for all players, and those who arrive later see it too. **Only the player who triggers it** loads it for that player alone, and the others see no change.
 
 The level appears at the position of the item with the action, and turns, scales and moves with it. An invisible item works well for this. An item has one level at a time: loading another one takes its place, and loading the same one again changes nothing. **Unload Level** removes it, along with what its scripts and smart items made.
 
+A player's own level hides the one that everyone has at that item, for that player only. It stays in front if somebody then loads another level for everyone. **Unload Level** first removes the player's own level, and the player then sees what everyone has there. Without a level of their own, it removes the one for everyone. The hidden level goes on running, so you can still hear its sounds.
+
 Smart items and scripts inside a level start when it's loaded. Each copy has its own actions, triggers, states and counters.
+
+> [!WARNING]
+> **📔 Note**: In a scene with an [authoritative server](/docs/creator/sdk7/networking/authoritative-servers/), players can't share levels. Use **Only the player who triggers it** there.
 
 > [!NOTE]
 > **💡 Tip**: To load levels from code instead, see [Load and unload levels](/docs/creator/sdk7/architecture/composites/#load-and-unload-levels).
