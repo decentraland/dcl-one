@@ -1324,7 +1324,8 @@ describe("a split whose outcome is not known", () => {
     } finally {
       clock.mockRestore();
     }
-    expect(reads).toHaveLength(2);
+    // One for each check, and one for the token the purchase made.
+    expect(reads).toHaveLength(3);
     expect(new Set(reads).size).toBe(1);
     expect(demo.relay.posts).toHaveLength(1);
     expect(screen.queryByTestId("combined-confirm")).toBeNull();
