@@ -345,7 +345,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // Everything else IS a crash → the full-screen CrashModal (narrowed so it never sees a dialog source).
   const crash =
     session.fatalError != null && !isDialogSource(session.fatalError.source)
-      ? { message: session.fatalError.message, source: session.fatalError.source }
+      ? { ...session.fatalError, source: session.fatalError.source }
       : null
 
   // Scene permission prompts (e.g. ChangeRealm), one at a time, opened through the popup layer. Escape
@@ -516,7 +516,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // transient, so the last in-world value stands while one is open.
   useHudInsetReport(session.setInteractableArea, session.phase === 'world' && !session.menuOpen && !pageOpen)
   // the sign-in music, from the first screen until the player is first in the world
-  const loginMusic = useLoginMusic(useBeforeWorld(session.phase) && !HIDE_HUD)
+  const beforeWorld = useBeforeWorld(session.phase)
+  const loginMusic = useLoginMusic(beforeWorld && !HIDE_HUD)
 
   // Embedded mode: mount only the engine (+ the error surfaces so a crash isn't silently blank).
   // No sidebar / chat / pointer / panels / sign-in UI. PopupHost renders nothing while the stack is
@@ -595,7 +596,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address, 'friends_panel')} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
-            <ProfilePanel profile={session.profile} />
+            <ProfilePanel profile={session.profile} onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)} />
           </SurfaceBoundary>
           {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
           {(chrome || session.lobbyPage.open) && (
@@ -642,7 +643,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <ToastHost />
       <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
-      <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
+      <LoadingFailure
+        loading={loadingShown && !(beforeWorld && session.platformBan.notice != null)}
+        waitingForPassword={worldPasswordPrompt != null}
+        advances={session.loadingAdvances}
+        state={session.connectivity.state}
+      />
       {/* The toast shows over photo mode and the scene editor too, where its click must not take the player away. */}
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.photoMode.active || session.editor.mode !== 'off' ? undefined : session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} />
       <VoiceChatToasts />

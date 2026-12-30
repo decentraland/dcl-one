@@ -396,20 +396,10 @@ async fn await_host(
             status = child.wait() => return Err(host_start_exit(status?, "connecting")),
             stream = listener.accept() => stream.context("accept the scene host")?,
         };
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            use interprocess::local_socket::traits::StreamCommon;
-            let peer = stream
-                .peer_creds()
-                .ok()
-                .and_then(|credentials| credentials.pid())
-                .map(|pid| pid as u32);
-            if peer.is_none() || peer != child.id() {
-                warn!("ignoring a connection from outside the launched scene host");
-                continue;
-            }
+        if is_launched_host(&stream, child) {
+            break stream;
         }
-        break stream;
+        warn!("ignoring a connection from outside the launched scene host");
     };
     let Some(status) = read_host_ready(&mut stream).await? else {
         return Err(host_start_exit(child.wait().await?, "reporting readiness"));
@@ -418,6 +408,24 @@ async fn await_host(
         return Err(anyhow!(SandboxRefused).context(format!("scene host reported {status:?}")));
     }
     Ok((stream, status))
+}
+
+/// Whether `stream`'s peer is `child`, by the peer's process id.
+#[cfg(any(target_os = "linux", windows))]
+fn is_launched_host(stream: &Stream, child: &Child) -> bool {
+    use interprocess::local_socket::traits::StreamCommon;
+    let peer = stream
+        .peer_creds()
+        .ok()
+        .and_then(|credentials| credentials.pid())
+        .map(|pid| pid as u32);
+    peer.is_some() && peer == child.id()
+}
+
+/// Every peer is taken as `child`: `interprocess` reports no peer process id on this platform.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn is_launched_host(_stream: &Stream, _child: &Child) -> bool {
+    true
 }
 
 fn host_start_exit(status: std::process::ExitStatus, phase: &str) -> anyhow::Error {

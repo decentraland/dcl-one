@@ -24,6 +24,7 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod imposter_light;
 pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
@@ -32,12 +33,8 @@ pub type SceneMaterial = ExtendedMaterial<SceneBound>;
 const LOD_FADE_SHIFT: u32 = 8;
 const LOD_FADE_MASK: u32 = 0xffff << LOD_FADE_SHIFT;
 const LOD_COARSE: u32 = 1 << 30;
+#[cfg(not(feature = "webgl2"))]
 const LOD_NOISE: Handle<ShaderStorageBuffer> = weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
-
-/// Shared by scene and landscape material extensions that import lod_dither.wgsl.
-pub fn lod_noise_buffer() -> Handle<ShaderStorageBuffer> {
-    LOD_NOISE
-}
 
 pub const SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG: u32 = 0x01000000;
 pub const SCENE_MATERIAL_NO_DITHERING_MESH_TAG: u32 = 0x02000000;
@@ -56,6 +53,8 @@ pub const SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG: u32 = 0x20000000;
 /// `SCENE_MATERIAL_REVEAL_HIDE_HEIGHT` to `SCENE_MATERIAL_REVEAL_FULL_HEIGHT` above the mesh
 /// origin (bound_material_effect.wgsl, which takes the encoding from `reveal_shader_defs`)
 pub const SCENE_MATERIAL_REVEAL_MESH_TAG_MASK: u32 = 0x000000FF;
+/// drawn whole wherever it is: neither cut nor tinted at the edge of its scene
+pub const SCENE_MATERIAL_NO_BOUNDS_MESH_TAG: u32 = 0x80000000;
 /// the reveal range, in millimetres so the shaders get it as integer defs
 const SCENE_MATERIAL_REVEAL_HIDE_MILLIMETRES: i32 = -50;
 const SCENE_MATERIAL_REVEAL_FULL_MILLIMETRES: i32 = 2050;
@@ -101,6 +100,7 @@ pub fn avatar_style_shader_defs() -> Vec<ShaderDefVal> {
             "CAMERA_OBSTACLE_MESH_TAG",
             SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG,
         ),
+        ("NO_BOUNDS_MESH_TAG", SCENE_MATERIAL_NO_BOUNDS_MESH_TAG),
         ("TOON_MESH_TAG", SCENE_MATERIAL_TOON_MESH_TAG),
         ("OUTLINE_MESH_TAG", SCENE_MATERIAL_OUTLINE_MESH_TAG),
         (
@@ -219,6 +219,9 @@ pub struct SceneBound {
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
+    /// The glTF file for the base failed to load or a failed texture was removed.
+    /// A later file repair does not rebuild the material. Only the baker reads this flag.
+    pub missing_source: bool,
 }
 
 impl SceneBound {
@@ -233,6 +236,7 @@ impl SceneBound {
             #[cfg(not(feature = "webgl2"))]
             lod_noise: LOD_NOISE,
             inverted_scale: false,
+            missing_source: false,
         }
     }
 
@@ -661,35 +665,28 @@ impl Plugin for SceneBoundPlugin {
     }
 }
 
-/// Multiple material plugins can install the same tile, including in isolated GPU tests.
-pub fn init_lod_buffer(world: &mut World) {
-    let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderStorageBuffer>>() else {
-        return;
-    };
-    if buffers.contains(LOD_NOISE.id()) {
-        return;
-    }
-    // Four ranks per word keep the fragment stage within WebGPU's texture budget.
-    // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
-    // https://github.com/Calinou/free-blue-noise-textures
-    const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
-    let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
-    // One threshold per active transition, updated without rebuilding bind groups.
-    buffer
-        .data
-        .as_mut()
-        .unwrap()
-        .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
-    buffer.buffer_description.usage |= bevy::render::render_resource::BufferUsages::COPY_DST;
-    buffers.insert(LOD_NOISE.id(), buffer);
-}
-
 impl SceneBoundPlugin {
     /// Also used by isolated render tests that install just the material plugin.
     pub fn init_buffers(world: &mut World) {
-        #[cfg(not(feature = "webgl2"))]
-        init_lod_buffer(world);
         if let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderStorageBuffer>>() {
+            // Four ranks per word keep the fragment stage within WebGPU's texture budget.
+            // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
+            // https://github.com/Calinou/free-blue-noise-textures
+            #[cfg(not(feature = "webgl2"))]
+            {
+                const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
+                let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
+                // Append a threshold per active transition. One write updates
+                // all draws without rebuilding the material or its bind group.
+                buffer
+                    .data
+                    .as_mut()
+                    .unwrap()
+                    .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
+                buffer.buffer_description.usage |=
+                    bevy::render::render_resource::BufferUsages::COPY_DST;
+                buffers.insert(LOD_NOISE.id(), buffer);
+            }
             // header + one (unused) cell word: a runtime-sized array binding can't be empty
             buffers.insert(
                 EMPTY_SCENE_CELLS.id(),
@@ -718,6 +715,7 @@ where
 {
     fn build(&self, app: &mut App) {
         app.register_required_components::<MeshMaterial3d<T>, MeshTag>();
+        app.register_required_components::<MeshMaterial3d<T>, SceneBoundMesh>();
 
         app.add_plugins(MaterialPlugin::<T>::default());
         let preview_mode = app
@@ -732,6 +730,12 @@ where
         app.add_observer(scene_material_removed::<T>);
     }
 }
+
+/// A mesh whose material draws the edge of its scene: its `MeshTag` holds the
+/// `SCENE_MATERIAL_*` bits. Other materials keep something else in the tag (a particle emitter
+/// its live particles).
+#[derive(Component, Default)]
+pub struct SceneBoundMesh;
 
 fn update_show_outside_bounds<T: Material>(
     trigger: Trigger<OnInsert, MeshMaterial3d<T>>,
@@ -824,7 +828,9 @@ fn scene_material_removed<T: Material>(
     trigger: Trigger<OnRemove, MeshMaterial3d<T>>,
     mut commands: Commands,
 ) {
-    commands.entity(trigger.target()).try_remove::<MeshTag>();
+    commands
+        .entity(trigger.target())
+        .try_remove::<(MeshTag, SceneBoundMesh)>();
 }
 
 #[cfg(test)]

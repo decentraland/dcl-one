@@ -16,7 +16,7 @@ pub(super) fn register(app: &mut App) {
                 ("Inline overflows", "overflow"),
                 ("Tag writes last frame", "tag_writes"),
                 ("Fade endpoint writes", "endpoint_writes"),
-                ("Peak endpoint writes", "peak_endpoint_writes"),
+                ("Recent peak endpoint writes", "peak_endpoint_writes"),
             ],
             actions: &[
                 ("Toggle lantern", "/debug_lod --example"),
@@ -86,7 +86,7 @@ fn debug_lod(
         (&MeshTag, &ViewVisibility),
         (With<Mesh3d>, With<MeshMaterial3d<SceneMaterial>>),
     >,
-    writes: Res<TagWrites>,
+    diagnostics: Res<DiagnosticsStore>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
     if (args.example || args.reset || args.seconds.is_some() || args.bias.is_some())
@@ -155,10 +155,19 @@ fn debug_lod(
         }
     }
     let inline = blending - slots;
+    let latest = |path: &DiagnosticPath| {
+        diagnostics
+            .get(path)
+            .and_then(Diagnostic::value)
+            .unwrap_or_default() as usize
+    };
+    let peak = diagnostics
+        .get(&ENDPOINT_WRITES)
+        .map_or(0, |d| d.values().copied().fold(0., f64::max) as usize);
     let mut report = json!({"groups": groups.iter().len(), "blending": blending, "culled": culled,
         "seconds": settings.cross_fade_animation_duration, "bias": settings.bias,
         "slots": slots, "inline": inline, "overflow": if cfg!(feature = "webgl2") { 0 } else { inline },
-        "tag_writes": writes.total, "endpoint_writes": writes.endpoints, "peak_endpoint_writes": writes.peak});
+        "tag_writes": latest(&TAG_WRITES), "endpoint_writes": latest(&ENDPOINT_WRITES), "peak_endpoint_writes": peak});
     if args.details {
         report["details"] = json!(details);
     }
@@ -190,25 +199,14 @@ fn describe(
         row["fine_weight"] = json!(fine_weight);
     }
     if let View::Perspective(fov) = selection.view {
-        let reference = root.transform_point(group.local_reference_point);
-        row["evaluated_distance_m"] = json!(selection.origin.distance(reference));
-        let projected = common::lod::projected_size(
-            group.size * root.scale().abs().max_element(),
-            fov,
-            group.bias.unwrap_or(settings.bias),
-        );
-        row["boundaries"] = group
-            .levels
-            .iter()
-            .filter_map(|level| {
-                let cut = level.screen_relative_transition_height;
-                if cut <= 0. {
-                    return None;
-                }
-                let d = common::lod::switch_distance(projected, cut);
-                Some(json!({"switch_m": d, "margin_m": d * selection.margin.0}))
-            })
-            .collect();
+        if let Some((distance, _, switches)) =
+            group.perspective_measurement(root, selection.origin, fov, settings)
+        {
+            row["evaluated_distance_m"] = json!(distance);
+            row["boundaries"] = switches
+                .map(|d| json!({"switch_m": d, "margin_m": selection.margin.half_width(d)}))
+                .collect();
+        }
     }
     row
 }

@@ -6,7 +6,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
+import { useManaBalanceRead } from "@/data/lib/shop/mana-balance";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { settlementChainId } from "@dcl/one-ui/apps/shop/checkout/chain/config";
 import { gaslessEnabled } from "@/data/lib/shop/checkout/chain/config";
@@ -15,7 +15,7 @@ import type { Session } from "@shop/model/settlement";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import { getUsdBalance, type UsdBalance } from "@shop/credits/credits";
 import { creditsBalanceKey, nextBalancePoll } from "@shop/credits/balance-query";
-import { CREDIT_PACKS, fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
+import { fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
 
 /** The signed-in account's spendable credits (1 credit = $0.10). */
 export function useBalance(address: string | null | undefined) {
@@ -35,28 +35,29 @@ export function balanceLabel(balance: UsdBalance | undefined, isError: boolean):
   return isError ? "—" : (balance?.credits ?? 0);
 }
 
-/** The pack catalogue; always populated (the bundled fallback) so the no-funds pickers never break. */
-export function useCreditPacks(): { packs: CreditPack[]; isLoading: boolean; isError: boolean } {
+/**
+ * The node's pack catalogue: null until it answers, and when it can't be read or lists no pack (`isError`). The bundled
+ * packs never stand in for it: the node sells its own Credits at its own prices, whatever pack the buyer was shown.
+ */
+export function useCreditPacks(): { packs: CreditPack[] | null; isLoading: boolean; isError: boolean; retry(): void } {
   const { client } = useShopServices();
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["shop-credit-packs"],
-    queryFn: ({ signal }) => fetchCreditPacks(client, signal),
+    queryFn: async ({ signal }) => {
+      const packs = await fetchCreditPacks(client, signal);
+      if (!packs.length) throw new Error("The node lists no Credits pack");
+      return packs;
+    },
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const packs = data && data.length > 0 ? data : CREDIT_PACKS;
-  return { packs, isLoading: isLoading && data === undefined, isError };
+  return { packs: data ?? null, isLoading, isError: isError && !data, retry: () => void refetch() };
 }
 
 /** MANA the account holds on one chain (the settlement chain by default), over our RPC. */
 export function useManaBalance(address: string | null | undefined, chainId: number = settlementChainId()) {
   const { reader } = useShopServices();
-  return useQuery({
-    queryKey: manaBalanceKey(address, chainId),
-    enabled: !!address,
-    staleTime: 30_000,
-    queryFn: () => readManaBalanceWei(address!, chainId, reader),
-  });
+  return useManaBalanceRead(address, chainId, reader, 30_000);
 }
 
 /** Whether MANA purchases go through the relay: the services' setting, else the deployment's, as the MANA rail reads it. */

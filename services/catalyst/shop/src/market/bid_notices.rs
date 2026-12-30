@@ -98,6 +98,8 @@ struct BidRow {
     collection: bool,
     /// The nft walk still owes the contract a backfill.
     backfill_owed: bool,
+    /// The token is flagged (`moderation`): the bid is not announced.
+    flagged: bool,
 }
 
 /// `$1` network, `$2`/`$3` cursor, `$4` the indexes read (sales, nft),
@@ -123,7 +125,8 @@ fn rows_sql() -> String {
                     ORDER BY n.block_number DESC, n.log_index DESC LIMIT 1)) AS seller, \
                 EXISTS (SELECT 1 FROM shop.nft_contract k \
                     WHERE k.network = e.network AND k.contract_address = e.contract_address AND k.backfill_from_block IS NOT NULL \
-                      AND COALESCE(k.backfilled_to_block, k.backfill_from_block - 1) < k.walked_from_block - 1) AS backfill_owed \
+                      AND COALESCE(k.backfilled_to_block, k.backfill_from_block - 1) < k.walked_from_block - 1) AS backfill_owed, \
+                {flagged} AS flagged \
          FROM shop.sale_event e CROSS JOIN bound \
          WHERE e.network = $1 AND e.kind = 'bid_created' AND (e.block_number, e.log_index) > ($2, $3) AND e.block_number <= bound.upto \
          ORDER BY e.block_number, e.log_index LIMIT $5",
@@ -133,6 +136,8 @@ fn rows_sql() -> String {
             ChainNet::Ethereum.chain_id(),
             NET.chain_id()
         ),
+        flagged =
+            super::moderation::token_flagged_sql("e.network", "e.contract_address", "e.token_id"),
         key = notice_cursor::tx_log_key(
             "sale_event",
             "e",
@@ -356,6 +361,7 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
         // Every bid before the first held one is described.
         let batch: Vec<NewNotification> = ready
             .iter()
+            .filter(|r| !r.flagged)
             .filter_map(|r| {
                 let asset = metas.get(&(r.contract_address.clone(), r.token_id.clone()))?;
                 notice(settings, r, asset)
@@ -443,6 +449,7 @@ mod tests {
             price: "1".into(),
             collection,
             backfill_owed,
+            flagged: false,
         }
     }
 
@@ -883,6 +890,52 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(names, [PRODUCER]);
+        db.drop().await;
+    }
+
+    /// A bid on a flagged token, or on a copy of a flagged item, is passed
+    /// without a notice and stays so once the flag is cleared; a later bid
+    /// is announced again.
+    #[tokio::test]
+    async fn a_bid_on_a_flagged_token_is_not_announced() {
+        let Some(db) = PrivateDb::create("bidnotif").await else {
+            return;
+        };
+        let pool = &db.pool;
+        seed_assets(pool).await;
+        nft(pool, 8, OWNER, 10, 10).await;
+        transfer(pool, 10, 1, 8, nft_zero(), OWNER).await;
+        let s = settings(false);
+        notice_cursor::seed(pool, PRODUCER, None, 59, i32::MAX)
+            .await
+            .unwrap();
+        for (indexer, at) in [(INDEXER_SALES, 200), (INDEXER_NFT, 200)] {
+            publish(pool, indexer, "matic", at, T0 + at).await;
+        }
+        let one_mana = "1000000000000000000";
+        let announced = async |block: i64, kind: &str, id: &str| {
+            super::super::moderation::tests::flag(pool, "matic", COLLECTION, kind, id).await;
+            bid(pool, block, 7, BIDDER, one_mana).await;
+            bid(pool, block + 1, 8, BIDDER, one_mana).await;
+            let while_flagged = run_once(pool, &s, Utc::now()).await.unwrap();
+            super::super::moderation::tests::clear(pool, COLLECTION).await;
+            let once_cleared = run_once(pool, &s, Utc::now()).await.unwrap();
+            assert_eq!(cursor(pool).await, (block + 1, 1));
+            (while_flagged, once_cleared)
+        };
+        assert_eq!(
+            announced(100, "token", "7").await,
+            (Pass::Emitted(1), Pass::Emitted(0))
+        );
+        assert_eq!(
+            announced(110, "item", "0").await,
+            (Pass::Emitted(0), Pass::Emitted(0))
+        );
+        bid(pool, 120, 7, BIDDER, one_mana).await;
+        assert_eq!(
+            run_once(pool, &s, Utc::now()).await.unwrap(),
+            Pass::Emitted(1)
+        );
         db.drop().await;
     }
 

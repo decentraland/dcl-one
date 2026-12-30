@@ -95,6 +95,8 @@ export type ProfileCopy = {
   viewCommunity: (name: string) => string
   /** A community card's member count, "1.3K Members". */
   communityMembers: (count: number) => string
+  /** The word before the owner's name on a community card. */
+  communityBy: string
   /** The badge of a community the member owns or moderates; a plain member's card has none. */
   communityRole: Record<'owner' | 'moderator', string>
   placesEmptyTitle: string
@@ -436,6 +438,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     joinedCommunity: (name) => `Joined ${name}`,
     viewCommunity: (name) => `View ${name}`,
     communityMembers: (count) => `${compactCount('en-US', count)} Members`,
+    communityBy: 'By',
     communityRole: { owner: 'Owner', moderator: 'Moderator' },
     placesEmptyTitle: "Nothing here yet, but that's easy to change",
     placesEmptyWithName:
@@ -805,6 +808,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     viewCommunity: (name) => `Ver ${name}`,
     communityMembers: (count) =>
       `${compactCount('es-ES', count)} ${count === 1 ? 'miembro' : 'miembros'}`,
+    communityBy: 'Por',
     communityRole: { owner: 'Propietario', moderator: 'Moderador' },
     placesEmptyTitle: 'Todavía no hay nada, pero es fácil cambiarlo',
     placesEmptyWithName:
@@ -1182,6 +1186,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     viewCommunity: (name) => `Voir ${name}`,
     communityMembers: (count) =>
       `${compactCount('fr-FR', count)} ${count < 2 ? 'membre' : 'membres'}`,
+    communityBy: 'Par',
     communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' },
     placesEmptyTitle: "Rien pour l'instant, mais c'est facile à changer",
     placesEmptyWithName:
@@ -1550,6 +1555,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     joinedCommunity: (name) => `已加入 ${name}`,
     viewCommunity: (name) => `查看 ${name}`,
     communityMembers: (count) => `${compactCount('zh-CN', count)} 位成员`,
+    communityBy: '所有者',
     communityRole: { owner: '所有者', moderator: '版主' },
     placesEmptyTitle: '这里还什么都没有，但很容易改变',
     placesEmptyWithName:
@@ -1904,6 +1910,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     joinedCommunity: (name) => `${name} 가입함`,
     viewCommunity: (name) => `${name} 보기`,
     communityMembers: (count) => `멤버 ${compactCount('ko-KR', count)}명`,
+    communityBy: '소유자',
     communityRole: { owner: '소유자', moderator: '모더레이터' },
     placesEmptyTitle: '아직 아무것도 없지만, 쉽게 바꿀 수 있어요',
     placesEmptyWithName:
@@ -2261,6 +2268,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     joinedCommunity: (name) => `${name}に参加中`,
     viewCommunity: (name) => `${name}を表示`,
     communityMembers: (count) => `メンバー ${compactCount('ja-JP', count)} 人`,
+    communityBy: 'オーナー',
     communityRole: { owner: 'オーナー', moderator: 'モデレーター' },
     placesEmptyTitle: 'まだ何もありませんが、すぐに変えられます',
     placesEmptyWithName:

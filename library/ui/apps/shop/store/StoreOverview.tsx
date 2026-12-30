@@ -1,13 +1,14 @@
 // from: shop@053885fd:app/src/pages/MyStore.tsx (the overview: the tiles, best-selling items and recent sales)
 
 import { useContext, useMemo, useState, type ReactNode } from 'react'
+import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { GeneralExternalLink } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook, type StoreCurrency } from '../../../../shop/market/manaUsd'
-import { weiOf, type SaleRow } from '../../../../shop/market/sales'
+import { saleNetwork, weiOf, type SaleRow } from '../../../../shop/market/sales'
 import { bestSellers, type Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
 import type { StoreCollection, StoreStats } from '../../../../shop/market/storeStats'
@@ -255,7 +256,7 @@ export function StoreBestSellers({
               </td>
               <td data-money>
                 <StoreMoney>
-                  <StoreAmount wei={entry.earnedWei} usd={itemUsd.get(entry.key.toLowerCase()) ?? null} />
+                  <StoreAmount wei={entry.earnedWei} usd={itemUsd.get(entry.key.toLowerCase()) ?? null} network={saleNetwork(entry.network)} />
                 </StoreMoney>
               </td>
             </tr>
@@ -335,14 +336,19 @@ export function StoreRecentSales({
       {rows.length === 0 && status === 'loading' ? (
         <StoreEmpty testId="store-sales-loading">{t('myStore.salesLoading')}</StoreEmpty>
       ) : rows.length === 0 && status === 'failed' ? (
-        <div className={styles.failed} role="alert" data-testid="store-sales-error">
-          <StoreEmpty>{t('myStore.salesError')}</StoreEmpty>
-          {onRetry ? (
-            <Button size="sm" variant="secondary" onClick={onRetry}>
-              {t('myStore.retry')}
-            </Button>
-          ) : null}
-        </div>
+        <Alert
+          tone="error"
+          data-testid="store-sales-error"
+          actions={
+            onRetry ? (
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                {t('myStore.retry')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {t('myStore.salesError')}
+        </Alert>
       ) : rows.length === 0 ? (
         <StoreEmpty>{t('myStore.noSales')}</StoreEmpty>
       ) : (
@@ -377,7 +383,7 @@ export function StoreRecentSales({
                 <td data-dim>{collection?.name ?? '—'}</td>
                 <td data-money>
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.price)} usd={usdOfSale(row, rateBook)} />
+                    <StoreAmount wei={weiOf(row.price)} usd={usdOfSale(row, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
                 <td>

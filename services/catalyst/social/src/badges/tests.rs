@@ -873,6 +873,12 @@ async fn the_preview_has_a_row_per_tier_and_pages() {
             ("traveler", Some("Bronze"))
         ]
     );
+    let (_, body) = get(
+        app(state.clone()),
+        &format!("/badges/users/{addr}/preview?offset=99999999999999999999"),
+    )
+    .await;
+    assert_eq!(body, json!({ "data": { "latestAchievedBadges": [] } }));
 }
 
 #[tokio::test]

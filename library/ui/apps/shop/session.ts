@@ -11,7 +11,8 @@ export type ShopWalletHost = {
   identity: AuthIdentity | null;
   walletKind: WalletKind | null;
   provider?: (() => Eip1193Provider | null) | null;
-  onSignIn?(): void;
+  /** `returnTo`: where on this site a sign-in that leaves the page comes back to, when not to the page as it is. */
+  onSignIn?(opts?: { returnTo?: string }): void;
   onConnectWallet?(): void;
   onSwitchAccount?(): void;
   resolving?: boolean;
@@ -20,6 +21,12 @@ export type ShopWalletHost = {
    * at sign-in, not guessed from what this browser has installed) and a wallet here can sign as it. Unset means it may.
    */
   web3Usable?: boolean;
+  /**
+   * How the account signed in, when that was recorded here and nothing in this browser signs as it now: an email account's
+   * in-app signer is gone (`managed`), or a wallet account's wallet isn't here (`web3`). Null while something signs, and for
+   * a sign-in nobody recorded. Read when asked. Unset means null.
+   */
+  signerAway?(): WalletKind | null;
 };
 
 export function isExpiredIdentity(identity: AuthIdentity, now: number = Date.now()): boolean {

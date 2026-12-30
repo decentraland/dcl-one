@@ -60,8 +60,9 @@
   align-items: center;
   gap: var(--dcl-space-16);
 }
+/* Figma nav-bar: the two networks' MANA, 12px apart. */
 .mana {
-  gap: var(--dcl-space-4);
+  gap: var(--dcl-space-12);
 }
 @media (min-width: 1024px) {
   .balances,

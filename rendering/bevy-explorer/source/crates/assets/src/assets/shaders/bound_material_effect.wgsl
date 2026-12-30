@@ -27,9 +27,8 @@ fn reveal_discard(mesh_tag: u32, world_y: f32, instance_index: u32) -> bool {
 #endif
 
 #ifdef LOD_FADE_MASK
-#import "embedded://shaders/lod_dither.wgsl"::lod_reject
 #ifndef NO_SCENE_CELLS
-#import "embedded://shaders/lod_dither.wgsl"::{lod_rank_byte, lod_slot_threshold}
+@group(2) @binding(104) var<storage, read> lod_noise: array<u32>;
 #endif
 
 // The same pixel and fade magnitude must choose the same side in every pass.
@@ -42,19 +41,21 @@ fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
     // WebGL2 has no storage buffers. Keep the same complementary test.
     let d = u32(dither_threshold(pixel) * 65535.0);
 #else
-    let rank = lod_rank_byte(pixel);
-    // Inline codes alternate exact ranks and gaps.
+    let texel = vec2<u32>(pixel) % vec2<u32>(64u);
+    let word = lod_noise[texel.y * 16u + texel.x / 4u];
+    let rank = (word >> (8u * (texel.x % 4u))) & 255u;
+    // Compare at 16-bit precision. At equality both sides survive the clip.
     var d = rank * 2u;
     if packed >= #{LOD_FIRST_SLOT} {
         let slot = packed - #{LOD_FIRST_SLOT};
         if slot >= #{LOD_SLOT_COUNT} {
             return false;
         }
-        packed = lod_slot_threshold(slot);
+        packed = lod_noise[1024u + slot];
         d = rank * 257u;
     }
 #endif
-    return lod_reject(d, packed, (tag & #{LOD_COARSE}) != 0u);
+    return select(packed < d, d < packed, (tag & #{LOD_COARSE}) != 0u);
 }
 #endif
 

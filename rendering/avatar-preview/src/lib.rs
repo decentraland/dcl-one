@@ -8,6 +8,7 @@ mod effect;
 mod host;
 mod spring_bones;
 mod stage;
+mod touch;
 
 use assets::EmbedAssetsPlugin;
 use avatar::{AvatarRenderPlugin, AvatarSelection, AvatarShape};

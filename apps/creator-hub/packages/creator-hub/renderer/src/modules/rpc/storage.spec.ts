@@ -45,6 +45,31 @@ describe('StorageRPC', () => {
     expect(fs.writeFile).toHaveBeenCalledWith('/scenes/my-scene/scene.json', expect.anything());
   });
 
+  describe('when the inspector saves the scene twice in a row', () => {
+    const save = async (options?: { delaySceneWrites?: boolean }) => {
+      const host = new InMemoryTransport();
+      const iframe = new InMemoryTransport();
+      host.connect(iframe);
+      iframe.connect(host);
+      new StorageRPC(host, {}, { project: PROJECT } as never, options);
+      const rpc = new RPC<string, any, any>('IframeStorage', iframe);
+      vi.mocked(fs.writeFile).mockClear();
+      const path = 'assets/scene/main.composite';
+      await rpc.request('write_file', { path, content: Buffer.from('1') });
+      await rpc.request('write_file', { path, content: Buffer.from('2') });
+    };
+
+    it('holds the writes by default', async () => {
+      await save();
+      expect(fs.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('writes each at once when a server builds from the file', async () => {
+      await save({ delaySceneWrites: false });
+      expect(fs.writeFile).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it.each(['package.json', '.npmrc', 'node_modules/example/index.js'])(
     'refuses to write %s',
     async path => {

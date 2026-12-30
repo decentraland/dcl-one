@@ -54,7 +54,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TREE = 'rendering/bevy-explorer/bevy'
-TREES = (TREE, 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles',
+TREES = (TREE, 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles', 'library/dcl-imposter-tiles',
          'rendering/bevy-explorer/source', 'library/protocol/proto',
          'rendering/bevy-explorer/scene-runtime/scene_rewrite', 'rendering/avatar-preview',
          'library/explorer-core/features/shop/commerceWire.json',

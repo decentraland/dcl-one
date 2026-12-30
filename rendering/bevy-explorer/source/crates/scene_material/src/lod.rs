@@ -5,6 +5,7 @@ use fades::{FadeSlot, Fades};
 
 use crate::{SceneMaterial, LOD_COARSE as COARSE, LOD_FADE_MASK as FADE, LOD_FADE_SHIFT as SHIFT};
 use bevy::{
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, DiagnosticsStore, RegisterDiagnostic},
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
@@ -18,7 +19,7 @@ use bevy::{
 use common::{
     lod::{LodGroup, LodHysteresis, LodSettings, LodState},
     sets::PostUpdateSets,
-    structs::PrimaryCamera,
+    structs::{IsolatedView, PrimaryCamera},
 };
 
 pub(super) fn shader_defs() -> [ShaderDefVal; 5] {
@@ -46,7 +47,9 @@ impl Plugin for LodPlugin {
             .add_observer(detach)
             .init_resource::<Fades>();
         app.init_resource::<LodSettings>()
-            .init_resource::<TagWrites>()
+            .init_resource::<IsolatedView>()
+            .register_diagnostic(Diagnostic::new(TAG_WRITES))
+            .register_diagnostic(Diagnostic::new(ENDPOINT_WRITES))
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
@@ -220,16 +223,13 @@ impl Selection {
     }
 }
 
-#[derive(Resource, Default, PartialEq)]
-struct TagWrites {
-    total: usize,
-    endpoints: usize,
-    peak: usize,
-}
+const TAG_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/tag_writes");
+const ENDPOINT_WRITES: DiagnosticPath = DiagnosticPath::const_new("lod/endpoint_writes");
 
 fn select(
     settings: Res<LodSettings>,
     time: Res<Time<Real>>,
+    isolated: Res<IsolatedView>,
     primary: Query<Entity, With<PrimaryCamera>>,
     cameras: Query<
         (
@@ -273,12 +273,16 @@ fn select(
             .camera
             .and_then(camera)
             .or_else(|| primary.filter(matches_layers));
+        // an isolated view draws one entity of a scene: the groups it leaves out keep the level
+        // the world showed, so none of them fades when it is back
+        let held = active.is_none() && isolated.shown && cache.view != View::Missing;
         let (view, position) = match active {
+            _ if held => (cache.view, cache.origin),
             Some((_, Projection::Perspective(p), transform, _))
                 if transform.translation().is_finite() =>
             {
                 (
-                    View::Perspective(group.reference_fov.unwrap_or(p.fov)),
+                    View::Perspective(group.effective_fov(p.fov)),
                     transform.translation(),
                 )
             }
@@ -323,7 +327,8 @@ fn select(
                 && !matches!(*state, LodState::Inactive))
             .then_some(cache.target);
             *cache = Selection {
-                view,
+                // measured without a camera, so again once there is one
+                view: if held { View::Missing } else { view },
                 margin,
                 origin: position,
                 radius_squared: radius * radius,
@@ -367,7 +372,7 @@ impl Member {
 // events. Keep the original visibility separate from our last override.
 fn apply(
     mut commands: Commands,
-    writes: Option<ResMut<TagWrites>>,
+    mut diagnostics: Diagnostics,
     changed: Query<(&BoundRenderers, Ref<FadeSlot>), Or<(Changed<LodState>, Changed<FadeSlot>)>>,
     groups: Query<(&LodState, &FadeSlot), With<LodGroup>>,
     mut removed: RemovedComponents<MeshMaterial3d<SceneMaterial>>,
@@ -403,7 +408,7 @@ fn apply(
         }
         dirty.extend(bound.entities.iter().copied());
     }
-    let mut frame = TagWrites::default();
+    let (mut total, mut endpoints) = (0usize, 0usize);
     let mut draws = draws.p1();
     for entity in dirty.drain() {
         let Ok((mut member, visibility, tag, mut mesh, material)) = draws.get_mut(entity) else {
@@ -443,8 +448,8 @@ fn apply(
             let old = tag.0;
             let next = (old & !(FADE | COARSE)) | bits;
             if tag.set_if_neq(MeshTag(next)) {
-                frame.total += 1;
-                frame.endpoints += usize::from((old & FADE == 0) != (next & FADE == 0));
+                total += 1;
+                endpoints += usize::from((old & FADE == 0) != (next & FADE == 0));
                 // Mesh extraction tracks Mesh3d changes.
                 if let Some(mesh) = mesh.as_mut() {
                     mesh.set_changed();
@@ -452,38 +457,15 @@ fn apply(
             }
         }
     }
-    if let Some(mut writes) = writes {
-        frame.peak = writes.peak.max(frame.endpoints);
-        writes.set_if_neq(frame);
-    }
+    diagnostics.add_measurement(&TAG_WRITES, || total as f64);
+    diagnostics.add_measurement(&ENDPOINT_WRITES, || endpoints as f64);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::lod::Lod;
+    use common::{lod::Lod, structs::ISOLATED_RENDERLAYER};
     use std::time::Duration;
-
-    #[cfg(not(feature = "webgl2"))]
-    #[test]
-    fn repeated_material_setup_preserves_the_shared_tile() {
-        let mut world = World::new();
-        type Buffers = Assets<bevy::render::storage::ShaderStorageBuffer>;
-        world.init_resource::<Buffers>();
-        crate::init_lod_buffer(&mut world);
-        let id = crate::lod_noise_buffer().id();
-        world
-            .resource_mut::<Buffers>()
-            .get_mut(id)
-            .unwrap()
-            .data
-            .as_mut()
-            .unwrap()[4096] = 42;
-        crate::init_lod_buffer(&mut world);
-        let buffers = world.resource::<Buffers>();
-        assert_eq!(buffers.len(), 1);
-        assert_eq!(buffers.get(id).unwrap().data.as_ref().unwrap()[4096], 42);
-    }
 
     #[cfg(not(feature = "webgl2"))]
     #[test]
@@ -528,20 +510,29 @@ mod tests {
         };
         let entry = ticks(&app, &mut meshes);
         assert_eq!(entry.len(), 1000);
-        assert_eq!(app.world().resource::<TagWrites>().endpoints, 1000);
+        let endpoints = |app: &App| {
+            let store = app.world().resource::<DiagnosticsStore>();
+            let recent = store.get(&ENDPOINT_WRITES).unwrap();
+            (recent.value(), recent.values().copied().fold(0., f64::max))
+        };
+        assert_eq!(endpoints(&app), (Some(1000.), 1000.));
         assert!(entry.iter().all(|(_, _, tag)| tag & FADE != 0));
         for _ in 0..29 {
             app.update();
             assert_eq!(entry, ticks(&app, &mut meshes));
-            let writes = app.world().resource::<TagWrites>();
-            assert_eq!(writes.total, 0);
-            assert_eq!(writes.peak, 1000);
+            let store = app.world().resource::<DiagnosticsStore>();
+            assert_eq!(store.get(&TAG_WRITES).unwrap().value(), Some(0.));
+            assert_eq!(endpoints(&app), (Some(0.), 1000.));
         }
         app.update();
         app.update();
         assert!(ticks(&app, &mut meshes)
             .iter()
             .all(|(_, _, tag)| tag & FADE == 0));
+        for _ in 0..bevy::diagnostic::DEFAULT_MAX_HISTORY_LENGTH {
+            app.update();
+        }
+        assert_eq!(endpoints(&app), (Some(0.), 0.));
     }
 
     #[test]
@@ -889,6 +880,7 @@ mod tests {
     #[test]
     fn despawn_can_win_the_same_command_flush() {
         let mut world = World::new();
+        world.init_resource::<DiagnosticsStore>();
         world.register_required_components::<LodGroup, BoundRenderers>();
         let old = world
             .spawn((
@@ -1019,6 +1011,66 @@ mod tests {
         app.world_mut().despawn(texture);
         app.update();
         assert_eq!(state(&app), LodState::Showing(1));
+    }
+
+    #[test]
+    fn a_group_out_of_an_isolated_view_keeps_its_level() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let world = app.world_mut();
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(125));
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                RenderLayers::default(),
+                Transform::from_xyz(0., 0., 10.),
+            ))
+            .id();
+        let group = |root: Vec3| {
+            let mut group = LodGroup::new(1., [Lod::new(0.5, []), Lod::new(0., [])]);
+            group.fade_seconds = Some(0.25);
+            (group, Transform::from_translation(root))
+        };
+        let [out, moved, shown] = std::array::from_fn(|_| world.spawn(group(Vec3::ZERO)).id());
+        let state = |app: &App, group| *app.world().get::<LodState>(group).unwrap();
+        let look = |app: &mut App, shown: bool, z: f32| {
+            app.world_mut().resource_mut::<IsolatedView>().shown = shown;
+            let layers = if shown {
+                ISOLATED_RENDERLAYER
+            } else {
+                RenderLayers::default()
+            };
+            let mut camera = app.world_mut().entity_mut(camera);
+            camera.insert((layers, Transform::from_xyz(0., 0., z)));
+            app.update();
+        };
+        app.update();
+        app.world_mut()
+            .entity_mut(shown)
+            .insert(RenderLayers::default().union(&ISOLATED_RENDERLAYER));
+
+        // close up, only the group in view changes its level
+        look(&mut app, true, 1.);
+        assert_eq!(state(&app, out), LodState::Showing(1));
+        assert!(matches!(state(&app, shown), LodState::Fading { .. }));
+        // one that changes without a camera is measured again when it has one
+        app.world_mut()
+            .entity_mut(moved)
+            .insert(Transform::from_xyz(0., 0., -1.));
+        app.update();
+        app.update();
+        app.update();
+        assert_eq!(state(&app, moved), LodState::Showing(0));
+
+        look(&mut app, false, 10.);
+        assert_eq!(state(&app, out), LodState::Showing(1));
+        app.update();
+        app.update();
+        assert_eq!(state(&app, moved), LodState::Showing(1));
     }
 
     #[test]

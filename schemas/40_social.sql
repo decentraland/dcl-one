@@ -1965,6 +1965,9 @@ CREATE TABLE social.profile_images (
     CONSTRAINT profile_images_size_check CHECK (byte_size > 0 AND byte_size <= 8388608)
 );
 
+-- Whether a profile picture has these bytes (`storage::gc`).
+CREATE INDEX profile_images_blob_cid_idx ON social.profile_images (blob_cid);
+
 -- The profile entities whose face and body are to be drawn: one row per
 -- entity, written by the deployment trigger below, by a /profile-images
 -- request that found nothing stored and by `catalyst
@@ -2415,7 +2418,7 @@ CREATE TABLE social.livekit_webhook_events (
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     retain_until bigint NOT NULL,
-    -- Initial JSON text bytes plus reserved space for every deferred checkpoint.
+    -- Initial JSON text bytes plus reserved space for every deferred checkpoint; once completed, what is stored.
     storage_bytes bigint NOT NULL,
     CONSTRAINT livekit_webhook_payload_bound CHECK (pg_column_size(payload) <= 524288)
 );
@@ -2995,6 +2998,8 @@ CREATE TABLE social.room_presenters (
     suppressed_sid text,
     observed_suppressed_sid text,
     participant_sid text,
+    -- The other wallet that last gave this role by hand; NULL when none did.
+    granted_by text,
     PRIMARY KEY (room_name, room_sid, identity)
 );
 CREATE INDEX room_presenters_authority_idx

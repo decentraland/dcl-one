@@ -84,5 +84,3 @@ The pinned upstream Shop already reads the marketplace's aggregator for this
 - Only the newest marketplace's feed is read. A USD-pegged trade signed for an older marketplace on
   the same chain is quoted at that rate too. On Polygon and Amoy today every marketplace points at
   the same aggregator.
-- Follow-up: the broker (`checkout/broker.rs`) still checks a broker purchase's MANA against the
-  configured aggregator (`MANA_USD_AGGREGATOR_ADDRESS`), not the marketplace's own.

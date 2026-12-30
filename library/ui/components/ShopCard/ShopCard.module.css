@@ -221,6 +221,10 @@
     fill: var(--shop-card-rarity);
   }
 
+  .card[data-flap-tone='neutral'] .flapSolid {
+    fill: var(--dcl-neutrals-cloudy-sky);
+  }
+
   .flapShadow {
     fill: var(--dcl-neutrals-shadow);
     opacity: 0.2;
@@ -409,10 +413,9 @@
   }
 
   /* priceStatus: a status in the price's place (Not for sale, Sold out), in body/xs-strong and Text/Secondary as the
-     web shop-card's not-for-sale label is grey and small. It keeps to the tags' row while its longest word fits beside
-     them, taking the room left and wrapping in it (two lines as tall as the tag beside the widest labels); a word that
-     can't fit there ("unavailable" beside LEGENDARY) takes the status to its own line under them, as an amount does.
-     The tags keep their width, so the status never runs into them. */
+     web shop-card's not-for-sale label is grey and small. Always one line: right of the tags where it fits beside them,
+     else on its own line under them, right-aligned, as an amount does. The tags keep their width, so the status never
+     runs into them. */
   .meta[data-price-status] > .tags {
     flex: none;
   }
@@ -426,6 +429,7 @@
     font-weight: 600;
     line-height: 1.1;
     text-align: right;
+    white-space: nowrap;
   }
 
   /* The price leads the row (the NAMEs card has no tags before it). */
@@ -436,6 +440,25 @@
   .meta[data-price-align='start'] > .price {
     order: -1;
     margin-left: 0;
+  }
+
+  /* One price too long for its row makes the cards beside it as tall: each puts its price (or status) at its own
+     bottom, so the row's prices move under the tags together. */
+  @media (min-width: 721px) {
+    .meta[data-price-align='bottom'] {
+      flex: 1 0 auto;
+      column-gap: var(--dcl-space-4);
+    }
+
+    .meta[data-price-align='bottom'] > .tags {
+      align-self: flex-start;
+    }
+
+    /* As tall as the tags, so beside them it is centred on them. */
+    .meta[data-price-align='bottom'] > .price {
+      align-self: flex-end;
+      min-height: 26px;
+    }
   }
 
   .tags {

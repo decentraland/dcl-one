@@ -1,9 +1,8 @@
 import { HydrationBoundary } from "@tanstack/react-query";
 import { useParams, useRouteError, useRouteLoaderData } from "react-router";
 
-import { ProfileError, sitesLanguage, useProfileCopy, type ProfileCopy, type SitesLocale } from "@dcl/one-ui";
+import { ProfileError, useProfileCopy, type ProfileCopy, type SitesLocale } from "@dcl/one-ui";
 
-import { parseCookies } from "@/core/lib/telemetry/session";
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 import { isProfileError, profileErrorAddress, profileErrorReason, type ProfileErrorReason } from "@/features/profile/errors";
@@ -11,6 +10,7 @@ import { ProfilePage } from "@/features/profile/ProfilePage";
 import { profileHref } from "@/features/profile/tabs";
 import { useFailedReadRecovery } from "@/features/components/useFailedReadRecovery";
 
+import { metaLocale } from "./meta-locale";
 import type { ProfileLoaderData } from "./profile-loader.server";
 import { absoluteImage, absoluteUrl, notFoundMeta, publicBase, socialMeta } from "./social-meta";
 
@@ -59,10 +59,7 @@ export function profileMeta({
   matches: Parameters<typeof publicBase>[0];
 }) {
   if (isProfileError(error) && profileErrorReason(error) === "not-found") return notFoundMeta();
-  const root = matches.find((match) => match?.id === "root")?.loaderData as { locale?: SitesLocale } | undefined;
-  // The footer saves a new language without reloading the root loader.
-  const selected = typeof document === "undefined" ? undefined : parseCookies(document.cookie).lang;
-  const copy = profileMetadata[sitesLanguage(selected ?? root?.locale).code];
+  const copy = profileMetadata[metaLocale(matches)];
   const base = publicBase(matches);
   const card = loaderData?.card;
   const address = loaderData?.address ?? normalizeAddress(params.address);
