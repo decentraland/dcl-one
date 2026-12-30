@@ -134,6 +134,11 @@ export interface BaseComponent<T> {
    * If the value is undefined, the component was deleted.
    */
   onChange(entity: Entity, cb: (value: T | undefined) => void): void
+  /**
+   * @internal
+   * Takes off a callback that was given to `onChange`.
+   */
+  __removeOnChange?(entity: Entity, cb: (value: T | undefined) => void): void
 
   /**
    * @public

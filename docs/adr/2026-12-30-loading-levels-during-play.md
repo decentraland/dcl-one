@@ -30,7 +30,8 @@ new code of the other in one change.
    a copy without network names, for one player. A slot that hangs from something shares its place and a
    name for its parent that every player can resolve: a network name, the number of an entity
    that the scene's composites have, or a part of the level that the slot is in. Players who never ran
-   the code that makes the slot, or who get the parent later, then hang it from the right entity.
+   the code that makes the slot, or who get the parent later, then hang it from the right entity. Code that
+   moves the entity of such a slot moves it for that player only.
 3. **The first values of a part are not sent,** as every player has them from the file. Only changes made
    afterwards travel, also to players who arrive later. A part that somebody destroyed is listed on
    the marker, so a late player doesn't make it.

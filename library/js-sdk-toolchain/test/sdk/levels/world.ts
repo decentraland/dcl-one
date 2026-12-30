@@ -83,6 +83,7 @@ export function createWorld({
   const players: Player[] = []
   let now = 0
   let ticksToRead = 0
+  let packetsSent = 0
   const reading: { at: number; read(): void }[] = []
 
   async function createPlayer(userId: string) {
@@ -168,6 +169,7 @@ export function createWorld({
         await player.engine.update(SECONDS_IN_TICK)
         for (const packet of player.outbox.splice(0)) {
           if (!player.room.isConnected) continue
+          packetsSent++
           for (const other of players) {
             if (other === player || !other.room.isConnected) continue
             const last = other.lastFrom.get(player.userId) ?? 0
@@ -203,7 +205,20 @@ export function createWorld({
   /** Has files take that long to read from now on. */
   const delayFiles = (ticks: number) => void (ticksToRead = ticks)
 
-  return { players, tick, join, connect, leave, createPlayer, delayFiles }
+  /** What the players tell their renderers and each other in that many ticks, of which nothing is asked. */
+  async function listen(ticks: number): Promise<string[]> {
+    const before = players.map((player) => player.rendererMessages.length)
+    packetsSent = 0
+    await tick(ticks)
+    const said = players.flatMap((player, i) =>
+      player.rendererMessages
+        .slice(before[i])
+        .map((message) => `${player.userId} to its renderer: ${message.type} of ${(message as any).entityId}`)
+    )
+    return packetsSent > 0 ? [...said, `${packetsSent} packets to others`] : said
+  }
+
+  return { players, tick, join, connect, leave, createPlayer, delayFiles, listen }
 }
 
 export type World = ReturnType<typeof createWorld>

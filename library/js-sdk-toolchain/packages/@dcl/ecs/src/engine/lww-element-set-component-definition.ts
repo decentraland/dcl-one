@@ -736,6 +736,11 @@ export function createComponentDefinitionFromSchema<T>(
     __nativeCoreHoldsValues() {
       coreHoldsValues = !!core
     },
+    __removeOnChange(entity, cb) {
+      const others = onChangeCallbacks.get(entity)?.filter((it) => it !== cb)
+      if (others?.length) onChangeCallbacks.set(entity, others)
+      else onChangeCallbacks.delete(entity)
+    },
     __onChangeCallbacks(entity, value) {
       const cbs = onChangeCallbacks.get(entity)
       if (!cbs) return

@@ -150,7 +150,7 @@ Each call makes a copy that all players see. Code that every player runs, such a
 | Option | What it does |
 | --- | --- |
 | `position`, `rotation`, `scale` | Where the level stands. |
-| `parent` | The entity it hangs from. For a level that players share, every player must have the parent: use an entity shared with `syncEntity`. A shared slot can also hang from an entity made in the Creator Hub, or from a part of the level whose script makes the slot. |
+| `parent` | The entity it hangs from. For a level that players share, every player must have the parent: use an entity shared with `syncEntity`. A shared slot can also hang from an entity made in the Creator Hub, or from a part of the level whose script makes the slot. To move such a slot for everyone, move its parent: moving `slot.entity` only shows to the player whose code does it. |
 | `shared` | `false` loads it only for this player. `true` by default. |
 | `initial` | For a slot: the level that is there until somebody loads another. |
 

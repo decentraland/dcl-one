@@ -50,8 +50,13 @@ export function createScopes({ engine, timers, listeners }: ScopeSources) {
     stopTimers: Map<unknown, () => void>
     handlers: Set<Handler>
   }
-  /** What an entity has one of at a time, such as what to do when it is clicked. */
-  type Handler = { entity: Entity; scope: OwnScope; remove(): void }
+  type Handler = {
+    scope: OwnScope
+    /** For what an entity has one of at a time, such as what to do when it is clicked. */
+    entity?: Entity
+    remove(): void
+    forget?(): void
+  }
 
   function runIn<T>(scope: OwnScope | undefined, code: () => T): T {
     const before = current
@@ -152,10 +157,12 @@ export function createScopes({ engine, timers, listeners }: ScopeSources) {
       handlers.delete(key)
     }
 
-    for (const [name, listen] of Object.entries(target)) {
+    const functions = { ...target }
+    for (const [name, listen] of Object.entries(functions)) {
       if (typeof listen !== 'function') continue
       const removerName = getRemoverName(name)
-      const remove = target[removerName]
+      // (some, such as `setUiRenderer`, have none)
+      const remove = removerName === name ? undefined : functions[removerName]
       target[name] = (...args: unknown[]) => {
         const scope = current
         const entity = getEntity(args[0])
@@ -163,20 +170,32 @@ export function createScopes({ engine, timers, listeners }: ScopeSources) {
         const key = `${typeof remove === 'function' ? removerName : name}:${entity}`
         forget(key)
         if (!scope || !args.some((arg) => typeof arg === 'function')) return listen(...args)
-        if (entity !== undefined && typeof remove === 'function') {
-          const handler: Handler = { entity, scope, remove: () => (forget(key), remove(entity)) }
-          handlers.set(key, handler)
-          scope.handlers.add(handler)
+        const own = args.map((arg) => (typeof arg === 'function' ? bind(scope, arg as AnyFunction) : arg))
+        if (typeof remove === 'function') {
+          if (entity === undefined) {
+            // One of any number, such as those for players who enter
+            scope.handlers.add({ scope, remove: () => remove(...own) })
+          } else {
+            const handler: Handler = { entity, scope, remove: () => remove(entity), forget: () => forget(key) }
+            handlers.set(key, handler)
+            scope.handlers.add(handler)
+          }
         }
-        return listen(...args.map((arg) => (typeof arg === 'function' ? bind(scope, arg as AnyFunction) : arg)))
+        return listen(...own)
       }
     }
   }
 
-  function watchChanges<T extends { onChange: AnyFunction }>(component: T): T {
+  function watchChanges<T extends { onChange: AnyFunction; __removeOnChange?: AnyFunction }>(component: T): T {
     const { onChange } = component
-    component.onChange = (entity: Entity, callback: AnyFunction) =>
-      onChange(entity, current ? bind(current, callback) : callback)
+    component.onChange = (entity: Entity, callback: AnyFunction) => {
+      const scope = current
+      if (!scope) return onChange(entity, callback)
+      const own = bind(scope, callback)
+      // (without an entity, as the component keeps those of entities that are gone)
+      scope.handlers.add({ scope, remove: () => component.__removeOnChange?.(entity, own) })
+      return onChange(entity, own)
+    }
     return component
   }
   for (const component of engine.componentsIter()) watchChanges(component)
@@ -204,8 +223,9 @@ export function createScopes({ engine, timers, listeners }: ScopeSources) {
       run: (code) => runIn(scope, code),
       end(goesToo) {
         scope.isOver = true
-        for (const handler of [...scope.handlers]) {
-          if (!goesToo?.(handler.entity) && !scope.entities.has(handler.entity)) handler.remove()
+        for (const { entity, remove, forget } of [...scope.handlers]) {
+          forget?.()
+          if (entity === undefined || !(goesToo?.(entity) || scope.entities.has(entity))) remove()
         }
         scope.handlers.clear()
         for (const system of [...scope.systems.keys()]) forgetSystem(scope, system)

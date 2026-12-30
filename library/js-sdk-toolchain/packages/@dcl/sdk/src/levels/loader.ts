@@ -46,7 +46,10 @@ export type SlotOptions = SpawnOptions & {
 
 /** @public */
 export type LevelSlot = {
-  /** What the level hangs from. It stays when the level goes. */
+  /**
+   * What the level hangs from. It stays when the level goes. In a slot that has a `parent`, moving
+   * it moves the level for this player only.
+   */
   readonly entity: Entity
   /** Loads a level in place of the one that is there. Nothing happens if it is the same one. */
   load(name: string): void
@@ -142,13 +145,18 @@ type Marker = {
   /** What a slot has before anyone changes it but the code that every player runs as it starts. */
   initial?: Copy
   parent?: Entity
-  /** Where a shared slot is, once this player has what it hangs from. */
-  place?: object
+  /** The text of the `Place` that a shared slot has, to tell when it changes. */
+  place?: string
+  /** Whether it is there, which takes that this player has what it hangs from. */
+  isPlaced?: boolean
+  /** The copy that has the part it hangs from. 0: none. */
+  parentHome?: number
   owner?: Instance
   shown?: Instance
   /** For a level of this player's own: the network id of the shared slot that it stands in for. */
   covers?: number
-  isCovered?: boolean
+  /** The scale of a slot that is hidden, as such a level stands in for it. */
+  hiddenScale?: TransformType['scale']
 }
 
 /** What the entity of a spawned copy is called, and that of a slot, under a network id of its own. No part has it. */
@@ -371,30 +379,44 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
   function putInPlace(marker: Marker) {
     const { entity } = marker
     const place = Place.getOrNull(entity)
-    if (!place || place === marker.place) return
-    // The others have it from `Place`
-    builtParts.set(entity, new Set([Transform.componentId]))
+    if (!place) return
+    // (each read of a component gives another object)
+    const text = JSON.stringify(place)
+    if (text !== marker.place) {
+      marker.place = text
+      marker.isPlaced = false
+      marker.parent = undefined
+      marker.parentHome = getHomeOfParent(place.parent)
+      // The others have it from `Place`
+      builtParts.set(entity, new Set([Transform.componentId]))
+    }
+    // From then on it is the scene's to move
+    if (marker.isPlaced) return
     const parent = findShared(place.parent, Loaded.getOrNull(entity)?.within ?? 0)
     if (parent === undefined) return
-    marker.place = place
+    marker.isPlaced = true
     marker.parent = parent
+    marker.hiddenScale = undefined
     Transform.createOrReplace(entity, toTransform(copyValue(place) as LevelPlacement, parent))
-    marker.isCovered = false
+  }
+
+  /** The copy that has the part with this shared name, or 0. (Another part of its own copy has `within`.) */
+  function getHomeOfParent(sharedName: string): number {
+    const [kind, ...ids] = sharedName.split(':')
+    if (kind !== 'network') return 0
+    const [networkId, entityId] = ids.map(Number)
+    const part = fromPartName({ networkId, entityId: entityId as Entity })
+    return part !== undefined && part >= TOP_PART ? networkId : 0
   }
 
   /** The copies that a marker goes away with: the one whose code made it, and the one with its parent. */
   function getHomes(marker: Marker): number[] {
-    const homes = [getWanted(marker)?.within ?? 0]
-    const [kind, ...ids] = Place.getOrNull(marker.entity)?.parent.split(':') ?? []
-    const [networkId, entityId] = ids.map(Number)
-    const part = kind === 'network' ? fromPartName({ networkId, entityId: entityId as Entity }) : undefined
-    if (part !== undefined && part >= TOP_PART) homes.push(networkId)
-    return homes.filter((net) => net !== 0)
+    return [getWanted(marker)?.within ?? 0, marker.parentHome ?? 0].filter((net) => net !== 0)
   }
 
   /** Whether it hangs from a part that was destroyed before this player had the slot. */
   function isPartGone(marker: Marker, homes: number[]): boolean {
-    const parent = marker.place ? undefined : Place.getOrNull(marker.entity)?.parent
+    const parent = marker.isPlaced ? undefined : Place.getOrNull(marker.entity)?.parent
     if (!parent || !homes.every((net) => instances.has(net))) return false
     const [kind, id] = parent.split(':')
     return (kind === 'part' || (kind === 'network' && homes.includes(Number(id)))) && !findShared(parent, homes[0])
@@ -405,13 +427,21 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
     const covered = new Set<number>()
     for (const { covers, shown } of markers.values()) if (covers !== undefined && shown) covered.add(covers)
     for (const marker of markers.values()) {
-      if (!marker.place) continue
-      // It goes on out of sight, as this player has its part in what everyone shares.
-      const isCovered = covered.has(NetworkEntity.getOrNull(marker.entity)?.networkId ?? 0)
-      if (isCovered === !!marker.isCovered) continue
-      marker.isCovered = isCovered
-      const transform = Transform.getMutableOrNull(marker.entity)
-      if (transform) transform.scale = isCovered ? { x: 0, y: 0, z: 0 } : { ...Place.get(marker.entity).scale }
+      const { entity, hiddenScale } = marker
+      if (covered.size === 0 && !hiddenScale) continue
+      const isCovered = covered.has(NetworkEntity.getOrNull(entity)?.networkId ?? 0)
+      const scale = Transform.getOrNull(entity)?.scale
+      if (!scale || (!isCovered && !hiddenScale)) continue
+      const isFlat = scale.x === 0 && scale.y === 0 && scale.z === 0
+      if (!isCovered) {
+        marker.hiddenScale = undefined
+        if (isFlat) Transform.getMutable(entity).scale = hiddenScale!
+      } else if (!isFlat) {
+        // It goes on out of sight, as this player has its part in what everyone shares. The scene can
+        // give it another scale meanwhile, which is then the one to show it with.
+        marker.hiddenScale = { ...scale }
+        Transform.getMutable(entity).scale = { x: 0, y: 0, z: 0 }
+      }
     }
   }
 

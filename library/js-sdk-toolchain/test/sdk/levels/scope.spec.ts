@@ -1,4 +1,4 @@
-import { Engine } from '../../../packages/@dcl/ecs/src'
+import { Engine, Schemas } from '../../../packages/@dcl/ecs/src'
 import type { Scope, Scopes } from '../../../packages/@dcl/sdk/src/levels/scope'
 import { createScopes } from '../../../packages/@dcl/sdk/src/levels/scope'
 
@@ -8,10 +8,14 @@ describe('when code runs in a scope', () => {
   let timers: Record<string, (...args: any[]) => any>
   let clicks: (() => void)[]
   let removed: number[]
+  let entered: (() => void)[]
+  let ui: (() => void) | undefined
   let listeners: {
     onClick(entity: number | { entity: number }, callback: () => void): void
     removeOnClick(entity: number): void
     onEnter(callback: () => void): void
+    removeOnEnter(callback: () => void): void
+    setUi(callback: () => void): void
   }
   let scopes: Scopes
   let scope: Scope
@@ -29,10 +33,13 @@ describe('when code runs in a scope', () => {
     timers = { setTimeout: start, clearTimeout: stop, setInterval: start, clearInterval: stop }
     clicks = []
     removed = []
+    entered = []
     listeners = {
       onClick: (_entity, callback) => void clicks.push(callback),
       removeOnClick: (entity) => void removed.push(entity),
-      onEnter: (callback) => void clicks.push(callback)
+      onEnter: (callback) => void entered.push(callback),
+      removeOnEnter: (callback) => void entered.splice(entered.indexOf(callback), 1),
+      setUi: (callback) => void (ui = callback)
     }
     scopes = createScopes({ engine: engine as any, timers: [timers], listeners: [listeners] })
     scope = scopes.createScope()
@@ -108,6 +115,7 @@ describe('when code runs in a scope', () => {
     })
     scope.end((entity) => entity === goes)
     expect(removed).toEqual([stays])
+    expect(entered).toEqual([])
     for (const click of clicks) click()
     expect(calls).toEqual([])
   })
@@ -120,6 +128,14 @@ describe('when code runs in a scope', () => {
     onEnterScene(() => {})
     onLeaveScene(() => {})
     expect(heard).toEqual(['enter', 'leave'])
+  })
+
+  it('should leave alone what has no way to be removed, once something else took its place', () => {
+    scope.run(() => listeners.setUi(() => calls.push('of the scope')))
+    listeners.setUi(() => calls.push('of the scene'))
+    scope.end()
+    ui!()
+    expect(calls).toEqual(['of the scene'])
   })
 
   it('should leave a handler that took the place of its own, or that it removed itself', () => {
@@ -152,6 +168,55 @@ describe('when code runs in a scope', () => {
     expect(await change()).toEqual(['Early', 'Early of the scene', 'Late', 'Late of the scene'])
     scope.end()
     expect(await change()).toEqual(['Early of the scene', 'Late of the scene'])
+  })
+
+  it('should leave nothing behind, however often a level is loaded', async () => {
+    const Early = engine.getComponent(1) as any
+    const Late = engine.defineValueSetComponentFromSchema('test::Late', Schemas.Map({ at: Schemas.Int }), {
+      timestampFunction: ({ at }) => at,
+      maxElements: 5
+    }) as any
+    const stays = engine.addEntity()
+    // What each component is told to call, and not told to forget
+    const waiting: unknown[] = []
+    for (const component of [Early, Late]) {
+      const { onChange, __removeOnChange: remove } = component
+      component.onChange = (entity: number, callback: unknown) => {
+        waiting.push(callback)
+        onChange(entity, callback)
+      }
+      component.__removeOnChange = (entity: number, callback: unknown) => {
+        waiting.splice(waiting.indexOf(callback), 1)
+        remove(entity, callback)
+      }
+    }
+    scopes = createScopes({ engine: engine as any, timers: [timers], listeners: [listeners] })
+    const ofScene = [Early, Late].map((component) => {
+      const heard = jest.fn()
+      component.onChange(stays, heard)
+      return heard
+    })
+    listeners.onEnter(() => calls.push('enter of the scene'))
+    for (let i = 0; i < 20; i++) {
+      const level = scopes.createScope()
+      level.run(() => {
+        for (const entity of [stays, engine.addEntity()]) {
+          Early.onChange(entity, () => calls.push('Early'))
+          Late.onChange(entity, () => calls.push('Late'))
+        }
+        listeners.onEnter(() => calls.push('enter'))
+        listeners.onEnter(() => calls.push('enter again'))
+      })
+      Early.createOrReplace(stays)
+      Late.addValue(stays, { at: i })
+      await engine.update(1)
+      for (const enter of entered) enter()
+      expect(calls.splice(0).sort()).toEqual(['Early', 'Late', 'enter', 'enter again', 'enter of the scene'])
+      level.end()
+    }
+    expect(waiting).toEqual(ofScene)
+    expect(entered).toHaveLength(1)
+    for (const heard of ofScene) expect(heard).toHaveBeenCalledTimes(20)
   })
 
   it('should not have what is made outside of it', () => {

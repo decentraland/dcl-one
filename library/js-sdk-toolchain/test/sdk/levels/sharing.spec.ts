@@ -108,6 +108,125 @@ describe.each([
     })
   })
 
+  describe('and a place that hangs from something has been made', () => {
+    const PLACE = { x: 0.1, y: 0, z: 0 }
+    const POST = 40
+    let posts: Map<Player, Entity>
+    const main = (player: Player) => {
+      shiftNumbers(player, posts.size * 3)
+      const post = player.engine.addEntity()
+      posts.set(player, post)
+      player.Transform.create(post, { position: { x: POST, y: 0, z: 0 }, ...HERE })
+      player.sync.syncEntity(post as any, [TRANSFORM], 1)
+      return player.loader.slot('lamp', { initial: 'Lamp', position: PLACE, parent: post as any })
+    }
+    /** Where the player sees the only part of the lamp that is not in its middle: 1 further. */
+    const lampOf = (player: Player) => Math.round((player.seenAt(partAt(player, 1)) - POST) * 1000) / 1000
+    beforeEach(() => void (posts = new Map()))
+
+    it('should say nothing while nothing happens, loaded or not', async () => {
+      const world = makeWorld({ Lamp, Room })
+      const a = await world.join('A', main)
+      const b = await world.join('B', main)
+      await world.tick(LONG)
+      expect(await world.listen(100)).toEqual([])
+      a.loader.loadAt(posts.get(a) as any, 'Room', true)
+      await world.tick(LONG)
+      expect(await world.listen(100)).toEqual([])
+      b.loader.loadAt(posts.get(b) as any, 'Lamp', false)
+      await world.tick(LONG)
+      expect(await world.listen(100)).toEqual([])
+      b.loader.unloadAt(posts.get(b) as any)
+      a.loader.unloadAt(posts.get(a) as any)
+      a.loader.slot('lamp').unload()
+      await world.tick(LONG)
+      expect(a.look()).toEqual([String(POST)])
+      expect(await world.listen(100)).toEqual([])
+    })
+
+    it('should stay where the scene moves it, once or in every tick, from its first tick on', async () => {
+      const world = makeWorld({ Lamp })
+      const move = (player: Player, x: number) => {
+        const { entity } = main(player)
+        player.Transform.getMutable(entity as any).position.x = x
+      }
+      const a = await world.join('A', (player) => move(player, 5))
+      await world.tick(LONG)
+      expect(lampOf(a)).toBe(6)
+      const b = await world.join('B', (player) => move(player, 5))
+      await world.tick(LONG)
+      expect([a, b].map(lampOf)).toEqual([6, 6])
+
+      let x = 10
+      const slot = a.loader.slot('lamp')
+      a.engine.addSystem(() => void (a.Transform.getMutable(slot.entity as any).position.x = x++))
+      await world.tick(5)
+      expect(lampOf(a)).toBe(x)
+    })
+
+    it('should keep where it was moved to, and its size, while another level hides it', async () => {
+      const world = makeWorld({ Lamp, Room }, { maxSceneEntity: 511 })
+      const a = await world.join('A', main)
+      await world.tick(LONG)
+      const post = posts.get(a) as any
+      a.loader.loadAt(post, 'Lamp', true)
+      await world.tick(5)
+      const marker = a.engine.getEntitiesWith(a.Loaded as any, a.Transform)
+      const mine = a.loader.slot('lamp').entity
+      const [at] = [...marker].map(([entity]) => entity).filter((entity) => entity !== (mine as any))
+      const transform = () => a.Transform.getMutable(at)
+      Object.assign(transform(), { position: { x: 3, y: 0, z: 0 }, scale: { x: 2, y: 2, z: 2 } })
+      await world.tick(5)
+      a.loader.loadAt(post, 'Room', false)
+      await world.tick(5)
+      expect(a.isHidden(at)).toBe(true)
+
+      // A system of the scene that goes on with it does not bring it back into view
+      let size = 3
+      const grow = () =>
+        void Object.assign(transform(), { position: { x: 4, y: 0, z: 0 }, scale: { x: size, y: 2, z: 2 } })
+      a.engine.addSystem(grow)
+      await world.tick(5)
+      expect(a.isHidden(at)).toBe(true)
+      size = 5
+      await world.tick(1)
+      a.engine.removeSystem(grow)
+      await world.tick(5)
+      expect(await world.listen(20)).toEqual([])
+      a.loader.unloadAt(post)
+      await world.tick(5)
+      expect(a.isHidden(at)).toBe(false)
+      expect(a.Transform.get(at)).toMatchObject({ position: { x: 4 }, scale: { x: 5, y: 2, z: 2 }, parent: post })
+    })
+
+    it('should go where it is told to be when that or its parent comes later, or changes', async () => {
+      const world = makeWorld({ Lamp })
+      const a = await world.join('A', main)
+      await world.tick(LONG)
+      const { entity } = a.loader.slot('lamp')
+      const Place = a.engine.getComponent('level::Place') as any
+      const place = Place.get(entity)
+      const other = a.engine.addEntity()
+      a.Transform.create(other, { position: { x: POST, y: 0, z: 0 }, ...HERE })
+      // (the name of what only comes later)
+      Place.createOrReplace(entity, { ...place, parent: `network:0:${7777}`, position: { x: 8, y: 0, z: 0 } })
+      await world.tick(5)
+      expect(lampOf(a)).toBe(1.1)
+      a.sync.syncEntity(other as any, [TRANSFORM], 7777)
+      await world.tick(5)
+      expect(a.Transform.get(entity as any)).toMatchObject({ parent: other, position: { x: 8 } })
+      expect(lampOf(a)).toBe(9)
+
+      const c = await world.join('C')
+      await world.tick(LONG)
+      expect(lampOf(c)).toBe(9)
+      Place.createOrReplace(entity, { ...Place.get(entity), position: { x: 9, y: 0, z: 0 } })
+      await world.tick(10)
+      expect([a, c].map(lampOf)).toEqual([10, 10])
+      expect(await world.listen(100)).toEqual([])
+    })
+  })
+
   describe('and one of them has a level of their own at the same item', () => {
     const TOWER = ['100', '101', '102', '102.25', '102.5', '103 health 5']
     const CAVE = ['100', '110', '114 health 9', '114.125']

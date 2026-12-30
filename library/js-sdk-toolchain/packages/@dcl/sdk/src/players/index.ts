@@ -71,8 +71,8 @@ export function definePlayerHelper(engine: IEngine) {
   const AvatarBase = defineAvatarBase(engine)
   const playerEntities = new Map<Entity, string>()
 
-  const onEnterSceneCb: ((player: GetPlayerDataRes) => void)[] = []
-  const onLeaveSceneCb: ((userId: string) => void)[] = []
+  let onEnterSceneCb: ((player: GetPlayerDataRes) => void)[] = []
+  let onLeaveSceneCb: ((userId: string) => void)[] = []
 
   function getPlayer(user?: GetPlayerDataReq): GetPlayerDataRes | null {
     function getEntity() {
@@ -177,6 +177,14 @@ export function definePlayerHelper(engine: IEngine) {
     },
     onLeaveScene(cb: (userId: string) => void) {
       onLeaveSceneCb.push(cb)
+    },
+    /** @internal For `@dcl/sdk/levels`, when a level goes. */
+    removeOnEnterScene(cb: (player: GetPlayerDataRes) => void) {
+      onEnterSceneCb = onEnterSceneCb.filter((it) => it !== cb)
+    },
+    /** @internal */
+    removeOnLeaveScene(cb: (userId: string) => void) {
+      onLeaveSceneCb = onLeaveSceneCb.filter((it) => it !== cb)
     },
     /**
      * Returns the info of the player if it's in the scene.
