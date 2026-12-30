@@ -138,7 +138,8 @@ export function ShopPurchaseReceipt({
     <main className={styles.root} aria-labelledby="shop-success-title">
       <ShopConfetti className={styles.confetti} />
       <section className={styles.done} data-testid="success-done">
-        <Alert tone="success" size="lg" icon={<img src={checkCircle} alt="" width={44} height={44} />}>
+        {/* Where it is may be known later: only that is read out then, not the whole message again. */}
+        <Alert tone="success" size="lg" aria-atomic="false" icon={<img src={checkCircle} alt="" width={44} height={44} />}>
           <strong id="shop-success-title">Your purchase was successful!</strong>{' '}
           {iap
             ? 'You can find your items in your backpack.'
