@@ -9540,7 +9540,9 @@ shares the list. With 94,063 picks of 3,000 wallets in one list, the page of a
 wallet with 55 picks reads 58 blocks, and 1,623, the whole table, with an
 index on the list and the time. The index is 0.9 MB there, and that one was
 3.7 MB. It keeps its name and is in `CONCURRENT_INDEXES`, so a migration
-builds it beside the writers and the build still running finds it.
+builds it beside the writers and the build still running finds it. Run
+`catalyst schema migrate` explicitly: `schema status` compares an index by
+name and validity, so with nothing else pending it reports no work.
 
 ## Shop open-trades reads that name a contract or a creator
 
