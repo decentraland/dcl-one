@@ -451,9 +451,45 @@ class PlayImportTests(unittest.TestCase):
         for name in ('README.md', 'target/wasm32-unknown-unknown/release/x.wasm', 'web/pkg/x.wasm'):
             self.write(contract.PREVIEW + name, 'ignored')
             self.assertEqual((contract.inputs(self.root), contract.preview_inputs(self.root)), (whole, preview))
-        # An engine change recompiles the preview from the same crates.
-        self.write(contract.SOURCE + 'src/lib.rs', 'fn engine() { changed() }\n')
+        # The page copies the engine's content cache into both module directories.
+        self.write(contract.SOURCE + 'deploy/web/engine/content_cache.js', 'changed')
         self.assertNotEqual(contract.preview_inputs(self.root), preview)
+
+    def test_preview_uses_only_locked_explorer_sources_in_a_filtered_tree(self):
+        source = contract.SOURCE
+        self.write(source + 'Cargo.toml', '[package]\nname = "engine"')
+        self.write(source + 'crates/renderer/Cargo.toml', '[package]\nname = "avatar"')
+        self.write(source + 'crates/comms/Cargo.toml', '[package]\nname = "comms"')
+        lock = '[[package]]\nname = "dcl_avatar_preview"\n[[package]]\nname = "avatar"\n'
+        self.write(contract.PREVIEW + 'Cargo.lock', lock)
+        files = sorted([contract.PREVIEW + 'src/lib.rs', source + 'crates/renderer/src/lib.rs',
+                        source + 'crates/renderer/build.rs'])
+        for path in files:
+            self.write(path, 'original')
+        deps = {part: files for part in contract.PREVIEW_PARTS}
+
+        def key():
+            return contract.preview_inputs(self.root, dependencies=deps)
+
+        preview = key()
+        for name in ('src/lib.rs', 'crates/comms/src/lib.rs', 'local-harness/benchmark/src/main.rs'):
+            with self.subTest(name=name):
+                engine, whole = contract.engine_inputs(self.root), contract.inputs(self.root)
+                self.write(source + name, 'changed')
+                self.assertEqual(key(), preview)
+                self.assertNotEqual(contract.engine_inputs(self.root), engine)
+                self.assertNotEqual(contract.inputs(self.root), whole)
+        for name in ('crates/renderer/src/lib.rs', 'crates/renderer/build.rs',
+                     'deploy/web/engine/content_cache.js', 'unknown-input'):
+            with self.subTest(name=name):
+                self.write(source + name, 'changed')
+                self.assertNotEqual(key(), preview)
+                preview = key()
+        # An unresolved path dependency makes even engine-only changes invalidate the preview.
+        self.write(contract.PREVIEW + 'Cargo.lock', lock + '[[package]]\nname = "other"\n')
+        before = key()
+        self.write(source + 'src/lib.rs', 'changed again')
+        self.assertNotEqual(key(), before)
 
     def test_production_cannot_import_local_builds_or_only_print_a_path(self):
         for option in (['--from-build', str(self.build)], ['--print-directory']):
@@ -1062,7 +1098,7 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision else 'moved-on'
 
-        def preview_inputs(root=contract.ROOT, revision=None):
+        def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision else 'moved-on'
 
         with patch.object(contract, 'inputs', side_effect=inputs), \
@@ -1128,7 +1164,7 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision == SHA else 'moved-on'
 
-        def preview_inputs(root=contract.ROOT, revision=None):
+        def preview_inputs(root=contract.ROOT, revision=None, dependencies=None):
             return meta['preview']['inputs'] if revision == SHA else 'moved-on'
 
         with patch.object(play, 'api', side_effect=[{'workflow_runs': [run()]}, {'total_count': 1, 'jobs': [passed]},

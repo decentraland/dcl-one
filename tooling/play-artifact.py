@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +27,7 @@ COMMERCE_WIRE = 'library/explorer-core/features/shop/commerceWire.json'
 # The launch-realm trust cases: the HUD's rule and the engine's `common` tests both check them.
 TRUSTED_REALM_CASES = 'library/explorer-core/lib/trustedRealmCases.json'
 # The avatar preview: its own workspace, compiled from the engine's crates (tools/package.py lays
-# it out under content-hashed names). Its modules depend on the engine's inputs and its crate; the
+# it out under content-hashed names). Its lockfile identifies the Explorer crates it uses. The
 # page and its packaging change only the assembled artifact. Its build outputs are never inputs.
 PREVIEW = 'rendering/avatar-preview/'
 PREVIEW_PAGE = (PREVIEW + 'web/', PREVIEW + 'tools/')
@@ -118,8 +119,117 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
+def cargo_dep_paths(inputs):
+    # Cargo escapes spaces. Other backslashes include Windows path separators.
+    return [item.replace('\\ ', ' ') for item in re.split(r'(?<!\\) ', inputs) if item]
+
+
+def preview_dep_info(module, root=ROOT):
+    """Read Cargo's final transitive dep-info, including build-script watches, for one wasm."""
+    target, separator, inputs = module.with_suffix('.d').read_text().strip().partition(': ')
+    if not separator or target.replace('\\ ', ' ') != str(module) or '\n' in inputs:
+        raise ValueError('Unexpected avatar preview dep-info target')
+    paths = set()
+    resolved_root = root.resolve()
+    for item in cargo_dep_paths(inputs):
+        # Accept parent segments in dep-info only when the actual path and the
+        # normalized repository path agree.
+        source = Path(item)
+        path = Path(os.path.normpath(item)).relative_to(root).as_posix()
+        # Build scripts and their watched inputs cover generated files. The target
+        # directory itself can be a symlink to a separate build volume.
+        resolved = source.resolve()
+        if path.startswith(PREVIEW + 'target/') and resolved.is_relative_to((root / PREVIEW / 'target').resolve()):
+            continue
+        if not source.exists() or resolved != resolved_root / path:
+            raise ValueError(f'Invalid avatar preview dependency: {path}')
+        paths.add(path + ('/' if source.is_dir() else ''))
+    if PREVIEW + 'src/lib.rs' not in paths:
+        raise ValueError('Missing avatar preview crate in dep-info')
+    return sorted(paths)
+
+
+def preview_sources(hashes, manifests, dependencies, tracked):
+    """Narrow only sources that Cargo tracks. Keep independent build and packaging inputs."""
+    import tomllib
+
+    lock = tomllib.loads(manifests[PREVIEW + 'Cargo.lock'].decode())
+    local = {p['name'] for p in lock['package'] if 'source' not in p}
+    if 'dcl_avatar_preview' not in local:
+        raise ValueError('Missing avatar preview package in Cargo.lock')
+    excluded = [SOURCE + 'local-harness/']
+    crates = {'dcl_avatar_preview': PREVIEW}
+    for path, data in manifests.items():
+        if path.endswith('/Cargo.toml'):
+            package = tomllib.loads(data.decode()).get('package')
+            if not package:
+                continue
+            directory = path.removesuffix('Cargo.toml')
+            if package['name'] in local:
+                crates[package['name']] = directory
+            elif directory == SOURCE:
+                excluded.append(directory + 'src/')
+            else:
+                excluded.append(directory)
+    if not isinstance(dependencies, dict) or dependencies.keys() != PREVIEW_PARTS.keys():
+        raise ValueError('Expected both avatar preview backends')
+    required = {directory + 'src/lib.rs' for directory in crates.values()}
+    required.update(directory + 'build.rs' for directory in crates.values() if directory + 'build.rs' in hashes)
+    used = set()
+    for paths in dependencies.values():
+        if (not isinstance(paths, list) or not all(isinstance(p, str) and p and not p.startswith('/')
+                                                   and '..' not in p.split('/') for p in paths)
+                or paths != sorted(set(paths)) or PREVIEW + 'src/lib.rs' not in paths):
+            raise ValueError('Incomplete avatar preview dependency list')
+        used.update(paths)
+    watched = tuple(p for p in used if p.endswith('/'))
+    missing = sorted(p for p in used if not p.endswith('/') and p not in hashes)
+    missing.extend(sorted(directory for directory in watched if not any(
+        path.startswith(directory) for path in hashes)))
+    if missing:
+        raise ValueError(f'Missing or untracked avatar preview dependencies: {missing!r}')
+    # A directory may also straddle the web input filter. Refuse partial coverage.
+    for path in tracked:
+        if path.startswith(watched) and path not in hashes:
+            raise ValueError(f'Untracked avatar preview dependency in watched directory: {path!r}')
+    # The lockfile includes optional and target-specific packages. Only narrow the key
+    # when both backends cover every known local package and its build script.
+    if local != crates.keys() or any(not required.issubset(paths) for paths in dependencies.values()):
+        return hashes
+    # Cargo uses the preview workspace's lockfile and patches. Path crates still inherit
+    # Explorer workspace settings. Keep declarations for every locked package, including
+    # renamed dependencies, across both features and all targets.
+    manifest = SOURCE + 'Cargo.toml'
+    if manifest in manifests and SOURCE not in crates.values():
+        workspace = tomllib.loads(manifests[manifest].decode()).get('workspace', {})
+        if 'dependencies' in workspace:
+            names = {p['name'] for p in lock['package']}
+            workspace['dependencies'] = {
+                name: spec for name, spec in workspace['dependencies'].items()
+                if name in names or (isinstance(spec, dict) and spec.get('package') in names)}
+        if manifest not in used and not manifest.startswith(watched):
+            hashes[manifest] = digest(json.dumps(workspace, sort_keys=True).encode())
+        for path in (SOURCE + 'Cargo.lock', SOURCE + 'readme.md'):
+            if path not in used and not path.startswith(watched):
+                hashes.pop(path, None)
+    excluded += [directory + 'src/' for directory in crates.values()]
+    prefixes = tuple(excluded)
+    return {p: h for p, h in hashes.items()
+            if p in used or p.startswith(watched) or not p.startswith(prefixes)}
+
+
+def input_files(root=ROOT, revision=None, engine_only=False, preview=False, dependencies=None):
     shared = shared_inputs.input_hashes(root, revision) if not engine_only else {}
+    manifests = {}
+
+    def fingerprint(path, data):
+        # Read metadata from the same tree as the source, including historical producers.
+        if preview and dependencies is not None:
+            if path in (PREVIEW + 'Cargo.lock', SOURCE + 'Cargo.toml') or re.fullmatch(
+                    SOURCE + r'crates/[^/]+/Cargo\.toml', path):
+                manifests[path] = data
+        return input_digest(data)
+
     def selected(path):
         # Native npm packaging is not consumed by the web builder or WASM. The tracked bindings are not
         # either: the build regenerates them from crates/system_api_types, and verify() compares the
@@ -148,10 +258,13 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
     if revision:
         tree = subprocess.check_output(['git', 'ls-tree', '-rz', revision], cwd=root, text=True)
         entries = []
+        tracked = []
         for row in tree.split('\0'):
             if not row:
                 continue
             attributes, path = row.split('\t', 1)
+            if preview and dependencies is not None:
+                tracked.append(path)
             if selected(path):
                 mode, kind, oid = attributes.split()
                 if kind != 'blob' or mode not in ('100644', '100755'):
@@ -172,7 +285,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             actual, kind, size = stream.readline().decode().split()
             if actual != oid or kind != 'blob':
                 raise ValueError(f'Invalid Explorer source blob: {path}')
-            hashes[path] = input_digest(stream.read(int(size)))
+            hashes[path] = fingerprint(path, stream.read(int(size)))
             if stream.read(1) != b'\n':
                 raise ValueError(f'Invalid Explorer source blob framing: {path}')
     else:
@@ -198,11 +311,14 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             source = root / path
             if source.is_symlink() or not source.is_file():
                 raise ValueError(f'Missing or linked Explorer source input: {path}')
-            hashes[path] = input_digest(source.read_bytes())
+            hashes[path] = fingerprint(path, source.read_bytes())
     if not any(path.startswith(SOURCE) for path in hashes) or any(
             path not in hashes for path in INPUTS):
         raise ValueError('Incomplete Explorer source inputs')
     hashes.update(shared)
+    # Without compiler lists, preserve the full fingerprint used by earlier Sites imports.
+    if PREVIEW + 'Cargo.lock' in manifests:
+        return preview_sources(hashes, manifests, dependencies, tracked)
     return hashes
 
 
@@ -216,9 +332,12 @@ def engine_inputs(root=ROOT, revision=None):
     return digest(json.dumps(input_files(root, revision, engine_only=True), sort_keys=True).encode())
 
 
-def preview_inputs(root=ROOT, revision=None):
-    """The compiled preview modules' key: the engine's inputs and the preview's crate."""
-    return digest(json.dumps(input_files(root, revision, engine_only=True, preview=True), sort_keys=True).encode())
+def preview_inputs(root=ROOT, revision=None, dependencies=None):
+    """Fingerprint both preview modules independently of unrelated Explorer source changes."""
+    hashes = input_files(root, revision, engine_only=True, preview=True, dependencies=dependencies)
+    # A stale list can only miss: a newly compiled entry is keyed by its own two dependency lists.
+    identity = hashes if dependencies is None else {'files': hashes, 'dependencies': dependencies}
+    return digest(json.dumps(identity, sort_keys=True).encode())
 
 
 def build_env():
@@ -305,9 +424,12 @@ def restore_engine(directory, root=ROOT, allow_unoptimized=True):
 
 
 def verify_preview_info(info, root=ROOT, allow_unoptimized=True, producer=None, trust_inputs=False):
-    if not isinstance(info, dict) or not (
-            trust_inputs or info.get('inputs') == preview_inputs(root, producer)):
-        raise ValueError('Compiled avatar preview inputs differ; rebuild the preview')
+    if not isinstance(info, dict):
+        raise ValueError('Missing compiled avatar preview')
+    if not trust_inputs:
+        expected = preview_inputs(root, producer, info.get('dependencies'))
+        if info.get('inputs') != expected:
+            raise ValueError('Compiled avatar preview inputs differ; rebuild the preview')
     if not re.fullmatch(r'(?:[0-9a-f]{40}|local)', str(info.get('revision', ''))):
         raise ValueError('Missing or invalid compiled avatar preview revision')
     if info.get('optimized') is not True and not (allow_unoptimized and info.get('optimized') is False):
@@ -324,18 +446,20 @@ def verify_preview(directory, root=ROOT, allow_unoptimized=True):
     verify_preview_info(meta, root, allow_unoptimized)
     if meta.get('files') != files(directory, PREVIEW_PARTS, PREVIEW_REQUIRED):
         raise ValueError('Compiled avatar preview checksum or file inventory mismatch')
-    return {k: meta[k] for k in ('inputs', 'revision', 'optimized')}
+    return {k: meta[k] for k in ('inputs', 'revision', 'optimized', 'dependencies') if k in meta}
 
 
-def pack_preview(directory, root=ROOT, optimized=True, revision='local'):
+def pack_preview(directory, root=ROOT, optimized=True, revision='local', dependencies=None):
     """As pack_engine: one disposable output slot."""
     directory.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory.parent) as temporary:
         staged = Path(temporary) / 'preview'
         for part, source in PREVIEW_PARTS.items():
             shutil.copytree(root / source, staged / part, symlinks=True)
-        meta = {'format': 1, 'inputs': preview_inputs(root), 'revision': revision,
+        meta = {'format': 1, 'inputs': preview_inputs(root, dependencies=dependencies), 'revision': revision,
                 'optimized': optimized, 'files': files(staged, PREVIEW_PARTS, PREVIEW_REQUIRED)}
+        if dependencies is not None:
+            meta['dependencies'] = dependencies
         (staged / PREVIEW_MANIFEST).write_text(json.dumps(meta, sort_keys=True, indent=2) + '\n')
         info = verify_preview(staged, root)
         if directory.exists():
@@ -421,6 +545,16 @@ def pack(directory, root=ROOT, optimized=True):
     return meta
 
 
+def preview_lookup(root, hint):
+    """The last build's dep-info is only a lookup hint. Never use it to attest new outputs."""
+    if hint and hint.is_file():
+        try:
+            return preview_inputs(root, dependencies=read_json(hint))
+        except (ValueError, OSError) as error:
+            print(f'Ignoring stale avatar preview dependency hint: {error}', file=sys.stderr)
+    return preview_inputs(root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('pack', 'verify', 'inputs', 'engine-inputs', 'engine-cache-key',
@@ -429,6 +563,7 @@ def main():
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--unoptimized', action='store_true')
     parser.add_argument('--production', action='store_true')
+    parser.add_argument('--write-preview-deps', type=Path)
     parser.add_argument('--trust-inputs', action='store_true',
                         help='verify: accept the build inputs the manifest records (a PR image whose engine fetch-play.py already validated)')
     args = parser.parse_args()
@@ -441,9 +576,14 @@ def main():
     elif args.command == 'engine-cache-key':
         print(engine_cache_key(args.root))
     elif args.command == 'preview-inputs':
-        print(preview_inputs(args.root))
+        print(preview_lookup(args.root, args.directory))
     elif args.command == 'verify-preview':
-        print(json.dumps(verify_preview(args.directory, args.root, not args.production)))
+        preview = verify_preview(args.directory, args.root, not args.production)
+        if args.write_preview_deps:
+            args.write_preview_deps.write_text(json.dumps(preview['dependencies'], sort_keys=True))
+            print(preview['inputs'])
+        else:
+            print(json.dumps(preview))
     elif args.command == 'verify-engine':
         print(json.dumps(verify_engine(args.directory, args.root, not args.production)))
     elif args.command == 'pack':
