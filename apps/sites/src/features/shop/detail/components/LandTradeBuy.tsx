@@ -262,7 +262,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
         ? stillPending(confirming)
           : phase.kind === "success"
             ? `Purchase complete.${arriving}`
-            : phase.kind === "review" && phase.note
+            : phase.kind === "review" && phase.note && !ended
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
                 ? CHECKING_MANA
@@ -295,7 +295,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
       {phase.kind === "review" ? (
         <DialogBody>
-          {moved ? (
+          {moved && !ended ? (
             <DialogWarning alert testId="order-price-moved">
               <CheckboxLabel
                 checked={accepted}
@@ -308,7 +308,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
               />
             </DialogWarning>
           ) : null}
-          {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
+          {phase.note && !ended ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
           {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
           {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}

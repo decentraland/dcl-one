@@ -256,7 +256,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         ? stillPending(confirming)
           : phase.kind === "success"
             ? `Purchase complete.${arriving}`
-            : phase.kind === "review" && phase.note
+            : phase.kind === "review" && phase.note && !ended
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
                 ? CHECKING_MANA
@@ -289,7 +289,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
 
       {phase.kind === "review" ? (
         <DialogBody>
-          {moved ? (
+          {moved && !ended ? (
             <DialogWarning alert testId="order-price-moved">
               <CheckboxLabel
                 checked={accepted}
@@ -302,7 +302,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
               />
             </DialogWarning>
           ) : null}
-          {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
+          {phase.note && !ended ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
           {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
           {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}

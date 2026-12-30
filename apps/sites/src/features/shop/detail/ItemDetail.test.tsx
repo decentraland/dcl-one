@@ -4,7 +4,7 @@ import "../test-setup";
 import { focusManager } from "@tanstack/react-query";
 import { setShopClient } from "@shop/api/document-client";
 import { setRpcTransport } from "../market/lib/rpc";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { buyTradeWithMana, executeLegacyOrder } from "../market/purchase/executeOrder";
@@ -1608,8 +1608,10 @@ describe("the token route (one existing copy)", () => {
     it("should offer to try again for one made a while ago that nobody can say is still theirs", async () => {
       const me = fixtureHost("web3").identity!.signer;
       let owner: string | null = null;
+      let calls = 0;
       onTestFinished(
         setRpcTransport(async (_chain, method) => {
+          calls++;
           if (method === "eth_call" && owner) return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
           throw new Error("down");
         }),
@@ -1622,8 +1624,13 @@ describe("the token route (one existing copy)", () => {
       tokenPage({ session: "web3", overrides: { "/v1/nfts": { data: [], total: 0 } } });
       const failed = await screen.findByTestId("item-error");
       expect(screen.queryByTestId("item-not-found")).toBeNull();
-      owner = me;
+      // Still nobody to say it: the page goes on saying so, with its way to ask again.
+      const asked = calls;
       fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(calls).toBeGreaterThan(asked));
+      expect(screen.getByTestId("item-error")).toHaveTextContent("Couldn't load this item");
+      owner = me;
+      fireEvent.click(within(screen.getByTestId("item-error")).getByRole("button", { name: "Try again" }));
       expect(await screen.findByRole("heading", { name: /Fresh Hat/ })).toBeInTheDocument();
     });
 
@@ -2482,10 +2489,10 @@ describe("the token route (one existing copy)", () => {
     let reads = 0;
     const qc = new QueryClient();
     const listed = (mana: number) => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "listed", price: { kind: "mana", wei: (BigInt(mana) * 10n ** 18n) as ManaWei }, tradeId: NEW });
-    const open = async () => {
+    const open = async (viewer: EvmAddress = RESELLER) => {
       const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
       tokenPage({
-        host: fixtureHost("web3", RESELLER),
+        host: fixtureHost("web3", viewer),
         overrides: {
           "/v1/nfts": (url: URL) => {
             if (!url.searchParams.get("tokenId")) return nfts(url);
@@ -2591,7 +2598,7 @@ describe("the token route (one existing copy)", () => {
     it("should stop being its owner's once an offer on it was accepted", async () => {
       served = { trade: null };
       await open();
-      act(() => patchManageCaches(qc, { address: RESELLER, ...token }, { kind: "gone" }));
+      act(() => patchManageCaches(qc, { address: RESELLER, ...token, chainId: 137 }, { kind: "gone" }));
       expect(screen.queryByTestId("manage-actions")).toBeNull();
       await later(10_000);
       expect(screen.queryByTestId("manage-actions")).toBeNull();
@@ -2599,6 +2606,34 @@ describe("the token route (one existing copy)", () => {
       await later(30_000);
       expect(screen.queryByTestId("manage-actions")).toBeNull();
       expect(screen.getByTestId("detail-meta")).toHaveAttribute("data-owner");
+    });
+
+    it("should be the next owner's, when the account it was sent to signs in here", async () => {
+      served = { trade: null };
+      await open();
+      act(() => patchManageCaches(qc, { address: RESELLER, ...token, chainId: 137 }, { kind: "gone" }));
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      cleanup();
+      served = { trade: null, owner: BOOK.buyer };
+      act(() => invalidateShopQueries());
+      purchasesChangeHands(BOOK.buyer, RESELLER);
+      await open(BOOK.buyer);
+      offSale();
+      await later(200_000);
+      offSale();
+    });
+
+    it("should not be its owner's again after a reload, once the chain names another", async () => {
+      served = { trade: null };
+      let owner: string | null = null;
+      onTestFinished(setRpcTransport(async (_chain, method) => (method === "eth_call" && owner ? `0x${owner.slice(2).toLowerCase().padStart(64, "0")}` : Promise.reject(new Error("down")))));
+      sessionStorage.setItem("dcl-shop-sent:v1", JSON.stringify([{ ...token, chainId: 137, account: RESELLER.toLowerCase(), at: Date.now() }]));
+      await open();
+      await later(5_000);
+      offSale();
+      owner = BOOK.buyer;
+      await later(30_000);
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
     });
 
     it("should go by the server again when it never has the change", async () => {
