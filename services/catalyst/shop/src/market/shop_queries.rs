@@ -1120,7 +1120,7 @@ fn resale_join(net: ChainNet, chain: i64) -> (String, String) {
 
 /// The unique trades of an item's secondary feed. Resolve a repeated trade
 /// before excluding or selecting one token so both routes agree on its copy.
-/// With `token`, a bound token ID, only the trades that sell it, whole.
+/// With `token`, a bound token ID, only the trades that sell it.
 pub(super) fn item_resales(
     b: &mut Builder,
     state: &MarketplaceState,
