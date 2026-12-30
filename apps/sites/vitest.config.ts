@@ -14,6 +14,7 @@ export default mergeConfig(
           extends: true,
           test: {
             name: "sites",
+            pool: "threads",
             setupFiles: ["./test/unit/email-account-copy.ts"],
             exclude: ["**/node_modules/**", "**/dist/**", "test/e2e/**", "src/**/*.browser.test.ts"],
           },
