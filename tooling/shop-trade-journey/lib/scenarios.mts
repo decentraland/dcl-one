@@ -109,10 +109,13 @@ export async function shownAsOwner(c: Context, s: StepTools, token: Token, x: Pe
 async function landsRead(c: Context, s: Pick<StepTools, "wait">, block: number, x: Person, sooner: () => Promise<true | undefined> = async () => undefined): Promise<void> {
   let [read, broke]: [number | null | undefined, boolean] = [undefined, false];
   await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => {
-    broke = true;
-    const done = (await sooner()) ?? ((read = await landReadTo(c.sites)) != null && read >= block ? true : undefined);
-    broke = false;
-    return done;
+    // The time can run out while a request is on its way: only one that fails has broken.
+    try {
+      return (await sooner()) ?? ((read = await landReadTo(c.sites)) != null && read >= block ? true : undefined);
+    } catch (e) {
+      broke = true;
+      throw e;
+    }
   }, LAND_MS).catch((e) => {
     if (e instanceof Held || broke || read === undefined) throw e;
     throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === null ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);

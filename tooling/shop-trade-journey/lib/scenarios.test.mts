@@ -4,6 +4,7 @@ import { pad, toEventSelector, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { CASES } from "./cases.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
+import { waitUntil } from "../../../library/async/index.ts";
 import { LATE_MS } from "./direct.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
@@ -175,6 +176,25 @@ describe("shownAsOwner", () => {
     t.mock.method(globalThis, "fetch", async (url: string) => (url.includes("land-authz") ? Response.json({ cursor: null }) : Response.json({ data: [{ nft: { name: "", owner: other }, order: null }] })));
     const none = await shownAsOwner({ sites: "https://testnet.example.com", chain: { getBlockNumber: async () => 100n } } as never, { wait: async (_: string, probe: () => Promise<unknown>) => (await probe()) ?? Promise.reject(new Error("timed out")) } as never, land, b).catch((x: Error) => x);
     assert.ok(none instanceof Waiting);
+  });
+  it("waits for a site that is behind also when the time runs out with a request on its way", async (t) => {
+    const c = { sites: "https://testnet.example.com", chain: { getBlockNumber: async () => 100n } } as never;
+    // The runner's own wait, with less time.
+    const wait = (description: string, probe: () => Promise<unknown>) => waitUntil(probe as () => Promise<true | undefined>, { timeoutMs: 60, initialDelayMs: 1, maxDelayMs: 1, description });
+    /** How it ends on a site that says 99 to its first `answers` requests, and never answers another. */
+    const ends = async (answers: number, waits: () => Promise<unknown>) => {
+      let asked = 0;
+      t.mock.method(globalThis, "fetch", async (url: string) => {
+        if (!url.includes("land-authz")) return Response.json({ data: [{ nft: { name: "", owner: other }, order: null }] });
+        return asked++ < answers ? Response.json({ cursor: { foldedBlock: 99 } }) : new Promise<Response>(() => {});
+      });
+      const e = await waits().catch((x: Error) => x);
+      assert.ok(e instanceof Error && asked === answers + 1);
+      return e instanceof Waiting;
+    };
+    for (const waits of [() => shownAsOwner(c, { wait } as never, land, b), () => siteCaughtUp(c, { wait } as never, land, b, b, new Set())]) {
+      assert.deepEqual([await ends(1, waits), await ends(0, waits)], [true, false]);
+    }
   });
   it("fails when the site doesn't answer how far it has read", async (t) => {
     const { told } = await shows(t, other, undefined);
