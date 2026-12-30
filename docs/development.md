@@ -409,7 +409,12 @@ or filter and the paths that selected it without building or running tests.
   looks for changed tests, adjacent tests named after the source and literal
   references from tests. It also knows about several cross-package file readers.
   It runs the selected project directly, including shop-core through Play.
-  Matching tests outside the mapped projects appear as separate checks.
+  Sites and Play resolve `@hud-host` and `@shop-host` to the Play host modules.
+  The UI components project includes component, gallery and review DOM tests.
+  Build contracts, consumer tests and gallery HUD tests need separate checks.
+  A selected file with only skipped cases stays pending. A missing result
+  fails the group. Matching tests outside the mapped projects appear as
+  separate checks.
   Use the package checks separately for generated files, types and other hosts.
 - Catalyst workspace Rust files select a library module or integration target.
   The runner builds and lists the selected target before running matching tests.
@@ -420,7 +425,12 @@ or filter and the paths that selected it without building or running tests.
   A root module, custom module path or test in another crate can require an
   explicit Cargo command. Supply the [test services](../README.md#test) when
   needed. A test may skip its service-dependent assertions without them.
+  The message router's `livekit_e2e` target enables the `livekit` feature and
+  stays pending before compilation when `MESSAGE_ROUTER_LIVEKIT_SERVER_BIN`
+  or `CATALYST_TEST_DATABASE_URL` is missing.
 - Python tooling selects a changed unittest module or its matching test file.
+  Each selected file runs separately and needs at least one passing test.
+  Empty files and files with only skipped cases stay pending.
 
 The selector is a first check. Transitive imports, computed paths, shared
 setup, schema changes and other workspaces need individual review. A path
@@ -428,8 +438,9 @@ without a focused selection is printed for a separate check. The runner reports
 each group as passed, pending or failed. A failure leaves the remaining groups
 free to run. The command returns a nonzero status after the last group if
 anything failed or still needs a separate check.
-Markdown documentation outside Sites content is skipped. A clean checkout
-has nothing to run.
+Markdown under Sites content and `apps/dcl-scene-cli/` needs a separate
+check because it can be a build input. Other Markdown is skipped. A clean
+checkout has nothing to run.
 
 An invocation selects at most 20 files or Rust filters. A Cargo target with
 more than 100 matching cases stops after listing. Narrow a large selection
