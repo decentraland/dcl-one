@@ -10,6 +10,8 @@ import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
 import { ERROR_COPY, wrongNetworkText } from "@shop/checkout/lib/errors";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
 import { MULTICALL3 } from "@shop/model/multicall";
 import type { ManaWei } from "@shop/model/money";
@@ -27,6 +29,7 @@ import {
   nameResale,
   parcelResale,
   rental,
+  serverOffer,
   storeMint,
   storePrice,
   wearableResale,
@@ -46,7 +49,7 @@ import {
   resaleTrade,
   type FakeHandlers,
 } from "../fakes";
-import { getCouponManagerForTrade } from "../lib/marketplace";
+import { getCouponManagerForTrade, getLatestOffChainMarketplaceContract } from "../lib/marketplace";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./encoding";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { reviewCart, resolveLine, liveResolvers, partitionReservations, couponForTrade, classifyTrade, classifyStoreMint, isLineBuyable, tradeManaPrice, type ResolvedLine, type SettlementResolvers } from "./cart";
@@ -2333,6 +2336,38 @@ describe("a listing that ended while its purchase was open", () => {
     expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, gasless: false } }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE } });
     expect(asked(h)).toEqual([]);
     nothingSent(h);
+  });
+
+  it("a resale on Ethereum: asks its buyer for nothing once it ended, authorized or not", async () => {
+    Object.defineProperty(navigator, "locks", { value: createFakeLocks(), configurable: true });
+    onTestFinished(() => void Reflect.deleteProperty(navigator, "locks"));
+    const chainId = CHAIN.ETHEREUM;
+    const contract = evmAddress(getLatestOffChainMarketplaceContract(chainId).address);
+    const manaWei = (10n ** 18n) as ManaWei;
+    const offer = serverOffer({ asset: tokenAsset(chainId, BOOK.collection, TOKEN), kind: "wearable", sale: "secondary", price: { manaWei }, venues: { mana: { chainId, contract } }, call: { kind: "accept" } }, web3());
+    const received = [{ assetType: ASSET_TYPE.ERC20, contractAddress: requireContracts(chainId).mana.address, amount: String(manaWei), extra: "0x" as const, beneficiary: BOOK.reseller }];
+    const trade = resaleTrade({ chainId, contract, network: "ETHEREUM", received });
+    const open = async (authorized: boolean) => {
+      const h = await harness({ method: "mana", offer, resolvers: { trade: async () => trade } });
+      h.wallet.chainId = chainId;
+      if (authorized) h.chain.allowances.set(`${chainId}:${BOOK.buyer}:${contract}`, 10n ** 20n);
+      return h;
+    };
+    // While it stands, the buyer's wallet is asked to send it.
+    const standing = await open(true);
+    standing.wallet.next = "reject";
+    expect(await runGroup(standing.deps, standing.group, standing.resolved)).toMatchObject({ status: "failed", failure: { kind: "rejected" } });
+    expect(asked(standing).map((r) => r.method)).toEqual(["eth_sendTransaction"]);
+    for (const authorized of [true, false]) {
+      const h = await open(authorized);
+      end(h, contract);
+      const requestApproval = vi.fn(async () => true);
+      expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE, final: true } });
+      expect(h.chain.calls.filter((c) => c.to === MULTICALL3).map((c) => c.chainId)).toEqual([chainId]);
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(asked(h)).toEqual([]);
+      nothingSent(h);
+    }
   });
 
   it("stops a discounted item whose discount ended", async () => {
