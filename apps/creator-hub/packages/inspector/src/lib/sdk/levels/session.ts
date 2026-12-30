@@ -419,8 +419,8 @@ export function createLevelSession(
     place,
 
     /**
-     * Adds a level from outside the scene and places a copy of it, as one undo step. Returns the
-     * copy.
+     * Adds a level from outside the scene and places a copy of it, as one undo step. When the scene
+     * has that level, it is a copy of the scene's. Returns the copy.
      */
     placeIncoming: (
       id: string,
@@ -431,7 +431,10 @@ export function createLevelSession(
       enqueue(async () => {
         checkParent(parent);
         let top!: Entity;
-        await bring(prepare, () => (top = place(id, position, parent)));
+        const edit = () => void (top = place(id, position, parent));
+        if (!state.isLoaded) await load();
+        if (state.levels.has(id)) await update(state.levels, new Map(), { edit });
+        else await bring(prepare, edit);
         return top;
       }),
 

@@ -67,11 +67,15 @@ function loadComposite(composite: CompositeJson): IEngine {
       },
     },
   );
-  if (composite.components.some(({ name }) => OLD_VERSIONS.has(name))) {
-    migrateAssetPacksComponents(engine);
-    migrateInspectorComponents(engine);
-  }
+  migrateComponents(engine, composite);
   return engine;
+}
+
+/** Gives the components of `composite`, which are in the engine, the fields they have now. */
+export function migrateComponents(engine: IEngine, { components }: CompositeJson) {
+  if (!components.some(({ name }) => OLD_VERSIONS.has(name))) return;
+  migrateAssetPacksComponents(engine);
+  migrateInspectorComponents(engine);
 }
 
 /** What copies are made of. Read again after a change to the engine of a level. */

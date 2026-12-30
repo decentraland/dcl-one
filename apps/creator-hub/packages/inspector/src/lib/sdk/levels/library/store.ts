@@ -25,7 +25,7 @@ const OLD_PREFIX = '~old-';
 /** What another window left behind. A younger one can still be at work. */
 const LEFTOVER_AGE_MS = 60 * 60 * 1000;
 
-type LibraryFs = FileSystemInterface & Required<Pick<FileSystemInterface, 'move' | 'trash'>>;
+export type LibraryFs = FileSystemInterface & Required<Pick<FileSystemInterface, 'move' | 'trash'>>;
 
 /** Whether the host has the folder, and what it takes to change it safely. */
 export const hasLibrary = (fs: FileSystemInterface | undefined): fs is LibraryFs =>
@@ -82,6 +82,8 @@ export type LevelStore = ReturnType<typeof createStore>;
 
 /** The levels of the user on disk. Another window can change them at any time. */
 export function createStore(fs: LibraryFs) {
+  /** The level of each folder, as it was last read. */
+  const known = new Map<string, string>();
   const pathOf = (...names: string[]) => [LIBRARY_DIR, ...names].join('/');
 
   const list = async (path: string) => {
@@ -122,16 +124,32 @@ export function createStore(fs: LibraryFs) {
           parseLevelFile(decode(await fs.readFile(pathOf(folder, LEVELS_DIR, name, FILE_NAME)))),
         ),
     );
+    known.set(folder, file.id);
     return { id: file.id, name: file.name, folder, parts: countParts(file), file, inner, hashes };
+  };
+
+  const listFolders = async () =>
+    (await list(LIBRARY_DIR))
+      .filter(({ isDirectory, name }) => isDirectory && !name.startsWith('.'))
+      .map(({ name }) => name)
+      .sort();
+
+  /** The folders with the level of that id. Only reads the ones that can have it. */
+  const findFolders = async (id: string): Promise<string[]> => {
+    const folders = (await listFolders()).filter(
+      name => !name.startsWith(NEW_PREFIX) && (known.get(name) ?? id) === id,
+    );
+    const levels = await Promise.all(folders.map(name => readFolder(name).catch(() => null)));
+    const isOld = (name: string) => name.startsWith(OLD_PREFIX);
+    return folders
+      .filter((_, index) => levels[index]?.id === id)
+      .sort((a, b) => Number(isOld(a)) - Number(isOld(b)));
   };
 
   const read = async (): Promise<MyLevels> => {
     const levels = new Map<string, MyLevel>();
     const problems: MyLevels['problems'] = [];
-    const folders = (await list(LIBRARY_DIR))
-      .filter(({ isDirectory, name }) => isDirectory && !name.startsWith('.'))
-      .map(({ name }) => name)
-      .sort();
+    const folders = await listFolders();
     const isOld = (name: string) => name.startsWith(OLD_PREFIX);
     const current = folders.filter(name => !name.startsWith(NEW_PREFIX) && !isOld(name));
     const results = await Promise.allSettled(current.map(readFolder));
@@ -206,43 +224,60 @@ export function createStore(fs: LibraryFs) {
 
     /**
      * Writes a level with all it needs, whole or not at all. It takes the place of the one with the
-     * same id, unless `isNew`: then that one stays, which another window wrote just now.
+     * same id, unless `isNew`: then that one stays, which another window wrote just now. Returns
+     * the one that is there.
      */
     async write(
       content: Pick<LevelPackage, 'levels' | 'main' | 'files'>,
       pictures: ReadonlyMap<string, Uint8Array>,
       { isNew = false }: { isNew?: boolean } = {},
-    ): Promise<void> {
+    ): Promise<MyLevel> {
+      const { id, name } = content.main;
       const folder = getTemporaryName(NEW_PREFIX);
       try {
         await writeContents(folder, content, pictures);
-        const before = (await read()).levels.get(content.main.id);
-        if (before && isNew) return await tidy(folder);
-        if (!before) return void (await settle(folder, content.main.name));
+        const [before] = await findFolders(id);
+        if (before !== undefined && isNew) {
+          await tidy(folder);
+          return await readFolder(before);
+        }
+        if (before === undefined) {
+          const own = await settle(folder, name);
+          // Another window can have written the same one in the meantime. Both keep the first.
+          const [first] = isNew ? await findFolders(id) : [own];
+          if (first !== own) await tidy(own);
+          return await readFolder(first);
+        }
         const old = getTemporaryName(OLD_PREFIX);
-        await fs.move(pathOf(before.folder), pathOf(old));
+        await fs.move(pathOf(before), pathOf(old));
+        let own: string;
         try {
-          await settle(folder, content.main.name);
+          own = await settle(folder, name);
         } catch (error) {
-          await fs.move(pathOf(old), pathOf(before.folder));
+          await fs.move(pathOf(old), pathOf(before));
           throw error;
         }
         await tidy(old);
+        return await readFolder(own);
       } catch (error) {
         await tidy(folder);
         throw error;
       }
     },
 
-    async rename({ folder, file }: MyLevel, name: string): Promise<void> {
+    async rename({ folder, file }: MyLevel, name: string): Promise<MyLevel> {
       const { content } = copyLevel(openLevel('', file), { name });
       const next = pathOf(folder, `${NEW_PREFIX}${FILE_NAME}`);
       await fs.writeFile(next, content as Buffer);
       await fs.move(next, pathOf(folder, FILE_NAME));
+      return await readFolder(folder);
     },
 
     /** Moves it to the trash of the system. */
-    remove: ({ folder }: Pick<MyLevel, 'folder'>) => fs.trash(pathOf(folder)),
+    async remove({ folder }: Pick<MyLevel, 'folder'>): Promise<void> {
+      await fs.trash(pathOf(folder));
+      known.delete(folder);
+    },
 
     /** The level and the ones that came along, each after the ones it has copies of. */
     openLevels: ({ file, inner }: MyLevel): { main: Level; levels: Map<string, Level> } => {

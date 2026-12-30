@@ -34,7 +34,7 @@ export class LevelFilesError extends Error {}
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /** An address such as `https:` or `data:`. */
-const isAddress = (text: string) => /^([a-z][a-z\d+.-]*:|\/\/)/i.test(text);
+export const isAddress = (text: string) => /^([a-z][a-z\d+.-]*:|\/\/)/i.test(text);
 
 /** The path of the file that a text stands for, or null when it can't be one. */
 export type ToPath = (text: string, kind: TextKind) => string | null;

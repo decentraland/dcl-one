@@ -468,6 +468,15 @@ export function createDocuments(options: Options) {
     refresh();
   };
 
+  /** Gives levels of the scene the version from outside, also the ones that are open. */
+  const replace = async (prepare: Parameters<LevelSession['replace']>[0]) => {
+    await settleEdits();
+    // Undo takes it back there, for all of them.
+    await activate(null);
+    await write(() => session.replace(prepare));
+    await followFiles({ isOwn: true });
+  };
+
   /** Shows a level alone for as long as it takes to get a picture. Null while the scene runs. */
   const takePicture = async (level: Level) => {
     const isPlaying = scene.renderer.sceneRun?.isRunning();
@@ -568,6 +577,7 @@ export function createDocuments(options: Options) {
     findUser,
     /** Closes its tab and deletes it. Returns its copies, which are ordinary entities now. */
     remove: (id: string) => enqueue(() => remove(id)),
+    replace: (prepare: Parameters<LevelSession['replace']>[0]) => enqueue(() => replace(prepare)),
     /** Null where that can't be. */
     takePicture: (level: Level) => enqueue(() => takePicture(level)),
     async setPicture(id: string, picture: Uint8Array) {

@@ -7,6 +7,12 @@ export const PICTURE_BACKDROP = '#35424f';
 
 const getFileName = (id: string) => `${id.replace(/[^\w-]/g, '_')}.jpg`;
 
+/** The picture of a level of the scene, or null when it has none. */
+export async function readPicture(fs: FileSystemInterface, id: string): Promise<Uint8Array | null> {
+  const path = `${EDITOR_DIR}/${getFileName(id)}`;
+  return (await fs.existFile(path)) ? await fs.readFile(path) : null;
+}
+
 /** The pictures on the cards. They are the editor's own files, no part of the scene. */
 export function createPictures(fs: FileSystemInterface) {
   let urls: ReadonlyMap<string, string> = new Map();

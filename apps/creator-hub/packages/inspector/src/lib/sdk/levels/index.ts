@@ -16,3 +16,5 @@ export type { CopyStatus, LevelSession, LevelsState } from './session';
 export { createLevelSession, EMPTY_STATE } from './session';
 export { findCreateProblem } from './create';
 export { areLevelsEnabled, canHoldChildren, canRearrange, getSelectedCopy } from './switch';
+export type { MyLevels, MyLevelsState, PlaceResult, SaveResult } from './library/my-levels';
+export { canHaveMyLevels, createMyLevels, NO_MY_LEVELS } from './library/my-levels';

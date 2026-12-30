@@ -1,0 +1,411 @@
+import type { Entity } from '@dcl/ecs';
+import type { AssetComposite } from '@dcl/asset-packs';
+import { ActionType, ComponentName } from '@dcl/asset-packs';
+
+import type { Storage } from '../../../logic/storage';
+import { createInMemoryStorage } from '../../../logic/storage';
+import { createCustomAsset } from '../../operations/create-custom-asset';
+import { ROOT } from '../../tree';
+import { addDoor, DOOR_FILES, listFiles, openScene } from './library.testing';
+import type { TestScene } from './library.testing';
+import type { MyLevels } from './my-levels';
+import { createMyLevels, LOST_REFERENCES_NOTE } from './my-levels';
+import { hasLibrary } from './store';
+
+const AT = { x: 1, y: 0, z: 1 };
+const PICTURE = new Uint8Array([1, 2]);
+
+/** What the levels that are open in tabs give: none of them is, unless a test says so. */
+function createTabs(scene: TestScene) {
+  const pictures = new Map<string, Uint8Array>();
+  const dirty = new Map<string, string>();
+  return {
+    pictures,
+    dirty,
+    getState: () => ({
+      tabs: [...dirty].map(([id, name]) => ({ id, name, isDirty: true, from: null })),
+      active: null,
+      pictures: new Map(),
+    }),
+    isDirty: async (id: string) => dirty.has(id),
+    replace: scene.session.replace,
+    setPicture: async (id: string, picture: Uint8Array) => void pictures.set(id, picture),
+  };
+}
+
+async function openMyLevels(scene: TestScene) {
+  if (!hasLibrary(scene.fs)) throw new Error('No library');
+  const tabs = createTabs(scene);
+  const mine = createMyLevels({
+    fs: scene.fs,
+    session: scene.session,
+    documents: tabs,
+    drawThumbnail: async () => PICTURE,
+  });
+  await mine.load();
+  return { mine, tabs };
+}
+
+type ItemOptions = { id?: string; name?: string; files?: Record<string, string> };
+
+const write = (shared: Storage, path: string, content: unknown) =>
+  shared.writeFile(
+    path,
+    Buffer.from(typeof content === 'string' ? content : JSON.stringify(content)),
+  );
+
+async function addItem(
+  shared: Storage,
+  folder: string,
+  composite: unknown,
+  { id = folder, name = folder, files = {} }: ItemOptions = {},
+) {
+  for (const [path, content] of Object.entries(files)) {
+    await write(shared, `custom/${folder}/${path}`, content);
+  }
+  await write(shared, `custom/${folder}/composite.json`, composite);
+  await write(shared, `custom/${folder}/thumbnail.png`, 'png');
+  await write(shared, `custom/${folder}/data.json`, { id, name, category: 'custom', tags: [] });
+}
+
+const compositeOf = (components: Record<string, Record<string, unknown>>): AssetComposite => ({
+  version: 1,
+  components: Object.entries(components).map(([name, data]) => ({
+    name,
+    data: Object.fromEntries(Object.entries(data).map(([entity, json]) => [entity, { json }])),
+  })),
+});
+
+const LAMP = compositeOf({ 'core::GltfContainer': { 0: { src: '{assetPath}/lamp.glb' } } });
+const LAMP_FILES = { 'lamp.glb': 'lamp' };
+
+describe('My levels', () => {
+  let shared: Storage;
+  let scene: TestScene;
+  let mine: MyLevels;
+
+  const getNames = () => [...mine.getState().levels.values()].map(({ name }) => name).sort();
+  const getReason = (id: string) => mine.getState().failed.find(item => item.id === id)?.reason;
+
+  beforeEach(async () => {
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: () => `blob:${crypto.randomUUID()}`,
+      revokeObjectURL: () => {},
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    shared = createInMemoryStorage();
+    scene = await openScene(DOOR_FILES, shared);
+    ({ mine } = await openMyLevels(scene));
+  });
+
+  afterEach(() => {
+    mine.dispose();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  describe('when the user has custom items', () => {
+    it('should make a level of each, and leave the items as they are', async () => {
+      await addItem(shared, 'lamp', LAMP, { name: 'Lamp', files: LAMP_FILES });
+      const before = await listFiles(shared, 'custom');
+      await mine.convertItems();
+
+      expect(mine.getState()).toMatchObject({ failed: [], hasNotice: true });
+      expect(mine.getState().levels.get('lamp')).toMatchObject({ name: 'Lamp', parts: 1 });
+      expect(mine.getState().pictures.has('lamp')).toBe(true);
+      expect(await listFiles(shared)).toEqual([
+        'my-levels/converted.json',
+        'my-levels/lamp/files.json',
+        'my-levels/lamp/files/lamp.glb',
+        'my-levels/lamp/level.json',
+        'my-levels/lamp/picture.jpg',
+      ]);
+      expect(await listFiles(shared, 'custom')).toEqual(before);
+    });
+
+    it('should place what the item had, and be the same as in My levels', async () => {
+      await addItem(shared, 'lamp', LAMP, { name: 'Lamp', files: LAMP_FILES });
+      await mine.convertItems();
+      const { top } = await mine.place('lamp', AT);
+
+      expect(scene.GltfContainer.get(top).src).toBe('assets/levels/lamp/files/lamp.glb');
+      expect(await scene.read('assets/levels/lamp/files/lamp.glb')).toBe('lamp');
+      expect(mine.getState().isSame.get('lamp')).toBe(true);
+    });
+
+    it('should convert what the editor makes of a group with a script and actions', async () => {
+      const door = addDoor(scene);
+      const button = scene.operations.addChild(ROOT, 'Button');
+      const Triggers = scene.engine.getComponent(ComponentName.TRIGGERS) as never as {
+        create: (entity: Entity, value: unknown) => void;
+      };
+      scene.Actions.create(door, {
+        id: 7,
+        value: [
+          {
+            name: 'Creak',
+            type: ActionType.PLAY_SOUND,
+            jsonPayload: JSON.stringify({ src: 'assets/sounds/creak.mp3', loop: false }),
+          },
+        ],
+      });
+      Triggers.create(button, {
+        value: [{ type: 'on_click', conditions: [], actions: [{ id: 7, name: 'Creak' }] }],
+      });
+      await scene.operations.dispatch();
+      const { composite, resources } = createCustomAsset(scene.engine)([door, button]);
+      expect(resources).toHaveLength(3);
+      await addItem(shared, 'door', JSON.parse(JSON.stringify(composite)), {
+        // Items never brought along what a script imports.
+        files: {
+          'models/door.gltf': JSON.stringify({ asset: { version: '2.0' } }),
+          'sounds/creak.mp3': 'creak',
+          'scripts/Door.ts': DOOR_FILES['assets/scripts/Door.ts'].replace(/import .*lib.*\n/, ''),
+        },
+      });
+      await mine.convertItems();
+      expect(mine.getState().failed).toEqual([]);
+
+      const other = await openScene({}, shared);
+      const { mine: others } = await openMyLevels(other);
+      await others.place('door', AT);
+      const [[owner, actions]] = [...other.engine.getEntitiesWith(other.Actions)];
+      expect(JSON.parse(actions.value[0].jsonPayload).src).toBe(
+        'assets/levels/door/files/sounds/creak.mp3',
+      );
+      const [[, triggers]] = [
+        ...other.engine.getEntitiesWith(other.engine.getComponent(ComponentName.TRIGGERS)),
+      ] as never as [[Entity, { value: { actions: { id: number }[] }[] }]];
+      expect(triggers.value[0].actions[0].id).toBe(actions.id);
+      expect(other.Script.get(owner).value[0].path).toBe(
+        'assets/levels/door/files/scripts/Door.ts',
+      );
+      expect(others.getState().isSame.get('door')).toBe(true);
+    });
+
+    it('should clear what points at an entity of another scene, and say so', async () => {
+      const layout = {
+        params: { target: { type: 'entity', value: 530 }, count: { type: 'number', value: 530 } },
+        actions: [],
+      };
+      await addItem(
+        shared,
+        'switch',
+        compositeOf({
+          [ComponentName.SCRIPT]: {
+            0: {
+              value: [{ path: '{assetPath}/a.ts', priority: 0, layout: JSON.stringify(layout) }],
+            },
+          },
+        }),
+        {
+          files: {
+            'a.ts': `import { Entity } from '@dcl/sdk/ecs'
+export class A { constructor(public src: string, public entity: Entity, public target: Entity, public count: number) {} }`,
+          },
+        },
+      );
+      await mine.convertItems();
+      expect(mine.getState().failed).toEqual([]);
+      expect(mine.getState().notes.get('switch')).toBe(LOST_REFERENCES_NOTE);
+
+      const { top } = await mine.place('switch', AT);
+      const { params } = JSON.parse(scene.Script.get(top).value[0].layout!);
+      expect(params.target.value).toBe(0);
+      expect(params.count.value).toBe(530);
+    });
+
+    it.each([
+      ['has nothing in it', compositeOf({}), 'There is nothing in it'],
+      ['can’t be read', '{', 'Its files can’t be read'],
+      ['names a file that is missing', LAMP, 'lamp.glb is missing'],
+      [
+        'has a component that the editor doesn’t know',
+        compositeOf({ 'x::Nope': { 0: { a: 1 } } }),
+        'It uses “x::Nope”, which this version of the editor doesn’t know',
+      ],
+    ])('should refuse one that %s, with the reason', async (_, composite, reason) => {
+      await addItem(shared, 'bad', composite, { name: 'Bad' });
+      await addItem(shared, 'lamp', LAMP, { files: LAMP_FILES });
+      await mine.convertItems();
+      expect(getNames()).toEqual(['lamp']);
+      expect(mine.getState().failed).toEqual([{ id: 'bad', name: 'Bad', reason }]);
+      expect((await listFiles(shared)).filter(path => path.includes('bad'))).toEqual([]);
+      expect((await listFiles(shared)).filter(path => path.includes('~'))).toEqual([]);
+    });
+
+    it('should convert one that was put right on another try', async () => {
+      await addItem(shared, 'lamp', LAMP);
+      await mine.convertItems();
+      expect(await mine.retry('lamp')).toBe(false);
+      await write(shared, 'custom/lamp/lamp.glb', 'lamp');
+      expect(await mine.retry('lamp')).toBe(true);
+      expect(mine.getState().failed).toEqual([]);
+    });
+
+    it('should not show one again that was hidden', async () => {
+      await addItem(shared, 'lamp', LAMP);
+      await mine.convertItems();
+      await mine.hide('lamp');
+      expect(mine.getState().failed).toEqual([]);
+
+      const { mine: later } = await openMyLevels(scene);
+      await later.convertItems();
+      expect(later.getState().failed).toEqual([]);
+      expect(await shared.exists('custom/lamp/data.json')).toBe(true);
+    });
+
+    it('should not bring one back that was deleted, and add items made since', async () => {
+      await addItem(shared, 'lamp', LAMP, { files: LAMP_FILES });
+      await mine.convertItems();
+      await mine.remove('lamp');
+      await mine.closeNotice();
+      await addItem(shared, 'new', LAMP, { files: LAMP_FILES });
+
+      const { mine: later } = await openMyLevels(scene);
+      await later.convertItems();
+      expect([...later.getState().levels.keys()]).toEqual(['new']);
+      expect(later.getState().hasNotice).toBe(false);
+    });
+
+    it('should have both of two folders with the same id', async () => {
+      await addItem(shared, 'a', LAMP, { id: 'lamp', files: LAMP_FILES });
+      await addItem(shared, 'b', LAMP, { id: 'lamp', files: LAMP_FILES });
+      await mine.convertItems();
+      expect([...mine.getState().levels.keys()].sort()).toEqual(['lamp', 'lamp-b']);
+    });
+
+    it('should have each once when two windows convert at the same time', async () => {
+      for (let index = 0; index < 5; index++) {
+        await addItem(shared, `lamp${index}`, LAMP, { files: LAMP_FILES });
+      }
+      const other = await openScene({}, shared);
+      const { mine: others } = await openMyLevels(other);
+      await Promise.all([mine.convertItems(), others.convertItems()]);
+      await mine.load();
+      expect(mine.getState()).toMatchObject({ problems: [], failed: [] });
+      expect(mine.getState().levels.size).toBe(5);
+      const files = await listFiles(shared);
+      expect(files.filter(path => path.endsWith('/level.json'))).toHaveLength(5);
+    });
+
+    it('should leave no half level when writing fails, and go on with the next', async () => {
+      await addItem(shared, 'a', LAMP, { files: LAMP_FILES });
+      await addItem(shared, 'b', LAMP, { files: LAMP_FILES });
+      const { writeFile } = scene.fs;
+      let hasFailed = false;
+      scene.fs.writeFile = async (path, content) => {
+        if (!hasFailed && path.endsWith('files.json')) {
+          hasFailed = true;
+          throw new Error('The disk is full');
+        }
+        return writeFile(path, content);
+      };
+      await mine.convertItems();
+      expect(getReason('a')).toBe('It could not be read. Try again');
+      expect((await listFiles(shared)).filter(path => !path.includes('/b/'))).toEqual([
+        'my-levels/converted.json',
+      ]);
+      expect(getNames()).toEqual(['b']);
+    });
+  });
+
+  describe('when a level of the scene is saved', () => {
+    let id: string;
+    let top: Entity;
+    let other: TestScene;
+    let others: MyLevels;
+    let tabs: ReturnType<typeof createTabs>;
+
+    beforeEach(async () => {
+      top = await scene.session.create([addDoor(scene)], 'Red Door');
+      id = scene.Link.get(top).level;
+      other = await openScene({}, shared);
+    });
+
+    const openOther = async () => ({ mine: others, tabs } = await openMyLevels(other));
+    const change = async () => {
+      scene.GltfContainer.getMutable(top).visibleMeshesCollisionMask = 2;
+      await scene.operations.dispatch();
+      await scene.session.applyToLevel(top);
+      await mine.compare();
+    };
+
+    it('should be there for another scene, with its picture', async () => {
+      await scene.fs.writeFile(`.editor/levels/${id}.jpg`, Buffer.from(PICTURE));
+      expect(await mine.save(id)).toEqual({ name: 'Red Door', isUpdate: false, named: [] });
+      expect(mine.getState().isSame.get(id)).toBe(true);
+
+      await openOther();
+      expect(await others.place(id, AT)).toMatchObject({ isOther: false });
+      expect(tabs.pictures.get(id)).toEqual(Buffer.from(PICTURE));
+    });
+
+    it('should differ after an edit, until it is saved again, under its name there', async () => {
+      await mine.save(id);
+      await mine.rename(id, 'Blue Door');
+      expect(mine.getState().isSame.get(id)).toBe(true);
+      await change();
+      expect(mine.getState().isSame.get(id)).toBe(false);
+      expect(await mine.save(id)).toMatchObject({ name: 'Blue Door', isUpdate: true });
+      expect(mine.getState().isSame.get(id)).toBe(true);
+      expect(getNames()).toEqual(['Blue Door']);
+    });
+
+    it('should place the scene’s one when that is another version, and say so', async () => {
+      await mine.save(id);
+      await openOther();
+      await others.place(id, AT);
+      await change();
+      await mine.save(id);
+      await others.load();
+      await others.compare();
+      expect(others.getState().isSame.get(id)).toBe(false);
+      expect(await others.place(id, AT)).toMatchObject({ isOther: true });
+
+      await others.get(id);
+      expect(others.getState().isSame.get(id)).toBe(true);
+      const masks = [...other.engine.getEntitiesWith(other.GltfContainer)].map(
+        ([, value]) => value.visibleMeshesCollisionMask,
+      );
+      expect(masks).toEqual([2, 2]);
+    });
+
+    it('should ask to save it first while it is open with changes', async () => {
+      await mine.save(id);
+      await openOther();
+      await others.place(id, AT);
+      tabs.dirty.set(id, 'Red Door');
+      const message = 'Red Door has changes that are not saved. Save or discard them first';
+      await expect(others.save(id)).rejects.toThrow(message);
+      await expect(others.get(id)).rejects.toThrow(message);
+    });
+
+    it('should stay in the scenes that have it when it is deleted', async () => {
+      await mine.save(id);
+      await openOther();
+      await others.place(id, AT);
+      await mine.remove(id);
+      expect((await listFiles(shared)).filter(path => path !== 'my-levels/converted.json')).toEqual(
+        [],
+      );
+      expect(other.session.getState().levels.has(id)).toBe(true);
+    });
+
+    it('should tell of the files that its code only names', async () => {
+      await scene.write('assets/images/map.png', 'map');
+      await scene.write(
+        'assets/lib/turn.ts',
+        `export const turn = (_: unknown) => 'assets/images/map.png'`,
+      );
+      expect(await mine.save(id)).toMatchObject({ named: ['assets/images/map.png'] });
+    });
+  });
+
+  it('should remember what was chosen for new levels', async () => {
+    await mine.setSavesNewLevels(true);
+    const { mine: later } = await openMyLevels(scene);
+    expect(later.getState().savesNewLevels).toBe(true);
+  });
+});
