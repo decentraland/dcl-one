@@ -356,7 +356,9 @@ Rust mutations covering publication, scan arithmetic, order and recovery.
 response preserves each member's ordered results, including overlapping
 members, duplicate logs and first-topic wildcards. Folding topic sets by
 address accepts exactly the union of the member predicates. This assumes
-the provider returns the complete filtered response.
+the provider returns the complete filtered response. `routing::pack` can
+widen the request afterwards. A Rust test checks that routing the wider
+response gives each member the same logs.
 
 The quantity proofs cover hexadecimal accumulation, zero padding and the
 signed database bound. [QuantityCases.lean](QuantityCases.lean) generates

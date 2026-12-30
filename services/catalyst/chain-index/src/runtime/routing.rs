@@ -1,5 +1,6 @@
 //! Combine compatible log filters and restore each member's input in source
-//! order. Pass the same ordered filters to [`union`] and [`route`].
+//! order. Pass the same ordered filters to [`union`] and [`route`]. [`pack`]
+//! may widen the combined read in between: [`route`] drops the rest.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -150,6 +151,58 @@ pub fn union(filters: &[&Filter]) -> Vec<LogGroup> {
             },
         })
         .collect()
+}
+
+/// The read of `groups` in as few requests of up to `chunk` addresses as
+/// their sizes allow: what is left of each group after its full requests goes
+/// into one group with the topics of them all, smallest first, while it fits
+/// one request. A read of any topic stays apart, since it would widen every
+/// address beside it.
+///
+/// The packed read also returns logs no member asked for, when a contract
+/// emits a topic another one is read for. A busy contract beside a common
+/// topic makes that expensive.
+pub fn pack(groups: Vec<LogGroup>, chunk: usize) -> Vec<LogGroup> {
+    let chunk = chunk.max(1);
+    let mut rests: Vec<(usize, usize)> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| (group.addresses.len() % chunk, i))
+        .filter(|&(rest, i)| rest != 0 && matches!(first_topics(&groups[i]), Ok(Some(_))))
+        .collect();
+    rests.sort_unstable();
+    let mut room = chunk;
+    let packed = rests
+        .iter()
+        .take_while(|(rest, _)| {
+            let fits = *rest <= room;
+            room -= if fits { *rest } else { 0 };
+            fits
+        })
+        .count();
+    if packed < 2 {
+        return groups;
+    }
+    let packed: BTreeSet<usize> = rests[..packed].iter().map(|&(_, i)| i).collect();
+    let (mut addresses, mut topics) = (Vec::new(), BTreeSet::new());
+    let mut read = Vec::with_capacity(groups.len());
+    for (i, mut group) in groups.into_iter().enumerate() {
+        if packed.contains(&i)
+            && let Ok(Some(first)) = first_topics(&group)
+        {
+            let full = group.addresses.len() / chunk * chunk;
+            addresses.extend(group.addresses.split_off(full));
+            topics.extend(first);
+        }
+        if !group.addresses.is_empty() {
+            read.push(group);
+        }
+    }
+    read.push(LogGroup {
+        addresses,
+        topics: json!([topics]),
+    });
+    read
 }
 
 #[cfg(test)]
@@ -311,6 +364,66 @@ mod tests {
             );
         }
         assert!(shares.next().is_none());
+    }
+
+    /// Packing saves the requests of the small groups, reads every address
+    /// once, returns at least what the exact read does, and routes the same.
+    #[test]
+    fn a_packed_read_takes_fewer_requests_and_routes_the_same_logs() {
+        let name = |n: usize| format!("0x{n:040x}");
+        let names: Vec<String> = (0..30).map(name).collect();
+        let pick = |range: std::ops::Range<usize>| -> Vec<&str> {
+            names[range].iter().map(String::as_str).collect()
+        };
+        let members = [
+            vec![group(&pick(0..23), json!([["0xt1", "0xt2"]]))],
+            vec![
+                group(&pick(0..23), json!([["0xt3"]])),
+                group(&pick(23..24), json!([["0xt4"]])),
+            ],
+            vec![group(&pick(24..26), json!(["0xt1"]))],
+            vec![group(&pick(26..29), json!([["0xt5"]]))],
+            vec![group(&pick(29..30), json!([]))],
+        ];
+        let filters: Vec<Filter> = members.iter().map(|m| filter_of(m).unwrap()).collect();
+        let filters: Vec<&Filter> = filters.iter().collect();
+        let mut logs = Vec::new();
+        for (n, address) in names.iter().enumerate() {
+            for topic in ["0xt1", "0xt2", "0xt3", "0xt4", "0xt5", "0xt6"] {
+                logs.push(log(address, topic, n as u64));
+            }
+        }
+        let read = |groups: &[LogGroup]| -> Vec<RpcLog> {
+            let taken = logs.iter().filter(|l| reference(groups, l));
+            taken.cloned().collect()
+        };
+        let exact = union(&filters);
+        for (chunk, before, after) in [
+            (1_000, 5, 2),
+            (10, 7, 4),
+            (4, 10, 9),
+            (3, 12, 11),
+            (1, 30, 30),
+        ] {
+            let packed = pack(union(&filters), chunk);
+            let requests = |g: &[LogGroup]| crate::logs::requests_for(g, chunk);
+            assert_eq!(
+                (requests(&exact), requests(&packed)),
+                (before, after),
+                "{chunk}"
+            );
+            let mut seen: Vec<&String> = packed.iter().flat_map(|g| &g.addresses).collect();
+            seen.sort();
+            assert_eq!(seen, names.iter().collect::<Vec<_>>(), "{chunk}");
+            assert_eq!(
+                route(read(&packed), &filters).collect::<Vec<_>>(),
+                route(read(&exact), &filters).collect::<Vec<_>>(),
+                "{chunk}"
+            );
+            // The address read for any topic is still the only such one.
+            let open = packed.iter().filter(|g| g.topics == json!([]));
+            assert_eq!(open.map(|g| g.addresses.len()).sum::<usize>(), 1);
+        }
     }
 
     #[test]

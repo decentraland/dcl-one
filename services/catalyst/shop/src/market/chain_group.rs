@@ -1,10 +1,11 @@
 //! The shared walk: projections of one network, read from one endpoint and
 //! standing at the same checkpoint, walk their windows together. Each
 //! window is read once for all of them (an address two of them read is
-//! asked once, with the union of their first topics) and every log goes to
-//! each projection whose own filter takes it; each projection then commits
-//! its share with its own cursor advance, fenced by its own owner, in a fixed
-//! order (nft before sales, which derives a sale's seller from it).
+//! asked once, with the union of their first topics, and small groups share
+//! a request) and every log goes to each projection whose own filter takes
+//! it; each projection then commits its share with its own cursor advance,
+//! fenced by its own owner, in a fixed order (nft before sales, which derives
+//! a sale's seller from it).
 //!
 //! What stays a projection's own: its gate, its claim, the opening of its
 //! pass (binding, reorg check), its filters, its commit and its close (the
@@ -45,7 +46,7 @@ use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
 use crate::chain_index::portal::compare::AcceptedView;
 use crate::chain_index::portal::shadow::{Shadow, Shadowed};
 use crate::chain_index::rpc::Rpc;
-use crate::chain_index::runtime::routing::{Filter, RequiresSolo, filter_of, route, union};
+use crate::chain_index::runtime::routing::{Filter, RequiresSolo, filter_of, pack, route, union};
 use crate::chain_index::runtime::walker;
 use crate::jobs::LeaseControl;
 
@@ -562,7 +563,7 @@ pub async fn walk_together(
             .iter()
             .map(|w| w.filter.as_ref().expect("set above"))
             .collect();
-        let groups = union(&filters);
+        let groups = pack(union(&filters), chunk);
         let extends = &walking[0].expected;
         let read = walker::read_window(
             &source,
