@@ -107,8 +107,8 @@ type Phase =
   | { kind: "steps"; at: At }
   /** `checking`: the token and its listing are read again, and nothing was asked yet. `at`: the step it was pressed in, which stays on screen. */
   | { kind: "working"; step: Step; checking?: boolean; at?: At }
-  /** The relay sent nothing of the cancellation: the wallet may send it and pay the fee. */
-  | { kind: "pays"; offer: PayOffer }
+  /** The relay sent nothing of `step` (the permission, or taking the listing down): the wallet may send it and pay the fee. */
+  | { kind: "pays"; step: Step; offer: PayOffer }
   /** A step before the listing is still confirming: nothing was listed. */
   | { kind: "pending"; step: "cancel" | "approve"; txHash: string }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
@@ -199,8 +199,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   // That listing may be sold or gone already: nothing is said of it.
   if (stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />);
   if (error instanceof MetaTransactionError) {
-    const offer = step === "cancel" && !relaysOnly ? payOffer(error) : null;
-    if (offer) return { kind: "pays", offer };
+    const offer = (step === "cancel" || step === "approve") && !relaysOnly ? payOffer(error) : null;
+    if (offer) return { kind: "pays", step, offer };
     const limit = relayLimitText(error);
     return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
@@ -305,10 +305,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   lost.current = !owner && !moved;
   const attempts = useReviewAttempts(changed || moved || !owner);
   const chainId = token.chainId as ChainId;
-  // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
+  // Off Polygon the wallet sends the approval, and what takes a listing down, itself.
   // An email account never does: what the relay can't take, it doesn't sell.
   const classic = replaces && current.kind === "order";
-  const pays = !relaysOnly && (!isPolygon(chainId) || classic);
+  const pays = !relaysOnly && !isPolygon(chainId);
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
   const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token));
@@ -483,7 +483,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
       const given = await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
-        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, onMissing: turnedOff, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized }),
+        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, onMissing: turnedOff, beforeAsk, onAsk: () => go("approve"), shown: resale ? notice : at === "authorize", given: authorized, paid: paid && at === "authorize" }),
       );
       if (at === "authorize") {
         setAuthorized(true);
@@ -525,6 +525,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             // What the account confirmed: this token's order on its book, which the read above found to be the one reviewed.
             const cancellation = bound({ kind: "orderCancel", account: account.toLowerCase(), chainId, venue: order.marketplaceAddress.toLowerCase(), contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) });
             await removeOrderOnce(target, intentProvider(provider, cancellation, () => review.live()), { order, review, wait });
+          } else if (isPolygon(chainId) && !paid) {
+            await removeOrderOnce(target, provider, { order, review, wait });
           } else {
             await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait })));
           }
@@ -855,12 +857,12 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           testId="shop-sell-pays"
           chainId={chainId as ChainId}
           offer={phase.offer}
-          unavailable="The current listing couldn't be taken down with no network fee, so it's still on."
+          unavailable={phase.step === "approve" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "The current listing couldn't be taken down with no network fee, so it's still on."}
           disabled={!ready}
           onLater={onClose}
-          send={() => void list({ paid: true })}
+          send={() => void list({ paid: true, at: phase.step === "approve" ? "authorize" : undefined })}
           readTimeoutMs={wait?.readTimeoutMs}
-          after={<DialogHint>The current listing stays on until it&apos;s taken down. Then you sign the new one.</DialogHint>}
+          after={<DialogHint>{phase.step === "approve" ? "This only authorizes the Marketplace. You sign the listing in the next step." : <>The current listing stays on until it&apos;s taken down. Then you sign the new one.</>}</DialogHint>}
         >
           {asset}
         </PayFeeBody>

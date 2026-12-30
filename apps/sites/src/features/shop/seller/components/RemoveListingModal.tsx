@@ -172,8 +172,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     (!!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice))) ||
     (book.isSuccess && !orders.some((row) => recovery ? sameOrder(row, recovery) : sameListing(orderRef(row), initial)));
   const attempts = useReviewAttempts(moved || changed);
-  // An email account takes everything down through the relay, with no fee.
-  const relayed = !!listing && isPolygon(token.chainId) && (listing.kind === "trade" || relaysOnly);
+  const relayed = !!listing && isPolygon(token.chainId);
   const signer = useRemoveBlock(token, changed, !relaysOnly && !!listing && !relayed, !!recovery, managed, emailTradingStopped(relaysOnly, trading, token));
   // An email account's in-app wallet asks nobody, so the listing is read and matched to its list before the press: what the
   // account confirms is that one listing.
@@ -290,6 +289,8 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           const cancellation = forResale(confirmIntent({ kind: "orderCancel", account: account.toLowerCase(), chainId: token.chainId as ChainId, venue: read.reviewed.venue, contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) }), resale);
           const confirmed = review;
           txHash = await removeOrderOnce(target, intentProvider(provider, cancellation, () => confirmed.live()), { order, review: confirmed, wait }, retry, answered);
+        } else if (relayed && mode !== "direct") {
+          txHash = await removeOrderOnce(target, provider, { order, review, wait }, retry, answered);
         } else {
           txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
         }

@@ -8,7 +8,6 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { pageLocks } from "@web-core/web-lock";
 import { DialogButton, DialogLinkButton } from "../../checkout/components/CheckoutDialog";
 import type { Block } from "../../market/components/tokenDialog";
-import { useRelaysOnly } from "../../market/components/kit";
 import { endOf, readReceipt, useTxWatch } from "../../market/components/useTxWatch";
 import { readContract } from "../../market/lib/rpc";
 import { CANCELLED_SIGNATURES_ABI, tradeSignatureKeys } from "../../market/lib/tradeSignatureKeys";
@@ -68,9 +67,9 @@ export class OtherOrderRemovedError extends Error {
 }
 
 /**
- * Takes an email account's on-chain order down through the relay, once (`removeOnce`). The call names only the token, so it
- * counts as the order's removal only when the receipt names that order. `provider`: the in-app wallet, bound to this
- * cancellation as confirmed. `onAnswered`: it signed it.
+ * Takes an on-chain order down through the relay, once (`removeOnce`). The call names only the token, so it counts as the
+ * order's removal only when the receipt names that order. `provider`: an email account's is bound to this cancellation as
+ * confirmed. `onAnswered`: it signed it.
  */
 export function removeOrderOnce(target: Target, provider: Eip1193Provider, step: { order: SellerOrder; review: ReviewToken; wait?: WaitOptions }, retry?: CancellationAttempt, onAnswered?: () => void): Promise<string> {
   return removeOnce(target, async (onSubmitted, reserveNonce) => {
@@ -129,7 +128,6 @@ export function useRemovalBlock(token: Token, target: Target | null, manage?: ()
   removed?: boolean; retry?: CancellationAttempt;
 }) | null {
   const attempt = useCancellationAttempt(target?.key);
-  const relaysOnly = useRelaysOnly();
   const watching = attempt?.status === "pending" || attempt?.status === "unknown";
   const lock = watching && !manage ? target?.lock : undefined;
   const [available, setAvailable] = useState<string>();
@@ -168,7 +166,7 @@ export function useRemovalBlock(token: Token, target: Target | null, manage?: ()
       text: retry ? <>{retry.hash
         ? "The network hasn't confirmed the earlier request to remove this listing."
         : "We couldn't tell if an earlier request to remove this listing was sent."} Check My items first. If the item is still for sale, you can try again.
-        {(target.listing.kind === "order" && !relaysOnly) || !isPolygon(token.chainId) ? " If the earlier request also goes through, you may pay the network fee twice." : null}</> : inProgress,
+        {!isPolygon(token.chainId) ? " If the earlier request also goes through, you may pay the network fee twice." : null}</> : inProgress,
       action: <>
         {url ? <DialogLinkButton variant="secondary" href={url} target="_blank" rel="noreferrer">View transaction</DialogLinkButton> : null}
         {manage ? <DialogButton variant="primary" onClick={manage}>Manage listings</DialogButton> : null}

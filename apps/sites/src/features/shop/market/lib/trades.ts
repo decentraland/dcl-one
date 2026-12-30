@@ -550,6 +550,8 @@ export async function ensureApproval(opts: {
   account?: string;
   shown?: boolean;
   given?: boolean;
+  /** Its owner chose to send it from the wallet and pay the fee. Without it, on Polygon only the relay sends it. */
+  paid?: boolean;
 }): Promise<string | null> {
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = await bounded(walletAccount(opts.provider), readTimeoutMs);
@@ -623,7 +625,7 @@ async function decidePermission(
         return null;
       }
       if (earlier.hash !== undefined) throw new TxPendingError(earlier.hash, "The approval");
-      // A send on Ethereum whose hash it never learnt has no nonce to be asked for again at, and a second one would cost a
+      // A send from the wallet whose hash it never learnt has no nonce to be asked for again at, and a second one would cost a
       // second fee: it stays unknown.
       throw new OutcomeUnknownError();
     }
@@ -642,7 +644,7 @@ async function decidePermission(
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
-  if (isPolygon(opts.chainId)) {
+  if (isPolygon(opts.chainId) && !opts.paid) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
     const nonce = again ?? (await bounded(readNonce(collection, owner), readTimeoutMs));
     let posted = false;
@@ -721,13 +723,17 @@ export async function isMarketplaceMinter(opts: { contractAddress: string; chain
  * Lets the marketplace mint the collection, unless it already can. `beforeEnable` runs once the write's own read finds
  * that it can't, before anything is signed: a screen that told the user no approval was needed throws there, so the
  * approval is never asked for on a confirmation that didn't show it. `account`: the one that confirmed it, as in `signerFor`.
+ * `paid`: its owner chose to send it from the wallet and pay the fee.
  */
-export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
+export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void; paid?: boolean }): Promise<string | null> {
   if (await isMarketplaceMinter(opts)) return null;
   opts.beforeEnable?.();
   const marketplace = latestOffChainMarketplace(opts.chainId);
-  const data = encodeFunctionData({ abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] });
-  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, account: opts.account, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
+  const call = { abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] } as const;
+  const from = { review: opts.review, provider: opts.provider, account: opts.account };
+  const hash = opts.paid
+    ? await sendCall(opts.provider, { ...from, chainId: opts.chainId, to: opts.contractAddress, ...call })
+    : await sendMetaTransaction({ ...from, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: encodeFunctionData(call) });
   return waitForReceipt(opts.chainId, hash, "Enabling sales for this collection", opts.wait);
 }
 

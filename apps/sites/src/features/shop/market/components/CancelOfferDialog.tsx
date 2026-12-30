@@ -141,11 +141,11 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   /** The last cancellation went through the relay alone, and never shows in the wallet's activity. */
   const [viaRelay, setViaRelay] = useState(false);
-  const relayed = isBidTrade(bid) && isPolygon(bid.chainId);
+  const relayed = isPolygon(bid.chainId);
   // The in-app wallet signs only what this dialog prepared; a browser wallet asks its user, as before.
   const inApp = useSignsInApp();
   const [again, setAgain] = useState(0);
-  const prepared = usePreparedCancel(inApp && relayed && !moved, bid, openedAs, again);
+  const prepared = usePreparedCancel(inApp && relayed && isBidTrade(bid) && !moved, bid, openedAs, again);
   const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: relayed ? null : (bid.chainId as ChainId) });
   const block: Block | null = account && moved ? { text: NOT_THE_BIDDER_TEXT } : signer;
   const price = bidPrice(bid);

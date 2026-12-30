@@ -137,6 +137,8 @@ export async function ensureManaAllowance(opts: {
   onStep?: (step: "clear" | "approve") => void;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
+  /** Its owner chose to send it from the wallet and pay the fee. Without it, on Polygon only the relay sends it. */
+  paid?: boolean;
 }): Promise<string | null> {
   const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = opts.owner?.toLowerCase() ?? (await bounded(walletAccount(opts.provider), ms));
@@ -150,7 +152,7 @@ async function stillOn(provider: Eip1193Provider, owner: string, ms: number): Pr
 }
 
 async function decideApproval(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions },
+  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions; paid?: boolean },
   owner: string,
   key: string,
   release: () => void,
@@ -189,7 +191,7 @@ async function decideApproval(
   }
   opts.onShort?.();
   const mana = manaToken(opts.chainId);
-  if (isPolygon(opts.chainId)) {
+  if (isPolygon(opts.chainId) && !opts.paid) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
     const hash = await sendMetaTransaction({

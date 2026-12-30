@@ -3,7 +3,7 @@
 // asked to send, and an in-memory JSON-RPC answering the reads and receipts those flows make.
 
 import { resetHeadsForTests } from "@web-core/shop-rpc";
-import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, type Abi, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, toFunctionSelector, type Abi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -15,6 +15,8 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_BID_ABI, L
 import { setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
+
+const GET_NONCE = toFunctionSelector("getNonce(address)");
 
 export const TEST_KEY: Hex = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
 
@@ -192,6 +194,8 @@ export function fakeChain(opts: {
       const [{ to, data }] = params as [{ to: string; data: Hex }];
       const stub = contracts[to.toLowerCase()];
       if (!stub) throw new Error(`no stub for ${to}`);
+      // The nonce a relayed call signs: 0 at a contract whose stub doesn't say it.
+      if (data.startsWith(GET_NONCE) && !stub.abi.some((item) => item.type === "function" && item.name === "getNonce")) return `0x${"0".repeat(64)}`;
       const decoded = decodeFunctionData({ abi: stub.abi, data });
       const asOf = (params as [unknown, string?])[1];
       const result = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
