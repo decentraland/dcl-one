@@ -51,8 +51,9 @@ async function fetchLinkedDefs(baseUrl: string, urns: string[]): Promise<ItemDef
   })
 }
 
-/** Resolve item definitions by item urn. Cached hits skip the network; only misses are fetched,
- *  batched. An empty input costs nothing. */
+/** Resolve item definitions by item urn, keyed by the urn as asked. The lambdas find an item in any case and
+ *  answer with its own spelling, so a definition's `id` can differ from its key in case. Cached hits skip
+ *  the network; only misses are fetched, batched. An empty input costs nothing. */
 export async function resolveDefsByUrn(kind: ItemKind, baseUrl: string, itemUrns: string[]): Promise<Map<string, ItemDef>> {
   return (await resolveDefsByUrnChecked(kind, baseUrl, itemUrns)).defs
 }
@@ -89,9 +90,12 @@ export async function resolveDefsByUrnChecked(
       for (const u of chunk) failed.add(u)
       return undefined
     })
-    for (const d of data?.[kind] ?? []) {
-      cache.set(d.id, d)
-      out.set(d.id, d)
+    const found = new Map((data?.[kind] ?? []).map((d) => [d.id.toLowerCase(), d]))
+    for (const u of chunk) {
+      const d = found.get(u.toLowerCase())
+      if (d == null) continue
+      cache.set(u, d)
+      out.set(u, d)
     }
   }
   for (const d of await linkedDefs) {

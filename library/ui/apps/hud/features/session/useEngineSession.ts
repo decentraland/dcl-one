@@ -12,6 +12,7 @@ import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from 
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
 import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, RealmKind, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -2985,7 +2986,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setCatalogItems((list) =>
             list.map((w) => ({
               ...w,
-              equipped: msg.equipped.some((e) => e.urn === w.urn || e.urn.startsWith(`${w.urn}:`))
+              equipped: msg.equipped.some((e) => isWornItem(e.urn, w.urn))
             }))
           )
           break
@@ -5224,13 +5225,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // mirroring bevy-ui-scene's local-store-is-source-of-truth model. Otherwise a stale equipped set
   // makes each subsequent equip drop the previously-equipped items from the deploy.
   const applyEquippedOptimistic = useCallback((urns: string[]) => {
-    const matches = (u: string, urn: string): boolean => u === urn || u.startsWith(`${urn}:`)
-    setCatalogItems((list) => list.map((w) => ({ ...w, equipped: urns.some((u) => matches(u, w.urn)) })))
+    setCatalogItems((list) => list.map((w) => ({ ...w, equipped: urns.some((u) => isWornItem(u, w.urn)) })))
     setEquippedWearables((prev) => {
       const pool = new Map<string, Wearable>([...catalogItemsRef.current, ...prev].map((w) => [w.urn, w]))
       return urns
         .map((u): Wearable | null => {
-          const w = pool.get(u) ?? [...pool.values()].find((x) => u.startsWith(`${x.urn}:`))
+          const w = pool.get(u) ?? [...pool.values()].find((x) => isWornItem(u, x.urn))
           return w != null ? { ...w, equipped: true } : null
         })
         .filter((w): w is Wearable => w != null)
