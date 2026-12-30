@@ -6,7 +6,9 @@ import type { SceneRunPosterOptions } from './scene-run-poster';
 import { createSceneRunPoster } from './scene-run-poster';
 
 export interface SceneReloadOptions
-  extends Pick<SceneRunPosterOptions, 'iframe' | 'takeStage' | 'postRunning' | 'setSceneFrozen'> {
+  extends Pick<SceneRunPosterOptions, 'takeStage' | 'postRunning' | 'setSceneFrozen'> {
+  /** The engine iframe, which Run moves the keyboard focus into. */
+  iframe: { focus(): void };
   /** The relayed bundler events. Returns the unsubscribe. */
   subscribe: (listener: (event: SceneBuildEvent) => void) => () => void;
   /** Was this trigger file written by the inspector itself? */
@@ -17,10 +19,10 @@ export interface SceneReloadOptions
 
 /** Joins the run state of the renderer to the reloads that a new bundle calls for. */
 export function connectSceneReload(
-  bevy: Pick<BevyRenderer, 'sceneRun' | 'hasPendingRun' | 'setSceneRunPoster'>,
+  bevy: Pick<BevyRenderer, 'sceneRun' | 'hasPendingRun' | 'setSceneRunPoster' | 'setEngineFocuser'>,
   options: SceneReloadOptions,
 ): BuildReloadBridge {
-  const { subscribe, isOwnWrite, isStopped, ...poster } = options;
+  const { iframe, subscribe, isOwnWrite, isStopped, ...poster } = options;
   const { sceneRun } = bevy;
   // Hot-reload on code changes (#1419) — decided from the bundler's own per-file
   // build events the host relays, so the editor's autosave rebuilds never reload
@@ -34,21 +36,19 @@ export function connectSceneReload(
       // Preserve the RUN state across a hot-reload: reset() always lands frozen
       // (the Stop default), but a code edit while the user is running the scene
       // should keep running with the new code (like the preview window). Capture
-      // whether it was playing, or about to once a reset is done, BEFORE reset
-      // flips it, then re-request Play — reset() defers it (#resetting guard) and
-      // applies it on reset-complete.
+      // whether it was playing, or about to once a reset is done, BEFORE the reload
+      // flips it.
       const wasRunning = sceneRun.isRunning() || bevy.hasPendingRun();
-      void sceneRun.reload({ paused: !wasRunning && !isStopped() });
-      if (wasRunning) sceneRun.setRunning(true);
+      void sceneRun.reload({ paused: !wasRunning && !isStopped(), thenRun: wasRunning });
     },
   });
+  bevy.setEngineFocuser(() => iframe.focus());
   bevy.setSceneRunPoster(
     createSceneRunPoster({
       ...poster,
       awaitBuild: buildReload.awaitBuild,
       takeDeferredReload: buildReload.takeDeferredReload,
-      reset: () => void sceneRun.reload(),
-      requestRunning: running => sceneRun.setRunning(running),
+      reloadAndRun: () => void sceneRun.reload({ thenRun: true }),
     }),
   );
   return buildReload;

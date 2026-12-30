@@ -7,6 +7,7 @@ import { useComponentValue } from '../../../../../hooks/sdk/useComponentValue';
 import { Block } from '../../../../Block';
 import { CheckboxField, RangeField } from '../../../../ui';
 import { getPartialPayload } from '../../../ActionInspector/utils';
+import { addTweenSequence } from '../../../TweenInspector/utils';
 
 type TweenAction = [number, Action];
 type TweenActionsMap = Map<string, TweenAction>;
@@ -216,12 +217,13 @@ export default React.memo(
         if (!tweenSequenceComponent) return;
 
         const { checked } = e.target as HTMLInputElement;
+        addTweenSequence(sdk, entity);
         setTweenSequenceComponentValue({
           ...tweenSequenceComponent,
           loop: checked ? TweenLoop.TL_YOYO : undefined,
         });
       },
-      [tweenSequenceComponent, setTweenSequenceComponentValue],
+      [sdk, entity, tweenSequenceComponent, setTweenSequenceComponentValue],
     );
 
     const distance = useMemo(() => {

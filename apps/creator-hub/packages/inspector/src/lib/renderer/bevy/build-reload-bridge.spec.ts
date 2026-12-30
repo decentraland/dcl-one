@@ -452,6 +452,36 @@ describe('createBuildReloadBridge', () => {
       });
     });
 
+    describe('and its save is reported long after the bundle of an earlier save', () => {
+      const SAVE_MS = 2000;
+
+      beforeEach(() => {
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        vi.advanceTimersByTime(QUIET_MS);
+        bridge.noteEdit();
+        emit({ kind: 'bundle-saved' });
+        vi.advanceTimersByTime(QUIET_MS * 2);
+        expect(play()).toBe(true);
+      });
+
+      it('should wait for the bundle of the edit, then reload once', () => {
+        vi.advanceTimersByTime(QUIET_MS * 2);
+        cycle(COMPOSITE);
+        expect(reload).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(bridge.awaitBuild()).toBe(false);
+      });
+
+      it('should reload the last bundle when the save fails, and not wait again', () => {
+        vi.advanceTimersByTime(SAVE_MS - QUIET_MS * 2 - 1);
+        expect(reload).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(bridge.awaitBuild()).toBe(false);
+      });
+    });
+
     it('should wait past the bundle of a source file saved just before the scene', () => {
       bridge.noteEdit();
       emit({ kind: 'rebuild', file: CODE });

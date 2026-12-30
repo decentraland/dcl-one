@@ -14,6 +14,8 @@ import type { SceneBuildEvent } from '../../logic/scene-build-events';
  *
  * The host relays the bundler's own per-cycle events (the trigger files, then "bundle
  * saved"), so the two cases are told apart by the files a cycle names, never by timing.
+ * Elapsed time decides only whether a bundle has the last edit, when their order can't tell
+ * (`settle`, below).
  * Edits that the forward bridge doesn't send (scripts, smart items, tags and so on, see
  * `watchUnforwardedEdits`) need a reload of their own: `noteEdit()` marks the bundle that
  * gets them as one to reload on. While the scene is frozen that reload is deferred — a paused scene shows
@@ -24,7 +26,11 @@ import type { SceneBuildEvent } from '../../logic/scene-build-events';
  * A save made during a build gets a bundle of its own, yet the build under way takes its
  * trigger line. And the line of an edit's save can come just before the edit does, so a
  * bundle built from an earlier save can look like the one with the edit. Such an edit stays
- * pending until the next bundle, or until none can follow any more (`settle`).
+ * pending until the next bundle, or until none is expected any more (`settle`): `QUIET_MS`
+ * after the bundle, longer by one build if a save came during that build, and not before
+ * `SAVE_MS` after the edit if its save was reported neither since nor just before. A Play
+ * waits that long too, `BUILD_WAIT_MS` at most, so a save or a build that fails never keeps the
+ * scene from running. An edit whose save is reported later than that shows on the next reload.
  *
  * Same-origin writes the inspector makes itself (code mode splicing `src/ui/*.tsx`) are
  * excluded through `isOwnWrite`.
@@ -48,6 +54,15 @@ const BUILD_WAIT_MS = 5000;
 
 /** How long a build is taken to last, from its trigger, until one is measured. */
 const BUILD_MS = 1000;
+
+/**
+ * How long after an edit its save can still be reported. Measured: up to 210 ms for a scene of
+ * 4000 items on a fast computer.
+ */
+const SAVE_MS = 2000;
+
+/** A save reported this shortly before an edit is likely the edit's own. Measured: 1 ms. */
+const SAVE_LEAD_MS = 50;
 
 export function isEditorOutput(file: string): boolean {
   return EDITOR_OUTPUT_FILES.includes(normalize(file));
@@ -119,17 +134,19 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
   const buildWaitMs = options.buildWaitMs ?? BUILD_WAIT_MS;
 
   let triggers: string[] = [];
-  // An edit that no bundle surely has yet, and whether a Play has waited for it.
+  // An edit that no bundle surely has yet: a Play waits for it, but only until one reload.
   let edit: 'none' | 'new' | 'awaited' = 'none';
   // Whether a save was reported since the edit, and how many bundles can come before its own.
   let isEditSaved = false;
   let bundlesBeforeEdit = 0;
+  // Until when the save of the edit is expected to be reported, if it wasn't just before the edit.
+  let saveDueUntil = 0;
   // The last bundle has the edit, or is the last one without it.
   let isEditUnsure = false;
   // Bundles that can still come: at most one for each trigger. The two files of an autosave
   // are written together, so they count as one.
   let bundlesDue = 0;
-  let lastTriggerAt = 0;
+  let lastTriggerAt = -Infinity;
   // When the build under way was triggered: before the last trigger, if that one came during it.
   let buildTriggeredAt = 0;
   let buildMs = BUILD_MS;
@@ -154,7 +171,7 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     timer = null;
     timerRequest = null;
     deferredReload = false;
-    if (isPlayWaiting && edit === 'new') edit = 'awaited';
+    if ((isPlayWaiting || isEditUnsure) && edit === 'new') edit = 'awaited';
     isPlayWaiting = false;
     reload(reason);
   };
@@ -264,6 +281,7 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
         if (!isEditSaved) bundlesBeforeEdit = bundlesDue;
         isEditSaved = true;
         isEditUnsure = false;
+        saveDueUntil = 0;
       }
       if (isSceneSave(event.file) || !isEditorOutput(event.file)) {
         const now = performance.now();
@@ -288,7 +306,8 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       // Of three triggers or more, the build can be that of an earlier one, and longer.
       buildMs = triggers.length < 3 ? tookMs : Math.max(buildMs, tookMs);
     }
-    settle(bundlesDue > 0 ? buildMs + quietMs : quietMs);
+    const bundleDueMs = bundlesDue > 0 ? buildMs + quietMs : quietMs;
+    settle(Math.max(bundleDueMs, saveDueUntil - performance.now()));
     const hasEdit = takeEdit();
     if (isEditUnsure && requestedReason !== null) {
       // The reload waits on, and covers whatever else this bundle brought.
@@ -310,6 +329,8 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       edit = 'new';
       isEditSaved = false;
       isEditUnsure = false;
+      const now = performance.now();
+      saveDueUntil = now - lastTriggerAt > SAVE_LEAD_MS ? now + SAVE_MS : 0;
       if (triggers.length > 0) return;
       // With no build under way, a reload that waits is due unless one starts now.
       const requested = takeRequest();

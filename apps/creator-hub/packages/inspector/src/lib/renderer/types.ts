@@ -380,8 +380,9 @@ export interface RendererSceneRun {
    */
   reset(options?: { paused?: boolean }): Promise<void>;
   /** Hot-reload: restart the scene and freeze it as `reset` does, with the player kept
-   * where it stands. `paused` as for `reset`. */
-  reload(options?: { paused?: boolean }): Promise<void>;
+   * where it stands. `paused` as for `reset`. `thenRun`: the scene runs again once loaded, and
+   * the keyboard focus stays where it is, which `setRunning(true)` moves into the scene. */
+  reload(options?: { paused?: boolean; thenRun?: boolean }): Promise<void>;
 }
 
 /**

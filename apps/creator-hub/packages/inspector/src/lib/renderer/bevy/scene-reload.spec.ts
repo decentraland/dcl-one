@@ -16,6 +16,7 @@ describe('connectSceneReload', () => {
   let emit: (event: SceneBuildEvent) => void;
   /** What the engine is told to do, in order. */
   let engine: string[];
+  let focus: ReturnType<typeof vi.fn>;
 
   const save = () => emit({ kind: 'rebuild', file: COMPOSITE });
   const land = () => emit({ kind: 'bundle-saved' });
@@ -27,9 +28,10 @@ describe('connectSceneReload', () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'info').mockImplementation(() => {});
     engine = [];
+    focus = vi.fn();
     renderer = new BevyRenderer();
     bridge = connectSceneReload(renderer, {
-      iframe: { focus: vi.fn() },
+      iframe: { focus },
       subscribe: listener => {
         emit = listener;
         return () => {};
@@ -142,6 +144,60 @@ describe('connectSceneReload', () => {
       expect(engine).toEqual(['reload']);
       renderer.notifyResetComplete();
       expect(engine).toEqual(['reload', 'run']);
+      expect(focus).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when an edit is made while the scene runs', () => {
+    beforeEach(() => {
+      run();
+      expect(focus).toHaveBeenCalledTimes(1);
+      bridge.noteEdit();
+      save();
+      land();
+      vi.advanceTimersByTime(QUIET_MS);
+      expect(engine).toEqual(['run', 'reload']);
+    });
+
+    it('should run the scene again and leave the keyboard focus where it is', () => {
+      renderer.notifyResetComplete();
+      expect(engine).toEqual(['run', 'reload', 'run']);
+      expect(focus).toHaveBeenCalledTimes(1);
+    });
+
+    it('should move the keyboard focus into the scene for a Run pressed before it is loaded', () => {
+      pause();
+      run();
+      expect(focus).toHaveBeenCalledTimes(2);
+      renderer.notifyResetComplete();
+      expect(engine).toEqual(['run', 'reload', 'run']);
+    });
+  });
+
+  describe('when the save of an edit is reported long after the bundle of an earlier save', () => {
+    beforeEach(() => {
+      run();
+      save();
+      vi.advanceTimersByTime(QUIET_MS);
+      bridge.noteEdit();
+      land();
+      vi.advanceTimersByTime(QUIET_MS);
+      renderer.notifyResetComplete();
+    });
+
+    it('should reload the running scene again, on the bundle with the edit', () => {
+      expect(engine).toEqual(['run', 'reload', 'run']);
+      vi.advanceTimersByTime(QUIET_MS * 2);
+      save();
+      land();
+      vi.advanceTimersByTime(QUIET_MS);
+      renderer.notifyResetComplete();
+      expect(engine).toEqual(['run', 'reload', 'run', 'reload', 'run']);
+    });
+
+    it('should leave the running scene as it is when the save fails', () => {
+      vi.advanceTimersByTime(BUILD_WAIT_MS * 2);
+      expect(engine).toEqual(['run', 'reload', 'run']);
     });
   });
 

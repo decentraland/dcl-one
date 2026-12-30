@@ -1,7 +1,8 @@
 import { Quaternion } from '@babylonjs/core';
-import type { PBTween, PBTweenSequence } from '@dcl/ecs';
+import type { Entity, PBTween, PBTweenSequence } from '@dcl/ecs';
 import { TweenType } from '@dcl/asset-packs';
 
+import type { SdkContextValue } from '../../../lib/sdk/context';
 import type { TweenInput, TweenModeType, TweenSequenceInput } from './types';
 import { ContinuousTweenType, UNSUPPORTED_TWEEN_TYPE } from './types';
 
@@ -207,6 +208,16 @@ function formatAngle(angle: number) {
   const value = sanitizedAngle.toFixed(2);
   return value === '360.00' ? '0.00' : value;
 }
+
+/**
+ * A Tween that never looped can have no TweenSequence. Call this when Loop is ticked, before the
+ * value is set: to add it when the item is selected would be an edit.
+ */
+export const addTweenSequence = (sdk: SdkContextValue, entity: Entity) => {
+  const { TweenSequence } = sdk.components;
+  if (TweenSequence.has(entity)) return;
+  sdk.operations.addComponent(entity, TweenSequence.componentId);
+};
 
 export const fromTweenSequence = (value: PBTweenSequence): TweenSequenceInput => {
   return {
