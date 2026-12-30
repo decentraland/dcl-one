@@ -36,7 +36,8 @@ export function storeReceived() {
       const rows = Array.from(engine.getEntitiesWith(component), ([entity]) => entity).join(' ')
       say(`${kind} has ${has} | in a query ${rows} | changed ${changed(component)} | heard ${heard.splice(0).join(' ')}`)
       // what it has sent and been sent, with the timestamp of each
-      if (clock.t % 5 === 0) say(`${kind} dumped: ${dumped(component)}`)
+      // (what a dump has of b, which is removed, is for `store-removed`)
+      if (clock.t % 5 === 0) say(`${kind} dumped: ${dumped(component, (entity) => entity !== b)}`)
     })
   }
 }

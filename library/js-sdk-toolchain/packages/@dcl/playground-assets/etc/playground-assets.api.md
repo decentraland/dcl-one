@@ -2373,6 +2373,7 @@ export type NativeCore = {
     differs(componentId: number, entity: number, bytes: Uint8Array): boolean;
     builtWith?(sdk: BuiltWith): void;
     force?(componentId: number, entity: number, timestamp: number, data: Uint8Array): void;
+    forget?(entities: number[]): void;
     ui?: NativeUi;
     input?: NativeInput;
     tween?: NativeTween;

@@ -38,7 +38,7 @@ import { AuthoritativePutComponentOperation } from '../../serialization/crdt/aut
 import type { CrdtMessageHeader, CrdtMessage } from '../../serialization/crdt/types'
 import { CrdtMessageType } from '../../serialization/crdt/types'
 import type { OnChangeFunction } from './index'
-import { listedComponents } from './listed'
+import { forgetTimestamps, listedComponents } from './listed'
 import type { BuiltWith, NativeCore, NativeReceiving, ReceiveMessage, Transport } from './types'
 
 /**
@@ -67,6 +67,8 @@ export function authoritativeCrdtSceneSystem(
   const receivedMessages: ReceiveMessage[] = []
   // Messages already processed by the engine but that we need to broadcast to other transports.
   const broadcastMessages: ReceiveMessage[] = []
+  // The entities a transport removed, whose components' deletes are yet to be sent
+  const removed: Entity[] = []
 
   /**
    * Reads a chunk of binary messages and adds all the valid
@@ -178,6 +180,7 @@ export function authoritativeCrdtSceneSystem(
       // which removes every earlier version of the entity too, and those were not told
       if (entity > MAX_U16) core?.input?.deleted()
       onProcessEntityComponentChange && onProcessEntityComponentChange(entity, CrdtMessageType.DELETE_ENTITY)
+      removed.push(entity)
     }
   }
 
@@ -370,9 +373,16 @@ export function authoritativeCrdtSceneSystem(
    * Simple CRDT message broadcasting - no network-specific logic
    */
   async function sendMessages(entitiesDeletedThisTick: Entity[]) {
+    const gone = getMessages(removed).concat(entitiesDeletedThisTick)
     if (core && transports.length === 1) {
-      return sendMessagesThroughCore(core, entitiesDeletedThisTick)
+      await sendMessagesThroughCore(core, entitiesDeletedThisTick)
+    } else {
+      await sendMessagesToTransports(entitiesDeletedThisTick)
     }
+    if (gone.length > 0) forgetTimestamps(engine, core, gone, engine.getComponentOrNull(networkEntity))
+  }
+
+  async function sendMessagesToTransports(entitiesDeletedThisTick: Entity[]) {
     const shared = entitiesSharedWithPeers()
 
     // Get messages from broadcast queue and component updates

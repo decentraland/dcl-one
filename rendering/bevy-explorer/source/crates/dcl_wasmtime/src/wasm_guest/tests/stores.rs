@@ -89,6 +89,12 @@ fn the_order_a_component_keeps() {
 
 #[test]
 #[ignore = "needs the guest and scene-runtime/scenes/ui-compare built"]
+fn a_removed_entity_leaves_nothing_behind() {
+    compare(|| of("store-removed"), 12);
+}
+
+#[test]
+#[ignore = "needs the guest and scene-runtime/scenes/ui-compare built"]
 fn a_component_changed_while_it_is_gone_through() {
     compare(|| of("store-loops"), 16);
     let played = played(of("store-loops"), 16);

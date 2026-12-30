@@ -290,6 +290,7 @@ they are written in shows in the order `onChange` callbacks are called in.
 - `store-order`: the order a component has its entities in and has them as changed in, after
   every way a value comes and goes, `removeEntity` and `removeEntityWithChildren` among them;
   and the component's whole state as `dumpCrdtStateToBuffer` writes it.
+- `store-removed`: that a component keeps nothing of an entity once its removal is sent.
 - `store-loops`: a component changed while `iterator`, `dirtyIterator` and `getEntitiesWith`
   go through it; loops inside loops, loops left early, iterators stepped by hand (`next`,
   `return`, `throw`), kept across a tick, and asked again once over; and a hundred entities

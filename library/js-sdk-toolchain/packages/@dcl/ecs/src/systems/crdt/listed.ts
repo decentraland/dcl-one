@@ -1,5 +1,7 @@
 import type { ComponentDefinition } from '../../engine'
 import { ComponentType } from '../../engine/component'
+import type { Entity } from '../../engine/entity'
+import { EntityState } from '../../engine/entity'
 import { NO_UPDATES } from '../../engine/lww-element-set-component-definition'
 import type { PreEngine } from '../../engine/types'
 import type { NativeCore } from './types'
@@ -116,4 +118,26 @@ export function listedComponents(engine: PreEngine) {
   }
 
   return { components, changed, remaining, offered, coreWrites, tellPending, quiet }
+}
+
+/**
+ * @internal
+ * What was kept of removed entities goes with them, once their last messages are sent: for the
+ * system in `index.ts` and the one in `authoritative.ts` alike. A reserved entity may be written
+ * to after its removal, so its timestamps still count; one that peers know of and this scene
+ * removed keeps its `NetworkEntity` (`network`), and the rest with it.
+ */
+export function forgetTimestamps(
+  engine: PreEngine,
+  core: NativeCore | undefined,
+  entities: Entity[],
+  network: Pick<ComponentDefinition<unknown>, 'has'> | null
+) {
+  const forgotten = entities.filter(
+    (entity) => engine.entityContainer.getEntityState(entity) === EntityState.Removed && !network?.has(entity)
+  )
+  core?.forget?.(forgotten)
+  for (const component of engine.componentsIter()) {
+    for (const entity of forgotten) component.__forget?.(entity)
+  }
 }
