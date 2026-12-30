@@ -18,6 +18,7 @@ import {
   BackpackGenderMale,
   BackpackGenderUnisex
 } from '../../foundations/icons/backpack'
+import { GeneralEthereum, GeneralPolygonMatic } from '../../foundations/icons/general'
 import type { IconProps } from '../../foundations/icons/types'
 
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
@@ -111,8 +112,8 @@ export function ShopNetworkFilter({
         value={network}
         options={[
           ['all', t('filter.networkAll')],
-          ['ethereum', t('filter.ethereum')],
-          ['polygon', t('filter.polygon')]
+          ['ethereum', t('filter.ethereum'), GeneralEthereum],
+          ['polygon', t('filter.polygon'), GeneralPolygonMatic]
         ]}
         onChange={onChange}
       />
