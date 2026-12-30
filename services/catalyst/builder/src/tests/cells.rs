@@ -92,3 +92,17 @@ pub fn record(line: impl FnOnce() -> String) {
     file.write_all(format!("{}\n", line()).as_bytes())
         .expect("appending a matrix cell");
 }
+
+#[tokio::test]
+async fn worlds_report_each_failed_cell_once() {
+    let cells = (0..=CELLS_PER_WORLD).collect();
+    let mut failures = in_worlds(
+        cells,
+        || async { Some(()) },
+        |_, cell| async move { (cell == 0 || cell == CELLS_PER_WORLD).then(|| cell.to_string()) },
+    )
+    .await
+    .expect("both worlds are available");
+    failures.sort();
+    assert_eq!(failures, ["0".to_string(), CELLS_PER_WORLD.to_string()]);
+}
