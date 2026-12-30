@@ -224,8 +224,8 @@ describe('buildStoreStats', () => {
       catalogue: [item({ blockchainItemId: '0' })]
     })
     const trend = stats.collections[0]!.trend
-    expect(trend[0]!).toBe(1)
-    expect(trend[TREND_POINTS - 1]).toBe(1)
+    expect(trend![0]!).toBe(1)
+    expect(trend![TREND_POINTS - 1]).toBe(1)
   })
 
   it('counts a resale in the totals but not against an item, because it is not part of the run', () => {
@@ -249,7 +249,7 @@ describe('buildStoreStats', () => {
     })
     const collection = stats.collections[0]!
     expect(collection.sold).toBe(1)
-    expect(collection.trend.reduce((n, b) => n + b, 0)).toBe(1)
+    expect(collection.trend!.reduce((n, b) => n + b, 0)).toBe(1)
     expect(stats.unattributed).toBe(1)
   })
 
@@ -285,7 +285,7 @@ describe('buildStoreStats', () => {
     const stats = build({ rows, total: 5000, truncated: true, catalogue: [item({ blockchainItemId: '0' })] })
 
     expect(stats.trendDays).toBeLessThan(30)
-    expect(stats.collections[0]!.trend.filter(n => n > 0).length).toBeGreaterThan(1)
+    expect(stats.collections[0]!.trend!.filter(n => n > 0).length).toBeGreaterThan(1)
   })
 
   it("keeps the network each collection's items are on, which its amounts are marked with", () => {
@@ -307,7 +307,7 @@ describe('buildStoreStats', () => {
     })
 
     expect(stats.trendDays).toBe(30)
-    expect(stats.collections[0]!.trend.filter(n => n > 0)).toHaveLength(1)
+    expect(stats.collections[0]!.trend!.filter(n => n > 0)).toHaveLength(1)
   })
 
   it('gives a collection with no sales a flat trend rather than none', () => {
