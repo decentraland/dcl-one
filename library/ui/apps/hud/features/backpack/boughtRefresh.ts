@@ -127,7 +127,7 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
     }
   }, [wearables, emotes])
 
-  // Back to this tab with the Backpack open: read now, and on the schedule for a minute. A host that never hides its page
+  // Back to this tab with the Backpack open: read now, and on the schedule for two minutes. A host that never hides its page
   // (the native HUD) never says it.
   useEffect(() => {
     if (!open) return

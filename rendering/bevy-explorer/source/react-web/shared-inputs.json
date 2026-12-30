@@ -14303,7 +14303,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "d6288932405647f0defe8b5d12290b97ad9543fe0185f21e1b547f40b0f14a34"
+      "sha256": "562e15913fbc750df5be630f11010ea7987061ced5353c6520b7d32a6422cb29"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14627,7 +14627,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
-      "sha256": "2a3b7eda7aa1440f548f5bd830faeee676b678ba6ee14f97d876f56774ee246d"
+      "sha256": "708e94d55346ab414af022769107288477a1e7e9518335851768b6ac2df8a04c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
@@ -17882,7 +17882,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/boughtRefresh.ts",
-      "sha256": "24813f223e8f15f2347146f3273acc6d77eaf10f408ca5b9b3301b9e05a03a55"
+      "sha256": "2a017bc72091d7f3f269e45861d269692534098c5d62a64070fe3cbcf7dd7ff4"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",

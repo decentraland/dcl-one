@@ -382,13 +382,43 @@ describe('bridge emotes list', () => {
       ['a short page before the total', '0xpartial1', () => ({ elements: [element('urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000006:0')], totalAmount: 2 })],
       ['an empty body', '0xpartial2', () => null],
       ['the page cap with rows still unread', '0xpartial3', (url: string) => ({ elements: others(Number(new URL(url).searchParams.get('pageNum')), 200), totalAmount: 5001 })]
-    ])('a read short of the whole listing (%s) leaves the draft as it is', async (_case, userId, answer) => {
+    ])('a read short of the whole listing (%s) takes nothing out of the draft', async (_case, userId, answer) => {
       player.current = { userId }
       look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
-      http.getJson.mockImplementation(async (url: string) => answer(url))
+      http.getJson.mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
       const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      http.getJson.mockImplementation(async (url: string) => answer(url))
       await ask({ kind: 'getEmotes', fresh: true })
       expect(look.edits).toEqual([])
+    })
+
+    it('only an emote seen held and gone since leaves: base emotes, any spelling, and owned ones the node leaves out stay', async () => {
+      player.current = { userId: '0xbases' }
+      const mixed = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000Ab:0'
+      const unlisted = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000007:0'
+      look.current = { emotes: ['raiseHand', 'robot', 'urn:decentraland:off-chain:base-emotes:disco', `${mixed}:9`, `${unlisted}:3`, '', '', '', '', ''] }
+      http.getJson.mockResolvedValueOnce({ elements: [element(mixed)], totalAmount: 1 }).mockResolvedValueOnce({ elements: [element(mixed.toLowerCase())], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toEqual([])
+    })
+
+    it('an emote sent away and listed again before the wheel is read stays', async () => {
+      player.current = { userId: '0xbackagain' }
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      http.getJson
+        .mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+        .mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+        .mockResolvedValueOnce({ elements: [element(X)], totalAmount: 1 })
+      const { ask } = start()
+      await ask({ kind: 'getEmotes' })
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toHaveLength(1)
+      look.current = { emotes: ['wave', '', '', '', '', `${X}:9`, '', '', '', ''] }
+      await ask({ kind: 'getEmotes', fresh: true })
+      expect(look.edits).toHaveLength(1)
     })
 
     it('a read that fails, or answers the list read before, leaves the draft as it is', async () => {

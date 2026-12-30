@@ -79,9 +79,15 @@ const tokenUrnByItem = new Map<string, string>()
 // Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
 // assignments stay current.
 let ownedCache: { address: string; elements: CatalogElement[]; complete: boolean } | null = null
+// The collection emotes (item urns, lowercase) the account was seen holding and no longer holds: listed by one whole
+// listing and missing from a later one. Only these leave the wheel's draft (getEmotes). Absence alone proves nothing: the
+// listing never holds a base emote, and leaves out an owned emote whose entity this node lacks.
+const sentAway = new Set<string>()
+const itemKey = (urn: string): string => itemUrn(fullEmoteUrn(urn)).toLowerCase()
 identity.onChange(() => {
   ownedCache = null
   tokenUrnByItem.clear()
+  sentAway.clear()
 })
 /** The player a request is for, as the identity hub guards a pending reply: false once that account is gone (another
  *  player, a sign-out, the same address signing in again). */
@@ -91,10 +97,10 @@ const playerSession = (): (() => boolean) => identity.session(() => getPlayer()?
 let reads = 0
 let newestAnswered = 0
 // A read whose account is gone (`current`) caches nothing and keeps no token. `stale`: a fresh read that failed, which
-// answers the list read before. `complete`: the list is the account's whole listing (see fetchOwned).
-type Owned = { elements: CatalogElement[]; stale: boolean; complete: boolean }
+// answers the list read before. The cache keeps whether its list is the account's whole listing (see fetchOwned).
+type Owned = { elements: CatalogElement[]; stale: boolean }
 async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<Owned> {
-  const cached = (): Owned | null => (ownedCache?.address === address ? { elements: ownedCache.elements, stale: false, complete: ownedCache.complete } : null)
+  const cached = (): Owned | null => (ownedCache?.address === address ? { elements: ownedCache.elements, stale: false } : null)
   const before = cached()
   if (before != null && !fresh) return before
   const read = ++reads
@@ -109,16 +115,20 @@ async function getOwned(base: string, address: string, current: () => boolean, f
     console.error('[emotes] read again failed, the list read before stands', e)
     return { ...stands, stale: true }
   }
-  if (!current()) return { elements, stale: false, complete }
-  if (read < newestAnswered) return cached() ?? { elements, stale: false, complete }
+  if (!current()) return { elements, stale: false }
+  if (read < newestAnswered) return cached() ?? { elements, stale: false }
   newestAnswered = read
+  const listed = new Set(elements.map((el) => itemKey(el.urn)))
+  const previous = ownedCache?.address === address ? ownedCache : null
+  if (complete && previous?.complete === true) for (const el of previous.elements) if (!listed.has(itemKey(el.urn))) sentAway.add(itemKey(el.urn))
+  for (const key of listed) sentAway.delete(key)
   ownedCache = { address, elements, complete }
   tokenUrnByItem.clear()
   for (const el of elements) {
     const full = tokenUrnOf(el)
     if (full !== el.urn) tokenUrnByItem.set(el.urn, full)
   }
-  return { elements, stale: false, complete }
+  return { elements, stale: false }
 }
 
 // Resolve a slot value for equip: clear → '', base emote → as-is, collection emote → token form.
@@ -211,15 +221,13 @@ export function registerEmotes(ctx: Ctx): void {
     }) : null
     if (!current()) return
     const owned = read?.elements ?? null
-    // An emote the account no longer holds (sent away) leaves the draft once a read says so, so closing the Backpack never
-    // deploys it; a base emote stays. Only on the account's whole listing: not on a read that failed, answered the list
-    // read before, or stopped short of the total (a short page, the page cap, a body without its list).
-    if (owned != null && read?.stale !== true && read?.complete === true) {
+    // An emote the account was seen holding and has sent away since (sentAway) leaves the draft, so closing the Backpack
+    // never deploys it. Nothing else does: a base emote, or an owned one this node doesn't list, stays.
+    if (owned != null && read?.stale !== true && sentAway.size > 0) {
       const look = currentLook()
       if (look != null) {
-        const held = new Set(owned.map((el) => itemUrn(el.urn)))
         const slots = lookSlots(look.emotes, player?.emotes)
-        const kept = slots.map((urn) => (urn === '' || isBase(fullEmoteUrn(urn)) || held.has(itemUrn(fullEmoteUrn(urn))) ? urn : ''))
+        const kept = slots.map((urn) => (urn !== '' && sentAway.has(itemKey(urn)) ? '' : urn))
         if (kept.some((urn, i) => urn !== slots[i])) editLook({ emotes: kept })
       }
     }
