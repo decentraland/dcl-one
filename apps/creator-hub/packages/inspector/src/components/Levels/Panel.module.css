@@ -16,6 +16,7 @@
   min-height: 0;
   padding: 0 10px;
   overflow-y: auto;
+  container: level-sections / size;
 }
 
 /* No box of its own, so its title sticks to the edges of the panel and not to its own. */
@@ -33,6 +34,17 @@
   align-items: center;
   gap: 8px;
   background-color: var(--base-20);
+}
+
+/* The titles of both sections would cover most of a low panel, and its cards with it. */
+@container level-sections (height < 130px) {
+  .sectionHead {
+    position: static;
+  }
+
+  .cards > .card {
+    scroll-margin: 0;
+  }
 }
 
 .fold {
@@ -114,7 +126,7 @@
   box-sizing: border-box;
   width: var(--card-width);
   overflow: hidden;
-  scroll-margin: 36px 0 10px;
+  scroll-margin: 36px 0;
   border: 2px solid transparent;
   border-radius: 9px;
   background-color: var(--palette-neutral-onyxDark1);
