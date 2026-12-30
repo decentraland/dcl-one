@@ -522,6 +522,54 @@ class FrontendSelectionTest(unittest.TestCase):
                     self.assertTrue(dev.needs_rust([folder + '/src/a.ts'], head, ci)[0])
                 self.assertFalse(dev.needs_rust([other + '/a.md', 'library/explorer-core/a.ts'], head, ci)[0])
 
+    def test_market_digest_refresh_keeps_the_source_and_web_guards(self):
+        market = 'services/catalyst/shop/src/market/'
+        proof = 'tooling/index-proof/sources.sha256'
+        path = market + 'nft_reads.rs'
+
+        def line(digit, name=path):
+            return digit * 64 + '  ' + name + '\n'
+
+        other = line('f', 'schemas/30_shop.sql')
+        self.write(path, 'old')
+        self.write(proof, other + line('a'))
+        base = self.commit()
+        self.write(proof, other + line('b'))
+        self.assertTrue(self.selected(self.commit(), base))  # The digest alone is tooling.
+        self.write(path, 'new')
+        self.assertFalse(self.selected(self.commit(), base))
+        for contents in (other, line('b') + other, other + line('g'), other + line('b', market + 'other.rs'),
+                         line('e', 'schemas/30_shop.sql') + line('b'), other + line('b') + line('c')):
+            with self.subTest(contents=contents):
+                self.write(proof, contents)
+                self.assertTrue(self.selected(self.commit(), base))
+        (self.root / proof).unlink()
+        self.assertTrue(self.selected(self.commit(), base))
+        self.write(proof, other + line('b'))
+        self.write(market + 'unpaired.rs', 'another input')
+        self.assertTrue(self.selected(self.commit(), base))
+        for reference in (path, market.rstrip('/'), proof, 'sources.sha256', 'index-proof'):
+            self.write('apps/sites/src/example.ts', reference)
+            self.write(path, 'before')
+            self.write(proof, other + line('a'))
+            before = self.commit()
+            self.write(path, 'after')
+            self.write(proof, other + line('b'))
+            self.assertTrue(self.selected(self.commit(), before), reference)
+        self.write('apps/sites/src/example.ts', 'ui edit')
+        self.assertTrue(self.selected(self.commit(), base))
+
+    def test_non_market_sources_cannot_use_the_market_digest_rule(self):
+        proof = 'tooling/index-proof/sources.sha256'
+        for path in (self.backend, 'services/catalyst/shop/src/credits/handlers/orders.rs',
+                     'services/catalyst/shop/src/mana/actions.rs', 'services/catalyst/shop/src/market/data.sql'):
+            self.write(path, 'old')
+            self.write(proof, 'a' * 64 + '  ' + path + '\n')
+            base = self.commit()
+            self.write(path, 'new')
+            self.write(proof, 'b' * 64 + '  ' + path + '\n')
+            self.assertTrue(self.selected(self.commit(), base), path)
+
     def test_backend_implementation_and_prose_documentation_skip_units(self):
         self.write(self.backend, 'changed')
         self.write('services/catalyst/src/serve.rs', 'backend')
