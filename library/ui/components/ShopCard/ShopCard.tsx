@@ -101,13 +101,13 @@ export type ShopCardProps = {
   price?: ReactNode
   /**
    * `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `bottom` puts it
-   * closer to the tags and, where it still doesn't fit beside them, at the card's bottom on a wide window, so a row of
-   * such cards keeps its prices on one line. `end` by default.
+   * closer to the tags and, where a card beside it is taller (its own price didn't fit beside its tags), at the card's
+   * bottom on a wide window, so a row of such cards keeps its prices on one line. `end` by default.
    */
   priceAlign?: 'start' | 'end' | 'bottom'
   /**
-   * The price is a status (Not for sale, Sold out) rather than an amount: a smaller grey label that keeps to the tags'
-   * row, wrapping inside its own box when they leave it little room, rather than dropping under them.
+   * The price is a status (Not for sale, Sold out) rather than an amount: a smaller grey label, always on one line,
+   * beside the tags where it fits, else under them.
    */
   priceStatus?: boolean
   /** Shown in place of the creator, the label and the price while the card is hovered or holds focus. */
