@@ -2,7 +2,8 @@
 //! `eth_getLogs` over the two registries through the ONE client, appended to
 //! `land_authz.authz_event` in `UNNEST` chunks with the cursor advanced in the
 //! same transaction (a `kill -9` between passes re-fetches at most one range
-//! and `ON CONFLICT DO NOTHING` drops the duplicates), a bounded number of
+//! and `ON CONFLICT DO NOTHING` drops the duplicates; a stored event that
+//! differs from the answer is deleted first), a bounded number of
 //! log, timestamp and repair requests per pass (a full replay is many passes,
 //! each leaving a durable `last_block`), then the fold of the touched keys
 //! into `token_right` / `estate_land` / `account_right` and, only when the
@@ -814,7 +815,7 @@ async fn repair_transfer_parties(
                 ),
                 _ => format!(
                     "the transfer at block {block} index {index} does not match the chain's log; \
-                     a replay (LAND_AUTHZ_REPLAY_FROM_BLOCK) re-reads it"
+                     a replay (LAND_AUTHZ_REPLAY_FROM_BLOCK) replaces it"
                 ),
             }));
         }
@@ -841,16 +842,10 @@ struct Columns {
     hashes: Vec<Option<String>>,
 }
 
-/// Appends `events` (`ON CONFLICT (block_number, log_index) DO NOTHING`);
-/// returns the rows actually written.
-pub async fn insert_events(
-    conn: &mut PgConnection,
-    events: &[AuthzEvent],
-) -> Result<usize, sqlx::Error> {
-    let mut written = 0usize;
-    for chunk in events.chunks(INSERT_CHUNK) {
-        let mut c = Columns::default();
-        for e in chunk {
+impl Columns {
+    fn of(events: &[AuthzEvent]) -> Self {
+        let mut c = Self::default();
+        for e in events {
             c.blocks.push(e.block_number);
             c.indexes.push(e.log_index);
             c.times.push(e.block_time);
@@ -864,6 +859,19 @@ pub async fn insert_events(
             c.senders.push(e.from_address.clone());
             c.hashes.push(e.tx_hash.clone());
         }
+        c
+    }
+}
+
+/// Appends `events` (`ON CONFLICT (block_number, log_index) DO NOTHING`);
+/// returns the rows actually written.
+pub async fn insert_events(
+    conn: &mut PgConnection,
+    events: &[AuthzEvent],
+) -> Result<usize, sqlx::Error> {
+    let mut written = 0usize;
+    for chunk in events.chunks(INSERT_CHUNK) {
+        let c = Columns::of(chunk);
         let result = sqlx::query(
             "INSERT INTO land_authz.authz_event \
                  (block_number, log_index, block_time, token_address, kind, token_id, estate_id, account, operator, approved, \
@@ -891,6 +899,101 @@ pub async fn insert_events(
         written += result.rows_usize();
     }
     Ok(written)
+}
+
+/// Drops the configured registries' stored events of blocks `[from, to]` that
+/// are not in the chain's answer for them (`events`, `documents`), with the
+/// rights each dropped event decided. A range past the log holds nothing. A
+/// replay reads stored ranges again, and [`insert_events`] keeps a stored
+/// event, so a wrong one would outlive it. A log answered without its
+/// transaction does not replace the same event with one.
+async fn drop_unanswered(
+    conn: &mut PgConnection,
+    settings: &Settings,
+    (from, to): (i64, i64),
+    events: &[AuthzEvent],
+    documents: &[EstateDataEvent],
+) -> Result<(), sqlx::Error> {
+    let stored: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event WHERE block_number BETWEEN $1 AND $2) \
+             OR EXISTS (SELECT 1 FROM land_authz.estate_data_event WHERE block_number BETWEEN $1 AND $2)",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !stored {
+        return Ok(());
+    }
+    // The cursor row before the rights, as a fold and a reorg take them.
+    sqlx::query("SELECT 1 FROM land_authz.index_cursor WHERE network = $1 FOR UPDATE")
+        .bind(&settings.network)
+        .execute(&mut *conn)
+        .await?;
+    let c = Columns::of(events);
+    let dropped: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(delete_events_sql(
+        "block_number BETWEEN $1 AND $4 AND NOT EXISTS ( \
+             SELECT 1 FROM UNNEST($5::bigint[], $6::int[], $7::bigint[], $8::text[], $9::text[], \
+                                  $10::text[], $11::text[], $12::text[], $13::text[], $14::boolean[], $15::text[], $16::text[]) \
+                       AS u(b, i, t, a, k, tid, eid, acct, op, appr, sender, hash) \
+             WHERE u.b = block_number AND u.i = log_index \
+               AND (u.hash IS NULL OR u.hash IS NOT DISTINCT FROM tx_hash) \
+               AND (u.t, u.a, u.k, u.tid::numeric, u.eid::numeric, u.acct, u.op, u.appr, u.sender) \
+                   IS NOT DISTINCT FROM \
+                   (block_time, token_address, kind, token_id, estate_id, account, operator, approved, from_address))",
+    )))
+    .bind(from)
+    .bind(&settings.land_registry)
+    .bind(&settings.estate_registry)
+    .bind(to)
+    .bind(&c.blocks)
+    .bind(&c.indexes)
+    .bind(&c.times)
+    .bind(&c.addrs)
+    .bind(&c.kinds)
+    .bind(&c.token_ids)
+    .bind(&c.estate_ids)
+    .bind(&c.accounts)
+    .bind(&c.operators)
+    .bind(&c.approvals)
+    .bind(&c.senders)
+    .bind(&c.hashes)
+    .fetch_one(&mut *conn)
+    .await?;
+    let blocks: Vec<i64> = documents.iter().map(|d| d.block_number).collect();
+    let indexes: Vec<i32> = documents.iter().map(|d| d.log_index).collect();
+    let estates: Vec<&str> = documents.iter().map(|d| d.estate_id.as_str()).collect();
+    let names: Vec<Option<&str>> = documents.iter().map(|d| d.name.as_deref()).collect();
+    let descriptions: Vec<Option<&str>> =
+        documents.iter().map(|d| d.description.as_deref()).collect();
+    let documents = sqlx::query(
+        "DELETE FROM land_authz.estate_data_event e \
+         WHERE e.block_number BETWEEN $1 AND $2 AND e.token_address = $3 AND NOT EXISTS ( \
+             SELECT 1 FROM UNNEST($4::bigint[], $5::int[], $6::text[], $7::text[], $8::text[]) AS u(b, i, e, n, d) \
+             WHERE u.b = e.block_number AND u.i = e.log_index \
+               AND (u.e::numeric, u.n, u.d) IS NOT DISTINCT FROM (e.estate_id, e.name, e.description))",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(&settings.estate_registry)
+    .bind(&blocks)
+    .bind(&indexes)
+    .bind(&estates)
+    .bind(&names)
+    .bind(&descriptions)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if dropped > 0 || documents > 0 {
+        sqlx::query(
+            "UPDATE land_authz.index_cursor SET rewrites = rewrites + 1 WHERE network = $1",
+        )
+        .bind(&settings.network)
+        .execute(&mut *conn)
+        .await?;
+        tracing::warn!(network = %settings.network, from, to, events = dropped, documents, "land-authz: replaced stored events that differ from what the chain answered");
+    }
+    Ok(())
 }
 
 /// `land_authz.index_cursor`, one row per network.
@@ -2107,6 +2210,8 @@ pub async fn sync_range(
         let documents = decode_estate_data_logs(&logs, &state.settings.estate_registry);
         let reached_row = row_block(reached);
         let mut tx = state.pool.begin().await?;
+        let range = (row_block(next), reached_row);
+        drop_unanswered(&mut tx, &state.settings, range, &events, &documents).await?;
         let written = insert_events(&mut tx, &events).await?;
         insert_estate_data(&mut tx, &documents).await?;
         set_cursor(
@@ -2293,7 +2398,7 @@ pub async fn rewind_reorg(
     if locked.is_none() {
         return Ok(false);
     }
-    sqlx::query(REORG_DELETE_SQL)
+    sqlx::query(sqlx::AssertSqlSafe(delete_events_sql("block_number > $1")))
         .bind(to)
         .bind(&settings.land_registry)
         .bind(&settings.estate_registry)
@@ -2322,12 +2427,15 @@ pub async fn rewind_reorg(
     Ok(true)
 }
 
-/// The configured registries' (`$2` LAND, `$3` Estate) events past block
-/// `$1`, and the rights rows each decided, by the fold legs' keys.
-const REORG_DELETE_SQL: &str = "
+/// Deletes the configured registries' (`$2` LAND, `$3` Estate) events that
+/// `which` selects and the rights rows each decided, by the fold legs' keys;
+/// answers how many events.
+fn delete_events_sql(which: &str) -> String {
+    format!(
+        "
 WITH gone AS (
     DELETE FROM land_authz.authz_event
-    WHERE block_number > $1 AND token_address IN ($2, $3)
+    WHERE token_address IN ($2, $3) AND {which}
     RETURNING token_address, kind, token_id, account, operator
 ),
 tokens AS (
@@ -2339,9 +2447,14 @@ accounts AS (
     DELETE FROM land_authz.account_right r USING gone g
     WHERE g.kind IN ('update_manager', 'approved_for_all')
       AND (r.token_address, r.account, r.operator, r.kind) = (g.token_address, g.account, g.operator, g.kind)
+),
+members AS (
+    DELETE FROM land_authz.estate_land el USING gone g
+    WHERE g.token_address = $3 AND g.kind IN ('add_land', 'remove_land') AND el.land_token_id = g.token_id
 )
-DELETE FROM land_authz.estate_land el USING gone g
-WHERE g.token_address = $3 AND g.kind IN ('add_land', 'remove_land') AND el.land_token_id = g.token_id";
+SELECT count(*) FROM gone"
+    )
+}
 
 /// Whether the requested replay is now durable, so the pass goes on; it is
 /// then consumed. A deferred one stays requested and ends the pass without

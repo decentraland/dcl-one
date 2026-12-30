@@ -3059,6 +3059,94 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     db.drop().await;
 }
 
+/// A replay replaces what the chain does not have: a transfer stored with
+/// another receiver, an event and an estate document at positions the chain
+/// has no log for, and the rights they decided. What it does have stays as it
+/// is, so a second replay changes nothing.
+#[tokio::test]
+async fn a_replay_replaces_stored_events_the_chain_does_not_have() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (chain, total_logs) = fixture_chain();
+    let url = serve(chain.clone()).await;
+    let state = |replay_from_block| {
+        let settings = Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            replay_from_block,
+            ..Settings::for_tests()
+        };
+        state_over(db.pool.clone(), settings)
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let run = |replay| {
+        let (state, ctx) = (state(replay), &ctx);
+        async move {
+            for _ in 0..20 {
+                if indexer::run_pass(&state, ctx).await.unwrap().published {
+                    return;
+                }
+            }
+            panic!("not published in 20 passes");
+        }
+    };
+    let log = || async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT (SELECT string_agg(e::text, ';' ORDER BY block_number, log_index) FROM land_authz.authz_event e), \
+                    (SELECT string_agg(r::text, ';' ORDER BY token_address, token_id) FROM land_authz.token_right r)",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let rewrites = || async {
+        sqlx::query_scalar::<_, i64>("SELECT rewrites FROM land_authz.index_cursor")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    // The first pass leaves the rank to the next one.
+    run(None).await;
+    run(None).await;
+    let sound = log().await;
+    assert_eq!(event_count(&db.pool).await, total_logs as i64);
+
+    let at = START as i64;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE land_authz.authz_event SET account = '{DANA}' WHERE block_number = {} AND log_index = 0; \
+         INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account, from_address) \
+             VALUES ({}, 9, 1, '{LAND}', 'transfer', {}, '{CARL}', '{ZERO_ADDR}'); \
+         INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) \
+             VALUES ('{LAND}', {}, 77, 77, '{CARL}', {}, 9); \
+         INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
+             VALUES ({}, 8, '{ESTATE}', 500, 'never written')",
+        at + 10, at + 15, land_token(77, 77), land_token(77, 77), at + 15, at + 45,
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let before = rewrites().await;
+    run(Some(START)).await;
+    assert_eq!(log().await, sound);
+    let documents: i64 = sqlx::query_scalar("SELECT count(*) FROM land_authz.estate_data_event")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(documents, 0);
+    assert!(
+        rewrites().await > before + 1,
+        "readers of the log see the change besides the rewind"
+    );
+
+    let before = rewrites().await;
+    run(Some(START)).await;
+    assert_eq!(log().await, sound);
+    assert_eq!(rewrites().await, before + 1, "only the rewind");
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_index_stays_the_confirmation_depth_behind_the_head_and_publishes_there() {
     let Some(db) = ScratchDb::create().await else {
