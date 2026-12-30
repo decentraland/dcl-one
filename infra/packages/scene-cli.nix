@@ -1,5 +1,5 @@
-# `vendorGit`: catalyst.nix's arguments for the git source of the lock both packages share.
-{ pkgs, craneLib, vendorGit }:
+# `catalyst`: provides `vendorGit`, `manifests`, and `memberSource` for the shared Cargo workspace.
+{ pkgs, craneLib, catalyst }:
 let
   inherit (pkgs) lib stdenv;
   root = ../..;
@@ -57,27 +57,16 @@ let
     exe = "livekit-server";
   };
 
-  src = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions [
-      # The workspace: every member's manifest has to resolve; the scene CLI
-      # and the library crates it links are what compiles.
-      backend
+  src = catalyst.memberSource {
+    name = "dcl-scene-cli-src";
+    files = [
       app
       (root + /library/dcl-auth)
       (root + /library/dcl-http)
-      (root + /library/dcl-metrics)
       (root + /library/dcl-livekit-token)
-      (root + /library/dcl-preview-tunnel)
       (root + /library/dcl-preview-tunnel-protocol)
       (root + /library/dcl-scene-authoring)
-      (root + /library/dcl-scene-build)
-      (root + /library/dcl-satellite-tiles)
       (root + /library/protocol/proto)
-      # Path dependencies of the node's crates: their manifests have to load.
-      (root + /library/vendor/rusty_enet)
-      (root + /library/vendor/basisu)
-      (root + /.cargo/config.toml)
     ];
   };
   common = {
@@ -95,8 +84,8 @@ let
     ABGEN_EMBED_CACHE = "${abgenCache}";
     LIVEKIT_EMBED_CACHE = "${livekitCache}";
   };
-  cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
-  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
+  cargoVendorDir = craneLib.vendorCargoDeps (common // catalyst.vendorGit // { src = catalyst.manifests; });
+  cargoArtifacts = craneLib.buildDepsOnly (common // { src = catalyst.manifests; inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
