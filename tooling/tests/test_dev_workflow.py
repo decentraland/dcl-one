@@ -1,4 +1,5 @@
 """Development CI keeps platform coverage and reusable, isolated build snapshots."""
+from contextlib import chdir
 from pathlib import Path
 import fnmatch
 import json
@@ -70,10 +71,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             shm.mkdir()
             command = script.replace('/dev/shm', str(shm)).replace('/proc/meminfo', str(root / 'meminfo'))
             command = command.replace('ln -sT ', 'ln -s ')  # BSD ln lacks GNU no-target-directory.
-            def prepare(free, memory, disposable='1', filesystem='tmpfs'):
+            def prepare(free, memory, disposable='1', filesystem='tmpfs', cores=4, threads=''):
                 (root / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
                 stubs = 'stat() { echo "$FS"; }\ndf() { echo header; echo "a b c $FREE"; }\n'
-                env = dict(os.environ, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable, FREE=str(free), FS=filesystem,
+                stubs += f'nproc() {{ echo {cores}; }}\n'
+                env = dict(os.environ, RUST_TEST_THREADS=threads, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable, FREE=str(free), FS=filesystem,
                            GITHUB_ENV=str(root / 'exports'))
                 subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + command], env=env, cwd=root, check=True,
                                capture_output=True)
@@ -85,7 +87,19 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertFalse((root / 'exports').exists())
             self.assertFalse(link.is_symlink())
             self.assertFalse(list(shm.iterdir()))
-            prepare(enough, enough)
+            exports = root / 'exports'
+            gib = 1024 ** 2
+            for free, memory, cores, threads in [
+                (7 * gib - 1, enough, 4, ''), (enough, 11 * gib - 1, 4, ''),
+                (enough, enough, 2, ''), (enough, enough, 8, ''), (enough, enough, 4, '2'),
+            ]:
+                prepare(free, memory, cores=cores, threads=threads)
+                self.assertEqual(exports.read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2'])
+                exports.unlink()
+                link.resolve().rmdir()
+                link.unlink()
+            prepare(7 * gib, 11 * gib)
+            self.assertEqual(exports.read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=3'])
             self.assertTrue(link.is_symlink())
             self.assertEqual(link.resolve().parent, shm.resolve())
             self.assertEqual(link.stat().st_mode & 0o777, 0o700)
@@ -99,7 +113,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             prepare(enough, enough)
             self.assertTrue((link / 'keep').is_file())
             self.assertEqual(len(list(shm.iterdir())), 1)
-            self.assertEqual((root / 'exports').read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2'])
+            self.assertEqual(exports.read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=3'])
 
 
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
@@ -166,6 +180,154 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     with self.subTest(workflow=path.name, line=number + 1):
                         self.assertRegex(lines[number - 1], r'^if \[ "\$(\{avail:-0\}|available)" -l[te] \S.* \]; then$')
         self.assertGreaterEqual(seen, 12)
+
+    def test_only_a_fresh_main_build_can_feed_the_linux_clippy_cache(self):
+        job = jobs()['clippy']
+
+        def step(name):
+            return job.split('      - name: ' + name + '\n', 1)[1].split('      - name:', 1)[0]
+
+        key = step('Select a Linux Clippy snapshot')
+        fetch = step('Look up the Clippy snapshot')
+        use = step('Install the exact Clippy snapshot')
+        stage = step('Stage successful Clippy output')
+        save = step('Save the Clippy snapshot')
+        for guard in ("runner.os == 'Linux'", "runner.arch == 'X64'", "runner.environment == 'github-hosted'",
+                      "github.event_name == 'pull_request'", "github.event.action != 'ready_for_review'",
+                      "github.event.pull_request.head.repo.full_name == github.repository",
+                      "github.event_name == 'push'", "github.ref == 'refs/heads/main'", "github.run_attempt == '1'"):
+            self.assertIn(guard, key)
+        self.assertIn("if: steps.lint-key.outputs.key != ''", fetch)
+        self.assertIn("lookup-only: ${{ github.event_name == 'push' }}", fetch)
+        self.assertIn("if: github.event_name == 'pull_request' && steps.lint-cache.outputs.cache-hit == 'true'", use)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", stage)
+        self.assertIn("steps.lint-key.outputs.key != '' && steps.lint-cache.outputs.cache-hit != 'true'", stage)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lint-stage.outcome == 'success'", save)
+        for action, part in [('restore', fetch), ('save', save)]:
+            self.assertIn('actions/cache/' + action + '@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', part)
+            self.assertIn('key: ${{ steps.lint-key.outputs.key }}', part)
+            self.assertIn('path: ${{ runner.temp }}/catalyst-clippy', part)
+            self.assertNotIn('restore-keys:', part)
+        self.assertLess(job.index('Swatinem/rust-cache@'), job.index('Install the exact Clippy snapshot'))
+        for command in ('Clippy over every workspace target', 'Clippy with the TypeScript export types'):
+            self.assertLess(job.index('Install the exact Clippy snapshot'), job.index(command))
+            self.assertIn('cargo clippy', step(command))
+            self.assertNotIn('lint-cache', step(command))
+        self.assertLess(job.index('No unused dependencies'), job.index('Stage successful Clippy output'))
+
+    def test_clippy_snapshot_key_and_checkout_age(self):
+        helper = runpy.run_path(str(WORKFLOW.parents[2] / 'tooling/dev-clippy-cache.py'))
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path.cwd()
+
+            def git(*args):
+                subprocess.run(['git', *args], check=True, capture_output=True)
+
+            def commit():
+                git('add', '.')
+                git('-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    '-c', 'commit.gpgsign=false', 'commit', '-m', 'input')
+
+            git('init', '-q')
+            source = root / 'services/catalyst/builder/src/tests/cells.rs'
+            source.parent.mkdir(parents=True)
+            source.write_text('original')
+            commit()
+            env = {'GITHUB_WORKSPACE': tmp, 'GITHUB_REPOSITORY': 'decentraland/dcl-one'}
+            with patch.dict(os.environ, env), patch('shutil.which', side_effect=lambda tool: '/nix/' + tool), \
+                    patch('time.time', return_value=14400) as clock:
+                key = helper['key']
+                before = key()
+                self.assertRegex(before, r'^catalyst-clippy-v1-decentraland/dcl-one-Linux-X64-1-[0-9a-f]{64}$')
+                source.write_text('edited')
+                commit()
+                self.assertEqual(before, key())
+                clock.return_value = 28800
+                self.assertNotEqual(before, key())
+                clock.return_value = 14400
+                with patch.dict(os.environ, GITHUB_WORKSPACE=tmp + '/other'):
+                    self.assertNotEqual(before, key())
+                # An archive built after checkout can make an old output appear fresh.
+                manifest = root / 'manifest'
+                manifest.touch()
+                os.utime(manifest, (20, 20))
+                for stamp, valid in ((19, False), (20, False), (21, True)):
+                    os.utime(source, (stamp, stamp))
+                    self.assertEqual(helper['older_than_checkout'](manifest), valid)
+                manifest.unlink()
+                for path in ('builder/src/added.rs', 'builder/Cargo.toml', 'builder/build.rs',
+                             'shared/src/lib.rs', 'db/src/storage.rs', 'clippy.toml', 'Cargo.lock'):
+                    other = root / 'services/catalyst' / path
+                    other.parent.mkdir(parents=True, exist_ok=True)
+                    other.write_text('one')
+                    commit()
+                    changed = key()
+                    self.assertNotEqual(before, changed)
+                    if path != 'builder/src/added.rs':
+                        other.write_text('two')
+                        commit()
+                        self.assertNotEqual(changed, key())
+                    other.unlink()
+                    commit()
+                    self.assertEqual(before, key())
+
+    def test_clippy_install_preserves_changed_sources_and_rejects_unusable_archives(self):
+        job = jobs()['clippy']
+
+        def execute(name):
+            step = job.split('      - name: ' + name + '\n', 1)[1].split('      - name:', 1)[0]
+            command = textwrap.dedent(step.split('        run: |\n', 1)[1])
+            run('bash', '-euo', 'pipefail', '-c', command)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch = root / 'tmp'
+            scratch.mkdir()
+            (root / 'tooling').mkdir()
+            for script in ('cargo-mtimes.py', 'dev-clippy-cache.py'):
+                (root / 'tooling' / script).write_bytes((WORKFLOW.parents[2] / 'tooling' / script).read_bytes())
+
+            def run(*args):
+                subprocess.run(args, cwd=root, env=dict(os.environ, RUNNER_TEMP=str(scratch)),
+                               check=True, capture_output=True)
+
+            def commit():
+                run('git', 'add', 'services/catalyst/builder')
+                run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                    '-c', 'commit.gpgsign=false', 'commit', '-m', 'sources')
+
+            project = root / 'services/catalyst'
+            source = project / 'builder/src/lib.rs'
+            stable = source.with_name('stable.rs')
+            source.parent.mkdir(parents=True)
+            for path in (source, stable):
+                path.write_text('original')
+                os.utime(path, (10, 10))
+            run('git', 'init', '-q')
+            commit()
+            deps = project / 'target-clippy/debug/deps'
+            deps.mkdir(parents=True)
+            (deps / 'built').write_text('archive')
+            execute('Stage successful Clippy output')
+            (deps / 'cold').touch()
+            source.write_text('edit')
+            commit()
+            for path in (source, stable):
+                os.utime(path, (30, 30))
+            manifest = scratch / 'catalyst-clippy/cargo-mtimes.json'
+            contents = manifest.read_bytes()
+            for value, timestamp in ((b'', 20), (b'incomplete', 20), (contents, 31)):
+                manifest.write_bytes(value)
+                os.utime(manifest, (timestamp, timestamp))
+                execute('Install the exact Clippy snapshot')
+                self.assertTrue((deps / 'cold').exists())
+                self.assertEqual(stable.stat().st_mtime, 30)
+            os.utime(manifest, (20, 20))
+            execute('Install the exact Clippy snapshot')
+            self.assertFalse((deps / 'cold').exists())
+            self.assertEqual((deps / 'built').read_text(), 'archive')
+            self.assertEqual(source.stat().st_mtime, 30)
+            self.assertEqual(stable.stat().st_mtime, 10)
 
     def test_rust_test_snapshot_is_scoped_to_main_and_installed_before_cargo(self):
         rust = jobs()['rust']
@@ -707,6 +869,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                  'key': f'catalyst-tests-v1-decentraland/dcl-one-Linux-X64-{shard}-{i}-' + 'a' * 64}
                 for i, shard in [(38, 1), (39, 2), (40, 3), (41, 1)]
             ],
+            *[
+                {'id': i, 'ref': 'refs/heads/main',
+                 'key': f'catalyst-clippy-v1-decentraland/dcl-one-Linux-X64-{i}-' + 'b' * 64}
+                for i in (42, 43)
+            ],
         ]
         with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule', 'PR_NUMBER': '',
                                      'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
@@ -730,6 +897,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             'repos/decentraland/dcl-one/actions/caches/33',
             'repos/decentraland/dcl-one/actions/caches/37',
             'repos/decentraland/dcl-one/actions/caches/38',
+            'repos/decentraland/dcl-one/actions/caches/42',
         ])
         self.assertEqual(sum('graphql' in call.args[0] for call in cli.call_args_list), 1)
 
