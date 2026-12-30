@@ -27,6 +27,8 @@
 
 #[path = "item_listings.rs"]
 mod item_listings;
+#[cfg(test)]
+pub(crate) use item_listings::explain_token_resale;
 pub(crate) use item_listings::{get_item_listings, get_token_resale};
 #[path = "shop_queries.rs"]
 mod queries;
