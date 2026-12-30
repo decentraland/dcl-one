@@ -2,6 +2,14 @@
 
 One of the [area contracts](../../AGENTS.md#ownership). A change that affects a paragraph updates it, and the `DATABASE.md` section it names, in the same change.
 
+- Shop owns the [transaction publication check](../adr/2026-12-30-shop-transaction-publication.md).
+  The read checks the NFT and trade publications. For LAND and estate transfers it uses
+  the LAND index readiness check and reads `land_authz.index_cursor` (network, folded_block,
+  folded_block_hash, checkpoint_block, checkpoint_hash) and `land_authz.authz_event`
+  (block_number, log_index, token_address,
+  tx_hash, kind, token_id, account, from_address) on the same snapshot.
+  It writes neither table. Keep the
+  [workload](../../DATABASE.md#shop-transaction-publication-checks) current with this contract.
 - Shop depends on neither Social, Comms nor Explore: it reads flag documents through `shared::feature_flags` and serves the Registry's CORS from `shared::cors`; `serve` hands it Social's mailer and profile images (the faces its profile responses warm) and Builder's publication fee, hands Comms its name owners, hands Explore's map grid its LAND listings and parcel data documents and hands Social's first-wear producer its catalogue (`ShopBuyableItems`, over `shop::market::catalog::on_sale_item`) (`src/serve_adapters.rs`). Shop's publication authorization (`shop::credits::publication`) signs a credit and co-signs a `createCollection` call only for what `builder::publication_fee::for_call` answers through that adapter: the collection the call deploys, granted by `builder::access::publisher`, unpublished, and its fee from `builder::rarities`: the items' price in USD, and the MANA the manager pulls at the rarities contract's own oracle, which is what the credit is sized to cover. Shop reads no `builder.*` table and Builder no `credits.*` one.
 - Shop owns the inactive Credits program routes and the paid USD ledger. Camera publishes photos and community counts in the [upload transaction](../adr/2026-12-17-camera-upload-publication.md). Comms checkpoints Social badge delivery and resolves outstanding historical Credits receiver bits under the [webhook handoff](../../DATABASE.md) claim. Neither photo nor room events issue Credits.
 - `shop::credits::scene_rewards` reads no Worlds, content, LAND or NAME table itself: `serve` attaches `serve_adapters::SceneRewardEvidence`, which reads them through their owners on the grant's own connection: `worlds::core::rewards` (the active scene at a parcel; owner and `deployment`/`streaming` holders), `content::queries::reward_scene_on` (the Genesis City scene at a parcel unless denied), `LandAuthzState::holds_role_on` (LAND and Estate roles now and at a lookback, from the published fold and `land_authz.authz_event`) and the `NameAuthority` (`hold_publication_on`, `name_owner_on`, `owned_names_on`). Unavailable evidence is unknown, never a refusal or a payment.

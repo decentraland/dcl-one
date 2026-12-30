@@ -9,8 +9,8 @@ import { Storage } from "@/features/storage/Storage";
 
 import type { Route } from "./+types/storage.$";
 
-export function loader({ request }: Route.LoaderArgs) {
-  const url = new URL(request.url);
+// `url` is the page's address. On a client navigation `request.url` ends in `.data` instead.
+export function loader({ request, url }: Route.LoaderArgs) {
   if (!/^\/storage(?:\/(?:select|scene|env|players(?:\/0x[\da-fA-F]{40})?))?\/?$/.test(url.pathname)) {
     throw new Response("Page not found", { status: 404 });
   }

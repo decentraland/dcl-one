@@ -152,6 +152,7 @@ pub mod trade_events;
 pub mod trade_listing;
 pub mod trades;
 pub mod trades_count;
+mod transaction_effects;
 pub mod transak;
 pub mod transfer_notices;
 pub mod trending_sales;
@@ -750,6 +751,7 @@ pub struct MarketplaceState {
     /// read under another publication of the nft index is never served.
     pub(crate) by_owner_cache:
         TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
+    effects: transaction_effects::Checks,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -868,6 +870,7 @@ impl MarketplaceState {
                 2 * pointer.capacity() + json_bytes(profile)
             }),
             profile_flights: Default::default(),
+            effects: Default::default(),
             by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
                 BY_OWNER_CACHE_BYTES,
                 |(owner, category, ..), items| {
@@ -1436,6 +1439,7 @@ const OPEN_PATHS: &[&str] = &[
     historical::READ_PATHS[3],
     historical::READ_PATHS[4],
     profiles::faces::PATH,
+    transaction_effects::PATH,
     wert::PATH,
     transak::WIDGET_PATH,
     transak::TOKEN_PATH,
@@ -1451,6 +1455,10 @@ pub fn market_router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
+        .route(
+            transaction_effects::PATH,
+            post(transaction_effects::check).layer(DefaultBodyLimit::max(512)),
+        )
         .route("/v1/contracts", get(collections::get_contracts))
         .route("/v1/collections", get(collections::get_collections))
         .route("/v1/accounts", get(accounts::get_accounts))
