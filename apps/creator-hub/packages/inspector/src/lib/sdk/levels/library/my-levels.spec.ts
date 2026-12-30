@@ -1,10 +1,16 @@
 import type { Entity } from '@dcl/ecs';
 import { Tags as TagsEngine } from '@dcl/ecs';
+import type { AssetComposite } from '@dcl/asset-packs';
 import { ActionType, ComponentName } from '@dcl/asset-packs';
 
+import { addAnimatorToPlaced } from '../../../../components/EntityInspector/AnimatorInspector/utils';
 import type { Storage } from '../../../logic/storage';
 import { createInMemoryStorage } from '../../../logic/storage';
+import { parseGltfAnimationNames } from '../../../renderer/bevy/gltf-animations';
+import type { SdkComponents } from '../../components';
+import { CoreComponents } from '../../components';
 import { connectCrdtToEngine } from '../../connect-stream';
+import { createEnumEntityId } from '../../enum-entity';
 import { createCustomAsset } from '../../operations/create-custom-asset';
 import { ROOT } from '../../tree';
 import {
@@ -80,6 +86,92 @@ describe('My levels', () => {
       expect(scene.GltfContainer.get(top).src).toBe('assets/levels/lamp/files/lamp.glb');
       expect(await scene.read('assets/levels/lamp/files/lamp.glb')).toBe('lamp');
       expect(mine.getState().isSame.get('lamp')).toBe(true);
+    });
+
+    describe('and the editor completes what is dropped into a scene', () => {
+      const FOX = compositeOf({ 'core::GltfContainer': { 0: { src: '{assetPath}/fox.gltf' } } });
+      const model = (...animations: object[]) => ({
+        'fox.gltf': JSON.stringify({ asset: { version: '2.0' }, animations }),
+      });
+      const STILL = { weight: 1, playing: false, speed: 1, loop: false, shouldReset: false };
+
+      /** The one that is placed from the level, and the one that is dropped as an item. */
+      const placeBoth = async (folder: string, composite: AssetComposite) => {
+        await mine.convertItems();
+        expect(mine.getState().failed).toEqual([]);
+        const { top } = await mine.place(folder, AT);
+        const { engine, operations } = scene;
+        const base = `custom/${folder}`;
+        const ids = createEnumEntityId(engine);
+        const item = operations.addAsset(ROOT, '', 'Item', AT, base, ids, composite, folder, true);
+        const renderer = {
+          getEntityAnimations: async () =>
+            parseGltfAnimationNames(await shared.readFile(`${base}/fox.gltf`)).map(name => ({
+              name,
+            })),
+        };
+        const components = { Animator: getAnimator(), GltfContainer: scene.GltfContainer };
+        await addAnimatorToPlaced({ operations, renderer, components } as never, item);
+        return { top, item };
+      };
+      const getAnimator = () =>
+        scene.engine.getComponent(CoreComponents.ANIMATOR) as SdkComponents['Animator'];
+
+      it('should have an animated model stand still, as the item does', async () => {
+        await addItem(shared, 'fox', FOX, { files: model({ name: 'Idle' }, {}) });
+        const { top, item } = await placeBoth('fox', FOX);
+        expect(getAnimator().get(top)).toEqual({
+          states: [
+            { ...STILL, clip: 'Idle' },
+            { ...STILL, clip: 'Animation1' },
+          ],
+        });
+        expect(getAnimator().get(top)).toEqual(getAnimator().get(item));
+      });
+
+      it('should leave a model without animations, and an Animator that is there', async () => {
+        await addItem(shared, 'fox', FOX, { files: model() });
+        const { top, item } = await placeBoth('fox', FOX);
+        expect([top, item].map(entity => getAnimator().has(entity))).toEqual([false, false]);
+
+        const states = [{ clip: 'Run', playing: true }];
+        const running = compositeOf({
+          'core::GltfContainer': { 0: { src: '{assetPath}/fox.gltf' } },
+          'core::Animator': { 0: { states } },
+        });
+        await addItem(shared, 'runner', running, { files: model({ name: 'Run' }) });
+        const runner = await placeBoth('runner', running);
+        expect(getAnimator().get(runner.top)).toMatchObject({ states });
+        expect(getAnimator().get(runner.top)).toEqual(getAnimator().get(runner.item));
+      });
+
+      it('should have a smart platform move from where it stands, as the item does', async () => {
+        const start = { x: 40, y: 0, z: 40 };
+        const lift = compositeOf({
+          'inspector::Config': {
+            0: {
+              componentName: 'Vertical Platform',
+              fields: [{ name: 'Tween', type: 'core::Tween' }],
+            },
+          },
+          'core::Tween': {
+            0: {
+              duration: 1000,
+              easingFunction: 0,
+              mode: { $case: 'move', move: { start, end: { ...start, y: 4 } } },
+            },
+          },
+        });
+        await addItem(shared, 'lift', lift);
+        const { top, item } = await placeBoth('lift', lift);
+        const Tween = scene.engine.getComponent(CoreComponents.TWEEN) as SdkComponents['Tween'];
+        expect(Tween.get(top).mode).toEqual({
+          $case: 'move',
+          move: { start: AT, end: { ...AT, y: 4 } },
+        });
+        expect(Tween.get(top)).toEqual(Tween.get(item));
+        expect(mine.getState().isSame.get('lift')).toBe(true);
+      });
     });
 
     it('should convert what the editor makes of a group with a script and actions', async () => {

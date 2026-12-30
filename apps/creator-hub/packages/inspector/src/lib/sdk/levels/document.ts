@@ -4,6 +4,7 @@ import { getNextId } from '@dcl/asset-packs';
 import { pushChild } from '../nodes';
 import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
+import { syncPlatformTween } from '../operations/platform-tween';
 import { createTokens } from '../smart-item-updates/composite';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Level } from './level';
@@ -124,6 +125,7 @@ export function mergeContents(
       else values.set(component, next.value);
     }
     writeValues(engine, entity, values, mine, tokens, getNetworkId);
+    if (part === TOP_PART) syncPlatformTween(engine, entity);
 
     if (part === TOP_PART || before.name === after.name) continue;
     if (isForced || Names.get(entity).value === before.name) {

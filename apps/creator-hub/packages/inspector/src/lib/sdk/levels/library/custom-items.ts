@@ -7,11 +7,13 @@ import {
   type AssetComposite,
 } from '@dcl/asset-packs';
 
+import { mapAnimationsToStates } from '../../../../components/EntityInspector/AnimatorInspector/utils';
 import { DIRECTORY } from '../../../data-layer/host/fs-utils';
 import { createEngineContext } from '../../../data-layer/host/utils/engine';
 import type { FileSystemInterface } from '../../../data-layer/types';
 import type { AssetData } from '../../../logic/catalog';
-import type { EditorComponents } from '../../components';
+import { parseGltfAnimationNames } from '../../../renderer/bevy/gltf-animations';
+import type { EditorComponents, SdkComponents } from '../../components';
 import { CoreComponents, EditorComponentNames } from '../../components';
 import { createEnumEntityId } from '../../enum-entity';
 import { addAsset } from '../../operations/add-asset';
@@ -137,6 +139,20 @@ function checkComponents(engine: IEngine, { components }: AssetComposite) {
   }
 }
 
+/** What the editor does with a model that is dropped into a scene, so that it stands still. */
+async function addAnimator(engine: IEngine, entity: Entity, read: ReadFile) {
+  const Animator = engine.getComponent(CoreComponents.ANIMATOR) as SdkComponents['Animator'];
+  const GltfContainer = engine.getComponent(
+    CoreComponents.GLTF_CONTAINER,
+  ) as SdkComponents['GltfContainer'];
+  const { src } = GltfContainer.getOrNull(entity) ?? {};
+  if (!src?.startsWith(ASSET_PATH) || Animator.has(entity)) return;
+  const model = await read(src.slice(ASSET_PATH.length));
+  const names = model ? parseGltfAnimationNames(model) : [];
+  if (!names.length) return;
+  Animator.create(entity, { states: mapAnimationsToStates(names.map(name => ({ name }))) });
+}
+
 /** Never an entity of the item, so it is left out as what a level names outside of it. */
 const GONE = 0xffff as Entity;
 
@@ -224,6 +240,7 @@ export async function convertCustomItem(
 
   const readScene = createSceneReader(fs);
   const read: ReadFile = path => readScene(pathOf(folder, path));
+  await addAnimator(engine, top, read);
   // A scene does the same with its levels when it opens. This one would differ from it otherwise.
   const getFilesList = async ({ paths }: { paths: string[] }) => ({
     files: await Promise.all(
