@@ -64,6 +64,7 @@ import {
   fetchTokenResale,
   fetchOwnedItemCount,
   fetchOwnedToken,
+  type OwnedToken,
   fetchTokenById,
   fetchPrimaryListingForItem,
   fetchUnifiedListingForItem,
@@ -99,8 +100,8 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
-import { boughtHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
-import { useArrivals } from "../market/lib/arrivals";
+import { boughtHere, mintedHere, useConfirmed, usePurchases } from "../market/lib/confirmed-sales";
+import { mintedRow, useArrivals } from "../market/lib/arrivals";
 import { BoughtTokenNote } from "../market/components/BoughtNotice";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
 import "./itemdetail.css";
@@ -329,6 +330,12 @@ function ClampedDescription({ text }: { text: string }) {
   );
 }
 
+/** A copy made here as its page reads a token, with no owner until the server names one. */
+function mintedOwned(p: NonNullable<ReturnType<typeof mintedHere>>): OwnedToken {
+  const { nft } = mintedRow(p);
+  return { id: nft.id, contractAddress: nft.contractAddress, tokenId: nft.tokenId, issuedId: nft.issuedId ?? undefined, itemId: nft.itemId, name: nft.name, category: nft.category, image: nft.image, rarity: p.item.rarity, network: nft.network, chainId: nft.chainId, owner: "", urn: nft.urn, isOnSale: false };
+}
+
 export function ItemDetailRoute() {
   const { pathname } = useLocation();
   return (
@@ -421,8 +428,12 @@ export default function ItemDetail() {
 
   const listing = isTokenRoute ? null : (listingQ.data ?? null);
   // A sale the owner just signed, changed or took down shows before the reads have it, and they are asked again until they do.
+  const purchases = usePurchases();
+  // A copy made here that the server doesn't know yet: what the page sold it as stands for it, with no owner's actions.
+  const minted = isTokenRoute && account ? (mintedHere(purchases, { contractAddress, tokenId: routeTokenId! }, account) ?? null) : null;
+  const mintedToken = useMemo(() => (minted?.standing === "done" ? mintedOwned(minted) : null), [minted]);
   const { row: token, changed: saleChanged } = useConfirmed(
-    ownedQ.data ?? tokenQ.data ?? null,
+    ownedQ.data ?? tokenQ.data ?? mintedToken,
     account ?? null,
     ({ chainId }) => fetchTokenById(contractAddress, routeTokenId!, shopReads(), chainId),
     (row) => {
@@ -431,13 +442,13 @@ export default function ItemDetail() {
     },
   );
   const owned = ownedQ.data && token?.owner ? token : null;
-  const purchases = usePurchases();
   // Bought here, and the reads don't say so yet: what others can do with it isn't offered.
   // A LAND's page asks for its own (LandBranch).
   const landPage = isTokenRoute && (token?.category === "parcel" || token?.category === "estate");
-  useArrivals(isTokenRoute && token && !landPage ? account : null, token, async () => {
-    const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads(), token!.chainId);
-    if (!row || tokenKey(row) !== tokenKey(token!) || !sameAddress(row.owner, account)) return false;
+  const asked = token ?? minted;
+  useArrivals(isTokenRoute && asked && !landPage ? account : null, asked, async () => {
+    const row = await fetchTokenById(contractAddress, routeTokenId!, shopReads(), asked!.chainId);
+    if (!row || tokenKey(row) !== tokenKey(asked!) || !sameAddress(row.owner, account)) return false;
     if (ownedKey) primeShopQuery(ownedKey, row);
     primeShopQuery(["token", contractAddress, routeTokenId], row);
     return true;
@@ -873,7 +884,7 @@ export default function ItemDetail() {
   const identityError = isTokenRoute ? (tokenQ.error ?? (current.name || identityReading ? null : identityReads.find((q) => q.error)?.error) ?? null) : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   // With no row of its own, a token may still be named by its resale, which is read once the Marketplace's access is known.
-  const stillResolving = (isTokenRoute ? identityReading || (tokenSettledEmpty && marketplaceAccess === "pending") : listingQ.isLoading || metaQ.isLoading) && !current.name;
+  const stillResolving = (isTokenRoute ? identityReading || minted?.standing === "unchecked" || (tokenSettledEmpty && marketplaceAccess === "pending") : listingQ.isLoading || metaQ.isLoading) && !current.name;
   const retryIdentity = () => (isTokenRoute ? identityReads.filter((q) => q.error).forEach((q) => q.refetch()) : (listingQ.refetch(), metaQ.refetch()));
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });

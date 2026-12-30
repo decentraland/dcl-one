@@ -350,6 +350,8 @@ describe("the dialog on a resale, which only MANA pays", () => {
     await pressBuy(await settledDialog());
     fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
     await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    const waiting = renderHook(() => usePurchases()).result.current;
+    expect(waiting).toEqual([expect.objectContaining({ kind: "token", standing: "sent", hash: expect.any(String) })]);
     listing.end();
     first.unmount();
     resetBuyNowCarts();
@@ -1098,10 +1100,11 @@ describe("Buy now's dialog", () => {
     // The region speaks once the dialog has been painted, long before anyone presses Buy.
     await act(async () => void (await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(next))))));
     await pressBuy(dialog);
-    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find it in My Items.");
+    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful!");
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-complete")).toHaveTextContent("You can find it in My Items."));
     watch.disconnect();
     expect(within(dialog).getByTestId("buy-modal-status")).toBe(status);
-    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful! You can find it in My Items."]);
+    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful!"]);
     expect(within(dialog).getAllByRole("status").filter((n) => /successful/.test(n.textContent ?? ""))).toEqual([status]);
     expect(within(dialog).getByRole("heading", { name: /^Purchase complete! — / })).toBeTruthy();
     // The confirmed line, as Figma's purchased item: its card is decorative, read as the item's name.

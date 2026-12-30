@@ -55,7 +55,7 @@ import { DialogHint } from "../../market/components/tokenDialog";
 import { CANT_COMPLETE, MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
 import { earlierUntold, ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, EarlierMayRunError, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought, startBuying, stopBuying } from "../../market/lib/confirmed-sales";
+import { confirmBought, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -190,9 +190,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     chainId,
   );
   const manaNetwork = manaNetworkOf(chainId);
-  const arriving = `${name} is yours. You can find it in My Items.`;
   // Who bought it: the wallet may move to another account while the last screen waits.
   const buyer = useRef<string | null>(null);
+  const token = { chainId, contractAddress, tokenId };
+  // My items shows it at once, from what this dialog saw (market/lib/arrivals.ts), unless its buyer left meanwhile.
+  const [recorded, setRecorded] = useState(false);
+  const purchases = usePurchases();
+  const arriving = recorded && buyer.current && inMyItems(purchases, token, buyer.current) ? ` ${name} is yours. You can find it in My Items.` : "";
   const close = () => {
     if (!busy) onClose();
   };
@@ -220,9 +224,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     setPhase({ kind: "success", txHash: hash });
     // The order spent MANA: the balances, the token and the buyer's lists are read again.
     invalidateAfterPurchase(qc, { contractAddress, tokenId });
-    if (buyer.current) {
-      const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId);
-      if (kept) readBoughtToken(qc, buyer.current, { chainId, contractAddress, tokenId });
+    if (buyer.current && confirmBought({ kind: "token", contractAddress, tokenId, hash, tradeId: null }, buyer.current, chainId)) {
+      setRecorded(true);
+      readBoughtToken(qc, buyer.current, token);
     }
     onDone?.(hash);
   }
@@ -236,7 +240,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     let sent: string | null = null;
     let step: Step = "sale";
     buyer.current = wallet.account;
-    startBuying({ chainId, contractAddress, tokenId }, wallet.account);
+    startBuying(token, wallet.account);
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
       const hash = await executeLegacyOrder({
@@ -287,12 +291,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       // and for the dialog opened again alike. One still confirming is read again once it ends.
       if (failure.kind === "error") {
         fee.reread();
-        stopBuying({ chainId, contractAddress, tokenId }, asked.buyer);
+        stopBuying(token, asked.buyer);
       }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, { contractAddress, tokenId });
+        followSent(token, failure.txHash, asked.buyer);
         onPending?.(failure.txHash);
       }
     }
@@ -310,6 +315,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       if (end !== "confirmed") {
         // A transaction that failed on chain still paid its fee.
         fee.reread();
+        if (buyer.current) stopBuying(token, buyer.current);
         setPhase({ kind: "error", message: endedText(confirming.kind, end) });
       } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its
@@ -331,7 +337,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         : phase.kind === "unknown"
           ? "We couldn't tell how it ended."
           : phase.kind === "success"
-            ? `Purchase complete. ${arriving}`
+            ? `Purchase complete.${arriving}`
             : phase.kind === "review" && phase.note
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
@@ -511,7 +517,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
             )
           }
         >
-          Your purchase was successful! {arriving}
+          Your purchase was successful!{arriving}
         </CompleteBody>
       ) : null}
     </DialogShell>,

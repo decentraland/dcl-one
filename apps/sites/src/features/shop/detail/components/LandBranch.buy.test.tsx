@@ -21,7 +21,7 @@ import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
-import { resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { purchasesChangeHands, resetConfirmedForTests } from "../../market/lib/confirmed-sales";
 import { setRpcTransport } from "../../market/lib/rpc";
 import { fakeWallet } from "../../market/testing";
 import { marketplaceOn } from "../../market/testing-flags";
@@ -367,6 +367,52 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(screen.queryByRole("dialog")).toBeNull();
     await buyReady(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
     expect(executor).toHaveBeenCalledOnce();
+  });
+
+  it("promises nothing of My items to a buyer who signed out and back in while it confirmed", async () => {
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    await openBuy();
+    const buyer = fakeWallet().address as EvmAddress;
+    act(() => (purchasesChangeHands(null, buyer), signInAs(buyer, "signedOut")));
+    act(() => (purchasesChangeHands(buyer, null), signInAs(buyer, "web3")));
+    await act(async () => settle());
+    const complete = await screen.findByTestId("order-complete");
+    expect(complete).toHaveTextContent("Your purchase was successful!");
+    expect(screen.queryByText(/is yours|My Items\./)).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it("says whose it is once it confirms, though its dialog was closed", async () => {
+    let owner: string = RESELLER;
+    onTestFinished(
+      setRpcTransport(async (_chain, method) => {
+        if (method === "eth_call") return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
+        if (method === "eth_getTransactionReceipt") return owner === RESELLER ? null : { status: "0x1" };
+        throw new Error("down");
+      }),
+    );
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      throw new TxPendingError(SALE, "The purchase");
+    });
+    await openBuy();
+    await screen.findByTestId("order-pending");
+    close();
+    const page = within(screen.getByTestId("bought"));
+    expect(await page.findByTestId("land-buy")).toBeInTheDocument();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    owner = fakeWallet().address;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
+    expect(await page.findByTestId("token-bought")).toBeInTheDocument();
+    expect(page.queryByTestId("land-buy")).toBeNull();
+    expect(page.queryByTestId("make-offer")).toBeNull();
   });
 
   it("still leads who signed out meanwhile to sign in, with no wait for that purchase", async () => {

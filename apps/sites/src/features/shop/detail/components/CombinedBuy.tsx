@@ -86,6 +86,7 @@ import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
 import { manaNetworkOf } from "../../market/components/kit";
+import { findMinted, lookOf } from "../../market/lib/arrivals";
 import { confirmBought } from "../../market/lib/confirmed-sales";
 type CombinedPhase =
   | { kind: "review" }
@@ -283,14 +284,19 @@ export function useCombinedBuy({
   // A finished purchase spent MANA and Credits: the balances and the buyer's lists are read again, as the checkout does
   // after its own purchases. The item's page reads itself again once the dialog is gone (BuyModal's `onSent`), and once more
   // here when the purchase is only found done after that.
-  const finished = (buyer: string | null) => {
+  // `hash`: the sale's, when this dialog sent it. Of one found done, what it bought may have been sold since.
+  const finished = (buyer: string | null, hash: string | null) => {
     invalidateAfterPurchase(qc);
     const { chainId, contract, token } = line.asset;
-    if (buyer && token.kind === "item") confirmBought({ kind: "copies", contractAddress: contract, itemId: token.itemId, copies: 1 }, buyer, chainId);
+    if (buyer && token.kind === "item" && confirmBought({ kind: "copies", contractAddress: contract, itemId: token.itemId, copies: 1 }, buyer, chainId) && hash) {
+      void findMinted(services.reader, [{ contractAddress: contract, itemId: token.itemId, look: lookOf(line.display) }], hash, buyer, chainId);
+    }
     if (!mounted.current) invalidateShopQueries();
   };
   const [phase, setPhase] = useState<CombinedPhase>({ kind: "review" });
   const guard = useRef(createSpendGuard());
+  /** The attempt this dialog last sent. */
+  const sentHere = useRef<string | null>(null);
   // The terms `start` agreed: kept in a ref for the purchase that runs on, and in state for the screen that shows them.
   const terms = useRef<Terms | null>(null);
   const [agreed, setAgreed] = useState<MixedPayment | null>(null);
@@ -624,6 +630,7 @@ export function useCombinedBuy({
 
   /** `approved`: this dialog's own approval of the MANA came before it. */
   async function payHeld(payer: RailContext, { mixed }: Terms, target: PurchaseTarget, attempt: string, approved: boolean) {
+    sentHere.current = attempt;
     let creditId: string | null = null;
     // Read before the credit is issued, so a listing that ended holds none, and again before each request after.
     const stands = standing(payer, target);
@@ -667,7 +674,7 @@ export function useCombinedBuy({
       setSent(null);
       if (settled.kind === "spent") {
         setPhase({ kind: "success", txHash: settled.txHash });
-        finished(ctx.buyer);
+        finished(ctx.buyer, settled.txHash);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
       return true;
     };
@@ -865,7 +872,7 @@ export function useCombinedBuy({
     setSent(null);
     if (settled.kind === "spent") {
       setPhase({ kind: "success", txHash: settled.txHash });
-      finished(account);
+      finished(account, sentHere.current !== null && sentHere.current === record.attempt ? settled.txHash : null);
     } else if (settled.kind === "elsewhere") {
       // Its credit paid for something else: nothing was bought here, and there is no credit left to give back.
       setPhase({ kind: "error", message: SPENT_ELSEWHERE });

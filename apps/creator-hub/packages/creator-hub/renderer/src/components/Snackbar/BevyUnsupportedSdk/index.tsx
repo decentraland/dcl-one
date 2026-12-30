@@ -5,6 +5,7 @@ import { useEditor } from '/@/hooks/useEditor';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import { SnackbarAction, SnackbarAlert } from '../Alert';
+import { trackUpdateNotice } from '../update-notice';
 
 // The scene opened in Babylon because its SDK predates the Bevy editor. Update installs a newer
 // SDK; the editor then reads the new version and reloads into Bevy, which removes this notice.
@@ -15,8 +16,15 @@ export function BevyUnsupportedSdk({ path, onClose }: { path: string; onClose: (
   const openProject = project?.path === path ? project : undefined;
 
   const handleUpdate = useCallback(() => {
-    if (openProject) updateSdk(openProject);
+    if (!openProject) return;
+    trackUpdateNotice('unsupported_sdk', 'update', openProject.id);
+    updateSdk(openProject);
   }, [openProject, updateSdk]);
+
+  const handleDismiss = useCallback(() => {
+    trackUpdateNotice('unsupported_sdk', 'dismiss', openProject?.id);
+    onClose();
+  }, [openProject?.id, onClose]);
 
   return (
     <SnackbarAlert
@@ -30,7 +38,7 @@ export function BevyUnsupportedSdk({ path, onClose }: { path: string; onClose: (
           {t('editor.loading.failed.update_deps')}
         </SnackbarAction>
       }
-      onClose={onClose}
+      onClose={handleDismiss}
     >
       {t('editor.bevy_unsupported_sdk')}
     </SnackbarAlert>
