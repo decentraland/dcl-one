@@ -515,6 +515,78 @@ async fn a_trade_that_ended_is_offered_no_more_than_a_missing_one() {
     assert_eq!(*node.asked.lock(), Vec::<String>::new());
 }
 
+/// A listing outside its signed dates is answered like a missing one, also
+/// before any verdict is published.
+#[tokio::test]
+async fn a_trade_outside_its_dates_is_offered_no_more_than_a_missing_one() {
+    let Some((state, _node)) = node(137).await else {
+        return;
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut lines = Vec::new();
+    for (token, key, at) in [
+        (1, "effective", now - 60_000),
+        (2, "expiration", now - 60_000),
+        (3, "effective", now + 3_600_000),
+    ] {
+        let line = dollar_resale(&state, token, 1_000_000_000_000_000_000).await;
+        sqlx::query(
+            "UPDATE shop.trades SET checks = jsonb_set(checks, ARRAY[$2], to_jsonb($3::bigint)) WHERE id = $1::uuid",
+        )
+        .bind(line["listing"]["tradeId"].as_str().unwrap())
+        .bind(key)
+        .bind(at)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        lines.push(line);
+    }
+    let answers = offers(&state, lines).await;
+    assert_eq!(
+        answers[0]["quotes"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        answers[0]
+    );
+    for (outside, why) in answers[1..].iter().zip(["expired", "not yet effective"]) {
+        assert_eq!(outside["error"], "Bad Request", "{outside}");
+        let message = outside["message"].as_str().unwrap();
+        assert!(message.ends_with(&format!("({why})")), "{outside}");
+        assert!(outside.get("quotes").is_none(), "{outside}");
+    }
+}
+
+/// An item taken off the market fails its own line, by the word a cart marks
+/// a line that is gone, and the other lines keep their quotes.
+#[tokio::test]
+async fn an_item_off_the_market_leaves_the_other_lines_their_quotes() {
+    let Some((state, _node)) = node(137).await else {
+        return;
+    };
+    let lines = vec![mint(0), mint(1)];
+    let item = |line: &Value| {
+        line["asset"]["token"]["itemId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    crate::market::moderation::tests::flag(
+        &state.pool,
+        "matic",
+        COLLECTION,
+        "item",
+        &item(&lines[0]),
+    )
+    .await;
+    let answers = offers(&state, lines).await;
+    assert_eq!(answers[0]["error"], "Bad Request", "{}", answers[0]);
+    assert_eq!(
+        answers[0]["message"],
+        crate::market::moderation::Refusal::Flagged.to_string()
+    );
+    assert!(answers[1]["quotes"].is_array(), "{}", answers[1]);
+}
+
 /// Past the request's deadline the MANA facts are unknown; Credits, which read
 /// no chain, are quoted for every line.
 #[tokio::test]

@@ -7752,7 +7752,7 @@ async fn a_sold_listing_stays_out_through_a_rewind_and_its_refill() {
         (ids(orders), ids(by_items))
     };
     fold().await;
-    let want = (vec![land.clone()], vec![land.clone()]);
+    let want = (vec![land.clone()], vec![]);
     assert_eq!(routes().await, want, "published: {sold} drops out");
     // A rewind deletes the token's row and withdraws the publication.
     sqlx::query("DELETE FROM shop.nft WHERE network = 'matic' AND contract_address = $1")
@@ -9422,6 +9422,22 @@ async fn open_orders_batch_preserves_each_contracts_cheapest_window() {
         .bind(network).bind(id).bind(contract).bind(token_id).bind(WALLET_A).bind(price)
         .execute(pool).await.unwrap();
     }
+    // An Ethereum copy's item is its wearable's.
+    sqlx::query(
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+             total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         VALUES ('ethereum', $1, 3, 1, 'wearable_v1', $1 || ':hat', $2, 'common', 0, 10, 10, 0, '', 'Hat', 'hat', 0, 0, 0, now())",
+    )
+    .bind(&ethereum)
+    .bind(CREATOR)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE shop.nft SET wearable_id = 'hat' WHERE contract_address = $1")
+        .bind(&ethereum)
+        .execute(pool)
+        .await
+        .unwrap();
     let (trade, _) = insert_trade(
         pool,
         "public_nft_order",
@@ -15259,6 +15275,35 @@ async fn amoy_bids_come_from_the_bid_book_of_the_served_catalogue() {
     own.drop().await;
 }
 
+/// Makes an Ethereum token a copy of `item`. An `itemId` filter reads the
+/// mirrored bids alone, so a LAND test of those gives its token a made-up
+/// item.
+async fn seed_ethereum_copy(pool: &PgPool, contract: &str, token: &str, item: i64) {
+    for sql in [
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed,
+             is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at)
+         SELECT 'ethereum', $1, 1, 'Copies', $1, $1, $1, true, true, false, 1, 1, 1, timezone('UTC', now())
+         WHERE $2::text <> '' AND $3 >= 0 ON CONFLICT DO NOTHING",
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply,
+             max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+         SELECT 'ethereum', $1, $3, 1, 'wearable_v1', $1 || ':item', $1, 'common', 0, 10, 10, 0, '', 'Item', 'hat', 0, 0, 0,
+             timezone('UTC', now())
+         WHERE $2::text <> '' ON CONFLICT DO NOTHING",
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id, minted_block, minted_at,
+             transferred_block, transferred_log, transferred_at)
+         SELECT 'ethereum', $1, $2::numeric, $1, 'item', 10, 10, 100, 0, 100 WHERE $3 >= 0
+         ON CONFLICT (network, contract_address, token_id) DO UPDATE SET wearable_id = 'item'",
+    ] {
+        sqlx::query(sql)
+            .bind(contract.to_lowercase())
+            .bind(token)
+            .bind(item)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn mirrored_land_and_estate_bids_use_the_land_owner_without_an_nft_publication() {
     let graph = serve_empty_graph().await;
@@ -15350,6 +15395,14 @@ async fn mirrored_land_and_estate_bids_use_the_land_owner_without_an_nft_publica
             .execute(pool)
             .await
             .unwrap();
+        // LAND is of no item: an item's page neither lists the bid nor waits
+        // for the LAND index.
+        for app in &apps {
+            let (status, body) = get(app.clone(), &url).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["total"], 0, "{body}");
+        }
+        seed_ethereum_copy(pool, contract, &token.to_string(), 0).await;
         for app in &apps {
             let (status, body) = get(app.clone(), &url).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -15440,10 +15493,11 @@ async fn a_mirrored_ethereum_nft_bid_read_skips_the_land_cursor() {
     let pool = &own.pool;
     super::trade_events::tests::publish_cursors(pool).await;
     let contract = contract_of(&tag(), 1);
+    ethereum_hat_and_shoes(pool, &contract).await;
     sqlx::query(
-        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, \
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id, minted_block, minted_at, \
                                transferred_block, transferred_log, transferred_at) \
-         VALUES ('ethereum', $1, 1, $2, 10, 10, 100, 0, 100)",
+         VALUES ('ethereum', $1, 1, $2, 'hat', 10, 10, 100, 0, 100)",
     )
     .bind(&contract)
     .bind(WALLET_A)
@@ -15481,16 +15535,21 @@ async fn a_mirrored_ethereum_nft_bid_read_skips_the_land_cursor() {
         .execute(&mut *lock)
         .await
         .unwrap();
-    let (status, body) = get(
-        market_router(state),
-        &format!("/v1/bids?network=ETHEREUM&contractAddress={contract}&itemId=0&seller={WALLET_A}"),
-    )
-    .await;
+    let on = |item: &str| {
+        format!(
+            "/v1/bids?network=ETHEREUM&contractAddress={contract}&itemId={item}&seller={WALLET_A}"
+        )
+    };
+    let (status, body) = get(market_router(state.clone()), &on("42")).await;
+    // The copy's number has no high bits, which on Polygon would mean item 0.
+    let (_, other) = get(market_router(state), &on("0")).await;
     lock.rollback().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["total"], 1, "{body}");
     assert_eq!(body["data"]["results"][0]["tradeId"], trade, "{body}");
     assert_eq!(body["data"]["results"][0]["seller"], WALLET_A, "{body}");
+    assert_eq!(body["data"]["results"][0]["itemId"], "42", "{body}");
+    assert_eq!(other["data"]["total"], 0, "{other}");
     own.drop().await;
 }
 
@@ -15695,6 +15754,8 @@ async fn a_mirrored_ethereum_bid_waits_for_its_sellers_fresh_published_owner() {
         token(&land, "5"),
     )
     .await;
+    seed_ethereum_copy(pool, &c, "1", 0).await;
+    seed_ethereum_copy(pool, &land, "5", 0).await;
     // Fixtures written since the last publication are pending writes.
     let publish = || {
         sqlx::query(
@@ -15798,9 +15859,27 @@ async fn a_mirrored_ethereum_bid_waits_for_its_sellers_fresh_published_owner() {
         .await
         .unwrap();
     }
-    let (status, body) = get(app, &land_url).await;
+    let (status, body) = get(app.clone(), &land_url).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     served(&body, 1, &land_trade, CARL);
+
+    // A rewind that deleted the copy's row: nothing says which item the bid
+    // is for, so the item's page waits too.
+    sqlx::query("DELETE FROM shop.nft WHERE contract_address = $1")
+        .bind(&c)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, body) = get(app.clone(), &url(WALLET_B)).await;
+    assert_eq!(
+        (status, body["source"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("nft-index")),
+        "{body}"
+    );
+    publish().await.unwrap();
+    let (status, body) = get(app, &url(WALLET_B)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    served(&body, 0, "", "");
     own.drop().await;
 }
 
@@ -18547,6 +18626,29 @@ async fn assert_item_book_scope(pool: &PgPool, app: Router, network: &str, paths
     }
 }
 
+/// An Ethereum collection of a hat, item 42, and shoes, item 0.
+async fn ethereum_hat_and_shoes(pool: &PgPool, contract: &str) {
+    seed_item_row(pool, contract, "42", CREATOR).await;
+    seed_item_row(pool, contract, "0", CREATOR).await;
+    sqlx::query(
+        "UPDATE shop.collections SET network='ethereum', chain_id=1, urn='urn:decentraland:ethereum:collections-v1:test'
+         WHERE contract_address=$1",
+    )
+    .bind(contract)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET network='ethereum', chain_id=1, item_type='wearable_v1',
+         urn='urn:decentraland:ethereum:collections-v1:test:' || CASE WHEN item_id=42 THEN 'hat' ELSE 'shoes' END,
+         search_is_collection_approved=true WHERE contract_address=$1",
+    )
+    .bind(contract)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     use super::chain_walk::ChainNet;
@@ -18558,25 +18660,7 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     };
     let pool = &state.pool;
     let contract = contract_of(&tag(), 1);
-    seed_item_row(pool, &contract, "42", CREATOR).await;
-    seed_item_row(pool, &contract, "0", CREATOR).await;
-    sqlx::query(
-        "UPDATE shop.collections SET network='ethereum', chain_id=1, urn='urn:decentraland:ethereum:collections-v1:test'
-         WHERE contract_address=$1",
-    )
-    .bind(&contract)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE shop.items SET network='ethereum', chain_id=1, item_type='wearable_v1',
-         urn='urn:decentraland:ethereum:collections-v1:test:' || CASE WHEN item_id=42 THEN 'hat' ELSE 'shoes' END,
-         search_is_collection_approved=true WHERE contract_address=$1",
-    )
-    .bind(&contract)
-    .execute(pool)
-    .await
-    .unwrap();
+    ethereum_hat_and_shoes(pool, &contract).await;
     sqlx::query(
         "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
          SELECT m, n, 'test', timezone('UTC', now())
@@ -18689,6 +18773,34 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     )
     .await;
     assert!(wrong.is_null());
+
+    let orders = |query: &str| {
+        let uri = format!("/v1/orders?network=ETHEREUM&contractAddress={contract}&{query}");
+        let app = market_router(state.clone());
+        async move {
+            let (code, body) = get(app, &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            body["data"].clone()
+        }
+    };
+    let copy = orders("tokenId=48127").await;
+    assert_eq!(copy[0]["issuedId"], "3", "{copy}");
+    let hats = orders("itemId=42").await;
+    let mut hats: Vec<_> = hats
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|order| order["tokenId"].as_str().unwrap())
+        .collect();
+    hats.sort_unstable();
+    assert_eq!(hats, ["48127", "7"]);
+    assert_eq!(orders("itemId=0").await, json!([]));
+    for (item, expected) in [("42", "2"), ("0", "0")] {
+        let uri = format!("/v1/orders/open-by-items?item={contract}-{item}");
+        let (code, body) = get(market_router(state.clone()), &uri).await;
+        assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(body["total"], expected, "{uri}: {body}");
+    }
 
     for version in [1, 2] {
         let (code, data) = get(
@@ -18886,7 +18998,7 @@ async fn subgraph_order_readers_bound_their_upstream_requests() {
     };
     let contract = |i: usize| format!("0x{i:040x}");
     let token = (alloy_primitives::U256::from(1) << 216usize) + alloy_primitives::U256::from(7);
-    let order = |id: &str, expires_at: i64| json!({ "id": id, "marketplaceAddress": "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "nftAddress": contract(1), "tokenId": token.to_string(), "owner": WALLET_A, "buyer": null, "price": "1000000000000000000", "status": "open", "expiresAt": expires_at.to_string(), "createdAt": "1700000000", "updatedAt": "1700000000", "nft": { "issuedId": "7" } });
+    let order = |id: &str, expires_at: i64| json!({ "id": id, "marketplaceAddress": "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "nftAddress": contract(1), "tokenId": token.to_string(), "owner": WALLET_A, "buyer": null, "price": "1000000000000000000", "status": "open", "expiresAt": expires_at.to_string(), "createdAt": "1700000000", "updatedAt": "1700000000", "nft": { "issuedId": "7" }, "item": { "blockchainId": "1" } });
     up.set(
         "orders",
         vec![
