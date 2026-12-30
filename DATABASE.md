@@ -19704,3 +19704,16 @@ and the reason that build's writes still pass:
 A note the base already has settles nothing for a later change. The check
 compares the catalogs; it does not run the older binary, so a note is a claim
 for the reviewer to verify.
+
+### Shop transaction publication checks
+
+A signed session checks a recent receipt after inclusion and on a bounded
+retry. The read uses the configured chain and a transaction hash. It returns
+a publication signal to the participant. It grants no permissions and
+records no operation. The server releases the RPC work before taking a
+database snapshot. Each check has at most 32 event positions at one height.
+The event primary keys support these probes by block number and log index,
+with network where applicable. Transaction hashes are comparisons at those
+keys. A cursor past the height without the exact event is insufficient.
+LAND movements also need a ready publication of the expected registries.
+There are no new tables, indexes, writes or background polls.

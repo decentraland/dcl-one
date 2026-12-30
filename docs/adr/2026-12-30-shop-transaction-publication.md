@@ -1,0 +1,32 @@
+# Shop transaction inclusion and publication
+
+Accepted on 2026-12-30.
+
+## Context
+
+A wallet can see a mined transaction before Shop can serve its effects.
+A transaction can also go through a relay, have several recipients or
+move to another block. A transaction sender or an advancing cursor alone
+cannot tell the caller when to read a listing or an inventory again.
+
+## Decision
+
+Shop distinguishes inclusion in the canonical block observed during the
+check from publication by the readers. The caller supplies only the chain
+and transaction hash. A signed Shop session binds that request to the
+mounted path and exact body. Clients without a session keep their normal
+refresh path. This check needs no interactive wallet prompt.
+
+Concurrent callers can share the receipt and block lookup. Each caller
+gets a separate assessment of the events involving their address, on a
+fresh database snapshot. A matching log from an unknown asset or another
+network cannot establish participation. The answer applies only to
+supported events, never to the success of an entire cart.
+
+## Consequences
+
+The response is private and cannot be cached. A change of block requires
+a fresh check. An unavailable source or missing event leaves publication
+unconfirmed. The answer is a cue to refresh. It cannot grant permissions,
+prove current ownership, authorize settlement, change confirmations or
+write into an index.
