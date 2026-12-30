@@ -17,6 +17,7 @@ use common::{
     rpc::{OpenExplorerUiResult, RpcCall, RpcCallEvent, RpcOrigin, RpcResultSender},
     sets::SceneSets,
     structs::{server_mode, PermissionType, PrimaryUser},
+    util::InsertOrWarnExt,
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -521,7 +522,7 @@ fn apply(commands: &mut Commands, scenes: &mut Query<&mut RendererSceneContext>,
             );
             commands
                 .entity(request.scene)
-                .insert(ItemPurchaseClosedOwed {
+                .insert_or_warn(ItemPurchaseClosedOwed {
                     request_id: request.request_id,
                     result_tick: timestamp,
                 });

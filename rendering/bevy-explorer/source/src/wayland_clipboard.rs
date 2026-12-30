@@ -130,6 +130,7 @@ mod hud {
     use common::{
         rpc::{RpcResultReceiver, RpcResultSender},
         structs::{CursorLocks, OutOfWorld, PrimaryUser},
+        util::InsertOrWarnExt,
     };
     use copypwasmta::{ClipboardContext, ClipboardProvider};
     use input_manager::{InputPriorities, InputPriority, InputType};
@@ -185,7 +186,7 @@ mod hud {
         if !has_route {
             commands
                 .entity(page)
-                .insert(ClipboardThroughEngine::default());
+                .insert_or_warn(ClipboardThroughEngine::default());
         }
         commands.entity(page).remove::<ClipboardOfferPending>();
         commands.trigger_targets(
@@ -212,7 +213,7 @@ mod hud {
             // The page booted before the primary window had `WaylandWindow`: remember the
             // request. `answer_deferred_clipboard_offers` replies once the marker exists, and
             // never on X11.
-            commands.entity(page).insert(ClipboardOfferPending);
+            commands.entity(page).insert_or_warn(ClipboardOfferPending);
         }
     }
 

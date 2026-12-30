@@ -7,6 +7,7 @@ use common::structs::{
     AppConfig, AttachPoints, AvatarDynamicState, ConfigField, ConfigValue, EmoteCommand, EmoteMask,
     PrimaryUser, NO_AVATAR_CAP,
 };
+use common::util::InsertOrWarnExt;
 use comms::profile::{name_color::name_color, ProfileManager, UserProfile};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use dcl_component::proto_components::sdk::components::PbAvatarShape;
@@ -572,9 +573,9 @@ fn spawn_demo(
     ));
     entity
         .add_children(&attach_points.entities())
-        .insert(attach_points);
+        .try_insert(attach_points);
     if let Some(name) = emote {
-        entity.insert(EmoteCommand {
+        entity.try_insert(EmoteCommand {
             urn: format!("urn:decentraland:off-chain:base-emotes:{name}"),
             timestamp: 1,
             r#loop: true,
@@ -674,17 +675,18 @@ fn look_command(
         Some("reset") => {
             let mut shape = AvatarShape::from(own);
             shape.0.name = None;
-            commands
-                .entity(entity)
-                .insert(shape)
-                .remove::<(PendingProfile, DisplayedProfile, MissingProfile)>();
+            commands.entity(entity).insert_or_warn(shape).remove::<(
+                PendingProfile,
+                DisplayedProfile,
+                MissingProfile,
+            )>();
             cmd.reply_ok("restored own appearance");
         }
         Some(raw) => match raw.parse::<Address>() {
             Ok(address) => {
                 commands
                     .entity(entity)
-                    .insert(PendingProfile(address))
+                    .insert_or_warn(PendingProfile(address))
                     .remove::<MissingProfile>();
                 cmd.reply_ok(format!("loading appearance for {address:#x}"));
             }
@@ -720,14 +722,14 @@ fn fetch_look(
                 commands
                     .entity(entity)
                     .remove::<PendingProfile>()
-                    .insert((DisplayedProfile(pending.0), shape));
+                    .insert_or_warn((DisplayedProfile(pending.0), shape));
             }
             Ok(None) => {}
             Err(_) => {
                 commands
                     .entity(entity)
                     .remove::<PendingProfile>()
-                    .insert(MissingProfile(pending.0));
+                    .insert_or_warn(MissingProfile(pending.0));
             }
         }
     }

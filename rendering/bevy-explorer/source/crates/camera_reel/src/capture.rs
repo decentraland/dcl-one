@@ -19,7 +19,7 @@ use common::{
     inputs::SystemAction,
     sets::SceneSets,
     structs::{CurrentRealm, PrimaryCamera, PrimaryUser, SystemAudio},
-    util::{TaskCompat, TaskExt},
+    util::{InsertOrWarnExt, TaskCompat, TaskExt},
 };
 use comms::{
     global_crdt::ForeignPlayer,
@@ -348,7 +348,7 @@ fn start_capture(
     ));
 
     let receiver = common::frame::read_back(&mut commands, Screenshot::window(window_entity));
-    commands.entity(camera_entity).insert((
+    commands.entity(camera_entity).insert_or_warn((
         CapturingPhoto,
         PendingPhoto {
             frame: receiver,
@@ -395,7 +395,7 @@ fn finish_capture(
     let frame = shot.frame;
     let encode = IoTaskPool::get()
         .spawn_compat(async move { encode_photo(&common::frame::pixels(image)?, frame) });
-    commands.entity(entity).insert(EncodingPhoto {
+    commands.entity(entity).insert_or_warn(EncodingPhoto {
         encode,
         encoded: None,
         shot: Some(shot),
@@ -491,7 +491,7 @@ fn finish_encode(
         jpeg,
         metadata,
     ));
-    commands.entity(entity).insert(UploadingPhoto {
+    commands.entity(entity).insert_or_warn(UploadingPhoto {
         upload,
         source: shot.source,
         session: shot.session,

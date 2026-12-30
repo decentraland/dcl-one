@@ -2,6 +2,7 @@
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use common::structs::NoRenderApp;
+use common::util::InsertOrWarnExt;
 
 use super::{Connecting, LivekitRoom};
 use crate::{
@@ -122,7 +123,7 @@ impl RoomConnections<'_, '_> {
         } else if !enabled && !paused {
             self.commands
                 .entity(entity)
-                .insert(RoomSuspended)
+                .insert_or_warn(RoomSuspended)
                 .remove::<Connecting>();
         }
         Ok(())

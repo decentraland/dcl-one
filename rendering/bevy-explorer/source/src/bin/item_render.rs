@@ -1297,7 +1297,7 @@ fn start_unit(
         .spawn_booth(layer.clone(), shape_of, placeholder);
     match played_urn(job, item_urn) {
         Some(urn) => {
-            commands.entity(*booth.avatar).insert((
+            commands.entity(*booth.avatar).try_insert((
                 EmoteCommand {
                     urn,
                     timestamp: 1,

@@ -49,6 +49,7 @@ use bevy::{
 use common::{
     sky_preset::{day_fraction, sample_keys, LENS_FLARE_INTENSITY_BY_TIME},
     structs::{LensFlare, SceneGlobalLight, TimeOfDay},
+    util::InsertOrWarnExt,
 };
 use scene_runner::update_world::lights::celestial_swap;
 
@@ -713,7 +714,7 @@ fn prepare_lens_flare_uniforms(
                 let offset = uniforms.0.push(&flare);
                 commands
                     .entity(entity)
-                    .insert(LensFlareUniformOffset { offset, count });
+                    .insert_or_warn(LensFlareUniformOffset { offset, count });
             }
             None => {
                 commands.entity(entity).remove::<LensFlareUniformOffset>();
@@ -864,7 +865,7 @@ fn prepare_lens_flare_pipelines(
         let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
         commands
             .entity(entity)
-            .insert(LensFlarePipelineId { id, key });
+            .insert_or_warn(LensFlarePipelineId { id, key });
     }
 }
 

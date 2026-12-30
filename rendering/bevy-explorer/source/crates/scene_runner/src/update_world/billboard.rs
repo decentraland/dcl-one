@@ -233,7 +233,10 @@ pub(crate) fn update_billboards(
 #[cfg(test)]
 mod tests {
     use bevy::transform::plugins::propagate_transforms;
-    use common::structs::{CameraOverride, CinematicSettings};
+    use common::{
+        structs::{CameraOverride, CinematicSettings},
+        util::InsertOrWarnExt,
+    };
     use dcl_component::ComponentNameRegistry;
 
     use crate::{
@@ -451,7 +454,7 @@ mod tests {
                     .compute_transform(),
                 _ => player.0,
             };
-            commands.entity(entity).insert(view);
+            commands.entity(entity).insert_or_warn(view);
         }
 
         let view = view_from(Vec3::new(3.0, 1.0, -2.0));

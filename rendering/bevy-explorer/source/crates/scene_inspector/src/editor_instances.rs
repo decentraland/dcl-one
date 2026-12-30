@@ -57,7 +57,7 @@ use bevy::{
     scene::{InstanceId, SceneSpawner},
 };
 use bevy_console::{ConsoleCommand, ConsoleSet};
-use common::structs::AppConfig;
+use common::{structs::AppConfig, util::InsertOrWarnExt};
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
 use ipfs::IpfsAssetServer;
 use scene_material::{
@@ -281,7 +281,7 @@ fn spawn_parts(
             ChildOf(copy),
         ));
         if let Some(morph_weights) = part.morph_weights.clone() {
-            entity.insert(morph_weights);
+            entity.try_insert(morph_weights);
         }
         insert_gltf_scene_material(&mut entity, part.material.clone(), materials);
     }
@@ -297,7 +297,7 @@ fn place(
 ) {
     if let Some(&entity) = set.copies.get(&copy.key) {
         if let Ok(mut e) = commands.get_entity(entity) {
-            e.insert(copy.transform);
+            e.insert_or_warn(copy.transform);
         }
         return;
     }
@@ -627,7 +627,7 @@ fn editor_instances_cmd(
     }
     for (root, (set, _)) in sets.spawned {
         if let Ok(mut e) = commands.get_entity(root) {
-            e.insert(set);
+            e.try_insert(set);
         }
     }
 }

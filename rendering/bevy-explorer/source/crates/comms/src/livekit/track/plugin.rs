@@ -187,9 +187,9 @@ fn track_published(
             entity_cmd.try_insert(Microphone);
             if identity_str.starts_with("presentation-bot:") || identity_str.starts_with("stream:")
             {
-                entity_cmd.insert(AudioTransmitterKind::Cast);
+                entity_cmd.try_insert(AudioTransmitterKind::Cast);
             } else if identity_str.ends_with("-streamer") {
-                entity_cmd.insert(AudioTransmitterKind::Stream);
+                entity_cmd.try_insert(AudioTransmitterKind::Stream);
             }
         }
         TrackSource::Camera => {
@@ -207,9 +207,9 @@ fn track_published(
             entity_cmd.try_insert(ScreenshareAudio);
             if identity_str.starts_with("presentation-bot:") || identity_str.starts_with("stream:")
             {
-                entity_cmd.insert(AudioTransmitterKind::Cast);
+                entity_cmd.try_insert(AudioTransmitterKind::Cast);
             } else if identity_str.ends_with("-streamer") {
-                entity_cmd.insert(AudioTransmitterKind::Stream);
+                entity_cmd.try_insert(AudioTransmitterKind::Stream);
             }
         }
         TrackSource::Screenshare => {

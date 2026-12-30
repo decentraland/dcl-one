@@ -121,7 +121,7 @@ use boimp::bake::ImposterBakeMaterialExtension;
 use common::{
     sets::SceneLoopSets,
     structs::{AppConfig, PrimaryUser},
-    util::TryPushChildrenEx,
+    util::{InsertOrWarnExt, TryPushChildrenEx},
 };
 use cosmic_text::{CacheKey, CacheKeyFlags, Placement, SwashContent};
 use dcl_component::{
@@ -167,7 +167,7 @@ impl Plugin for TextShapePlugin {
             |trigger: Trigger<OnAdd, RendererSceneContext>, mut commands: Commands| {
                 commands
                     .entity(trigger.target())
-                    .insert(TextShapeMaterials::default());
+                    .insert_or_warn(TextShapeMaterials::default());
             },
         );
         // chained: the rebuild sees the shapes built this frame

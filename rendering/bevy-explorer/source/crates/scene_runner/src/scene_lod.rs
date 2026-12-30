@@ -47,6 +47,7 @@ use common::{
         AppConfig, PreviewMode, PrimaryCamera, Rings, SceneMeta, FAR_LOD_MAX_TILE_LEVEL,
         PLAYER_CAMERA_FOV,
     },
+    util::InsertOrWarnExt,
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -1324,7 +1325,7 @@ fn start_scene_lods(
                     };
                     // the one mesh, a url loaded under the scene's hash so its download ranks
                     // under it. Nothing walks on a far LOD: it has no colliders part
-                    commands.entity(root).insert((
+                    commands.entity(root).insert_or_warn((
                         placement(base, &lod.parcels, storage_buffers.as_deref_mut()),
                         StandInContent(lod.hash.clone()),
                     ));
@@ -1353,7 +1354,7 @@ fn start_scene_lods(
                     .request_bevy_variants(&lod.hash, VariantEntityKind::Scene);
                 commands
                     .entity(root)
-                    .insert(SceneEntityDefinitionHandle(definition.clone()));
+                    .insert_or_warn(SceneEntityDefinitionHandle(definition.clone()));
                 lod.state = LodState::Definition(definition);
             }
             LodState::Definition(handle) => {
@@ -1393,7 +1394,7 @@ fn start_scene_lods(
                         definition.metadata.as_ref().map(ToString::to_string),
                     );
                 }
-                commands.entity(root).insert(placement(
+                commands.entity(root).insert_or_warn(placement(
                     base,
                     &parcels,
                     storage_buffers.as_deref_mut(),
@@ -1598,7 +1599,7 @@ fn update_lod_visuals(
         lod.visuals = Visuals::Off;
         despawn_visuals(&mut commands, children, &parts);
         *lookup = SceneResourceLookup::default();
-        commands.entity(root).insert(Visibility::Hidden);
+        commands.entity(root).insert_or_warn(Visibility::Hidden);
     }
     for root in start {
         let Ok((_, mut lod, ..)) = lods.get_mut(root) else {
@@ -1737,7 +1738,7 @@ fn show_scene_lods(
             }
             lod.visuals = Visuals::Shown;
             ready.insert(root);
-            commands.entity(root).insert(Visibility::Inherited);
+            commands.entity(root).insert_or_warn(Visibility::Inherited);
             if tint.0 {
                 apply_tint(true, lod.level, lookup, &base_materials, &mut materials);
             }

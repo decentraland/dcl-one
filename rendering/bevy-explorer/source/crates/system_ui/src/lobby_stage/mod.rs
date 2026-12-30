@@ -26,6 +26,7 @@ use bevy::{
 use common::{
     sets::{PostUpdateSets, SceneSets},
     structs::{sun_cascades, AppConfig, StageLight, MIN_CASCADE},
+    util::InsertOrWarnExt,
 };
 use scene_runner::{initialize_scene::SuperUserScene, renderer_context::RendererSceneContext};
 use system_bridge::{LobbyStage, SystemApi};
@@ -395,7 +396,7 @@ impl StageAssets<'_> {
         ));
         match &preset.snow {
             None => {
-                backdrop.insert(MeshMaterial3d(self.standard.add(StandardMaterial {
+                backdrop.try_insert(MeshMaterial3d(self.standard.add(StandardMaterial {
                     base_color_texture: Some(picture),
                     unlit: true,
                     cull_mode: None,
@@ -418,7 +419,7 @@ impl StageAssets<'_> {
                         });
                     },
                 );
-                backdrop.insert(MeshMaterial3d(self.backdrop.add(BackdropMaterial {
+                backdrop.try_insert(MeshMaterial3d(self.backdrop.add(BackdropMaterial {
                     backdrop: BackdropUniform {
                         snow_color: snow.color.to_linear().to_vec4(),
                         snow_glow: snow.glow.to_linear().to_vec4(),
@@ -555,15 +556,15 @@ impl StageAssets<'_> {
                 ChildOf(root),
             ));
             if preset.prop_ambient < 1.0 {
-                entity.insert(PropAmbient(preset.prop_ambient));
+                entity.try_insert(PropAmbient(preset.prop_ambient));
             }
             if let Some(model) = prop.model {
-                entity.insert(SceneRoot(
+                entity.try_insert(SceneRoot(
                     asset_server.load(format!("embedded://lobby_stage/{model}.glb#Scene0")),
                 ));
                 if let Some((_, moss, mask)) = ROCK_MOSS.iter().find(|(rock, _, _)| *rock == model)
                 {
-                    entity.insert(Mossy {
+                    entity.try_insert(Mossy {
                         moss: moss.to_linear(),
                         mask: *mask,
                     });
@@ -585,7 +586,7 @@ impl StageAssets<'_> {
                     ChildOf(prop_entity),
                 ));
                 if let Some(keys) = light.flicker {
-                    entity.insert(Flicker { keys, lumens });
+                    entity.try_insert(Flicker { keys, lumens });
                 }
             }
             for prop_fire in prop.fires {
@@ -703,7 +704,7 @@ fn dim_prop_ambient(
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(dimmed));
+            .insert_or_warn(MeshMaterial3d(dimmed));
     }
 }
 
@@ -738,7 +739,7 @@ fn moss_rocks(
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(rock));
+            .insert_or_warn(MeshMaterial3d(rock));
     }
 }
 

@@ -54,7 +54,7 @@ fn spawn_in_scene_loop(
     let root = scenes.single().unwrap();
     for (value, x, mask) in [(512, 13.0, CUSTOM1), (514, 8.0, CUSTOM1)] {
         let entity = commands.spawn_empty().id();
-        commands.entity(entity).insert((
+        commands.entity(entity).try_insert((
             ContainerEntity {
                 container: entity,
                 root,
@@ -69,7 +69,7 @@ fn spawn_in_scene_loop(
     }
     for (value, x, mask) in [(513, 13.0, CUSTOM2), (515, 9.0, CUSTOM1)] {
         let entity = commands.spawn_empty().id();
-        commands.entity(entity).insert((
+        commands.entity(entity).try_insert((
             ContainerEntity {
                 container: entity,
                 root,

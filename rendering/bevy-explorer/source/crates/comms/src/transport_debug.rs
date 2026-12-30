@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
     text::{FontSmoothing, LineHeight},
 };
-use common::util::{TryChildBuilder, TryPushChildrenEx};
+use common::util::{InsertOrWarnExt, TryChildBuilder, TryPushChildrenEx};
 
 #[cfg(feature = "livekit")]
 use crate::livekit::room::LivekitRoom;
@@ -140,11 +140,11 @@ fn check_button_press(
         if *toggle {
             commands
                 .entity(*av_players_debug_ui)
-                .insert(Visibility::Inherited);
+                .insert_or_warn(Visibility::Inherited);
         } else {
             commands
                 .entity(*av_players_debug_ui)
-                .insert(Visibility::Hidden);
+                .insert_or_warn(Visibility::Hidden);
         }
     }
 }

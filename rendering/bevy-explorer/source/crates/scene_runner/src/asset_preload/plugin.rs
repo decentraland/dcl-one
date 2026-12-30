@@ -157,9 +157,9 @@ fn asset_load_on_insert(
                     no_render_app.is_some(),
                 ),
             );
-            preloaded.insert(HoldWhenLoaded);
+            preloaded.try_insert(HoldWhenLoaded);
             if let Some(content_hash) = content_hash() {
-                preloaded.insert(PreloadedGltf {
+                preloaded.try_insert(PreloadedGltf {
                     scene_hash,
                     content_hash,
                     handle: gltf.clone(),
@@ -169,9 +169,9 @@ fn asset_load_on_insert(
         } else if is_audio {
             let audio =
                 asset_server.load::<bevy_kira_audio::AudioSource>(PathBuf::from(&ipfs_path));
-            preloaded.insert(HoldWhenLoaded);
+            preloaded.try_insert(HoldWhenLoaded);
             if let Some(content_hash) = content_hash() {
-                preloaded.insert(PreloadedAudio {
+                preloaded.try_insert(PreloadedAudio {
                     scene_hash,
                     content_hash,
                     handle: audio.clone(),
@@ -183,7 +183,7 @@ fn asset_load_on_insert(
                 .load_untyped(PathBuf::from(&ipfs_path))
                 .untyped()
         };
-        preloaded.insert(PreloadedAsset {
+        preloaded.try_insert(PreloadedAsset {
             file_path: file_path.to_owned(),
             handle,
         });

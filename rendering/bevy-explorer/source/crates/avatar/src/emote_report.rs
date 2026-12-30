@@ -31,6 +31,7 @@ use common::{
     dynamics::PLAYER_COLLIDER_RADIUS,
     sets::SceneSets,
     structs::{EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, PrimaryUser},
+    util::InsertOrWarnExt,
 };
 use comms::global_crdt::{process_transport_updates, CrdtContexts, ForeignPlayer};
 use dcl_component::{
@@ -114,7 +115,7 @@ fn queue_emote_reports(
         if let Ok(mut queue) = queues.get_mut(avatar) {
             queue.pending.extend(pending);
         } else if let Ok(mut avatar) = commands.get_entity(avatar) {
-            avatar.insert(EmoteReportQueue {
+            avatar.insert_or_warn(EmoteReportQueue {
                 pending,
                 ..default()
             });

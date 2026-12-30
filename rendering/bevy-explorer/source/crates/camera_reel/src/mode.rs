@@ -13,6 +13,7 @@ use common::{
         AppConfig, CameraView, CursorLocks, OutOfWorld, PhotoMode, PrimaryCamera, PrimaryUser,
         PLAYER_CAMERA_FOV,
     },
+    util::InsertOrWarnExt,
 };
 use dcl_component::proto_components::sdk::components::ColliderLayer;
 use input_manager::{InputManager, InputPriority};
@@ -232,9 +233,9 @@ pub(crate) fn apply_photo_mode_requests(
         // the camera-to-player dither would show in the photos; the player camera restores it
         commands
             .entity(entity)
-            .insert((PhotoMode, photo, ViewUserValue(Vec4::ZERO)));
+            .insert_or_warn((PhotoMode, photo, ViewUserValue(Vec4::ZERO)));
         if first_person {
-            commands.entity(entity).insert(SystemTween {
+            commands.entity(entity).insert_or_warn(SystemTween {
                 target: start,
                 time: settings.enter_from_first_person_secs,
                 fov: Some(fov),
@@ -258,7 +259,7 @@ pub(crate) fn apply_photo_mode_requests(
         commands
             .entity(entity)
             .remove::<(PhotoMode, PhotoCamera)>()
-            .insert(SystemTween {
+            .insert_or_warn(SystemTween {
                 target: Transform {
                     scale: Vec3::ONE,
                     ..current
@@ -291,13 +292,17 @@ fn hide_scene_ui_in_photo_mode(
             (true, None) => {
                 let display = node.display;
                 node.display = Display::None;
-                commands.entity(entity).insert(HiddenForPhotoMode(display));
+                commands
+                    .entity(entity)
+                    .insert_or_warn(HiddenForPhotoMode(display));
             }
             (true, Some(_)) => {
                 if node.display != Display::None {
                     let display = node.display;
                     node.display = Display::None;
-                    commands.entity(entity).insert(HiddenForPhotoMode(display));
+                    commands
+                        .entity(entity)
+                        .insert_or_warn(HiddenForPhotoMode(display));
                 }
             }
             (false, Some(HiddenForPhotoMode(display))) => {

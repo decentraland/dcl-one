@@ -21,7 +21,7 @@ use bevy::{
     },
     transform::TransformSystem,
 };
-use common::{debug_panic, structs::PrimaryUser};
+use common::{debug_panic, structs::PrimaryUser, util::InsertOrWarnExt};
 use dcl_component::{
     proto_components::{
         common::texture_union::Tex,
@@ -171,12 +171,12 @@ fn particle_buffer(capacity: u32) -> ShaderStorageBuffer {
 /// don't follow the transform, so those emitters are never culled.
 fn apply_bounds(entity: &mut EntityCommands, config: &EmitterConfig) {
     if config.features & features::WORLD_SPACE != 0 {
-        entity.remove::<Aabb>().insert(NoFrustumCulling);
+        entity.remove::<Aabb>().insert_or_warn(NoFrustumCulling);
     } else {
         let radius = config.bound_radius();
         entity
             .remove::<NoFrustumCulling>()
-            .insert(Aabb::from_min_max(
+            .insert_or_warn(Aabb::from_min_max(
                 Vec3::splat(-radius),
                 Vec3::splat(radius),
             ));
@@ -307,7 +307,7 @@ fn sync_emitters(
                     RenderZeroScaleMesh,
                 ));
                 apply_bounds(&mut child, &config);
-                child.insert(ParticleEmitter {
+                child.try_insert(ParticleEmitter {
                     buffer,
                     capacity,
                     features: config.features,
