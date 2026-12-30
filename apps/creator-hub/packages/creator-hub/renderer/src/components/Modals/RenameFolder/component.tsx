@@ -84,7 +84,7 @@ export function RenameFolder({ open, project, onClose, onSubmit }: Props) {
             {loading ? (
               <Spinner
                 size={20}
-                color="primary"
+                color="inherit"
                 role="progressbar"
               />
             ) : (

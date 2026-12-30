@@ -149,15 +149,10 @@ export function AnalyticsPage() {
               </>
             </FiltersBar>
             {visiblePlaces.length === 0 ? (
-              <div className="EmptyContainer">
-                <Text variant="h5">{t('analytics.empty_list.search.title')}</Text>
-                <Text
-                  variant="body1"
-                  className="Description"
-                >
-                  {t('analytics.empty_list.search.description')}
-                </Text>
-              </div>
+              <EmptyState
+                title={t('analytics.empty_list.search.title')}
+                description={t('analytics.empty_list.search.description')}
+              />
             ) : (
               <PlacesTable
                 places={visiblePlaces}

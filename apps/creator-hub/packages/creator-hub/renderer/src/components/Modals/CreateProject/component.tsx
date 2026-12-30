@@ -88,7 +88,7 @@ export function CreateProject({ open, initialValue, onClose, onSubmit }: Props) 
             {loading ? (
               <Spinner
                 size={20}
-                color="primary"
+                color="inherit"
                 role="progressbar"
               />
             ) : (

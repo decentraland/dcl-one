@@ -79,7 +79,7 @@ export const ContentCard = memo(function ContentCard({
             <button
               type="button"
               className={styles.open}
-              title={title}
+              title={description ? `${title}\n${description}` : title}
               onClick={onClick}
             >
               {title}
@@ -94,12 +94,7 @@ export const ContentCard = memo(function ContentCard({
           {external && <OpenInNewIcon className={styles.external} />}
         </div>
         {description && (
-          <p
-            className={styles.description}
-            title={description}
-          >
-            {description}
-          </p>
+          <p className={styles.description}>{description}</p>
         )}
         {meta && <div className={styles.meta}>{meta}</div>}
       </div>

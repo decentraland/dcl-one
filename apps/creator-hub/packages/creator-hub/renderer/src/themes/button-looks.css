@@ -20,7 +20,9 @@
   text-transform: uppercase;
 }
 
-.hub-button.hub-button.btn--sm {
+/* The :disabled selectors keep a disabled button at its own size, over the disabled rule above. */
+.hub-button.hub-button.btn--sm,
+.hub-button.hub-button.btn--sm:disabled {
   height: 32px;
   padding: 0 12px;
   border-radius: 8px;
@@ -42,7 +44,8 @@
   fill: white;
 }
 
-.hub-button.hub-button.btn--lg {
+.hub-button.hub-button.btn--lg,
+.hub-button.hub-button.btn--lg:disabled {
   height: 46px;
   padding: 0 32px;
   font-size: 1rem;

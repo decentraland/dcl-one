@@ -69,7 +69,7 @@ export function DefaultModal({
                 disabled={primary.state !== 'idle'}
                 onClick={primary.onClick}
               >
-                {busy ? <Loader size={24} /> : primary.label}
+                {busy ? <Loader size={24} color="inherit" /> : primary.label}
               </DialogButton>
             )}
           </>

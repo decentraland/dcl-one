@@ -92,10 +92,10 @@ export function ConnectionModal({ open, onClose }: ConnectionModalProps) {
           >
             {isChecking ? (
               <Spinner
+                aria-hidden
                 ring="wide"
-                role="progressbar"
                 size={20}
-                color="primary"
+                color="inherit"
               />
             ) : (
               <RefreshIcon />

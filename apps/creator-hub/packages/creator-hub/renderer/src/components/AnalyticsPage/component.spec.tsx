@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settings as settingsPreload } from '#preload';
 import { AuthServerProvider } from '/@/lib/auth';
 import type { LocationMetrics } from '/@/lib/metricsApi';
+import { en } from '/@/modules/store/translation/locales';
 import { fetchAnalytics as fetchAnalyticsSnapshot } from '/@/lib/placeAnalytics';
 import { useAuth } from '/@/hooks/useAuth';
 
@@ -166,6 +167,18 @@ describe('AnalyticsPage', () => {
       await waitFor(() => expect(rowNames(container)).toHaveLength(2));
       expect(settingsPreload.getAnalyticsWatchlist).toHaveBeenCalledWith(WALLET.toLowerCase());
       expect(rowNames(container)).toEqual(['z-pinned.dcl.eth', 'a-other.dcl.eth']);
+    });
+
+    it('should show the empty view of the page when a search matches no place', async () => {
+      vi.mocked(settingsPreload.getAnalyticsWatchlist).mockResolvedValue([]);
+      const { container } = render(<AnalyticsPage />, { wrapper });
+      await waitFor(() => expect(rowNames(container)).toHaveLength(2));
+
+      fireEvent.change(container.querySelector('input')!, { target: { value: 'nothing' } });
+
+      expect(
+        await screen.findByRole('heading', { level: 2, name: en.analytics.empty_list.search.title }),
+      ).toBeTruthy();
     });
 
     it('should still show the list when the stored pins cannot be read', async () => {

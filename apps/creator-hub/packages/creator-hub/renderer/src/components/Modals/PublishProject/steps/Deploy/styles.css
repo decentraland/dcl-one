@@ -89,9 +89,6 @@
 }
 
 .Deploy .scene .hub-button {
-  font-size: 15px;
-  padding: 8px 22px;
-  max-height: 40px;
   flex: none;
 }
 

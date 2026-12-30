@@ -67,6 +67,7 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
             >
               {installing && (
                 <Spinner
+                  aria-hidden
                   size={16}
                   color="inherit"
                 />
