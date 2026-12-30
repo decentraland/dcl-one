@@ -95,14 +95,20 @@ const PICK_AND_UNPICK_IN_BULK_SQL: &str = "WITH requested AS (
 
 /// Each pick is unique by item, user and list. Preserve the legacy joined
 /// count: own picks count every grant (once on a private list without grants),
-/// other picks count matching grants. Only visible picks enter the page.
-const PICKS_BY_LIST_SQL: &str = "WITH acl AS (
+/// other picks count matching grants. Only visible picks enter the page. The
+/// caller's own picks are read apart: the default list holds everybody's.
+const PICKS_BY_LIST_SQL: &str = "WITH acl AS MATERIALIZED (
        SELECT count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
        FROM shop.list_acl WHERE list_id = $1::uuid
      )
      SELECT p.item_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at,
             count(*) OVER () AS picks_count
-     FROM shop.picks p CROSS JOIN acl WHERE p.list_id = $1::uuid AND (p.user_address = $2 OR matching > 0)
+     FROM (
+       SELECT item_id, user_address, created_at FROM shop.picks WHERE list_id = $1::uuid AND user_address = $2
+       UNION ALL
+       SELECT item_id, user_address, created_at FROM shop.picks
+       WHERE list_id = $1::uuid AND user_address IS DISTINCT FROM $2 AND (SELECT matching FROM acl) > 0
+     ) p
      ORDER BY created_at DESC, p.item_id, p.user_address LIMIT $4 OFFSET $5";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1821,6 +1827,79 @@ mod tests {
         assert!(matches!(grant.await.unwrap(),Err(ListsError::ListNotFound(id)) if id==list));
     }
 
+    /// Every user's hearts are in the default list: a page of one user's reads
+    /// theirs, and other people's only where the list is shared.
+    #[tokio::test]
+    async fn a_page_of_picks_reads_the_callers_own_and_a_shared_lists_others() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let user = "0x0000000000000000000000000000000000000001";
+        let list: String = sqlx::query_scalar(
+            "INSERT INTO shop.lists(name,user_address) VALUES('Everybody',$1) RETURNING id::text",
+        )
+        .bind("0x0000000000000000000000000000000000000002")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.picks(item_id,user_address,list_id,created_at)
+             SELECT 'other-' || i, '0x' || lpad(to_hex(i), 40, 'a'), $1::uuid, timestamp '2026-01-01' + i * interval '1 minute'
+             FROM generate_series(1, 5000) i
+             UNION ALL SELECT 'own-' || i, $2, $1::uuid, timestamp '2026-02-01' + i * interval '1 minute'
+             FROM generate_series(1, 3) i",
+        )
+        .bind(&list)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql("ANALYZE shop.picks")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let page = async |who: Option<&'static str>| {
+            let (rows, total) = get_picks_by_list_id(&pool, &list, who, 2, 1).await.unwrap();
+            (
+                rows.into_iter().map(|r| r.item_id).collect::<Vec<_>>(),
+                total,
+            )
+        };
+        assert_eq!(
+            page(Some(user)).await,
+            (vec!["own-2".into(), "own-1".into()], 3)
+        );
+        assert_eq!(page(None).await, (vec![], 0));
+
+        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {PICKS_BY_LIST_SQL}"
+        )))
+        .bind(&list)
+        .bind(Some(user))
+        .bind(GRANTED_TO_ALL)
+        .bind(24_i64)
+        .bind(0_i64)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let blocks = plan[0]["Plan"]["Shared Hit Blocks"].as_i64().unwrap()
+            + plan[0]["Plan"]["Shared Read Blocks"].as_i64().unwrap();
+        assert!(blocks < 20, "{plan:#}");
+
+        sqlx::query(
+            "INSERT INTO shop.list_acl(list_id,permission,grantee) VALUES($1::uuid,'view',$2)",
+        )
+        .bind(&list)
+        .bind(GRANTED_TO_ALL)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for who in [Some(user), None] {
+            let (rows, total) = page(who).await;
+            assert_eq!((rows, total), (vec!["own-2".into(), "own-1".into()], 5003));
+        }
+    }
+
     #[tokio::test]
     async fn favorite_deletes_wait_for_list_before_locking_pick() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
@@ -1925,7 +2004,9 @@ mod tests {
             PICK_AND_UNPICK_IN_BULK_SQL
                 .contains("ON CONFLICT (item_id, user_address, list_id) DO NOTHING")
         );
-        assert!(PICKS_BY_LIST_SQL.contains("FROM shop.picks p CROSS JOIN acl"));
+        for (i, _) in PICKS_BY_LIST_SQL.match_indices("FROM shop.picks") {
+            assert!(PICKS_BY_LIST_SQL[i..].contains("list_id = $1::uuid AND user_address"));
+        }
     }
 
     #[test]

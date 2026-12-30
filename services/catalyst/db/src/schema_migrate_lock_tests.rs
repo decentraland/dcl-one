@@ -2321,4 +2321,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0152 ops.imposter_bakes ACCESS EXCLUSIVE
 0152 ops.imposter_bakes constraint imposter_bakes_realm_check
 0152 ops.imposter_bakes ACCESS EXCLUSIVE
+0153 index shop.picks_list_id_idx
 "#;

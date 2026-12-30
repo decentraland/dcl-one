@@ -9525,6 +9525,22 @@ the schema migration transaction. The listing journal compares the item ID of
 each asset in the old and new detail rows. The contract-only backfill preserves
 pending journal work and leaves current projections available to readers.
 
+## Shop favorites lists workload
+
+`shop.picks` holds one row for each item a wallet put in a list. Every
+wallet's hearts are in the one default list, so that list holds most of the
+table. A heart is one insert or delete by primary key. The frequent read is a
+page of a wallet's own picks, newest first.
+
+The page (`shop/src/market/lists.rs`, `PICKS_BY_LIST_SQL`) reads the caller's
+picks of the list through `picks_list_user_idx` (`list_id`, `user_address`,
+`created_at DESC`). It reads other wallets' picks, through the same index's
+`list_id`, only when a grant in `shop.list_acl` shares the list. With 94,063
+picks of 3,000 wallets in one list, the page of a wallet with 55 picks reads
+55 blocks, and 3,250 with an index on the list alone. The index is 1.8 MB
+there and takes the place of `picks_list_id_idx` (1.4 MB), so a heart still
+writes three indexes.
+
 ## Shop open-trades reads that name a contract or a creator
 
 Workload: the item page's listing read and the checkout's store-mint and
