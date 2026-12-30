@@ -107,18 +107,25 @@ export async function requestChainSwitch(provider: WalletRequests, chainId: numb
 
 /**
  * `requestChainSwitch`, with how it ended by the network the wallet is on afterwards, whatever it answered: `refused` when its
- * user declined, `unavailable` when it can't switch or didn't. Call ONLY from the buyer's click.
+ * user declined, `unavailable` when it can't switch, didn't, or doesn't say its network within `readTimeoutMs`. Call ONLY
+ * from the buyer's click.
  */
-export async function switchChain(provider: WalletRequests, chainId: number): Promise<"done" | "refused" | "unavailable"> {
+export async function switchChain(provider: WalletRequests, chainId: number, readTimeoutMs = 15_000): Promise<"done" | "refused" | "unavailable"> {
+  const read = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const silent = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), readTimeoutMs)));
+    return Promise.race([readChainId(provider).catch(() => null), silent]).finally(() => clearTimeout(timer));
+  };
+  const from = await read();
+  if (from === chainId) return "done";
+  if (from === null) return "unavailable";
   let thrown: unknown;
   try {
-    if ((await readChainId(provider)) === chainId) return "done";
     await requestChainSwitch(provider, chainId);
   } catch (e) {
     thrown = e;
   }
-  const now = await readChainId(provider).catch(() => null);
-  if (now === chainId) return "done";
+  if ((await read()) === chainId) return "done";
   return isUserRejection(thrown) ? "refused" : "unavailable";
 }
 

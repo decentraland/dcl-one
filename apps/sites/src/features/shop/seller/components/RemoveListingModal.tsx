@@ -46,6 +46,7 @@ import {
 import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { EnsureQueryClient, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
+import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useEthereumScreen, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
@@ -80,7 +81,7 @@ type Phase =
   | { kind: "working"; answered: boolean }
   | { kind: "inactive" }
   /** The relay sent nothing, and not because the network would reject it: the owner may send it and pay the fee. */
-  | { kind: "pays"; replacement?: CancellationAttempt }
+  | { kind: "pays"; offer: PayOffer; replacement?: CancellationAttempt }
   | { kind: "pending"; txHash: string; repeated?: boolean; attempt?: string }
   | { kind: "unknown"; wait?: string; relayed: boolean }
   | { kind: "error"; message: ReactNode; retry: boolean; repeated?: boolean }
@@ -112,7 +113,8 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   // relay's word that it would fail on chain reads as the network's own.
   if (callRejected(error)) return rejectedRemoval(token);
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: `Removing it with no network fee isn't available right now.${after}` };
-  if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
+  const offer = payOffer(error);
+  if (offer) return { kind: "pays", offer, replacement };
   if (declined(error)) return { kind: "error", retry: true, message: `The request was cancelled.${after}` };
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.${after}` };
@@ -172,7 +174,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const attempts = useReviewAttempts(moved || changed);
   // An email account takes everything down through the relay, with no fee.
   const relayed = !!listing && isPolygon(token.chainId) && (listing.kind === "trade" || relaysOnly);
-  const signer = useRemoveBlock(token, changed, !relaysOnly && ((!!listing && !relayed) || progress.kind === "pays"), !!recovery, managed, emailTradingStopped(relaysOnly, trading, token));
+  const signer = useRemoveBlock(token, changed, !relaysOnly && !!listing && !relayed, !!recovery, managed, emailTradingStopped(relaysOnly, trading, token));
   // An email account's in-app wallet asks nobody, so the listing is read and matched to its list before the press: what the
   // account confirms is that one listing.
   const prepares = managed && relayed && !!selected && book.isSuccess;
@@ -437,22 +439,18 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       {phase.kind === "working" ? <ProcessingBody text={working} /> : null}
 
       {phase.kind === "pays" && !blocked ? (
-        <DialogBody testId="shop-gasless-failed">
+        <PayFeeBody
+          testId="shop-gasless-failed"
+          chainId={token.chainId as ChainId}
+          offer={phase.offer}
+          unavailable={phase.replacement ? "This request couldn't be sent without a network fee." : "The cancellation with no network fee isn't available right now, and nothing was sent."}
+          onLater={onClose}
+          send={() => void remove("direct")}
+          readTimeoutMs={wait?.readTimeoutMs}
+          after={phase.replacement && (!phase.replacement.nonce || phase.replacement.repeated) ? <DialogWarning>If the earlier request also goes through, you may pay the network fee twice.</DialogWarning> : null}
+        >
           {asset}
-          <DialogWarning alert>
-            {phase.replacement ? "This request couldn't be sent without a network fee." : "The cancellation with no network fee isn't available right now, and nothing was sent."}
-            {" "}You can send it from your wallet and pay the fee on {network}.
-            {phase.replacement && (!phase.replacement.nonce || phase.replacement.repeated) ? " If the earlier request also goes through, you may pay the network fee twice." : null}
-          </DialogWarning>
-          <DialogCtas stack>
-            <DialogButton variant="secondary" onClick={onClose}>
-              Cancel
-            </DialogButton>
-            <DialogButton variant="primary" onClick={() => void remove("direct")}>
-              Pay the fee and remove
-            </DialogButton>
-          </DialogCtas>
-        </DialogBody>
+        </PayFeeBody>
       ) : null}
 
       {phase.kind === "pending" ? (

@@ -812,9 +812,10 @@ describe("List a token for sale: a resale, MANA only", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await sell("3");
     const pays = await screen.findByTestId("shop-sell-pays");
-    expect(pays).toHaveTextContent("pay the fee on Polygon");
+    expect(pays).toHaveTextContent("The current listing couldn't be taken down with no network fee, so it's still on. You can wait, or send it now from your wallet and pay the network fee.");
+    expect(within(pays).getByTestId("shop-sell-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and go on" }));
+    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(wallet.sent.map((tx) => decodeFunctionData({ abi: MARKETPLACE_ABI, data: tx.data }).functionName)).toEqual(["cancelSignature"]);
   });
@@ -840,7 +841,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await sell("3");
     const pays = await screen.findByTestId("shop-sell-pays");
     wallet.failNext("eth_sendTransaction", new Error("The connection was lost."));
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and go on" }));
+    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
     expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("Check your wallet's activity and My items before you try again.");
     expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
   });
@@ -1298,7 +1299,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       const fee = await screen.findByTestId("shop-sell-pays");
       wallet.failNext("eth_sendTransaction", new Error("insufficient funds for gas * price + value"));
       fireEvent.click(within(fee).getByRole("button", { name: /^Pay the fee/ }));
-      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. You don't have enough POL for the network fee. Its current listing wasn't taken down.");
+      await waitFor(() => expect(dialog().getByRole("alert").textContent).toBe("We couldn't change its price. You don't have enough POL for the network fee. Its current listing wasn't taken down."));
       expect(permissionNote()).toBe(STAYS);
       expect(wallet.sent).toHaveLength(0);
     });
@@ -2044,7 +2045,7 @@ describe("Remove from sale", () => {
     const failed = await screen.findByTestId("shop-gasless-failed");
     expect(within(failed).getByRole("alert")).toHaveTextContent("The cancellation with no network fee isn't available right now, and nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(within(failed).getByRole("button", { name: "Pay the fee and remove" }));
+    fireEvent.click(within(failed).getByRole("button", { name: "Pay the fee yourself" }));
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data }).functionName).toBe("cancelSignature");
   });
@@ -2125,8 +2126,9 @@ describe("Remove from sale", () => {
     expect(fee).toHaveTextContent("This request couldn't be sent without a network fee.");
     if (result === "offline before paying") setChain({ contracts: {} });
     if (result === "decline") wallet.failNext("eth_sendTransaction", Object.assign(new Error("user rejected"), { code: 4001 }));
-    fireEvent.click(within(fee).getByRole("button", { name: "Pay the fee and remove" }));
+    fireEvent.click(within(fee).getByRole("button", { name: "Pay the fee yourself" }));
     if (result === "decline" || result === "offline before paying") {
+      await waitFor(() => expect(screen.queryByTestId("shop-gasless-failed")).toBeNull());
       const error = await dialog().findByRole("alert");
       if (result === "offline before paying") expect(error).not.toHaveTextContent("You cancelled");
       expect(error).toHaveTextContent("Check My items to see if it's still for sale.");

@@ -54,6 +54,12 @@ describe('when the wallet is asked to switch networks', () => {
     expect(await switchChain(walletOn(1, throwing(4200)), 137)).toBe('unavailable')
   })
 
+  it('should ask nothing of a wallet that never says which network it is on', async () => {
+    const request = vi.fn(() => new Promise<never>(() => {}))
+    expect(await switchChain({ request }, 137, 5)).toBe('unavailable')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('should not take the answer of a wallet that stayed where it was', async () => {
     expect(await switchChain(walletOn(1, () => 1), 137)).toBe('unavailable')
   })

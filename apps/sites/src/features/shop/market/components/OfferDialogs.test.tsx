@@ -1408,11 +1408,11 @@ describe("CancelOfferDialog", () => {
     expect(locked()).toBe(true);
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
     expect(pays).toHaveTextContent("You can avoid the network fee by letting your offer expire on");
-    expect(within(pays).getByTestId("shop-cancel-offer-fee")).toHaveTextContent("Paid in POL from your wallet");
+    expect(within(pays).getByTestId("shop-cancel-offer-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
     // Nothing went out: the offer is free until paying for it is confirmed.
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and cancel" }));
-    expect(locked()).toBe(true);
+    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    await waitFor(() => expect(locked()).toBe(true));
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(locked()).toBe(true);
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("cancelSignature");
@@ -1425,8 +1425,9 @@ describe("CancelOfferDialog", () => {
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
     const answer = wallet.request.bind(wallet);
     wallet.request = (request) => (request.method === "eth_chainId" ? new Promise<never>(() => {}) : answer(request));
-    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and cancel" }));
-    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+    expect(await within(pays).findByTestId("shop-cancel-offer-pays-network")).toHaveTextContent("We couldn't switch your wallet to Polygon, so nothing was sent.");
+    expect(within(pays).getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
 
@@ -1513,10 +1514,10 @@ describe("CancelOfferDialog", () => {
     relay = refused;
     const { wallet, locked } = await review();
     await cancel();
-    const pays = await screen.findByRole("button", { name: "Pay the fee and cancel" });
+    const pays = await screen.findByRole("button", { name: "Pay the fee yourself" });
     wallet.failNext("eth_sendTransaction", error);
     fireEvent.click(pays);
-    expect((await screen.findByRole("alert")).textContent).toBe(`Your offer wasn't cancelled. ${says}`);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(`Your offer wasn't cancelled. ${says}`));
     expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
     expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });

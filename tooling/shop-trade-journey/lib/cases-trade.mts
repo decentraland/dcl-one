@@ -586,7 +586,7 @@ const EDIT = [
               await fakeRelay(c.a, "refuses");
               await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
               await listToken(c.a.page, NEW_PRICE, s).catch(() => {});
-              await paysTheFee(c.a, s, "shop-sell-pays", /^Pay the fee and go on$/, () => finishListing(c.a.page, s));
+              await paysTheFee(c.a, s, "shop-sell-pays", /^Pay the fee yourself$/, () => finishListing(c.a.page, s));
             },
           },
           canBuy(c, c.b, () => token, NEW_PRICE),
@@ -616,7 +616,7 @@ const EDIT = [
               await fakeRelay(c.a, "refuses");
               await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
               await removeListing(c.a.page, s).catch(() => {});
-              await paysTheFee(c.a, s, "shop-gasless-failed", /^Pay the fee and remove$/, () => finishRemoving(c.a.page, s));
+              await paysTheFee(c.a, s, "shop-gasless-failed", /^Pay the fee yourself$/, () => finishRemoving(c.a.page, s));
             },
           },
           cantBuy(c, c.b, () => token),
@@ -905,7 +905,7 @@ const CANCEL = variants("UC-17", "Cancel an offer", [
           async run(s) {
             await fakeRelay(c.b, "refuses");
             await cancelOffer(c.b.page, c.sites, token, s).catch(() => {});
-            await paysTheFee(c.b, s, "shop-cancel-offer-pays", /^Pay the fee and cancel$/, () => finishCancelling(c.b.page, s));
+            await paysTheFee(c.b, s, "shop-cancel-offer-pays", /^Pay the fee yourself$/, () => finishCancelling(c.b.page, s));
           },
         },
         noOfferToAccept(c, () => token),
@@ -1280,7 +1280,7 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
           async run(s) {
             await fakeRelay(c.a, "refuses");
             await sends(c, c.a, token, c.b.address, s);
-            await paysTheFee(c.a, s, "shop-transfer-pays", /^Pay the fee and transfer$/, () => finishSending(c.a.page, s));
+            await paysTheFee(c.a, s, "shop-transfer-pays", /^Pay the fee yourself$/, () => finishSending(c.a.page, s));
           },
         },
         ...ownedAfter(c, () => token),

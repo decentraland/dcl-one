@@ -20,7 +20,7 @@ import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { isRefusedContract } from "@shop/market/lib/sendIntent";
 import { isSendable } from "@shop/market/lib/sendable";
-import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
+import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import {
@@ -47,8 +47,9 @@ import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
 import { EthereumTransfer } from "./EthereumTransfer";
 import { SIGN_IN_CHANGED, useShopProvider, useSignsInApp } from "./kit";
+import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressCard, AddressName, BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
+import { AddressCard, AddressName, BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
 import styles from "./tokenDialog.module.css";
 
 const PROBLEM_TEXT: Record<TransferProblem | "decentralandContract", string> = {
@@ -68,7 +69,7 @@ type Phase =
   /** `sent`: the wallet answered, and the network has it. */
   | { kind: "working"; sent: boolean }
   /** The relay sent nothing: the owner's wallet may send it and pay the fee. */
-  | { kind: "pays" }
+  | { kind: "pays"; offer: PayOffer }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
   | { kind: "unknown"; wait?: string }
@@ -114,7 +115,8 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
   // The relay's own refusal, before any reading of its words: the owner did sign.
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", message: throttle };
-  if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
+  const offer = web3 ? payOffer(error) : null;
+  if (offer) return { kind: "pays", offer };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "The request was cancelled. Nothing was sent." };
   if (noFundsForFee(error)) return { kind: "error", message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee. Nothing was sent.` };
@@ -177,7 +179,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   // one sent stays in its records, to come back to it.
   const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && phase.kind !== "ethereum" && !pays);
   const attempts = useReviewAttempts(moved);
-  const block = useTransferBlock(token, relayed || afterSignIn, (!relayed && !afterSignIn) || pays, byEmail);
+  const block = useTransferBlock(token, relayed || afterSignIn, !relayed && !afterSignIn, byEmail);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);
@@ -357,20 +359,20 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
 
       {phase.kind === "working" ? <ProcessingBody text={working} /> : null}
 
-      {pays && !block ? (
-        <DialogBody testId="shop-transfer-pays">
+      {phase.kind === "pays" && !block ? (
+        <PayFeeBody
+          testId="shop-transfer-pays"
+          chainId={token.chainId as ChainId}
+          offer={phase.offer}
+          unavailable="A transfer with no network fee isn't available right now, and nothing was sent."
+          onLater={onClose}
+          readTimeoutMs={wait?.readTimeoutMs}
+          send={() => void send({ paid: true })}
+          after={<DialogHint>A transfer can&apos;t be undone.</DialogHint>}
+        >
           <TokenAsset token={token} />
           <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
-          <DialogWarning alert>A transfer with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}. A transfer can&apos;t be undone.</DialogWarning>
-          <DialogCtas stack>
-            <DialogButton variant="secondary" onClick={onClose}>
-              Cancel
-            </DialogButton>
-            <DialogButton variant="primary" onClick={() => void send({ paid: true })}>
-              Pay the fee and transfer
-            </DialogButton>
-          </DialogCtas>
-        </DialogBody>
+        </PayFeeBody>
       ) : null}
 
       {phase.kind === "pending" ? (

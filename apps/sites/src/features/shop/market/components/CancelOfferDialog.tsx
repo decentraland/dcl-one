@@ -38,6 +38,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
 import { USD_OFFER_TEXT, usdPrice } from "./AssetTile";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useSignsInApp } from "./kit";
+import { PayFeeBody, payOffer, type PayOffer } from "./payFee";
 import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
 type Phase =
@@ -45,7 +46,7 @@ type Phase =
   /** `answered`: the wallet signed or sent it, and the network has to take it. */
   | { kind: "working"; answered: boolean }
   /** The relay sent nothing: the bidder's wallet may send it and pay the fee. */
-  | { kind: "pays" }
+  | { kind: "pays"; offer: PayOffer }
   | { kind: "pending"; txHash: string }
   | { kind: "unknown"; wait?: string }
   /** `headline`: what is known of the offer, when the failure can't say that it is still there. */
@@ -112,7 +113,8 @@ function cancelFailure(error: unknown, bid: Bid, web3: boolean, switches: boolea
   // Paying for a call the network would reject would lose the fee.
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
     return over(COULD_NOT_CANCEL, "The relay rejected the request, so nothing was sent. Your offer may have been accepted or cancelled already.");
-  if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
+  const offer = web3 ? payOffer(error) : null;
+  if (offer) return { kind: "pays", offer };
   if (error instanceof OfferClosedError) return over("This offer isn't open any more.", "There's nothing left to cancel.");
   // Closing it reads the offers again. An older offer, checked on its own contract, would be read the same.
   if (error instanceof OfferMismatchError)
@@ -144,8 +146,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   const inApp = useSignsInApp();
   const [again, setAgain] = useState(0);
   const prepared = usePreparedCancel(inApp && relayed && !moved, bid, openedAs, again);
-  const pays = phase.kind === "pays" || !relayed;
-  const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: pays ? (bid.chainId as ChainId) : null });
+  const signer = useSignerBlock({ what: "Cancelling an offer", managed, sendsOn: relayed ? null : (bid.chainId as ChainId) });
   const block: Block | null = account && moved ? { text: NOT_THE_BIDDER_TEXT } : signer;
   const price = bidPrice(bid);
   const usd = bidUsd(bid);
@@ -259,7 +260,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
         Keep offer
       </DialogButton>
       <DialogButton variant="primary" disabled={prepared.kind === "reading"} onClick={() => void cancel(paid ? "direct" : "gasless-only")}>
-        {phase.kind === "pays" ? "Pay the fee and cancel" : "Cancel offer"}
+        Cancel offer
       </DialogButton>
     </DialogCtas>
   );
@@ -314,14 +315,19 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "working" ? <ProcessingBody text={working} /> : null}
 
       {phase.kind === "pays" && !block ? (
-        <DialogBody testId="shop-cancel-offer-pays">
+        <PayFeeBody
+          testId="shop-cancel-offer-pays"
+          chainId={bid.chainId as ChainId}
+          offer={phase.offer}
+          unavailable="Cancelling with no network fee isn't available right now, and nothing was sent."
+          onLater={close}
+          readTimeoutMs={wait?.readTimeoutMs}
+          send={() => void cancel("direct")}
+          after={avoid}
+        >
           {row}
           {inDollars}
-          <DialogWarning alert>Cancelling with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.</DialogWarning>
-          {fee}
-          {avoid}
-          {ctas(true)}
-        </DialogBody>
+        </PayFeeBody>
       ) : null}
 
       {phase.kind === "pending" ? (

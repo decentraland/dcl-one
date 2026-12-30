@@ -52,6 +52,7 @@ import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
 import { EmailPermissionNote } from "../../market/components/EmailPermissionNote";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
+import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { salePermission, StillMoves, TokenMovedError } from "../../market/components/saleAuthorization";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
@@ -107,7 +108,7 @@ type Phase =
   /** `checking`: the token and its listing are read again, and nothing was asked yet. `at`: the step it was pressed in, which stays on screen. */
   | { kind: "working"; step: Step; checking?: boolean; at?: At }
   /** The relay sent nothing of the cancellation: the wallet may send it and pay the fee. */
-  | { kind: "pays" }
+  | { kind: "pays"; offer: PayOffer }
   /** A step before the listing is still confirming: nothing was listed. */
   | { kind: "pending"; step: "cancel" | "approve"; txHash: string }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
@@ -198,7 +199,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   // That listing may be sold or gone already: nothing is said of it.
   if (stillUp && step === "cancel" && callRejected(error)) return unchanged(<CancelRejectedText token={token} />);
   if (error instanceof MetaTransactionError) {
-    if (step === "cancel" && !relaysOnly) return { kind: "pays" };
+    const offer = step === "cancel" && !relaysOnly ? payOffer(error) : null;
+    if (offer) return { kind: "pays", offer };
     const limit = relayLimitText(error);
     return stopped(limit ?? (stillUp && step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."));
   }
@@ -306,7 +308,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
   // An email account never does: what the relay can't take, it doesn't sell.
   const classic = replaces && current.kind === "order";
-  const pays = !relaysOnly && (!isPolygon(chainId) || classic || phase.kind === "pays");
+  const pays = !relaysOnly && (!isPolygon(chainId) || classic);
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
   const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token));
@@ -849,20 +851,19 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       ) : null}
 
       {phase.kind === "pays" && !block && !changed ? (
-        <DialogBody testId="shop-sell-pays">
+        <PayFeeBody
+          testId="shop-sell-pays"
+          chainId={chainId as ChainId}
+          offer={phase.offer}
+          unavailable="The current listing couldn't be taken down with no network fee, so it's still on."
+          disabled={!ready}
+          onLater={onClose}
+          send={() => void list({ paid: true })}
+          readTimeoutMs={wait?.readTimeoutMs}
+          after={<DialogHint>The current listing stays on until it&apos;s taken down. Then you sign the new one.</DialogHint>}
+        >
           {asset}
-          <DialogWarning alert>
-            The current listing couldn&apos;t be taken down with no network fee, so it&apos;s still on. You can send that step from your wallet and pay the fee on {chainLabel(chainId)}, and then sign the new one.
-          </DialogWarning>
-          <DialogCtas stack>
-            <DialogButton variant="secondary" onClick={onClose}>
-              Cancel
-            </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list({ paid: true })} disabled={!ready}>
-              Pay the fee and go on
-            </DialogButton>
-          </DialogCtas>
-        </DialogBody>
+        </PayFeeBody>
       ) : null}
 
       {phase.kind === "pending" ? (

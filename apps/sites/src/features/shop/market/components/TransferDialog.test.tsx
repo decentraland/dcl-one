@@ -192,21 +192,56 @@ describe("TransferDialog", () => {
       const { wallet } = await ready({ item: true, network });
       await confirm(FREE);
       const pays = await screen.findByTestId("shop-transfer-pays");
-      expect(pays).toHaveTextContent("nothing was sent");
+      expect(pays).toHaveTextContent("You've used all the fee-free transactions this account gets in 24 hours. Try again later. Nothing was sent.");
       expect(within(pays).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
       expect(wallet.sent).toHaveLength(0);
-      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and transfer" }));
+      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
     });
 
-    it("should offer the token's network when the wallet that would pay is on another one", async () => {
+    it("should say that the network's fees are too high to cover", async () => {
+      relay(() => new Response(JSON.stringify({ ok: false, message: "busy", code: "high_congestion", not_sent: true }), { status: 503 }));
+      await ready({ item: true, network });
+      await confirm(FREE);
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      expect(pays).toHaveTextContent("Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent.");
+      expect(within(pays).getByTestId("shop-transfer-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+      expect(within(pays).getByRole("button", { name: "Try again later" })).toBeEnabled();
+    });
+
+    it("should move a wallet on another network to Polygon, and send it, once its owner chooses to pay", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network, chainId: 1 });
+      const asked = vi.spyOn(wallet, "request");
+      const switches = () => asked.mock.calls.filter(([{ method }]) => method === "wallet_switchEthereumChain").length;
+      await confirm(FREE);
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      expect(switches()).toBe(0);
+      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      expect([switches(), wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should send nothing, and leave both choices, when its owner refuses to change network", async () => {
       relay(refusal);
       const { wallet } = await ready({ item: true, network, chainId: 1 });
       await confirm(FREE);
-      const blocked = await screen.findByTestId("shop-transfer-blocked");
-      expect(blocked).toHaveTextContent("Your wallet is on Ethereum. Transferring Neon Jacket runs on Polygon.");
-      expect(within(blocked).getByTestId("token-dialog-switch")).toBeEnabled();
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      wallet.failNext("wallet_switchEthereumChain", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee yourself" }));
+      expect(await within(pays).findByTestId("shop-transfer-pays-network")).toHaveTextContent("Your wallet didn't switch to Polygon, so nothing was sent.");
+      expect(within(pays).getByRole("button", { name: "Pay the fee yourself" })).toBeEnabled();
+      expect(within(pays).getByRole("button", { name: "Try again later" })).toBeEnabled();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should not offer to pay for a transfer that the relay says would fail", async () => {
+      relay(() => new Response(JSON.stringify({ ok: false, message: "reverted", code: "invalid_transaction", not_sent: true }), { status: 400 }));
+      const { wallet } = await ready({ item: true, network });
+      await confirm(FREE);
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through.");
+      expect(screen.queryByTestId("shop-transfer-pays")).toBeNull();
       expect(wallet.sent).toHaveLength(0);
     });
 
