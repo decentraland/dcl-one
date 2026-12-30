@@ -24,7 +24,7 @@ const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 
 /** A NAME on Ethereum, which the wallet sends itself, or `item`, a Polygon collection's, which the relay sends; up to the last confirmation. */
-async function ready({ chainId, network = {}, item = false, managed = false, wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) }) }: { wallet?: ReturnType<typeof fakeWallet>; chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean; managed?: boolean } = {}) {
+async function ready({ chainId, network = {}, item = false, managed = false, guessed = false, wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) }) }: { wallet?: ReturnType<typeof fakeWallet>; chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean; managed?: boolean; /** The host only guessed that a wallet signed in. */ guessed?: boolean } = {}) {
   onTestFinished(fakeChain(network));
   const token = item ? nftRow({ tokenId: "66", name: "Neon Jacket", owner: wallet.address }) : nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
@@ -34,6 +34,7 @@ async function ready({ chainId, network = {}, item = false, managed = false, wal
   const host = (signer: string): ShopWalletHost => ({
     identity: { signer, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: kind,
+    ...(guessed && kind === "web3" ? { web3Usable: false } : {}),
     provider: () => from,
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -179,6 +180,36 @@ describe("TransferDialog", () => {
     // It is still there for the one that sent it.
     signInAs(wallet.address, "web3");
     expect(screen.getByTestId("shop-transfer-unknown")).toHaveTextContent("Check your wallet's activity");
+  });
+
+  it("should tell the same address, signed in by email, nothing of the wallet that a guessed sign-in asked", async () => {
+    const { wallet, signInAs } = await ready({ item: true, guessed: true });
+    const posts: string[] = [];
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      if (String(url).endsWith("/transactions")) posts.push(String(url));
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    onTestFinished(() => void (globalThis.fetch = before));
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: TO } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const transfer = within(await screen.findByTestId("shop-transfer-confirm")).getByRole("button", { name: "Transfer" });
+    await waitFor(() => expect(transfer).toBeEnabled());
+    // The read of the wallet's account that the press makes waits, and only that one.
+    let name: ((accounts: string[]) => void) | undefined;
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (args) => (args.method === "eth_accounts" && !name ? new Promise((resolve) => (name = resolve as typeof name)) : answer(args));
+    fireEvent.click(transfer);
+    await waitFor(() => expect(name).toBeDefined());
+
+    signInAs(wallet.address, "managed");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Finishing the last request…");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet/i);
+    await act(async () => name!([BOOK.reseller]));
+    // Its own first screen, with nothing of how the other one ended.
+    expect(await screen.findByPlaceholderText("0x...")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet|switched/i);
+    expect([wallet.signed.length, posts.length, wallet.sent.length]).toEqual([0, 0, 0]);
   });
 
   it.each([

@@ -14,7 +14,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody, ProcessingBody } from "../../checkout/components/CheckoutDialog";
 import { useSignerAway } from "../signerAway";
-import { LAST_REQUEST, useNoSigner, useRelaysOnly, useShopProvider } from "./kit";
+import { LAST_REQUEST, useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -272,13 +272,14 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
 
 /**
  * Whether what a dialog says of its last press is for whoever is signed in now. Another account reads none of it, nor does an
- * email account what its own address pressed with a wallet (`OthersWriteDialog`), and it is still there for the one that pressed.
+ * email account what its own address pressed with a wallet, also one the host only guessed (`OthersWriteDialog`). It is still
+ * there for the one that pressed.
  */
 export function useOwnWrite(): { mine: boolean; press: () => void } {
-  const { account } = useShopWallet();
-  const relaysOnly = useRelaysOnly();
-  const [by, setBy] = useState({ account, relaysOnly });
-  return { mine: by.account === account && (by.relaysOnly || !relaysOnly), press: () => setBy({ account, relaysOnly }) };
+  const { account, session } = useShopWallet();
+  const { kind } = session;
+  const [by, setBy] = useState({ account, kind });
+  return { mine: by.account === account && (by.kind === kind || by.kind === "web2"), press: () => setBy({ account, kind }) };
 }
 
 /** A dialog whose last press was another sign-in's: that it still goes on, and then why this one can't act here (`block`). */
