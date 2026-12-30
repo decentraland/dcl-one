@@ -390,7 +390,6 @@ async fn run(
         running: HashMap::new(),
         signal,
         purchase: PurchaseTimer::default(),
-        early: Vec::new(),
     };
     supervisor::run(driver).await;
     Ok(())
@@ -401,7 +400,6 @@ async fn run(
 struct ShopDriver {
     signal: Option<Arc<tokio::sync::Notify>>,
     purchase: PurchaseTimer,
-    early: Vec<usize>,
     ctx: JobContext,
     network_config: Arc<NetworkConfig>,
     cfgs: Vec<PeriodicCfg>,
@@ -438,27 +436,27 @@ impl NetworkDriver for ShopDriver {
     fn start_early(&mut self, slots: &mut [Slot], tasks: &mut JoinSet<Done>) {
         let now = Instant::now();
         self.purchase.fire(now);
-        self.early = slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, slot)| {
-                (purchase_ready(slot, now)
-                    && self
-                        .network_config
-                        .cooldowns
-                        .until(&self.network_config.projections[i].url)
-                        .is_none())
-                .then_some(i)
-            })
-            .collect();
-        for n in 0..self.early.len() {
-            let i = self.early[n];
-            // Dispatch can already have invited this member to a shared pass.
-            if slots[i].phase == Phase::Idle && !self.ctx.cancel.is_cancelled() {
+        for i in 0..slots.len() {
+            if self.ctx.cancel.is_cancelled() {
+                break;
+            }
+            // Only a purchase index can start a walk. Keep the ordinary
+            // companions together so they retain a common checkpoint.
+            if !purchase_ready(&slots[i], now)
+                || self
+                    .network_config
+                    .cooldowns
+                    .until(&self.network_config.projections[i].url)
+                    .is_some()
+            {
+                continue;
+            }
+            if early_group_ready(&self.network_config, slots, i, now) {
                 self.dispatch(i, slots, tasks, now);
+            } else {
+                tracing::info!(lease = %self.network_config.projections[i].lease, "skipping early Polygon walk to keep peers together");
             }
         }
-        self.early.clear();
     }
 
     fn projection_count(&self) -> usize {
@@ -502,10 +500,7 @@ impl NetworkDriver for ShopDriver {
         if defer_for_rpc(&self.network_config, i, slot) {
             return;
         }
-        let mut others = companions(&self.network_config, slots, i, now);
-        if !self.early.is_empty() {
-            others.retain(|j| self.early.contains(j));
-        }
+        let others = companions(&self.network_config, slots, i, now);
         let outcome = if others.is_empty() {
             alone_because(&self.network_config, slots, i, now)
         } else {
@@ -614,6 +609,22 @@ fn purchase_member(slot: &Slot) -> bool {
                     | chain_walk::INDEXER_TRADE_EVENTS
                     | chain_walk::INDEXER_SALES
             )
+    })
+}
+
+// A running peer can still finish at this checkpoint, even if its
+// last known position is different or absent. Leave ordinary deadlines
+// alone when an early walk would strand that peer.
+fn early_group_ready(config: &NetworkConfig, slots: &[Slot], i: usize, now: Instant) -> bool {
+    let Some(at) = slots[i].shared_checkpoint() else {
+        return false;
+    };
+    neighbours(config, i).all(|j| {
+        let peer = &slots[j];
+        peer.acquisition.is_none()
+            || (peer.phase != Phase::Running
+                && (peer.checkpoint.as_ref().is_some_and(|other| other != at)
+                    || peer.can_join(at, now, healthy)))
     })
 }
 
@@ -2802,6 +2813,54 @@ mod tests {
         assert_eq!(t.due, Some(at(55)));
         t.fire(at(55));
         assert_eq!(t.due, None);
+    }
+
+    #[tokio::test]
+    async fn a_purchase_waits_for_local_peers_that_can_finish_at_its_checkpoint() {
+        let mut config = network_config(vec![
+            projection("a", "http://rpc"),
+            projection("b", "http://rpc"),
+        ]);
+        let now = Instant::now();
+        let due = now + Duration::from_secs(30);
+        let mut slots = [
+            slot(&config.projections[0], Some(checkpoint(98)), due),
+            Slot::new(due),
+        ];
+        // A standby slot on a split deployment has no local acquisition.
+        assert!(early_group_ready(&config, &slots, 0, now));
+        slots[1] = slot(&config.projections[1], None, due);
+        assert!(!early_group_ready(&config, &slots, 0, now));
+        slots[1].phase = Phase::Running;
+        for at in [None, Some(checkpoint(97)), Some(checkpoint(98))] {
+            slots[1].checkpoint = at;
+            assert!(!early_group_ready(&config, &slots, 0, now));
+        }
+        config.projections[1].url = "http://other".into();
+        assert!(early_group_ready(&config, &slots, 0, now));
+        config.projections[1].url = "http://rpc".into();
+
+        // Both chances are consumed even with a busy peer. A later
+        // signal can invite it once it has completed its fold.
+        let mut timer = PurchaseTimer::default();
+        timer.offer(now);
+        for delay in [6, 18] {
+            let fire = now + Duration::from_secs(delay);
+            assert_eq!(timer.due, Some(fire));
+            timer.fire(fire);
+            assert!(!early_group_ready(&config, &slots, 0, fire));
+            assert_eq!(slots[0].due, due);
+        }
+        assert_eq!(timer.due, None);
+        slots[1].phase = Phase::Idle;
+        assert!(!early_group_ready(&config, &slots, 0, now));
+        slots[1].invitable = true;
+        assert!(early_group_ready(&config, &slots, 0, now));
+        slots[1].acquisition.as_mut().unwrap().failures = 1;
+        assert!(!early_group_ready(&config, &slots, 0, now));
+        slots[1].checkpoint = Some(checkpoint(97));
+        assert!(early_group_ready(&config, &slots, 0, now));
+        assert!(companions(&config, &slots, 0, now).is_empty());
     }
 
     #[tokio::test]

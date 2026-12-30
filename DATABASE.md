@@ -352,8 +352,9 @@ The latter query allows separate plans for the open address and device
 indexes. Only distinct matches need individual admission checks. Lost
 hints delay enforcement until recovery or listener reconnection.
 
-The listener needs a session connection. It rechecks all subscribers after
-subscribing and reconnecting, pings after 30 idle seconds and bounds
+The listener needs a session connection. It rechecks subscribers after
+subscribing and reconnecting except for message-only signals such as
+the Polygon purchase hint. It pings after 30 idle seconds and bounds
 registration and ping waits at five seconds. Its private pool allows one
 connection, including while a stalled connection closes. During an outage
 timers recover background work and request-time checks recover lazy caches.
@@ -19776,11 +19777,47 @@ seconds apart in a running supervisor. Restart or transfer to a different
 holder can shorten the gap. A split across owners or checkpoints can
 require separate walks.
 
-An early group admits only the NFT, trade events and sales indexes.
-Each member needs a healthy lease, an idle shareable checkpoint with
-full history, a successful prior publication and an available RPC
-endpoint. Ordinary timers take precedence when already due. The walk
+Only an NFT, trade events or sales index can start an early walk. It
+needs a healthy lease, an available RPC endpoint and an idle, shareable
+full-history checkpoint after a completed fold without pause or
+quarantine. The previous publication may have been withheld.
+
+Both attempts use the ordinary companion rules. Other indexes, including
+MANA transfers, can join at the same endpoint and checkpoint. A running
+local peer there may finish at that position, even when its previous
+checkpoint differs. Skip the attempt while that peer runs or while a
+local peer at the same or an unknown position cannot join. An index
+quarantined without a known checkpoint can therefore leave the
+endpoint on its ordinary timers while the lease is held. An idle
+peer with a known position stops blocking once the positions differ.
+A standby slot with no local lease does not block the walk. Skipping
+an attempt consumes it and leaves ordinary deadlines unchanged. A
+peer already at a different checkpoint can stay apart indefinitely
+if the finalized head keeps moving.
+
+Ordinary timers take precedence when already due. The walk
 retains its own finality, canonical history, budget, publication and
 backoff rules. Sales accounting keeps its own timer. Lost or premature
 hints leave the ordinary schedule available. A late or reverted
 transaction can cost an early pass without producing any sale.
+
+A local PostgreSQL test with a simulated Polygon provider and four
+leases (NFT, trade events, sales and MANA transfers) used 38 RPC
+methods across two early walks for either one signal or 30 together.
+The walks used 943 and 927 shared buffer accesses respectively. The
+next four ordinary cycles took 19 methods each, as without a hint.
+At a 30 s interval this is about 2,280 methods per hour. Sustained
+purchases at that group size could add up to 5,700 methods per hour
+per running supervisor (300 opportunities at 19 methods each), before
+accounting for displaced ordinary walks. The estimate depends on
+group size and workload. Separate processes or a member failing
+during a pass can still split the group.
+
+A five-second interval can gain little. A replay of sampled Polygon
+heads with a 30 s pause, a 0.8 s pass and next-block inclusion estimates
+a median receipt-to-publication delay of 4.8 s instead of 18.7 s.
+Those times are modeled. A peer busy for the first nine seconds raises
+the modeled median to 16.8 s. The supervisor logs each initiator it
+skips to keep peers together. A quarantine that ends a shared pass at
+opening clears the member's in-memory position. A later solo check
+can recover a position that no longer matches the group.

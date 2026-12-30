@@ -46,6 +46,12 @@ target height or claim of inclusion to the indexers. Each walk verifies
 finalized history independently. Clients need no additional request.
 The public transaction check remains read-only.
 
+Only the Polygon NFT, trade events and sales indexes can start an
+early walk. They keep the ordinary companions at the same checkpoint.
+A separate walk can cost additional RPC reads each cycle until the
+checkpoints match again. Skip an early opportunity that could leave
+a running local peer or a peer at the same or unknown position behind.
+
 The lease holder groups messages with a local timer. A second attempt
 covers transactions still pending on the first pass. This trades an
 occasional redundant walk on a lease change for simpler coordination

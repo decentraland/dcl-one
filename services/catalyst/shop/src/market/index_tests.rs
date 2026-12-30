@@ -16743,7 +16743,7 @@ mod supervisor {
     }
 
     #[tokio::test]
-    async fn a_purchase_burst_advances_only_the_three_polygon_members() {
+    async fn a_purchase_burst_advances_the_three_indexes_with_their_ordinary_companion() {
         let Some(db) = ScratchDb::create().await else {
             return;
         };
@@ -16826,6 +16826,11 @@ mod supervisor {
                 .count()
         };
         assert_eq!(shared(), 1);
+        let aligned = || async {
+            let at = last_block(&db.pool, chain_walk::INDEXER_NFT).await;
+            at > previous && last_block(&db.pool, chain_walk::INDEXER_MANA).await == at
+        };
+        eventually("the first walk kept its companion", aligned).await;
         assert!(start.elapsed() >= Duration::from_secs(6));
         *chain.head.lock() += 5;
         for name in members {
@@ -16838,10 +16843,7 @@ mod supervisor {
         assert!(start.elapsed() >= Duration::from_secs(18));
         assert_eq!(shared(), 2);
         assert!(sale_events(&db.pool).await > 0);
-        assert_eq!(
-            last_block(&db.pool, chain_walk::INDEXER_MANA).await,
-            previous
-        );
+        eventually("the second walk kept its companion", aligned).await;
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }
