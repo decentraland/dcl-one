@@ -28,7 +28,7 @@ const RIPPLE_LAYERS = [
  */
 const RIPPLE_COPIES = 9;
 /** Seconds the ripples take to be back where they started. */
-const RIPPLE_CYCLE = 18;
+const RIPPLE_CYCLE = 36;
 /** Metres a side of a ripple block. */
 const RIPPLE_BLOCK_METRES = 2;
 /** How much of what is under it a ripple layer hides. */
