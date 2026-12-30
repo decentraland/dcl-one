@@ -18916,6 +18916,107 @@ async fn subgraph_order_readers_bound_their_upstream_requests() {
 #[path = "trade_listing_checks/fixture_routes.rs"]
 mod fixture_routes;
 
+/// One copy's best trade comes from that copy's trades: those of the rest of
+/// its collection, and of the same token ID elsewhere, are not checked. The
+/// same with the listing legs and without them, as in production.
+#[tokio::test]
+async fn a_token_resale_checks_only_the_trades_of_its_token() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    served_items_market(pool, &contract, &["0"]).await;
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id,
+         minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+         SELECT 'matic', $1, i, $2, 0, 1, 1, 1, 0, 1 FROM generate_series(1,60) i",
+    )
+    .bind(&contract)
+    .bind(WALLET_A)
+    .execute(pool)
+    .await
+    .unwrap();
+    let sell = async |of: &str, token: i32, mana: i32| {
+        insert_trade(
+            pool,
+            "public_nft_order",
+            WALLET_A,
+            Asset {
+                asset_type: 3,
+                contract: of.to_owned(),
+                value: token.to_string(),
+            },
+            Asset {
+                asset_type: 1,
+                contract: listings::mana_token(137).unwrap().to_owned(),
+                value: format!("{mana}000000000000000000"),
+            },
+        )
+        .await
+        .0
+    };
+    for token in 1..=60 {
+        sell(&contract, token, 9).await;
+    }
+    let cheaper = sell(&contract, 7, 3).await;
+    // Every collection has a token 7.
+    let other = contract_of(&tag(), 2);
+    for _ in 0..40 {
+        sell(&other, 7, 1).await;
+    }
+    sqlx::raw_sql("ANALYZE shop.trades, shop.trade_assets, shop.trade_assets_erc721, shop.nft")
+        .execute(pool)
+        .await
+        .unwrap();
+    republish_nft(pool).await;
+
+    let app = market_router(state.clone());
+    let scope = format!("network=MATIC&contractAddress={contract}&itemId=0");
+    let resale = async |token: i32| {
+        let uri = format!("/v3/catalog/token-resale?{scope}&tokenId={token}");
+        let (status, body) = get(app.clone(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    super::trade_listing::drain_all(pool).await.unwrap();
+    for legs in [false, true] {
+        let _reads = super::trade_listing::test_support::reads_on(legs);
+        assert_eq!(resale(7).await["tradeId"], cheaper);
+        assert_eq!(resale(99).await, serde_json::Value::Null);
+
+        let plan = super::shop::explain_token_resale(&state, &contract, "0", "7").await;
+        // The legs hold each trade's owner check already.
+        let source = if legs { "trade_listing_legs" } else { "nft" };
+        let mut read = std::collections::HashMap::from([(source, 0.0), ("trades", 0.0)]);
+        // The trades the token was looked up in.
+        let mut named = 0.0;
+        let mut nodes = vec![&plan[0]["Plan"]];
+        while let Some(node) = nodes.pop() {
+            let number = |key: &str| node[key].as_f64().unwrap_or(0.0);
+            if let Some(rows) = node["Relation Name"].as_str().and_then(|r| read.get_mut(r)) {
+                *rows += number("Actual Loops") * number("Actual Rows").max(1.0);
+            }
+            if node["Subplan Name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("InitPlan"))
+            {
+                named += number("Actual Loops") * number("Actual Rows");
+            }
+            nodes.extend(node["Plans"].as_array().into_iter().flatten());
+        }
+        assert!((1.0..10.0).contains(&read[source]), "legs {legs}: {plan:#}");
+        assert!(
+            read["trades"] < 20.0 && named < 20.0,
+            "legs {legs}: {plan:#}"
+        );
+    }
+    drop(app);
+    drop(state);
+    own.drop().await;
+}
+
 /// The independent oracle sorts known numeric inputs, including ties,
 /// before taking a page. An item can have more than a thousand open copies.
 #[tokio::test]
