@@ -7,10 +7,12 @@ import {
   GeneralCopy,
   GeneralDelete,
   GeneralEdit,
+  GeneralReset,
 } from '@dcl/one-ui';
 
 import { ContextMenu } from '../ContexMenu/ContextMenu';
-import { useLevels } from './context';
+import type { Shared } from './context';
+import { getShared, useLevels, useMyLevels } from './context';
 import { usePlacing } from './usePlacing';
 
 import styles from './Panel.module.css';
@@ -27,12 +29,15 @@ type ItemProps = { props?: { id: string } };
 /** What can be done with the level of a card. One menu serves all of them. */
 export function LevelMenu() {
   const levels = useLevels();
+  const myLevels = useMyLevels();
   const placing = usePlacing();
   if (!levels) return null;
   const { tabs, actions, setCard } = levels;
   const withId = (action: (id: string) => void) => (args: ItemProps) => {
     if (args.props) action(args.props.id);
   };
+  const isShared = (props: ItemProps['props'], ...states: Shared[]) =>
+    !!props && !!myLevels && states.includes(getShared(myLevels, props.id));
   return (
     <ContextMenu id={MENU_ID}>
       {tabs && (
@@ -91,6 +96,48 @@ export function LevelMenu() {
         />
         Duplicate
       </Item>
+      {myLevels && (
+        <Item
+          itemID="save-to-my-levels"
+          hidden={({ props }: ItemProps) => !isShared(props, 'none', 'unknown')}
+          disabled={({ props }: ItemProps) => isShared(props, 'unknown')}
+          onClick={withId(id => void myLevels.save(id))}
+        >
+          <GeneralAdd
+            size={16}
+            className={styles.menuMark}
+            aria-hidden
+          />
+          Save to My levels
+        </Item>
+      )}
+      {myLevels && (
+        <Item
+          itemID="update-in-my-levels"
+          hidden={({ props }: ItemProps) => !isShared(props, 'other')}
+          onClick={withId(id => void myLevels.save(id))}
+        >
+          <GeneralAdd
+            size={16}
+            className={styles.menuMark}
+            aria-hidden
+          />
+          Update in My levels
+        </Item>
+      )}
+      {myLevels && (
+        <Item
+          itemID="get-from-my-levels"
+          hidden={({ props }: ItemProps) => !isShared(props, 'other')}
+          onClick={withId(myLevels.get)}
+        >
+          <GeneralReset
+            size={16}
+            aria-hidden
+          />
+          Get the version from My levels
+        </Item>
+      )}
       <Item
         itemID="delete"
         onClick={withId(actions.remove)}

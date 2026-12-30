@@ -239,16 +239,20 @@ export class ApprovalNotGivenError extends Error {
   }
 }
 
-/** `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. */
-async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
+/**
+ * `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. Resolves to the context
+ * the sale goes on with, whose check says what was granted here.
+ */
+async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<RailContext> {
   const auth = manaAuthorization(chainId, spender);
   if (ctx.approvedOnly) {
     const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "covered");
-    if (covered) return;
+    if (covered) return ctx;
     if (covered === null) throw new SaleAllowanceUnreadError();
     throw ctx.approvedOnly === "asked" ? new AllowanceShortError() : new ApprovalNotGivenError();
   }
-  await ensureAuthorization({
+  const { check } = ctx;
+  const granted = await ensureAuthorization({
     auth,
     provider: ctx.provider,
     account: ctx.buyer,
@@ -262,10 +266,11 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     gasless: ctx.gasless,
     relayOnly: ctx.relayOnly,
     review: ctx.review,
-    check: ctx.check,
+    check,
     requiredWei,
     exact,
   });
+  return granted && check ? { ...ctx, check: (sent) => check(sent ?? "authorized") } : ctx;
 }
 
 /**
@@ -353,8 +358,8 @@ export async function acceptPayingMana(
     throw new Error(`acceptWithCoupon needs one coupon per trade, got ${opts.coupons.length} for ${opts.trades.length} trades`);
   }
   assertSender({ chainId: market.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
-  const send = (onSigned?: () => void, onConfirmed?: (receipt: TxReceipt) => void) =>
-    relayOrSend(ctx, {
+  const send = (onSigned?: () => void, onConfirmed?: (receipt: TxReceipt) => void, sale = ctx) =>
+    relayOrSend(sale, {
       target: { address: market.address, chainId: market.chainId, name: market.name, version: market.version, metaTx: "functionData" },
       data: encodeMarketplaceCall(opts.trades, ctx.buyer, opts.coupons),
       onSigned,
@@ -365,8 +370,7 @@ export async function acceptPayingMana(
       what: "The MANA purchase",
     });
   if (offRelayChain(first.chainId)) return sendDirect(ctx, first.chainId, market.address, opts.requiredManaWei, send, opts.onSigned);
-  await ensureManaAllowance(ctx, first.chainId, market.address, opts.requiredManaWei);
-  return send(opts.onSigned);
+  return send(opts.onSigned, undefined, await ensureManaAllowance(ctx, first.chainId, market.address, opts.requiredManaWei));
 }
 
 /** CollectionStore mints on one chain, paid in MANA. */
@@ -520,7 +524,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
   // The book's manager, which pulls the gap: a credit signed for any other is refused before this approves.
   const spender = creditsManagerFor(chainId, opts.credits).address;
   assertSender({ chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
-  await ensureManaAllowance(ctx, chainId, spender, opts.manaGapWei, true);
+  ctx = await ensureManaAllowance(ctx, chainId, spender, opts.manaGapWei, true);
   // Its approval may have taken a while (signed, relayed, confirmed): a purchase gone meanwhile is neither kept nor signed.
   if (!ctx.review.live()) throw new SaleCancelledError();
   const creditsValue = opts.credits.reduce((acc, c) => acc + BigInt(c.availableAmount), 0n);

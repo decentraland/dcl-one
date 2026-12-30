@@ -470,6 +470,8 @@ export function BackpackPage({
     if (!backpack.open || tab !== 'emotes' || hoveredEmote == null) return
     const onKey = (e: KeyboardEvent): void => {
       if (!/^[0-9]$/.test(e.key) || isEditableTarget(e.target)) return
+      // A card a read took away (the emote sent away) is no longer there to put in the wheel, pointer or not.
+      if (!emotes.list.some((x) => x.urn === hoveredEmote)) return
       e.preventDefault()
       // a held key is one press
       if (e.repeat) return
@@ -552,6 +554,10 @@ export function BackpackPage({
   const pageCount = Math.max(1, Math.ceil(backpack.total / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
   const pageItems = backpack.list
+  // A read that left the page past the end (its last items left the account) goes back to the last page there is.
+  useEffect(() => {
+    if (tab === 'wearables' && !backpack.loading && backpack.total > 0 && pageItems.length === 0 && page > pageCount - 1) setPage(pageCount - 1)
+  }, [tab, backpack.loading, backpack.total, pageItems.length, page, pageCount])
 
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
