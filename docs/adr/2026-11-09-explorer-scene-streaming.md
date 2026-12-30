@@ -357,9 +357,11 @@ the same kind.
   The stand-in colliders cannot be clipped, so a partial replacement removes the whole
   collider subtree until ownership is restored. This leaves the retained parcels without
   stand-in collision during a conflict. Live scene colliders are independent.
-  On a rescan only changed footprints rebuild their bounds. The root,
-  loaded materials (including inverted copies) and tile exclusion change together without
-  reloading the mesh. Newly processed materials use the new root bounds.
+  On a rescan only changed footprints rebuild their bounds. The root and loaded materials
+  (including inverted copies) change together without reloading the mesh. Newly processed
+  materials use the new root bounds. Tile exclusion follows on the next layout pass.
+  While the player's scene is loading, the layout waits to avoid competing for downloads.
+  Until it resumes, a changed clip can leave a gap or overlap with a tile.
   A deployment replacement can leave the same tiles requested. The pointer update invalidates
   the cached checksums of tiles covering that parcel. The next layout pass replaces those
   tiles and their active substitutes even if the focus and excluded parcels stayed the
@@ -367,8 +369,10 @@ the same kind.
   Ancestors cover the same changed parcel, so none can stand in for the old tile. If
   the new archive is missing, the whole tile stays blank while the download retries.
   When only the realm bounds grow, a displayed edge tile stays in place until the
-  new parcels resolve and the replacement key can be computed. A confirmed change
-  to an existing parcel still retires stale draws immediately.
+  new parcels resolve. If its archive key is unchanged, the tile and its cached data
+  stay in place. The same rule applies to a borrowed tile using its own archive key.
+  A confirmed change to an existing parcel retires stale draws on the next layout
+  pass even if other parcels are unresolved.
 - **No hysteresis at the edge.** A far LOD goes as soon as the focus parcel moves one of its
   parcels' tiles above level 1, and comes back when it moves back. Holding it any longer would
   split a level-2 tile around it, the cost the edge exists to avoid, so a player stepping back

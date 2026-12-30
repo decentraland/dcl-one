@@ -1145,7 +1145,7 @@ pub struct ScenePointers {
     // LOD is placed from it without loading the scene's entity definition. Cleared with the
     // pointers; a hash a redeployment replaced keeps its entry until then
     bases: HashMap<String, IVec2>,
-    // bumped whenever what `get` answers may have changed
+    // Bumped whenever the answer to `get` or `base` may have changed.
     generation: u64,
 }
 

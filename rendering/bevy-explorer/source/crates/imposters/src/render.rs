@@ -148,23 +148,23 @@ impl SceneImposter {
 
     fn invalidated_by(
         &self,
-        substitute: Option<&SubstituteImposter>,
+        drawn: Option<&ImposterTileSource>,
         tiles: &HashSet<(IVec2, usize)>,
     ) -> bool {
         tiles.contains(&(self.parcel, self.level))
-            || substitute.is_some_and(|sub| tiles.contains(&(sub.0.parcel, sub.0.level)))
+            || drawn.is_some_and(|draw| tiles.contains(&(draw.tile.parcel, draw.tile.level)))
     }
 
     /// When children bridge a pending request, any substitute extending past
     /// this tile is an aligned ancestor. The largest contains all the others.
     fn inherited_substitute<'a>(
         &self,
-        children: impl Iterator<Item = &'a SubstituteImposter>,
-    ) -> Option<SubstituteImposter> {
+        children: impl Iterator<Item = &'a ImposterTileSource>,
+    ) -> Option<ImposterTileSource> {
         children
-            .filter(|sub| sub.0.level > self.level)
-            .max_by_key(|sub| sub.0.level)
-            .map(|sub| SubstituteImposter(sub.0))
+            .filter(|draw| draw.tile.level > self.level)
+            .max_by_key(|draw| draw.tile.level)
+            .copied()
     }
 }
 
@@ -278,7 +278,7 @@ pub fn spawn_imposters(
             Vec<(IVec2, usize)>,
         )>,
     >,
-    current_imposters: Query<(Entity, &SceneImposter, Option<&SubstituteImposter>)>,
+    current_imposters: Query<(Entity, &SceneImposter, Option<&ImposterTileSource>)>,
     current_realm: Res<CurrentRealm>,
     ingredients: Res<BakingIngredients>,
     live_scenes: Res<LiveScenes>,
@@ -398,11 +398,7 @@ pub fn spawn_imposters(
             .collect_ready(
                 pointers,
                 (previous.3, previous.4),
-                current_imposters
-                    .iter()
-                    .flat_map(|(_, request, substitute)| {
-                        std::iter::once(request).chain(substitute.map(|sub| &sub.0))
-                    }),
+                current_imposters.iter().filter_map(|(_, _, drawn)| drawn),
                 &mut invalidated,
             );
     }
@@ -504,10 +500,10 @@ pub fn spawn_imposters(
 
     // remove old
     let mut old = HashMap::new();
-    for (ent, scene_imposter, substitute) in current_imposters.iter() {
+    for (ent, scene_imposter, drawn) in current_imposters.iter() {
         if invalidated
             .as_ref()
-            .is_some_and(|tiles| scene_imposter.invalidated_by(substitute, tiles))
+            .is_some_and(|tiles| scene_imposter.invalidated_by(drawn, tiles))
         {
             // Keep the replacement request. Do not pass stale children on as a substitute.
             commands.entity(ent).despawn();
@@ -607,7 +603,7 @@ impl PendingEdges {
         &mut self,
         pointers: &mut ScenePointers,
         previous: (IVec2, IVec2),
-        drawn: impl Iterator<Item = &'a SceneImposter>,
+        drawn: impl Iterator<Item = &'a ImposterTileSource>,
         invalidated: &mut Option<HashSet<(IVec2, usize)>>,
     ) {
         let current = (pointers.min(), pointers.max());
@@ -620,7 +616,8 @@ impl PendingEdges {
         // Rebuild from current requests and substitutes so a departed tile
         // never holds a pending entry across successive expansions.
         let pending = std::mem::take(&mut self.tiles);
-        for tile in drawn {
+        for draw in drawn {
+            let tile = draw.tile;
             let key = (tile.parcel, tile.level);
             let grew = resized
                 && tile.footprint(previous.0, previous.1) != tile.footprint(current.0, current.1);
@@ -636,10 +633,15 @@ impl PendingEdges {
             {
                 continue;
             }
-            if pointers.crc(tile.parcel, tile.level).is_some() {
-                invalidated.get_or_insert_default().insert(key);
-            } else {
-                self.tiles.insert(key);
+            match pointers.crc(tile.parcel, tile.level) {
+                // An outside parcel and a known empty one both contribute zero.
+                Some(current) if current == draw.key => (),
+                Some(_) => {
+                    invalidated.get_or_insert_default().insert(key);
+                }
+                None => {
+                    self.tiles.insert(key);
+                }
             }
         }
     }
@@ -1311,8 +1313,13 @@ impl SceneImposter {
     }
 }
 
-#[derive(Component)]
-pub struct SubstituteImposter(SceneImposter);
+/// The archive actually on screen, which may belong to a larger substitute.
+/// A resolved empty tile also has a key, so it can become occupied on growth.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct ImposterTileSource {
+    tile: SceneImposter,
+    key: u128,
+}
 
 #[cfg(test)]
 fn init_test_loader(app: &mut App) {
@@ -1453,6 +1460,9 @@ fn a_visible_miss_retries_through_the_download_queue() {
         .insert(tile.parcel, PointerResult::Nothing);
     world.run_schedule(Update);
     assert!(world.get::<RetryImposter>(entity).is_none());
+    let draw = world.get::<ImposterTileSource>(entity).unwrap();
+    assert_eq!(draw.tile, tile);
+    assert_eq!(draw.key, 0);
     assert!(world
         .resource::<ImposterManagerData>()
         .loading_mips
@@ -1527,7 +1537,7 @@ fn load_imposters(
         (
             Entity,
             &SceneImposter,
-            Option<&SubstituteImposter>,
+            Option<&ImposterTileSource>,
             Option<&RetryImposter>,
         ),
         Or<(Changed<SceneImposter>, With<RetryImposter>)>,
@@ -1539,7 +1549,7 @@ fn load_imposters(
     time: Res<Time<Real>>,
     config: Res<AppConfig>,
     mut generation: Local<u64>,
-    substitutes: Query<&SubstituteImposter>,
+    draws: Query<&ImposterTileSource>,
     (imposters, mut lit, mut lit_imposters): (
         Res<Assets<Imposter>>,
         ResMut<Assets<LitImposter>>,
@@ -1556,7 +1566,7 @@ fn load_imposters(
     // Let the usual download scheduler prioritize new tiles. After a stall,
     // at most one missed archive re-enters it per frame.
     let mut can_wake = !manager.current_scene_loading.0;
-    for (entity, base_imposter, maybe_substitute, maybe_retry) in pending_imposters.iter() {
+    for (entity, base_imposter, previous_draw, maybe_retry) in pending_imposters.iter() {
         let mut retry = maybe_retry.copied().unwrap_or_default();
         let SceneImposter {
             parcel,
@@ -1586,7 +1596,7 @@ fn load_imposters(
             ImposterState::Missing => {
                 commands
                     .entity(entity)
-                    .remove::<SubstituteImposter>()
+                    .remove::<ImposterTileSource>()
                     .despawn_related::<Children>();
                 let key = (retry_downloads && !as_ingredient)
                     .then(|| manager.pointers.crc(parcel, level))
@@ -1607,9 +1617,7 @@ fn load_imposters(
                 continue;
             }
             ImposterState::Ready(imposter, floor) => {
-                commands
-                    .entity(entity)
-                    .remove::<(RetryImposter, SubstituteImposter)>();
+                commands.entity(entity).remove::<RetryImposter>();
                 (*base_imposter, imposter, floor, 0)
             }
             ImposterState::PendingWithSubstitute(scene_imposter, imposter, floor, error) => {
@@ -1617,8 +1625,7 @@ fn load_imposters(
                 (scene_imposter, imposter, floor, error)
             }
             ImposterState::PendingWithPrevious(ents, error) => {
-                if let Some(sub) = base_imposter.inherited_substitute(substitutes.iter_many(&ents))
-                {
+                if let Some(sub) = base_imposter.inherited_substitute(draws.iter_many(&ents)) {
                     commands.entity(entity).try_insert(sub);
                 }
                 for prev_child in ents {
@@ -1631,20 +1638,30 @@ fn load_imposters(
             }
         };
 
+        // get_spec has just resolved this tile and cached its key.
+        let Some(key) = manager
+            .pointers
+            .crc(scene_imposter.parcel, scene_imposter.level)
+        else {
+            continue;
+        };
+        let draw = ImposterTileSource {
+            tile: scene_imposter,
+            key,
+        };
         if error != 0 {
-            if let Some(substitute) = maybe_substitute {
-                if substitute.0 == scene_imposter {
-                    debug!("skip on repeat sub");
-                    continue;
-                }
+            if previous_draw == Some(&draw) {
+                continue;
             }
-            commands.entity(entity).try_insert((
-                RetryImposter { error, ..retry },
-                SubstituteImposter(scene_imposter),
-            ));
+            commands
+                .entity(entity)
+                .try_insert(RetryImposter { error, ..retry });
         }
 
-        commands.entity(entity).despawn_related::<Children>();
+        commands
+            .entity(entity)
+            .try_insert(draw)
+            .despawn_related::<Children>();
 
         let layer = if base_imposter.as_ingredient {
             IMPOSTERCEPTION_LAYER
@@ -1789,7 +1806,7 @@ mod tests {
         pointers.set_realm(IVec2::ZERO, IVec2::new(0, 3));
         pointers.insert(IVec2::ZERO, deployment("first"));
         pointers.insert(IVec2::Y, PointerResult::Nothing);
-        assert!(pointers.crc(IVec2::ZERO, 1).is_some());
+        let key = pointers.crc(IVec2::ZERO, 1).unwrap();
         world.run_schedule(Update); // realm change
         world.run_schedule(Update); // first layout
         let entity = world
@@ -1798,7 +1815,93 @@ mod tests {
             .find(|(_, tile)| tile.parcel == IVec2::ZERO && tile.level == 1)
             .unwrap()
             .0;
+        let tile = *world.get::<SceneImposter>(entity).unwrap();
+        world
+            .entity_mut(entity)
+            .insert(ImposterTileSource { tile, key });
         (app, entity)
+    }
+
+    #[test]
+    fn empty_growth_preserves_the_draw_and_cached_spec_for_the_same_key() {
+        for known in [false, true] {
+            let (mut app, old) = displayed_edge_tile();
+            let world = app.world_mut();
+            let key = world
+                .resource_mut::<ScenePointers>()
+                .crc(IVec2::ZERO, 1)
+                .unwrap();
+            let cache = (IVec2::ZERO, 1, key);
+            world.resource_mut::<ImposterManagerData>().mips.insert(
+                cache,
+                ImposterSpecResolveState::Ready(BakedScene {
+                    crc: key,
+                    ..default()
+                }),
+            );
+            let mut pointers = world.resource_mut::<ScenePointers>();
+            if known {
+                pointers.set_all_scenes_known();
+            }
+            pointers.insert(IVec2::new(1, 3), deployment("other"));
+            world.run_schedule(Update);
+            if !known {
+                let mut pointers = world.resource_mut::<ScenePointers>();
+                pointers.insert(IVec2::X, PointerResult::Nothing);
+                pointers.insert(IVec2::ONE, PointerResult::Nothing);
+                world.run_schedule(Update);
+            }
+            assert_eq!(
+                world.resource_mut::<ScenePointers>().crc(IVec2::ZERO, 1),
+                Some(key)
+            );
+            assert!(world.get::<SceneImposter>(old).is_some());
+            assert!(world
+                .resource::<ImposterManagerData>()
+                .mips
+                .contains_key(&cache));
+        }
+    }
+
+    #[test]
+    fn growth_rechecks_the_borrowed_archive_even_when_the_child_key_stays_equal() {
+        let (mut app, old) = displayed_edge_tile();
+        let world = app.world_mut();
+        let tile = SceneImposter {
+            level: 2,
+            ..*world.get::<SceneImposter>(old).unwrap()
+        };
+        let mut pointers = world.resource_mut::<ScenePointers>();
+        pointers.set_all_scenes_known();
+        let key = pointers.crc(tile.parcel, tile.level).unwrap();
+        let child = pointers.crc(IVec2::ZERO, 1);
+        world
+            .entity_mut(old)
+            .insert(ImposterTileSource { tile, key });
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::new(1, 3), deployment("other"));
+        world.run_schedule(Update);
+        assert_eq!(
+            world.resource_mut::<ScenePointers>().crc(IVec2::ZERO, 1),
+            child
+        );
+        assert!(world.get_entity(old).is_err());
+    }
+
+    #[test]
+    fn deferred_layout_does_not_lose_a_replacement_during_scene_loading() {
+        let (mut app, old) = displayed_edge_tile();
+        let world = app.world_mut();
+        world.resource_mut::<CurrentSceneLoading>().0 = true;
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::ZERO, deployment("replacement"));
+        world.run_schedule(Update);
+        assert!(world.get::<SceneImposter>(old).is_some());
+        world.resource_mut::<CurrentSceneLoading>().0 = false;
+        world.run_schedule(Update);
+        assert!(world.get_entity(old).is_err());
     }
 
     #[test]
@@ -1920,12 +2023,19 @@ mod tests {
             level: 1,
             as_ingredient: false,
         };
-        let local = SubstituteImposter(request);
-        let outer = SubstituteImposter(SceneImposter {
-            level: 2,
-            ..request
-        });
+        let local = ImposterTileSource {
+            tile: request,
+            key: 11,
+        };
+        let outer = ImposterTileSource {
+            tile: SceneImposter {
+                level: 2,
+                ..request
+            },
+            key: 22,
+        };
         let inherited = request.inherited_substitute([&outer, &local].into_iter());
+        assert_eq!(inherited.unwrap().key, outer.key);
         let dirty = HashSet::from_iter([(IVec2::new(3, 0), 0), (IVec2::ZERO, 2)]);
         assert!(request.invalidated_by(inherited.as_ref(), &dirty));
         assert!(request.inherited_substitute([&local].into_iter()).is_none());
@@ -1938,7 +2048,10 @@ mod tests {
             level: 0,
             as_ingredient: false,
         };
-        let parent = SubstituteImposter(SceneImposter { level: 1, ..child });
+        let parent = ImposterTileSource {
+            tile: SceneImposter { level: 1, ..child },
+            key: 42,
+        };
         let dirty = HashSet::from_iter([(IVec2::X, 0), (IVec2::ZERO, 1)]);
         assert!(child.invalidated_by(Some(&parent), &dirty));
         assert!(!child.invalidated_by(None, &dirty));

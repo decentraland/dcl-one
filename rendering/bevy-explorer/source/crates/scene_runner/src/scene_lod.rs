@@ -374,6 +374,7 @@ impl Plugin for SceneLodPlugin {
                     ("Far LODs start at ring", "rings.far_start"),
                     ("Far LOD ring", "rings.far"),
                     ("Near LOD colliders", "near.colliders"),
+                    ("Ready near LODs clipped", "near.clipped"),
                     ("Scenes awaiting visual handoff", "near.handoffs"),
                     ("Static meshes held for handoff", "near.handoff_draws"),
                     ("Near LODs ready to draw", "near.shown"),
@@ -541,6 +542,7 @@ struct LodStateCommand {
 /// The active rings and the stand-ins by state, for the Scene stand-ins debug section, with the
 /// far LODs' missing meshes and breaker (`IpfsIo::bevy_far_lod`): `paused_s` is null unless far LODs are paused.
 /// `colliders` counts near LODs whose colliders part has started.
+/// `clipped` counts ready near LODs without colliders due to partial reassignment.
 fn lod_state(
     mut input: ConsoleCommand<LodStateCommand>,
     mut margin: ResMut<SceneLodHysteresis>,
@@ -564,6 +566,7 @@ fn lod_state(
     }
     // waiting, loading, shown, none, colliders; per level
     let mut counts = [[0u32; 5]; 2];
+    let mut clipped = 0;
     for lod in &lods {
         let level = match lod.level {
             LodLevel::Near => 0,
@@ -577,8 +580,12 @@ fn lod_state(
             _ => 0,
         };
         counts[level][state] += 1;
-        if matches!(lod.state, LodState::Ready(_)) && lod.unclipped.is_none() {
-            counts[level][4] += 1;
+        if lod.level == LodLevel::Near && matches!(lod.state, LodState::Ready(_)) {
+            if lod.unclipped.is_some() {
+                clipped += 1;
+            } else {
+                counts[level][4] += 1;
+            }
         }
     }
     // A shown single level is already selected. Paired levels count once, by destination.
@@ -596,6 +603,7 @@ fn lod_state(
     near["handoffs"] = json!(handoffs.iter().len());
     near["handoff_draws"] = json!(handoffs.iter().map(|draws| draws.len()).sum::<usize>());
     near["colliders"] = json!(counts[0][4]);
+    near["clipped"] = json!(clipped);
     let mut far = level_counts(counts[1]);
     far["selected"] = json!(selected[1]);
     let held = diagnostics
