@@ -2040,6 +2040,19 @@ describe("Discounts, issuance and the listing import", () => {
       expect([wallet.signed.length, relay.posts]).toEqual([0, 0]);
     });
 
+    it("asks for fewer copies when some are left, and issues again once they fit", async () => {
+      await open(<IssueModal item={publishable} onClose={() => {}} />, busy);
+      restoreChain!();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 998n, 0n, BOOK.creator, "", ""] : 0n) } } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "3" } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe("Only 2 copies are left to issue, so nothing was sent.");
+      expect(screen.getByText("“Cyber Boots” · 2 left to issue")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2" } });
+      expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
+    });
+
     it("never offers to pay for the copies while an earlier request may still go through", async () => {
       const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
       const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());

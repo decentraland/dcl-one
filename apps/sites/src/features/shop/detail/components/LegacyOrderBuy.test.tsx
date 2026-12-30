@@ -540,14 +540,22 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     await act(async () => fireEvent.click(await buyButton()));
     const again = async () => act(async () => fireEvent.click(await screen.findByRole("button", { name: "Check again" })));
     await again();
-    expect(screen.getByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.");
-    expect(screen.getByRole("dialog", { name: /^Check your last try/ })).not.toHaveTextContent(/your wallet/i);
+    expect(screen.getByTestId("order-unknown")).toHaveTextContent("We couldn't tell whether you bought Vintage Jacket.");
     await again();
     expect(screen.getByTestId("order-unknown")).toBeInTheDocument();
     await again();
     expect(await buyButton()).toBeInTheDocument();
     expect(check).toHaveBeenCalledTimes(3);
     expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["the wallet", false], ["the relay", true]])("says the same whoever sent the earlier purchase, and names no wallet (%s)", async (_, relayed) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new EarlierMayRunError(undefined, relayed, async () => true));
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent("Your last try to buy Vintage Jacket may still go through, so you can't buy it again yet. Look in My items, or check again later. Other listings aren't affected.");
+    expect(screen.getByRole("dialog", { name: "Check your last try — Vintage Jacket" })).not.toHaveTextContent(/your wallet/i);
+    expect(within(screen.getByTestId("order-unknown")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close", "Check again"]);
   });
 
   it("sends to My items when the listing is gone once the earlier purchase is over", async () => {

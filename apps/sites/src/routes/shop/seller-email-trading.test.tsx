@@ -9,6 +9,7 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { BOOK } from "@shop/payment/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken, orderMarketplaces } from "@shop/market/lib/contracts";
 
@@ -1332,6 +1333,40 @@ describe("when an email account takes its listing down on the web Shop", () => {
       const signed = wallet.signed[0] as { domain: object; message: { nonce: unknown } };
       expect(signed.domain).toMatchObject({ ...DOMAINS[market], verifyingContract: market });
       expect(String(signed.message.nonce)).toBe("7");
+    });
+
+    it.each([
+      ["of the same listing", ORDER_ID, "We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again. If the last try also goes through, it could remove a newer listing of this item too."],
+      ["of another listing of the item", OTHER_ID, "We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again."],
+    ])("should warn of an earlier removal %s that the address sent from a wallet, name no wallet, and take it down once told to", async (_, id, says) => {
+      const wallet = fakeWallet();
+      relayOk = false;
+      mountShop({ path: page, who: "web3", wallet, routes: onBook(wallet) });
+      await remove();
+      const pays = await screen.findByTestId("shop-gasless-failed");
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(pays);
+      await screen.findByTestId("shop-remove-unknown");
+      cleanup();
+      // The same address, signed in by email.
+      relayOk = true;
+      const { host } = emailAccount(wallet);
+      const routes = onBook(wallet);
+      orders[BOOKS[0]!] = { id, seller: wallet.address };
+      const row = jacket(wallet);
+      Object.assign(row.order!, { id, tradeId: null, expiresAt: Number(IN_SECONDS * 1000n) });
+      const listed: FakeRoute[] = id === ORDER_ID ? routes : [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: BOOKS[0] }], total: 1 } }) }];
+      const [asked, signed] = [relayed.length, wallet.signed.length];
+      mountShop({ path: page, who: "web2", wallet, host, routes: listed });
+      if (id === ORDER_ID) fireEvent.click(await within(await screen.findByTestId("shop-remove-blocked")).findByRole("button", { name: "Try again" }));
+      await remove();
+      const warned = await screen.findByTestId("shop-remove-warned");
+      expect(within(warned).getByRole("alert").textContent).toBe(says);
+      expect(screen.getByTestId("shop-remove")).not.toHaveTextContent(/wallet|network fee/i);
+      expect([relayed.length, wallet.signed.length]).toEqual([asked, signed]);
+      fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId("shop-remove-done")).not.toHaveTextContent(/wallet|network fee/i);
+      expect([relayed.length, wallet.signed.length, wallet.sent.length]).toEqual([asked + 1, signed + 1, 0]);
     });
 
     it("should take down one whose book holds its date in milliseconds, as some clients wrote it", async () => {
