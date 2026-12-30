@@ -2419,7 +2419,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     plays on a platform as before.
   - The scene keeps that velocity out of its movement models (`movement-scene/src/index.ts`),
     so it publishes none of it. A velocity the controller publishes during the move cancels the
-    move, which is how a key press ends it.
+    move, which is how a key press ends it. A reply to a tick sent before the move started does
+    not, however late it comes: the scene did not know of the move.
   - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
     `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
     9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
