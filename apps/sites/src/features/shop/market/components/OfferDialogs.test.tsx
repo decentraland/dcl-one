@@ -13,7 +13,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
-import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError, AttemptsUnreadableError } from "@shop/checkout/chain/attempts";
 import { setShopClient } from "@shop/api/document-client";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
@@ -424,6 +424,7 @@ describe("AcceptOfferDialog", () => {
 
   it.each([
     [new AttemptBusyError(), /^Another request for this is still open, here or in another tab\. Nothing new was sent\.$/],
+    [new AttemptsUnreadableError("locks"), /^We can't check if an earlier request is still in progress, so nothing was sent\. Reload the page and try again, or use another browser\.$/],
     [new AttemptStaleError(), /^The offer wasn't accepted\. This changed since you opened it, so nothing was sent\. Review it and try again\.$/],
   ])("should say what stopped it: %s", async (error, says) => {
     const { wallet, locked } = await review();
@@ -983,7 +984,7 @@ describe("AcceptOfferDialog", () => {
       await review(same, wallet);
       await accept();
       const warned = await screen.findByTestId("shop-accept-warned");
-      expect(within(warned).getByRole("alert")).toHaveTextContent("It may still go through, so check before you try again.");
+      expect(within(warned).getByRole("alert")).toHaveTextContent("It may still go through, so check My items before you try again.");
       expect([wallet.signed.length, wallet.sent.length, posts, isOfferAcceptLocked(key)]).toEqual([signed, 0, 1, false]);
       relay = took;
       fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));

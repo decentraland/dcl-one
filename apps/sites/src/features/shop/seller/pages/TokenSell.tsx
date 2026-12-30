@@ -67,7 +67,7 @@ import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { callRejected, CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../../market/lib/metaTx";
 import { refuseReported } from "../../market/lib/reported";
 import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade, priceAmount, tradePrice } from "../../market/lib/trades";
-import { declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../../market/pages/tokenActionUi";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { RemoveListing } from "../components/RemoveListingModal";
@@ -203,7 +203,8 @@ function sellFailure(thrown: unknown, step: Step, removed: boolean, token: Token
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
   // The earlier one may have done it; with one still being made, it isn't known yet that it failed.
   if (error instanceof AttemptEndedError) return { kind: "unknown", step };
-  if (error instanceof AttemptBusyError) return { kind: "error", headline: "", message: error.message };
+  // Once the earlier listing is down, what follows says that too.
+  if (earlierUntold(error) && (!removed || error instanceof AttemptBusyError)) return { kind: "error", headline: "", message: error.message };
   const throttle = relayThrottleText(error);
   if (throttle) return stopped(throttle);
   // That listing may be sold or gone already: nothing is said of it.
@@ -883,7 +884,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       ) : null}
 
       {phase.kind === "warned" && !block && !changed ? (
-        <TryAgainBody testId="shop-sell-warned" exit={phase.exit} chainId={chainId as ChainId} onClose={onClose} onRetry={() => void list({ at: managed ? undefined : "authorize", exit: phase.exit })} onEnds={() => setPhase(managed ? { kind: "form" } : { kind: "steps", at: "authorize" })}>
+        <TryAgainBody testId="shop-sell-warned" check="wait" exit={phase.exit} chainId={chainId as ChainId} onClose={onClose} onRetry={() => void list({ at: managed ? undefined : "authorize", exit: phase.exit })} onEnds={() => setPhase(managed ? { kind: "form" } : { kind: "steps", at: "authorize" })}>
           {asset}
         </TryAgainBody>
       ) : null}

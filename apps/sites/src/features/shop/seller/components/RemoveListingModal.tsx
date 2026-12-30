@@ -57,7 +57,7 @@ import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listing
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
-import { declined, failureFor, isTxPending, type WaitOptions } from "../../market/lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, type WaitOptions } from "../../market/lib/tx";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
 import { type ListingRef, type RecoveryOrder, type SellerOrder, fetchOwnListings, listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, verifyOwnTrade } from "../../market/purchase/ownListing";
@@ -115,7 +115,7 @@ function cancelFailure(thrown: unknown, token: TokenRecord, relaysOnly: boolean,
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, relayed: error.relayed };
   // The earlier one may have removed it.
   if (error instanceof AttemptEndedError) return { kind: "error", retry: true, repeated: true, message: `${EARLIER_ENDED} Check My items to see if it's still for sale.` };
-  if (error instanceof AttemptBusyError) return { kind: "error", retry: true, busy: true, message: error.message };
+  if (earlierUntold(error)) return { kind: "error", retry: true, busy: true, message: `${error.message}${error instanceof AttemptBusyError ? "" : after}` };
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: `Removing listings from this account isn't available right now.${after}` };
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
@@ -470,7 +470,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       ) : null}
 
       {phase.kind === "warned" && !blocked ? (
-        <TryAgainBody testId="shop-remove-warned" exit={phase.exit} chainId={token.chainId as ChainId} removes={listing?.kind === "order" ? "order" : "listing"} onClose={onClose} onRetry={() => void remove(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+        <TryAgainBody testId="shop-remove-warned" exit={phase.exit} chainId={token.chainId as ChainId} check={listing?.kind === "order" ? "order" : "listing"} onClose={onClose} onRetry={() => void remove(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
           {asset}
         </TryAgainBody>
       ) : null}

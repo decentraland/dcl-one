@@ -11,7 +11,7 @@
 // A price that moved since the page's quote is shown and must be accepted; a broadcast that has not
 // confirmed is pending, and one nobody can tell went out is said so: neither is sent again.
 
-import { AttemptBusyError, AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
+import { AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -53,7 +53,7 @@ import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/pay
 import { retryOf, TryAgainBody } from "../../market/components/tryAgain";
 import { DialogHint } from "../../market/components/tokenDialog";
 import { CANT_COMPLETE, MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, EarlierMayRunError, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { earlierUntold, ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, EarlierMayRunError, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { readBoughtToken } from "../../market/lib/arrivals";
 import { confirmBought, startBuying, stopBuying } from "../../market/lib/confirmed-sales";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
@@ -280,7 +280,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           invalidateAfterPurchase(qc, { contractAddress, tokenId });
           return ended({ kind: "unknown", step, relayed: true });
         }
-        if (e instanceof AttemptBusyError) return ended({ kind: "error", busy: true, message: e.message });
+        if (earlierUntold(e)) return ended({ kind: "error", busy: true, message: e.message });
         if (e instanceof MetaTransactionError) return ended({ kind: "error", message: relayFailure(e, step) });
         if (noFundsForFee(e)) return ended({ kind: "error", message: `You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.` });
       }
@@ -446,7 +446,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {phase.kind === "warned" ? (
-        <TryAgainBody testId="order-warned" exit={phase.exit} chainId={chainId} onClose={close} onRetry={() => void buy(undefined, undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+        <TryAgainBody testId="order-warned" check="wait" exit={phase.exit} chainId={chainId} onClose={close} onRetry={() => void buy(undefined, undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
         </TryAgainBody>
       ) : null}

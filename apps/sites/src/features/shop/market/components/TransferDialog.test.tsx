@@ -8,7 +8,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
-import { AttemptBusyError, AttemptEndedError, AttemptStaleError } from "@shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptEndedError, AttemptStaleError, AttemptsUnreadableError } from "@shop/checkout/chain/attempts";
 import { setShopClient } from "@shop/api/document-client";
 import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
@@ -121,7 +121,8 @@ describe("TransferDialog", () => {
     const { wallet } = await ready();
     arrange(wallet);
     await confirm();
-    expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of pepin.dcl.eth went out.");
+    expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of pepin.dcl.eth went out. Check your wallet's activity, and whether it's still in My items, before you try again.");
+    expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /try again|transfer/i })).toBeNull();
   });
 
@@ -220,13 +221,13 @@ describe("TransferDialog", () => {
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       await again();
       const warned = await screen.findByTestId("shop-transfer-warned");
-      expect(within(warned).getByRole("alert")).toHaveTextContent(/^We couldn't confirm your last try\. It may still go through, so check before you try again\. If it's pending in your wallet, cancel it there first\.$/);
+      expect(within(warned).getByRole("alert")).toHaveTextContent(/^We couldn't confirm your last try\. It may still go through, so check My items before you try again\. If it's pending in your wallet, cancel it there first\.$/);
       expect(within(warned).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
       expect([wallet.signed.length, wallet.sent.length]).toEqual([signed, 0]);
       fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
       // The relay is asked first again, and paying is still a choice, which says what it may cost.
       const pays = await screen.findByTestId("shop-transfer-pays");
-      expect(await within(pays).findByTestId("shop-transfer-pays-twice")).toHaveTextContent("If your last try also goes through, you may pay the network fee twice.");
+      expect(within(pays).getByRole("alert")).toHaveTextContent("Nothing new was sent. You can wait, or send it now from your wallet and pay the network fee. If your last try also goes through, you may pay the network fee twice.");
       expect([wallet.signed.length, wallet.sent.length]).toEqual([signed + 1, 0]);
       await payTheFee(pays);
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
@@ -237,12 +238,14 @@ describe("TransferDialog", () => {
       const { wallet } = await ready({ item: true, network });
       wallet.failNext("eth_signTypedData_v4", new AttemptEndedError());
       await confirm(FREE);
-      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of Neon Jacket went out.");
+      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of Neon Jacket went out. Check whether it's still in My items before you try again.");
+      expect(screen.getByRole("dialog", { name: /^Check your items/ })).not.toHaveTextContent(/wallet/i);
       expect(screen.queryByText(/didn't go through/)).toBeNull();
     });
 
     it.each([
       [new AttemptBusyError(), /^Another request for this is still open, here or in another tab\. Nothing new was sent\.$/],
+      [new AttemptsUnreadableError("storage"), /^We can't check if an earlier request is still in progress, so nothing was sent\. Allow this site to store data in your browser and try again\.$/],
       [new AttemptStaleError(), /^The transfer didn't go through\. This changed since you opened it, so nothing was sent\. Review it and try again\.$/],
     ])("should say what stopped it, and go back to the review: %s", async (error, says) => {
       const { wallet } = await ready({ item: true, network });

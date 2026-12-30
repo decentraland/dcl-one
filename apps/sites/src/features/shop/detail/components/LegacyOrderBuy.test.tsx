@@ -515,7 +515,7 @@ describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
     });
     open();
     await act(async () => fireEvent.click(await buyButton()));
-    expect(await screen.findByTestId("order-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so check before you try again.");
+    expect(await screen.findByTestId("order-warned")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again.");
     expect(executeLegacyOrder).toHaveBeenCalledTimes(1);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();

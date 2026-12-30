@@ -344,3 +344,12 @@ describe("what the shared relay client turned down", () => {
     expect(payOffer(refusedAs("relayer-rejected"))).toBeNull();
   });
 });
+
+it.each(["body", "alert"] as const)("says that paying may cost twice, inside the notice, over a try that may still go through: %s", async (kind) => {
+  const { offer, again } = open("high_congestion", { gas: 21_000n, balance: 10n ** 18n }, kind);
+  expect(screen.getByRole("alert")).toHaveTextContent("Nothing was sent.");
+  again({ ...offer, call: { ...offer.call, exit: { call: "0x1", open: ["1"], revision: "r" } } });
+  const notice = await screen.findByRole("alert");
+  expect(notice).toHaveTextContent(/so we can't cover this one\. Nothing new was sent\. .* If your last try also goes through, you may pay the network fee twice\./);
+  expect(notice).toContainElement(screen.getByRole("link", { name: /^Learn more/ }));
+});

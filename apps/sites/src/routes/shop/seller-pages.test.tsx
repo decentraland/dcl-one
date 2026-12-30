@@ -2028,6 +2028,18 @@ describe("Discounts, issuance and the listing import", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it("counts the copies left by the chain once it says that they ran out, whatever the catalogue still says", async () => {
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, busy);
+      restoreChain!();
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "items" ? ["epic", 1000n, 1000n, 0n, BOOK.creator, "", ""] : 0n) } } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe("No copies are left to issue, so nothing was sent.");
+      expect(screen.getByText("“Cyber Boots” · 0 left to issue")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Issue" })).toBeDisabled();
+      expect(screen.queryByText(/You can issue at most/)).toBeNull();
+      expect([wallet.signed.length, relay.posts]).toEqual([0, 0]);
+    });
+
     it("never offers to pay for the copies while an earlier request may still go through", async () => {
       const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
       const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
@@ -2091,7 +2103,7 @@ describe("Discounts, issuance and the listing import", () => {
       const warned = await screen.findByTestId("shop-primary-warned");
       expect([first.relay.posts, first.wallet.sent.length]).toEqual([1, 0]);
       fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
-      expect(await screen.findByTestId("shop-primary-pays-twice")).toBeInTheDocument();
+      expect(await screen.findByTestId("shop-primary-pays")).toHaveTextContent("you may pay the network fee twice.");
       expect([first.relay.posts, first.wallet.sent.length]).toEqual([2, 0]);
     });
 

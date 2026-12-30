@@ -16,15 +16,18 @@ import { NewTabLink } from "./tokenDialog";
 /** The one retry `error` lets an owner choose once warned; null when nothing may be sent for it. */
 export const retryOf = (error: unknown): Exit | null => (error instanceof EarlierMayRunError ? (error.exit ?? null) : null);
 
-/** `removes`: a listing, which My items shows. `order`: an older one, whose removal names only the item. */
-function warningText({ other }: Exit, byEmail: boolean, removes?: "listing" | "order"): string {
-  if (!removes) return `We couldn't confirm your last try. It may still go through, so check before you try again.${byEmail ? "" : " If it's pending in your wallet, cancel it there first."}`;
+/** What tells whether the earlier one went through. `items`: My items shows it. `wait`: nothing on the page does. `listing`: a removal, which My items shows. `order`: an older listing's, which names only the item. */
+type Checks = "items" | "wait" | "listing" | "order";
+
+function warningText({ other }: Exit, byEmail: boolean, check: Checks): string {
+  if (check === "items" || check === "wait")
+    return `We couldn't confirm your last try. It may still go through, so ${check === "items" ? "check My items" : "wait a few minutes"} before you try again.${byEmail ? "" : " If it's pending in your wallet, cancel it there first."}`;
   if (other) return "We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again.";
-  return `We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again.${removes === "order" ? " If the last try also goes through, it could remove a newer listing of this item too." : ""}`;
+  return `We couldn't confirm your last try to remove this listing. Check My items first. If the item is still for sale, you can try again.${check === "order" ? " If the last try also goes through, it could remove a newer listing of this item too." : ""}`;
 }
 
 /** `onRetry`: the same action again, for the sign-in and the wallet that were warned. `onEnds`: another one is here now. */
-export function TryAgainBody({ testId, exit, chainId, removes, onClose, onRetry, onEnds, children }: { testId: string; exit: Exit; chainId: ChainId; removes?: "listing" | "order"; onClose: () => void; onRetry: () => void; onEnds: () => void; children: ReactNode }) {
+export function TryAgainBody({ testId, exit, chainId, check, onClose, onRetry, onEnds, children }: { testId: string; exit: Exit; chainId: ChainId; check: Checks; onClose: () => void; onRetry: () => void; onEnds: () => void; children: ReactNode }) {
   const { account } = useShopWallet();
   const byEmail = useRelaysOnly();
   const provider = useShopProvider({ managed: byEmail });
@@ -42,7 +45,7 @@ export function TryAgainBody({ testId, exit, chainId, removes, onClose, onRetry,
     <DialogBody testId={testId}>
       {children}
       <DialogWarning alert>
-        {warningText(exit, byEmail, removes)}
+        {warningText(exit, byEmail, check)}
         {urls.map((url, i) => (
           <span key={url}>
             {" "}

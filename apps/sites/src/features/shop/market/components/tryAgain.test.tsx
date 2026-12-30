@@ -15,7 +15,7 @@ import { retryOf, TryAgainBody } from "./tryAgain";
 const EXIT: Exit = { call: "0x1", open: ["1"], revision: "r" };
 
 describe("TryAgainBody", () => {
-  function show(exit: Exit = EXIT, { kind = "web3" as "web3" | "managed", removes = undefined as "listing" | "order" | undefined } = {}) {
+  function show(exit: Exit = EXIT, { kind = "web3" as "web3" | "managed", check = "wait" as "items" | "wait" | "listing" | "order" } = {}) {
     const [onRetry, onEnds, onClose] = [vi.fn(), vi.fn(), vi.fn()];
     const wallet = fakeWallet();
     const host = (signer: string): ShopWalletHost => ({
@@ -27,7 +27,7 @@ describe("TryAgainBody", () => {
     const page = (signer: string) => (
       <MemoryRouter>
         <ShopWalletProvider host={host(signer)}>
-          <TryAgainBody testId="warned" exit={exit} chainId={137} removes={removes} onClose={onClose} onRetry={onRetry} onEnds={onEnds}>
+          <TryAgainBody testId="warned" exit={exit} chainId={137} check={check} onClose={onClose} onRetry={onRetry} onEnds={onEnds}>
             <p>The item</p>
           </TryAgainBody>
         </ShopWalletProvider>
@@ -39,14 +39,22 @@ describe("TryAgainBody", () => {
 
   it("names no wallet to an email account, in any of its words", () => {
     for (const exit of [EXIT, { ...EXIT, other: true }])
-      for (const removes of [undefined, "listing", "order"] as const) {
-        show(exit, { kind: "managed", removes });
+      for (const check of ["items", "wait", "listing", "order"] as const) {
+        show(exit, { kind: "managed", check });
         expect(screen.getAllByTestId("warned").at(-1)).not.toHaveTextContent(/wallet/i);
       }
   });
 
+  it.each([
+    ["items", "check My items"],
+    ["wait", "wait a few minutes"],
+  ] as const)("says what to do before another try: %s", (check, says) => {
+    show(EXIT, { check });
+    expect(screen.getByRole("alert").textContent).toBe(`We couldn't confirm your last try. It may still go through, so ${says} before you try again. If it's pending in your wallet, cancel it there first.`);
+  });
+
   it("says which earlier removal may still run when it was another listing's", () => {
-    show({ ...EXIT, other: true }, { removes: "order" });
+    show({ ...EXIT, other: true }, { check: "order" });
     expect(screen.getByRole("alert").textContent).toBe("We couldn't confirm an earlier try to remove another listing of this item. It may still go through and remove this one too. Check My items first. If this listing is still for sale, you can try again.");
   });
 

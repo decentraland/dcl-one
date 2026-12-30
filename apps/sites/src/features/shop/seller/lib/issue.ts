@@ -21,6 +21,10 @@ import { guardStep } from "../../market/purchase/outcome";
 /** Fewer copies are left than asked for, or nobody says how many: nothing was signed or sent. */
 export class SupplyError extends Error {
   override name = "SupplyError";
+  /** `left`: how many the chain says, when it does. */
+  constructor(message: string, readonly left?: number) {
+    super(message);
+  }
 }
 
 /** Upstream `issueTokens`: one batch; resolves with the confirmed hash. Throws a `MetaTransactionError` when the relay sent nothing. */
@@ -44,7 +48,7 @@ export async function issueTokens(opts: {
     const item = (await bounded(readContract({ chainId: opts.chainId, address: opts.contractAddress, abi: COLLECTION_V2_ABI, functionName: "items", args: [BigInt(opts.itemId)] }), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS).catch(() => null)) as readonly [string, bigint, bigint] | null;
     if (!item) throw new SupplyError("We couldn't check how many copies are left, so nothing was sent. Try again in a moment.");
     const left = item[1] > item[2] ? item[1] - item[2] : 0n;
-    if (left < BigInt(itemIds.length)) throw new SupplyError(`${left === 1n ? "Only 1 copy is" : left === 0n ? "No copies are" : `Only ${left} copies are`} left to issue, so nothing was sent.`);
+    if (left < BigInt(itemIds.length)) throw new SupplyError(`${left === 1n ? "Only 1 copy is" : left === 0n ? "No copies are" : `Only ${left} copies are`} left to issue, so nothing was sent.`, Number(left));
   };
   return guardStep(opts.provider, async ({ provider, onPosted }) => {
     const hash = await sendMetaTransaction({ review: opts.review, account: opts.account, beforeSign: enoughLeft, provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: encodeFunctionData(call), fetchImpl: postingWith(onPosted) });

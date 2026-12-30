@@ -6,7 +6,7 @@
 // that went out, or may have, is never sent again from here. An email account sends a token on Ethereum from its own
 // address (`useEthereumByEmail`): after the address, that is EthereumTransfer's.
 
-import { AttemptBusyError, AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
+import { AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -43,7 +43,7 @@ import { useEthereumAfterSignIn } from "../signerAway";
 import { keptTransfer } from "../ethereum/persisted";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
-import { declined, failureFor, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
@@ -78,7 +78,8 @@ type Phase =
   | { kind: "warned"; exit: Exit }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown"; wait?: string }
+  /** `byWallet`: the wallet itself may have sent it, so its activity shows it; not so for the relay, nor when nobody says which. */
+  | { kind: "unknown"; wait?: string; byWallet?: boolean }
   /** `busy`: another request for it is being made, so it isn't known yet that it failed. */
   | { kind: "error"; message: ReactNode; busy?: boolean }
   | { kind: "done"; txHash: string };
@@ -102,10 +103,10 @@ function transferFailure(thrown: unknown, sent: string | null, token: TokenRecor
   if (txHash) return { kind: "pending", txHash };
   const exit = retryOf(error);
   if (exit) return { kind: "warned", exit };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, byWallet: web3 && !error.relayed };
   // The earlier one may have moved it.
   if (error instanceof AttemptEndedError) return { kind: "unknown" };
-  if (error instanceof AttemptBusyError) return { kind: "error", busy: true, message: error.message };
+  if (earlierUntold(error)) return { kind: "error", busy: true, message: error.message };
   if (error instanceof WalletAccountChangedError && inApp) return { kind: "error", message: SIGN_IN_CHANGED };
   if (error instanceof WalletAccountChangedError)
     return {
@@ -278,7 +279,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
     pays: "Check the address",
     warned: "Check your last try",
     pending: "Still confirming",
-    unknown: web3 ? "Check your wallet" : "Check your items",
+    unknown: phase.kind === "unknown" && phase.byWallet ? "Check your wallet" : "Check your items",
     error: "Oops! Something went wrong",
     done: "Transfer complete!",
   };
@@ -394,7 +395,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
       ) : null}
 
       {phase.kind === "warned" && !block ? (
-        <TryAgainBody testId="shop-transfer-warned" exit={phase.exit} chainId={token.chainId as ChainId} onClose={onClose} onRetry={() => void send(undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+        <TryAgainBody testId="shop-transfer-warned" check="items" exit={phase.exit} chainId={token.chainId as ChainId} onClose={onClose} onRetry={() => void send(undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
           <TokenAsset token={token} />
           <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
         </TryAgainBody>
@@ -424,7 +425,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
           testId="shop-transfer-unknown"
           text={
             <>
-              We couldn&apos;t tell whether the transfer of {named} went out. Check {web3 ? "your wallet's activity, and whether it's still in My items," : "whether it's still in My items"} before you try again.
+              We couldn&apos;t tell whether the transfer of {named} went out. Check {phase.byWallet ? "your wallet's activity, and whether it's still in My items," : "whether it's still in My items"} before you try again.
             </>
           }
         >

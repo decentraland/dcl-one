@@ -628,6 +628,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       <DialogShell title="Check your last try" titled subject={subject.name} testId="shop-offer" busy={false} onClose={onClose} phase="warned">
         <TryAgainBody
           testId="shop-offer-warned"
+          check="wait"
           exit={exit}
           chainId={chainId}
           onClose={onClose}

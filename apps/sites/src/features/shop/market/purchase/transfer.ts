@@ -94,7 +94,7 @@ export async function transferItem(opts: {
         },
       });
     } catch (e) {
-      if (posted && !relayRefused(e)) throw new OutcomeUnknownError(relayWaitText(e));
+      if (posted && !relayRefused(e)) throw new OutcomeUnknownError(relayWaitText(e), true);
       throw e;
     }
     return confirmed(relayed);

@@ -43,15 +43,22 @@ export function IssueModal({
   const total = totalToIssue(rows);
   // It may still mint: issuing again could mint the copies twice.
   const uncertain = write.state.kind === "failed" && (failureFor(write.state.error, relayOnly) instanceof OutcomeUnknownError || isTxPending(write.state.error));
-  const valid = !uncertain && isIssueValid(rows, item.remainingSupply);
-  const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;
+  // The chain's own count, read as it was refused: the catalogue may take longer to say so.
+  const short = write.state.kind === "failed" && write.state.error instanceof SupplyError ? write.state.error : null;
+  const [counted, setCounted] = useState(Infinity);
+  const left = Math.min(item.remainingSupply, counted);
+  const valid = !uncertain && isIssueValid(rows, left);
+  const subtitle = `“${item.name}” · ${left.toLocaleString("en-US")} left to issue`;
 
   function issue() {
     if (!provider) return;
     void write.run(inApp ? "Issuing the copies…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
       const hash = await issueTokens({ provider, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId }).catch((e: unknown) => {
         // The form shows how many are left.
-        if (e instanceof SupplyError) void qc.invalidateQueries({ queryKey: ["store-catalogue"] });
+        if (e instanceof SupplyError) {
+          if (e.left !== undefined) setCounted(e.left);
+          void qc.invalidateQueries({ queryKey: ["store-catalogue"] });
+        }
         throw e;
       });
       await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
@@ -149,7 +156,7 @@ export function IssueModal({
             {total} {total === 1 ? "copy" : "copies"} to issue
           </span>
         </div>
-        {total > item.remainingSupply ? <FieldError>{`You can issue at most ${item.remainingSupply} more copies of this item.`}</FieldError> : null}
+        {total > left && !short ? <FieldError>{`You can issue at most ${left} more copies of this item.`}</FieldError> : null}
         <WriteStatus state={write.state} />
       </form>
     </Modal>

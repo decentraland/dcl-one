@@ -21,7 +21,7 @@ import { payingOnly } from "../lib/paidCall";
 import { switchChain } from "../lib/switchChain";
 import { useShopProvider, web3ProviderOf } from "./kit";
 import styles from "./payFee.module.css";
-import { DialogHint, NewTabLink } from "./tokenDialog";
+import { NewTabLink } from "./tokenDialog";
 
 /** What the relay turned down, and why. */
 export type PayOffer = {
@@ -112,6 +112,10 @@ function shortText(offer: PayOffer, funds: CallFee["funds"], chainId: ChainId): 
   return offer.why ?? "We can't cover the network fee right now, and nothing was sent. Try again later.";
 }
 
+/** `text`, for `offer`: over an earlier one that may still go through, only this one is known not to have been sent, and paying may cost twice. */
+const overEarlier = (offer: PayOffer, text: string, pays = true) =>
+  offer.call.exit ? `${text.replace(/\b(nothing) was sent\b/gi, "$1 new was sent")}${pays ? " If your last try also goes through, you may pay the network fee twice." : ""}` : text;
+
 /** Who covers the network fee and when, and what to do when nobody does. For wallets: an email account never sees this choice. */
 const LEARN_MORE_URL = "https://docs.decentraland.org/blockchain-integration/blockchain-integration/transactions-in-polygon";
 const LearnMore = () => (
@@ -174,16 +178,16 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
       {children}
       {fee.short ? (
         <DialogWarning key="short" alert testId={`${testId}-short`}>
-          {shortText(offer, fee.funds, chainId)}
+          {overEarlier(offer, shortText(offer, fee.funds, chainId), false)}
           <LearnMore />
         </DialogWarning>
       ) : state === "refused" || state === "unavailable" ? (
         <DialogWarning key="network" alert testId={`${testId}-network`}>
-          {NETWORK_FAILURE[state](network)}
+          {overEarlier(offer, NETWORK_FAILURE[state](network))}
         </DialogWarning>
       ) : (
         <DialogWarning key="why" alert>
-          {choiceText(offer, unavailable)}
+          {overEarlier(offer, choiceText(offer, unavailable))}
           <LearnMore />
         </DialogWarning>
       )}
@@ -191,7 +195,6 @@ export function PayFeeBody({ testId, chainId, offer, unavailable, disabled = fal
         <ShopEthereumFundsCheck funds={fee.reading ? "checking" : { mana: { needed: 0n, balance: 0n }, eth: fee.funds }} feeOnly walletFee feeToken={gasTokenSymbol(chainId) as ShopFeeToken} ethUsd={usd} />
       </div>
       {fee.short ? null : after}
-      {offer.call.exit && !fee.short ? <DialogHint testId={`${testId}-twice`}>If your last try also goes through, you may pay the network fee twice.</DialogHint> : null}
       <DialogCtas stack>
         <DialogButton key="later" ref={closeRef} variant={fee.short ? "primary" : "secondary"} onClick={onLater}>
           {laterText(offer, fee.short)}
@@ -239,7 +242,7 @@ export function PayFeeAlert({ testId, chainId, offer, unavailable, before, after
       actions={phone ? buttons.reverse() : buttons}
     >
       {before ? `${before} ` : ""}
-      {why}
+      {overEarlier(offer, why, !fee.short)}
       {after && !fee.short ? ` ${after}` : ""}
       {fee.short || (state !== "refused" && state !== "unavailable") ? <LearnMore /> : null}
       <span className={styles.cost} data-testid={`${testId}-fee`}>

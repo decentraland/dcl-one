@@ -10,7 +10,7 @@
 // read as the dialog opens and matched to exactly the row shown (`prepareOfferCancel`), Cancel offer waiting until it is.
 // That frozen trade is the confirmed intent, under the sign-in it was read with.
 
-import { AttemptBusyError, AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
+import { AttemptEndedError, type Exit } from "@shop/checkout/chain/attempts";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ShopManaLine } from "@dcl/one-ui";
@@ -34,7 +34,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Di
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { onChainTrade, type Trade } from "../lib/trades";
-import { declined, failureFor, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { bidPrice, bidUsd, cancelBid, isBidExpired, isBidTrade, OFFER_UNCONFIRMED_TEXT, OfferChangedError, OfferClosedError, OfferMismatchError, prepareOfferCancel } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
@@ -116,7 +116,7 @@ function cancelFailure(thrown: unknown, bid: Bid, web3: boolean, switches: boole
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   // The earlier one may have cancelled it; with one still being made, it isn't known yet that it failed.
   if (error instanceof AttemptEndedError) return { kind: "unknown" };
-  if (error instanceof AttemptBusyError) return { kind: "error", retry: true, headline: "", message: error.message };
+  if (earlierUntold(error)) return { kind: "error", retry: true, headline: "", message: error.message };
   /** Nothing is left to try: the only way on is to close. */
   const over = (headline: string, message: string, closeLabel = "Close"): Phase => ({ kind: "error", retry: false, headline, message, closeLabel });
   const throttle = relayThrottleText(error);
@@ -346,7 +346,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       ) : null}
 
       {phase.kind === "warned" && !block ? (
-        <TryAgainBody testId="shop-cancel-offer-warned" exit={phase.exit} chainId={bid.chainId as ChainId} onClose={close} onRetry={() => void cancel(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
+        <TryAgainBody testId="shop-cancel-offer-warned" check="items" exit={phase.exit} chainId={bid.chainId as ChainId} onClose={close} onRetry={() => void cancel(relayed ? "gasless-only" : "direct", undefined, phase.exit)} onEnds={() => setPhase({ kind: "review" })}>
           {row}
           {inDollars}
         </TryAgainBody>

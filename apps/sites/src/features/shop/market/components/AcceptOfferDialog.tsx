@@ -6,7 +6,7 @@
 // press, that one is what it confirms, and both steps go through the relay. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
 // A token on sale is taken off sale first: its listings are read again before each write (`useOwnListing`).
 
-import { AttemptBusyError, AttemptEndedError, AttemptStaleError, type Exit } from "@shop/checkout/chain/attempts";
+import { AttemptEndedError, AttemptStaleError, type Exit } from "@shop/checkout/chain/attempts";
 import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -35,7 +35,7 @@ import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../email
 import { CANT_COMPLETE, MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
-import { declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { earlierUntold, declined, failureFor, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, offerPayment, OfferUnsupportedError, readBidderShort, TokenListedError, type AcceptStep, type BidderShort } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
@@ -102,7 +102,7 @@ const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We could
 /** What another request for the same thing makes of this one: the earlier one may have done it, or one is still being made. */
 function attemptFailure(error: unknown, step: AcceptStep): Phase | null {
   if (error instanceof AttemptEndedError) return { kind: "unknown", step };
-  return error instanceof AttemptBusyError ? { kind: "error", retry: true, busy: true, message: error.message } : null;
+  return earlierUntold(error) ? { kind: "error", retry: true, busy: true, message: error.message } : null;
 }
 
 /**
@@ -595,7 +595,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       ) : null}
 
       {phase.kind === "warned" && !block ? (
-        <TryAgainBody testId="shop-accept-warned" exit={phase.exit} chainId={bid.chainId as ChainId} onClose={onClose} onRetry={() => void accept(phase.at, undefined, phase.exit)} onEnds={() => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" })}>
+        <TryAgainBody testId="shop-accept-warned" check={phase.step === "accept" ? "items" : "wait"} exit={phase.exit} chainId={bid.chainId as ChainId} onClose={onClose} onRetry={() => void accept(phase.at, undefined, phase.exit)} onEnds={() => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" })}>
           <TokenAsset token={token} />
         </TryAgainBody>
       ) : null}

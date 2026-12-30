@@ -207,7 +207,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   if (exit)
     return (
       <Modal layout="purchase" title={title} subtitle={subtitle} closeOnBackdrop={false} onClose={onClose}>
-        <TryAgainBody testId="shop-primary-warned" exit={exit} chainId={chainId} onClose={onClose} onRetry={() => publish(undefined, exit)} onEnds={write.reset}>
+        <TryAgainBody testId="shop-primary-warned" check="wait" exit={exit} chainId={chainId} onClose={onClose} onRetry={() => publish(undefined, exit)} onEnds={write.reset}>
           {asset}
         </TryAgainBody>
       </Modal>

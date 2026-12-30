@@ -2449,10 +2449,10 @@ describe("An offer goes out only as typed, funded and allowed", () => {
           await payTheFee(pays);
           fireEvent.click(await screen.findByRole("button", { name: "Authorize" }));
           const warned = await screen.findByTestId("shop-offer-warned");
-          expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through, so check before you try again.");
+          expect(warned).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again.");
           expect([posts(), m.wallet.sent.length]).toEqual([1, 0]);
           fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
-          expect(await screen.findByTestId("shop-offer-pays-twice")).toBeInTheDocument();
+          expect(await screen.findByTestId("shop-offer-pays")).toHaveTextContent("you may pay the network fee twice.");
           expect([posts(), m.wallet.sent.length]).toEqual([2, 0]);
         });
 

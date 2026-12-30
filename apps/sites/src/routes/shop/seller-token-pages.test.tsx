@@ -1361,7 +1361,7 @@ describe("List a token for sale: a resale, MANA only", () => {
       const warned = await screen.findByTestId("shop-sell-warned");
       expect([wallet.sent.length, relayed.length]).toEqual([0, 1]);
       fireEvent.click(within(warned).getByRole("button", { name: "Try again" }));
-      expect(await screen.findByTestId("shop-sell-pays-twice")).toBeInTheDocument();
+      expect(await screen.findByTestId("shop-sell-pays")).toHaveTextContent("you may pay the network fee twice.");
       expect([wallet.sent.length, relayed.length]).toEqual([0, 2]);
     });
 
