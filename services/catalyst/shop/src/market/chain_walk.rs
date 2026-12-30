@@ -1182,6 +1182,13 @@ pub(crate) const WALKS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFami
     Some(dcl_metrics::Unit::Count),
     &["indexer", "network", "outcome"],
 );
+/// Walks dispatched, once per shared or solo walk.
+pub(crate) const WALK_DISPATCHES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_walk_dispatches_total",
+    "Walks dispatched by network, one for a shared walk whatever its number of projections.",
+    Some(dcl_metrics::Unit::Count),
+    &["network"],
+);
 const COMMITTED_BLOCKS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     "catalyst_index_committed_blocks_total",
     "Forward blocks committed by a projection, including replayed ranges.",
@@ -1235,6 +1242,7 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     FOLD_HOLDS.descriptor,
     BACKFILL_WITHDRAWALS.descriptor,
     WALKS.descriptor,
+    WALK_DISPATCHES.descriptor,
     COMMITTED_BLOCKS.descriptor,
     COMMITTED_LOGS.descriptor,
     COMMITTED_ROWS.descriptor,
