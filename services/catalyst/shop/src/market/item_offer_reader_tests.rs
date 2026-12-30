@@ -252,6 +252,12 @@ impl Fx {
     ) -> Vec<Value> {
         let mut first = Vec::new();
         let (mut all, mut by_network) = (0, 0);
+        // This matrix compares results on a small, fixed snapshot. Keep explicit
+        // joins in their written order while repeating the same page shapes.
+        sqlx::raw_sql("SET LOCAL join_collapse_limit = 1")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         for query in requests() {
             let f = parse_unified_filters(&pairs(&query));
             let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
@@ -427,6 +433,11 @@ impl Fx {
             };
             assert_eq!(rows(&got.0), rows(&expected.0), "{what}: the rows");
         }
+        // The independent winner checks below inspect PostgreSQL's plans.
+        sqlx::raw_sql("SET LOCAL join_collapse_limit = DEFAULT")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         if let Gate::Serve { live } = gate {
             let all = items::read_item_winners(
                 &mut *tx,
