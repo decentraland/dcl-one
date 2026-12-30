@@ -29,7 +29,7 @@ vi.mock("../mana/BuyManaModal", () => ({
 import { erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import { shortAddress } from "@shop/model/address";
 import { estateResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
-import { mediumDateText } from "./format";
+import { dateText, mediumDateText } from "./format";
 import { EstateUpgradeWarning } from "./LandSections";
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
@@ -1643,6 +1643,48 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const rental = rentalListing({ status: "executed", tenant: TENANT, startedAt: Date.now() - 86_400_000, rentedDays: 7 });
     renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
     expect(await screen.findByText(new RegExp(`^Rented until .+ by ${shortAddress(TENANT)}$`))).toBeInTheDocument();
+  });
+
+  // A day taken 25 hours ago, and extended by two more days an hour later: the listing knows only the last ones.
+  const extended = () => {
+    const taken = Math.floor(Date.now() / 1000) - 25 * 3600;
+    const rental = rentalListing({ status: "executed", tenant: TENANT, startedAt: (taken + 3600) * 1000, rentedDays: 1 });
+    const whole = { id: "0x01:1", contractAddress: rental.contractAddress, tokenId: rental.tokenId, lessor: OWNER, tenant: TENANT, operator: null, startedAt: taken, endsAt: taken + 2 * 86_400 };
+    return { rental, whole, result: parcelResult({ owner: NET.rentals, rental }) };
+  };
+
+  it("keeps an extended LAND rented until its last day", async () => {
+    const { result, whole } = extended();
+    const reads: URL[] = [];
+    renderManage(
+      "web3",
+      result,
+      {
+        [`GET /shop-api/v1/rentals/${OWNER.toLowerCase()}`]: (_req, url) => {
+          reads.push(url);
+          // Another LAND of the same owner has its own end.
+          return { body: { ok: true, data: { lessorRentals: [{ ...whole, tokenId: "1", endsAt: whole.endsAt + 9 * 86_400 }, whole], tenantRentals: [] } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    expect(await screen.findByText(`Rented until ${dateText(whole.endsAt * 1000)} by ${shortAddress(TENANT)}`)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Claim Parcel|List for rent again/ })).toBeNull();
+    expect(reads[0]!.searchParams.get("chainId")).toBe("1");
+  });
+
+  it("goes by the listing's own days when the whole rental can't be read", async () => {
+    const { rental } = extended();
+    const over = { ...rental, startedAt: rental.startedAt! - 86_400_000 };
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: over }), { [`GET /shop-api/v1/rentals/${OWNER.toLowerCase()}`]: { status: 503, body: { ok: false, message: "The rentals index is not ready" } } }, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await enabledButton("Claim Parcel")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "List for rent again" })).toBeInTheDocument();
+  });
+
+  it("asks for no whole rental of a LAND that nobody rents", async () => {
+    const client = renderManage("web3", parcelResult({ rental: rentalListing() }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await enabledButton("Edit listing")).toBeInTheDocument();
+    expect(client.requests.some((req) => req.url.includes("/v1/rentals/"))).toBe(false);
   });
 
   it("claims a LAND whose rental ended while the Rentals contract holds it", async () => {
