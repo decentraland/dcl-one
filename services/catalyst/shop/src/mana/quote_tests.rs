@@ -32,6 +32,8 @@ struct Endpoint {
     /// The wallet holds none of the chain's own money.
     no_gas_money: AtomicBool,
     name_taken: AtomicBool,
+    /// Who owns every token on Sepolia, once a test sells one.
+    seller: parking_lot::Mutex<Option<alloy_primitives::Address>>,
 }
 
 impl Endpoint {
@@ -90,6 +92,13 @@ async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -
             let target = call["to"].as_str().unwrap();
             let is = |key: &str| target.eq_ignore_ascii_case(contracts[key].as_str().unwrap());
             let data = call["data"].as_str().unwrap();
+            if data.starts_with("0x6352211e")
+                && let Some(seller) = *node.seller.lock()
+            {
+                let owner = json!(format!("0x{:0>64}", hex::encode(seller)));
+                return Json(json!({ "jsonrpc": "2.0", "id": request["id"], "result": owner }))
+                    .into_response();
+            }
             let value = if is("DCLRegistrar") {
                 assert!(data.starts_with("0x6352211e")); // ownerOf(uint256)
                 u128::from(node.name_taken.load(Ordering::SeqCst))
@@ -155,7 +164,10 @@ async fn node(chain_id: u64) -> Option<(SharedState, Arc<Endpoint>)> {
         http,
         market,
         rentals,
-        super::super::Settings::default(),
+        super::super::Settings {
+            writes_enabled: true,
+            ..Default::default()
+        },
         if chain_id == crate::types::ChainId::SEPOLIA.0 {
             super::super::venues::Book::testnet(|id| (id == chain_id).then(|| url.clone()))
         } else {
@@ -200,37 +212,209 @@ async fn sepolia_only_quotes_registration_in_mana_and_distinguishes_taken_names(
     assert_eq!(taken["refusal"]["code"], "nameTaken", "{taken}");
 }
 
+/// Whether this process is the test's own child, serving Sepolia and Amoy. The served pair is
+/// process-wide, so the test runs again in a process of its own and mainnet's tests keep theirs.
+fn on_a_testnet_node(test: &str) -> bool {
+    const CHILD: &str = "CATALYST_SEPOLIA_QUOTE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        crate::market::catalog::install_served_chains(&crate::market::chain_walk::IndexSettings {
+            chain_id_ethereum: crate::market::listings::ETHEREUM_SEPOLIA,
+            chain_id_matic: crate::market::listings::MATIC_AMOY,
+            ..Default::default()
+        });
+        return true;
+    }
+    let path = format!("{}::{test}", module_path!());
+    let path = path.trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::"));
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", path, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    false
+}
+
 #[tokio::test]
-async fn sepolia_other_listings_are_refused_before_any_rpc() {
+async fn sepolia_quotes_a_wearable_and_a_used_name_in_its_own_mana_only() {
+    use crate::market::listings::{self, ETHEREUM_SEPOLIA, test_support};
+    use crate::types::ChainId;
+    if !on_a_testnet_node("sepolia_quotes_a_wearable_and_a_used_name_in_its_own_mana_only") {
+        return;
+    }
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+    let contracts = &pins["sepolia"];
+    *endpoint.seller.lock() = Some(test_support::signer().address());
+    let v3 = listings::offchain_marketplace_v3(ETHEREUM_SEPOLIA).unwrap();
+    for contract in [
+        &contracts["ExclusiveMasksCollection"],
+        &contracts["DCLRegistrar"],
+    ] {
+        let mut trade = test_support::signed_trade_on(ETHEREUM_SEPOLIA, &v3);
+        trade.sent[0].contract_address = contract.as_str().unwrap().to_lowercase();
+        test_support::sign(&mut trade, &v3);
+        let id = listings::insert_trade(&state.pool, &trade, "ETHEREUM", v3.address)
+            .await
+            .unwrap();
+        let line = json!({
+            "asset": { "chainId": ChainId::SEPOLIA, "contract": contract,
+                "token": { "kind": "token", "tokenId": "42" } },
+            "listing": { "tradeId": id }
+        });
+        let offer = offers(&state, vec![line]).await.remove(0);
+        assert_eq!(offer["eligibility"]["allowed"], json!(["mana"]), "{offer}");
+        assert_eq!(offer["sale"], "secondary");
+        let mana = &offer["mana"];
+        assert_eq!(mana["chainId"], ChainId::SEPOLIA.0, "{offer}");
+        assert_eq!(mana["amount"], "1000");
+        assert_eq!(mana["nativeGasRequired"], true);
+        assert_eq!(mana["call"]["to"], v3.address);
+        assert_eq!(mana["allowance"]["spender"], v3.address);
+        assert_eq!(
+            mana["allowance"]["token"],
+            contracts["MANAToken"].as_str().unwrap().to_lowercase()
+        );
+        for name in ["signature", "receivesMana", "sellerOwnsToken"] {
+            let checks = mana["checks"].as_array().unwrap();
+            let check = checks.iter().find(|c| c["name"] == name).unwrap();
+            assert_eq!(check["ok"], true, "{check}");
+        }
+    }
+}
+
+/// A listing signed for Sepolia's paused marketplace gets no price: buying it
+/// could only fail, after the buyer had paid for a MANA approval.
+#[tokio::test]
+async fn sepolia_prices_no_listing_of_its_paused_marketplace() {
+    use crate::market::listings::{self, ETHEREUM_SEPOLIA, test_support};
+    use crate::types::ChainId;
+    if !on_a_testnet_node("sepolia_prices_no_listing_of_its_paused_marketplace") {
+        return;
+    }
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let v2 = listings::offchain_marketplace_v2(ETHEREUM_SEPOLIA).unwrap();
+    let trade = test_support::signed_trade_on(ETHEREUM_SEPOLIA, &v2);
+    let id = listings::insert_trade(&state.pool, &trade, "ETHEREUM", v2.address)
+        .await
+        .unwrap();
+    let line = json!({
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": trade.sent[0].contract_address,
+            "token": { "kind": "token", "tokenId": "42" } },
+        "listing": { "tradeId": id }
+    });
+    let offer = offers(&state, vec![line]).await.remove(0);
+    let message = offer["message"].as_str().unwrap();
+    assert!(
+        message.contains("not an off-chain marketplace of its chain"),
+        "{offer}"
+    );
+    assert!(
+        offer["quotes"].is_null() && offer["mana"].is_null(),
+        "{offer}"
+    );
+    assert!(endpoint.asked.lock().is_empty());
+}
+
+#[tokio::test]
+async fn sepolia_sells_no_new_item_and_rents_nothing() {
     use crate::types::ChainId;
     let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
         return;
     };
-    let mut lines = vec![];
-    for contract in [
-        crate::land_authz::LAND_REGISTRY_SEPOLIA,
-        crate::land_authz::ESTATE_REGISTRY_SEPOLIA,
-    ] {
-        for listing in [
-            json!({"tradeId":"unused"}),
-            json!({"orderId":"unused"}),
-            json!({"rentalId":"unused"}),
-        ] {
-            lines.push(json!({"asset": {"chainId": ChainId::SEPOLIA, "contract": contract, "token":{"kind":"token","tokenId":"7"}}, "listing":listing}));
-        }
-    }
     let mut item = mint(1);
     item["asset"]["chainId"] = json!(ChainId::SEPOLIA);
-    lines.push(item);
-    let results = offers(&state, lines).await;
-    assert_eq!(results.len(), 7);
-    for result in results {
-        assert_eq!(
-            result["message"], "chain 11155111 is not one the Shop settles on",
-            "{result}"
+    let rental = json!({
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": crate::land_authz::LAND_REGISTRY_SEPOLIA,
+            "token": { "kind": "token", "tokenId": "7" } },
+        "listing": { "rentalId": "unused" }
+    });
+    for offer in offers(&state, vec![item, rental]).await {
+        assert!(offer["error"].is_string(), "{offer}");
+        assert!(
+            offer["mana"].is_null() && offer["quotes"].is_null(),
+            "{offer}"
         );
     }
     assert!(endpoint.asked.lock().is_empty());
+}
+
+/// The other writes open on Sepolia with the quotes: here a transfer is
+/// prepared and then followed.
+#[tokio::test]
+async fn sepolia_prepares_and_follows_a_transfer() {
+    use crate::types::ChainId;
+    let Some((state, endpoint)) = node(ChainId::SEPOLIA.0).await else {
+        return;
+    };
+    let pins: Value = serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+    let contract = pins["sepolia"]["ExclusiveMasksCollection"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    let wallet = scratch_wallet();
+    *endpoint.seller.lock() = Some(wallet.address.parse().unwrap());
+    let asset = json!({ "chainId": ChainId::SEPOLIA, "contract": contract,
+        "token": { "kind": "token", "tokenId": "7" } });
+    let action = json!({ "kind": "transfer", "asset": asset, "to": CREATOR });
+    let (status, prepared) = post_as(&state, &wallet, super::super::actions::ROUTE, &action).await;
+    assert_eq!(status, StatusCode::OK, "{prepared}");
+    assert_eq!(prepared["chainId"], ChainId::SEPOLIA.0);
+    assert_eq!(prepared["call"]["to"], contract);
+    assert_eq!(prepared["checks"][0]["ok"], true, "{prepared}");
+
+    let sent = json!({ "kind": "transfer", "chainId": ChainId::SEPOLIA, "asset": asset,
+        "to": CREATOR, "txHash": format!("0x{}", "ab".repeat(32)) });
+    let (status, followed) = post_as(&state, &wallet, super::super::executions::ROUTE, &sent).await;
+    assert!(status.is_success(), "{status} {followed}");
+}
+
+async fn post_as(
+    state: &SharedState,
+    wallet: &Wallet,
+    route: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let mut request = Request::post(route).header(header::CONTENT_TYPE, "application/json");
+    for (name, value) in
+        &signed_headers_with(wallet, "post", route, r#"{"walletKind":"web3"}"#).await
+    {
+        request = request.header(name, value);
+    }
+    let response = super::super::shop_router(state.clone())
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn a_production_shop_refuses_sepolia() {
+    use crate::types::ChainId;
+    let Some((state, _)) = node(ChainId::ETHEREUM.0).await else {
+        return;
+    };
+    let line = json!({
+        "asset": { "chainId": ChainId::SEPOLIA, "contract": COLLECTION,
+            "token": { "kind": "token", "tokenId": "7" } },
+        "listing": { "tradeId": "unused" }
+    });
+    let offer = offers(&state, vec![line]).await.remove(0);
+    assert_eq!(
+        offer["message"], "chain 11155111 is not one the Shop settles on",
+        "{offer}"
+    );
 }
 
 fn mint(item: usize) -> Value {
