@@ -5,13 +5,20 @@
 // and stories by installing a fake reader. The wallet is never asked to read: a wallet on another
 // network would answer about the wrong chain.
 
-import type { Hex } from "viem";
+import { isHash, type Hex } from "viem";
+
+import { index, readLogs, type TxLog } from "./receipt-logs";
+
+export { mintedTokens, transfers, type TokenTransfer, type TxLog } from "./receipt-logs";
 
 export type TxReceipt = {
   transactionHash: Hex;
   /** "reverted" is a mined status-0 receipt: final, and nothing the call did happened. */
   status: "success" | "reverted";
   blockNumber: bigint;
+  blockHash: Hex;
+  transactionIndex: number;
+  logs: TxLog[];
 };
 
 /** Each read takes an optional `signal`: a reader that honours it lets the read go once it is aborted (a deadline passed). */
@@ -166,16 +173,18 @@ export function createRpcReader<Chain extends number>({ url, fetchImpl: transpor
       return block;
     },
     async receipt(chainId, txHash, signal) {
-      const raw = await rpc<{ transactionHash?: unknown; status?: unknown; blockNumber?: unknown } | null>(chainId, "eth_getTransactionReceipt", [txHash], signal);
+      const raw = await rpc<Record<"transactionHash" | "status" | "blockNumber" | "blockHash" | "transactionIndex" | "logs", unknown> | null>(chainId, "eth_getTransactionReceipt", [txHash], signal);
       if (!raw) return null;
       // Only this transaction's mined receipt is an answer: another hash's, one with no block, or a status that is neither
-      // success nor revert is a failed read, never a receipt.
+      // success nor revert is a failed read, never a receipt. So is one whose logs can't be read.
       const status = quantity(raw.status);
       const blockNumber = quantity(raw.blockNumber);
+      const transactionIndex = index(raw.transactionIndex);
+      const logs = readLogs(raw.logs);
       const own = typeof raw.transactionHash === "string" && raw.transactionHash.toLowerCase() === txHash.toLowerCase();
-      if (!own || blockNumber === null || (status !== 0n && status !== 1n)) throw new RpcError(`RPC eth_getTransactionReceipt answered no receipt of ${txHash}`);
+      if (!own || blockNumber === null || (status !== 0n && status !== 1n) || typeof raw.blockHash !== "string" || !isHash(raw.blockHash) || transactionIndex === null || !logs) throw new RpcError(`RPC eth_getTransactionReceipt answered no receipt of ${txHash}`);
       noteMined(chainId, blockNumber);
-      return { transactionHash: raw.transactionHash as Hex, status: status === 1n ? "success" : "reverted", blockNumber };
+      return { transactionHash: raw.transactionHash as Hex, status: status === 1n ? "success" : "reverted", blockNumber, blockHash: raw.blockHash, transactionIndex, logs };
     },
     async balance(chainId, address, signal) {
       return amount(await rpc<unknown>(chainId, "eth_getBalance", [address, "latest"], signal), "eth_getBalance");

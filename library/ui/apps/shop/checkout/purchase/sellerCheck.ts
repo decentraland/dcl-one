@@ -30,20 +30,28 @@ const AFTER: Record<AlreadySent, string> = {
 export type CreditsHeld = boolean | "maybe";
 const held = (credits: CreditsHeld): string => (credits === "maybe" ? " Any Credits it held come back on their own." : credits ? " The Credits it held come back on their own." : "");
 
-function said(stop: Stop, sent?: AlreadySent, creditsHeld: CreditsHeld = false): string {
-  const why = `${WHY[stop]}, so nothing was bought.${stop === "unread" ? " Try again in a moment." : ""}${held(creditsHeld)}`;
+/** Whether an earlier try of the same purchase may have been sent, its result unknown: then nobody can say that nothing was bought. */
+export type EarlierTry = () => boolean;
+
+function said(stop: Stop, sent?: AlreadySent, creditsHeld: CreditsHeld = false, earlier = false): string {
+  const so = earlier ? ". Your earlier try may have gone through, so check My Items before you try again." : `, so nothing was bought.${stop === "unread" ? " Try again in a moment." : ""}`;
+  const why = `${WHY[stop]}${so}${held(creditsHeld)}`;
   return sent ? `${AFTER[sent]}${why}` : why[0]!.toUpperCase() + why.slice(1);
 }
 
-/** Nothing of what it stopped was signed for or sent. */
+/** What is said of an item no longer available after a try that may have bought it. */
+export const GONE_AFTER_TRY = said("moved", undefined, false, true);
+
+/** Nothing of what it stopped was signed for or sent. `earlier`: a try before it may have been (`EarlierTry`). */
 export class SellerStoppedError extends Error {
   override name = "SellerStoppedError";
   constructor(
     readonly stop: Stop,
     sent?: AlreadySent,
     readonly creditsHeld?: CreditsHeld,
+    readonly earlier = false,
   ) {
-    super(said(stop, sent, creditsHeld));
+    super(said(stop, sent, creditsHeld, earlier));
   }
 }
 
@@ -83,13 +91,13 @@ export type ListingCheck = (sent?: AlreadySent, creditsHeld?: CreditsHeld) => Pr
  * The check a purchase that Credits pay, in whole or in part, makes before its credit is issued and before each request
  * after; undefined for one of no signed listing. A chain that doesn't answer stops nothing.
  */
-export function listingCheck(ctx: CheckContext, chainId: ChainId, trades: readonly SignedTrade[], coupons: readonly ListingCoupon[] = []): ListingCheck | undefined {
+export function listingCheck(ctx: CheckContext, chainId: ChainId, trades: readonly SignedTrade[], coupons: readonly ListingCoupon[] = [], earlier?: EarlierTry): ListingCheck | undefined {
   if (trades.length === 0) return undefined;
   let sale: ReturnType<typeof saleOf> | undefined;
   return async (sent, creditsHeld) => {
     // Prepared by the first check, as `sellerCheck` does.
     sale ??= saleOf(ctx, trades, coupons);
-    if (await signedSaleEnded(chainId, sale, ctx.reader)) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld));
+    if (await signedSaleEnded(chainId, sale, ctx.reader)) throw refusedBeforeWallet(new SellerStoppedError("moved", sent, creditsHeld, earlier?.()));
   };
 }
 
@@ -103,6 +111,7 @@ export function sellerCheck(
   chainId: ChainId,
   trades: readonly SignedTrade[],
   coupons: readonly ListingCoupon[] = [],
+  earlier?: EarlierTry,
 ): ((sent?: AlreadySent) => Promise<void>) | undefined {
   if (trades.length === 0) return undefined;
   // Prepared by the first check, whose caller ends the purchase on a listing that can't be read.
@@ -113,6 +122,13 @@ export function sellerCheck(
     // Read at once: a listing that ended says so, whatever its seller's permission is.
     const permission = tokens.length > 0 ? readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {}) : "on";
     const answer = (await signedSaleEnded(chainId, sale, ctx.reader)) ? "moved" : await permission;
-    if (answer !== "on") throw refusedBeforeWallet(new SellerStoppedError(answer, sent));
+    if (answer !== "on") throw refusedBeforeWallet(new SellerStoppedError(answer, sent, undefined, earlier?.()));
   };
+}
+
+/** Whether the buyer holds by now every one of `tokens`. False for none, and while the chain doesn't say. */
+export async function heldByBuyer({ reader, wait, buyer }: CheckContext, chainId: ChainId, tokens: readonly Pick<ListedToken, "contractAddress" | "tokenId">[]): Promise<boolean> {
+  // Read as a seller's token is: any answer but these two says that the buyer isn't its owner, or nothing.
+  const answers = await Promise.all(tokens.map(({ contractAddress, tokenId }) => readSellerPermission(chainId, [{ contractAddress, tokenId, seller: buyer, operator: buyer }], reader, wait?.sleep ? { sleep: wait.sleep } : {})));
+  return answers.length > 0 && answers.every((answer) => answer === "on" || answer === "off");
 }

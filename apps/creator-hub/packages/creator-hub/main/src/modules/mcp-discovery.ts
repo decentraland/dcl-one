@@ -24,11 +24,14 @@ import log from 'electron-log/main';
 
 import { AI_EXTERNAL_ACCESS_CHANGED, AI_EXTERNAL_ACCESS_REQUESTED } from '/shared/types/ipc';
 import { MAIN_WINDOW_ID } from '../main-window-id';
+import { getProjectId, track } from './analytics';
 import { getConfig } from './config';
 import { getUserDataPath } from './electron';
 import { ensureGitignored, readJsonObject } from './project-config-files';
 import {
+  type ExternalMcpClient,
   getExternalMcpInfo,
+  onExternalMcpClientConnected,
   type SceneMcpInfo,
   setExternalMcpAccess,
   setSceneMcpProject,
@@ -205,9 +208,28 @@ function notifyRenderer(channel: string): void {
   if (win !== undefined && !win.isDestroyed()) win.webContents.send(channel);
 }
 
+const MAX_CLIENT_FIELD_LENGTH = 100;
+
+async function trackExternalClient({ name, version }: ExternalMcpClient): Promise<void> {
+  const projectDir = openProjectDir;
+  const project_id =
+    projectDir === null
+      ? null
+      : await getProjectId(projectDir).catch(e => {
+          log.warn('[MCP] could not read the project id of the open scene:', e);
+          return null;
+        });
+  await track('External MCP Client Connected', {
+    client_name: name.slice(0, MAX_CLIENT_FIELD_LENGTH),
+    client_version: version.slice(0, MAX_CLIENT_FIELD_LENGTH),
+    project_id,
+  });
+}
+
 // Called once at app start: expose the server if the creator left access on, then start
 // listening for agents that ask for it.
 export async function initMcpDiscovery(): Promise<void> {
+  onExternalMcpClientConnected(client => void trackExternalClient(client));
   if (await exposeEnabled()) await publish();
   watchAccessRequests();
 }

@@ -15,7 +15,9 @@ import { readContract } from "./rpc";
 import { bounded, READ_TIMEOUT_MS } from "./tx";
 import { tokenKey } from "../store/cancelledOffers";
 import { ITEMS_PAGE_SIZE } from "@shop/discovery/lib/itemsGrid";
-import { CONFIRMED_FOR_MS, forgetPurchases, purchasesArrived, updatePurchase, usePurchases, type Purchase } from "./confirmed-sales";
+import { decodeTokenId } from "@shop/detail/lib/token-id";
+import { mintedTokens, type ChainReader } from "@web-core/shop-rpc";
+import { confirmMinted, CONFIRMED_FOR_MS, forgetPurchases, purchasesArrived, updatePurchase, usePurchases, type ItemLook, type Purchase } from "./confirmed-sales";
 
 const FIRST_READ_MS = 3_000;
 const LAST_READ_MS = 30_000;
@@ -43,7 +45,7 @@ async function arrival(p: Purchase): Promise<{ category?: string } | null> {
     return data.find(({ nft }) => tokenKey(nft) === tokenKey(p) && sameAddress(nft.owner, p.account))?.nft ?? null;
   }
   const { data } = await nfts({ ...its, itemId: p.itemId, sortBy: "newest", first: p.copies });
-  return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= p.at - MINTED_BEFORE_MS).length >= p.copies ? {} : null;
+  return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= (p.since ?? p.at) - MINTED_BEFORE_MS).length >= p.copies ? {} : null;
 }
 
 const ownerNow = (p: Purchase & Token) =>
@@ -119,6 +121,12 @@ export function useArrivals(account: string | null, only: Token | null = null, o
       ]);
       if (!live) return null;
       const theirs = owner !== null && sameAddress(owner, p.account);
+      if (p.standing === "sent") {
+        // Until it goes through the token is its seller's.
+        if (theirs) updatePurchase(p.id, { standing: "done", at: Date.now(), until: Date.now() + CONFIRMED_FOR_MS });
+        else if (receipt === "reverted") forgetPurchases([p.id]);
+        return null;
+      }
       const { seen, without } = receipts.get(p.id) ?? { seen: false, without: 0 };
       // Its receipt was there and isn't: the network is taking its block back, and until then names the seller again.
       const takenBack = receipt === "waiting" && (seen || p.standing === "undone");
@@ -174,7 +182,7 @@ export function useArrivals(account: string | null, only: Token | null = null, o
           // Those left are asked for again from the start.
           if (over.length > 0) return purchasesArrived(over);
         }
-        for (const p of open.filter((one) => Date.now() >= one.until)) {
+        for (const p of open.filter((one) => one.standing !== "sent" && Date.now() >= one.until)) {
           // The server has it, and no list on screen lacks it.
           if (unseen.has(p)) purchasesArrived([p]);
           else updatePurchase(p.id, { late: true });
@@ -182,7 +190,7 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         if (open.some((p) => Date.now() < p.until)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
       }, wait);
     };
-    next(latest.current.purchases.some((p) => p.standing === "unchecked" || Date.now() >= p.until) ? 0 : FIRST_READ_MS);
+    next(latest.current.purchases.some((p) => p.standing === "unchecked" || p.standing === "sent" || Date.now() >= p.until) ? 0 : FIRST_READ_MS);
     return () => {
       live = false;
       clearTimeout(timer);
@@ -212,6 +220,47 @@ const boughtToken = (account: string, token: Token) => ({
   staleTime: Infinity,
 });
 
+/** What a purchase of new copies bought, and how its item looks; null when nobody knows. */
+export type Copies = { contractAddress: string; itemId: string; look: ItemLook | null };
+
+/** An item's look, from what the page sold it as. */
+export const lookOf = (shown: { name: string; thumbnail?: string; category?: string; rarity?: string; urn?: string }): ItemLook | null =>
+  shown.category === "wearable" || shown.category === "emote"
+    ? { name: shown.name, image: shown.thumbnail ?? "", category: shown.category, ...(shown.rarity ? { rarity: shown.rarity } : {}), ...(shown.urn ? { urn: shown.urn } : {}) }
+    : null;
+
+/** Between reads of a receipt already seen: the node that answers may not have its block yet. */
+const RECEIPT_WAITS_MS = [0, 1_000, 3_000, 9_000];
+
+/**
+ * Finds which tokens the transaction `hash`, sent by this page and seen confirmed, made for `account`, so that My items shows
+ * them before the server has them. A receipt that can't be read leaves the copies waited for as they were (`confirmBought`).
+ */
+export async function findMinted(reader: ChainReader, bought: readonly Copies[], hash: string, account: string, chainId: number): Promise<void> {
+  for (const wait of RECEIPT_WAITS_MS) {
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    const receipt = await said(reader.receipt(chainId, hash));
+    if (!receipt) continue;
+    if (receipt.status !== "success") return;
+    for (const { contractAddress, itemId, look } of bought) {
+      const tokens = mintedTokens(receipt, { contract: contractAddress, to: account }).filter((token) => decodeTokenId(token).itemId === itemId);
+      if (look && tokens.length > 0) confirmMinted({ contractAddress, itemId }, tokens, hash, look, account, chainId);
+    }
+    return;
+  }
+}
+
+/** A copy made here as the server will list it. */
+export function mintedRow(p: Token & { account: string; at: number; item: ItemLook }): NftResult {
+  const { itemId, issuedId } = decodeTokenId(p.tokenId);
+  const { name, image, category, rarity, urn } = p.item;
+  return {
+    nft: { id: `${p.contractAddress}-${p.tokenId}`, contractAddress: p.contractAddress, tokenId: p.tokenId, itemId, issuedId, name, image, category, urn, chainId: p.chainId, network: networkOf(p.chainId), owner: p.account, createdAt: p.at, updatedAt: p.at, soldAt: 0, url: "", activeOrderId: null, openRentalId: null, data: { [category]: { rarity } } as unknown as NftResult["nft"]["data"] },
+    order: null,
+    rental: null,
+  };
+}
+
 /** Reads what a bought token looks like while its finished screen shows, so that My items has it at once. */
 export const readBoughtToken = (qc: QueryClient, account: string, token: Token): void => void qc.prefetchQuery(boughtToken(account, token));
 
@@ -221,8 +270,9 @@ export type Bought = { purchase: Purchase; row: NftResult | null };
 /** The tokens among `purchases` that were seen bought, the newest first. */
 export function useBought(account: string, purchases: readonly Purchase[]): Bought[] {
   const seen = purchases.filter((p): p is Extract<Purchase, { kind: "token" }> => p.kind === "token" && p.hash !== null).reverse();
-  const reads = useQueries({ queries: seen.map((p) => boughtToken(account, p)) });
+  const reads = useQueries({ queries: seen.map((p) => ({ ...boughtToken(account, p), enabled: !p.item })) });
   return seen.map((purchase, i) => {
+    if (purchase.item) return { purchase, row: mintedRow({ ...purchase, item: purchase.item }) };
     const read = reads[i]?.data ?? null;
     return { purchase, row: read && { ...read, order: null, rental: null } };
   });

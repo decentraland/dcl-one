@@ -41,6 +41,7 @@ import {
   ensureSceneMcpServer,
   getExternalMcpInfo,
   getTurnMutations,
+  onExternalMcpClientConnected,
   resetTurnMutations,
   resolveSceneOp,
   revertTurn,
@@ -57,11 +58,11 @@ let projectDir: string;
 let assistant: Client;
 let outside: Client;
 
-async function open(url: string, token: string): Promise<Client> {
+async function open(url: string, token: string, name = 'test'): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
   });
-  const client = new Client({ name: 'test', version: '0.0.0' });
+  const client = new Client({ name, version: '1.2.3' });
   await client.connect(transport);
   return client;
 }
@@ -127,5 +128,36 @@ describe('a scene tool called with no scene open', () => {
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toBe('No scene is open.');
     expect(windowMock.ops).toEqual([]);
+  });
+});
+
+describe('connecting to the server', () => {
+  const connected = vi.fn();
+
+  beforeEach(() => {
+    connected.mockClear();
+    onExternalMcpClientConnected(connected);
+  });
+
+  it('should report an outside agent once, with the name it gives itself', async () => {
+    const { url, token } = (await getExternalMcpInfo())!;
+
+    const agent = await open(url, token, 'claude-code');
+    await agent.listTools();
+    await agent.close();
+
+    expect(connected).toHaveBeenCalledTimes(1);
+    expect(connected).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'claude-code', version: '1.2.3' }),
+    );
+  });
+
+  it('should not report the in-app assistant', async () => {
+    const { url, token } = await ensureSceneMcpServer();
+
+    const inApp = await open(url, token, 'claude-code');
+    await inApp.close();
+
+    expect(connected).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@
 // chain, the relay and the wallet are the checkout's fakes.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256, type Hex } from 'viem'
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
+import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, NOTHING_LOGGED } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { createLedger, type CartSplitRecord } from '../shell/shop/ledger'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
@@ -109,7 +109,7 @@ function world(opts: { authorize?: (body: { items: { usdPriceCents: number; cred
     finalizedTime: async () => 0,
     receipt: async (_c, hash) => {
       const status = chain.receipts.get(hash.toLowerCase())
-      return status ? { transactionHash: hash as Hex, status, blockNumber: onChain.blocks.get(hash.toLowerCase()) ?? onChain.head } : null
+      return status ? { transactionHash: hash as Hex, status, blockNumber: onChain.blocks.get(hash.toLowerCase()) ?? onChain.head, ...NOTHING_LOGGED } : null
     }
   }
   let authorizations = 0
@@ -439,6 +439,28 @@ describe('a cart paid with Credits and MANA together', () => {
       const old = ledgerOf(w).plan(BUYER, plan.planId)!
       expect(old.closed).toMatchObject({ reason: 'replaced' })
       expect(old.parts[0].state).toBe('authUnknown')
+    })
+
+    it.each([
+      ['the sign-in changes', 'Your sign-in changed meanwhile. Open the item again to buy it.'],
+      ['its plan is closed elsewhere', "We couldn't start this purchase. Nothing was charged."]
+    ] as const)('ends with the reason when %s before Authorize MANA', async (what, message) => {
+      const w = world()
+      let login: StoredLogin = LOGIN
+      const p = page(w, { creditsCents: 150, login: () => login })
+      await p.open([BOTH_A, BOTH_B])
+      const method = await p.until('method')
+      const read = w.chain.allowances.get.bind(w.chain.allowances)
+      vi.spyOn(w.chain.allowances, 'get').mockImplementation((key) => {
+        if (what === 'the sign-in changes') login = { ...LOGIN, address: STORE, identity: { ...LOGIN.identity, authChain: [{ type: 'SIGNER', payload: STORE, signature: '' }] } }
+        else for (const plan of plansOf(w)) ledgerOf(w).savePlan({ ...plan, closed: { at: 1, reason: 'stopped' } })
+        return read(key)
+      })
+      method.handlers.onPay?.('split')
+      const { view } = await p.until('failed')
+      expect(view).toEqual({ step: 'failed', message, retry: false })
+      expect(w.relay.posts).toHaveLength(0)
+      expect(authorizations(w)).toHaveLength(0)
     })
 
     it('reads the terms anew when the node refuses the split part after its approval went, and sends no sale', async () => {

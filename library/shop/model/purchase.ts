@@ -124,6 +124,8 @@ export type GroupFailure = {
   gone?: true;
   /** With `gone`: a credit was issued for it first, and it comes back on its own. */
   creditsHeld?: true;
+  /** This try, or an earlier one of the same items, was handed to the wallet, which never said whether it sent it. */
+  maybeSent?: true;
   message: string;
   /**
    * The network the buyer's own wallet must be on to send the purchase: set when the wallet's own
