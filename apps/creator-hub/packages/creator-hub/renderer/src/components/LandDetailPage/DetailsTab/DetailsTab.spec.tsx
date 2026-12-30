@@ -147,7 +147,7 @@ describe('DetailsTab', () => {
     it('should show no Domain Name field, only the link to claim a NAME, when the account owns no NAMEs', () => {
       expect(screen.queryByRole('combobox', { name: 'Domain Name' })).toBeNull();
       expect(screen.getByRole('link', { name: 'Claim a NAME' }).getAttribute('href')).toBe(
-        'https://decentraland.org/marketplace/names/claim',
+        'https://decentraland.org/shop/items?category=names',
       );
     });
   });
