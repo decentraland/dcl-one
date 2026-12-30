@@ -1,10 +1,4 @@
-import type {
-  ComponentDefinition,
-  CompositeDefinition,
-  Entity,
-  IEngine,
-  OnChangeFunction,
-} from '@dcl/ecs';
+import type { ComponentDefinition, Entity, IEngine, OnChangeFunction } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 import type { FileSystemInterface } from '../types';
 import type { InspectorPreferences } from '../../logic/preferences/types';
@@ -115,10 +109,6 @@ export class StateManager {
 
   unregisterProvider(name: string): void {
     this.providers.delete(name);
-  }
-
-  getProvider<T extends StateProvider>(name: string): T | undefined {
-    return this.providers.get(name) as T;
   }
 
   /** Call it once the scene is in the engine: an undo goes back to what the engine holds now. */
@@ -375,11 +365,6 @@ export class StateManager {
     const result = this.explicitTail.then(run, run);
     this.explicitTail = result.catch(() => undefined);
     return result;
-  }
-
-  getComposite(): CompositeDefinition | null {
-    const compositeProvider = this.getProvider('composite');
-    return (compositeProvider as any)?.getComposite?.() || null;
   }
 
   async dispose(): Promise<void> {

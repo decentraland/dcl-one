@@ -122,7 +122,6 @@ export async function initRpcMethods(
     inspectorPreferences = value;
     fs.writeFile(INSPECTOR_PREFERENCES_PATH, serializeInspectorPreferences(value));
   };
-  const getComposite = () => stateManager.getComposite();
 
   const stateManager = new StateManager({
     fs,
@@ -142,9 +141,8 @@ export async function initRpcMethods(
     ));
   addEngineListener(stateManager.createOnChangeHandler());
 
-  const undoRedoProvider = await UndoRedoProvider.create(fs, engine, getComposite, {
+  const undoRedoProvider = await UndoRedoProvider.create(fs, engine, {
     enableValidation: true,
-    enableStateVerification: true,
     persistToStorage: false, // disabled for now
     ignoredComponents: getIgnoredUndoRedoComponents(),
     shouldCapture: sceneUpdateShouldCapture,
