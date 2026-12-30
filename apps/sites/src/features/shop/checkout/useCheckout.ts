@@ -38,6 +38,7 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
+import { confirmBought } from "../market/lib/confirmed-sales";
 import { isEthereumItemLine, lineAudience, needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
@@ -749,6 +750,7 @@ export function useCheckout(
           const credits = method === "credits" && quote?.method === "credits" ? creditsCeil(quote.quoted) * quantity : undefined;
           const { creator, category, wearableCategory, rarity, urn } = line.display;
           const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : undefined;
+          if (account && itemId !== undefined) confirmBought({ kind: "copies", contractAddress: line.asset.contract, itemId, copies: quantity }, account, line.asset.chainId);
           return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, wearableCategory, rarity, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
@@ -766,7 +768,7 @@ export function useCheckout(
         opts.onComplete?.(receipt, results, settled);
       }
     },
-    [readAgain, services.cart, opts, offers],
+    [readAgain, services.cart, opts, offers, account],
   );
 
   /** What the buyer confirms of `groups`: each line as the review shows it, with the offer it is shown at. */

@@ -85,7 +85,7 @@ const listing = (): Record<string, unknown> => ({
 function serveCatalogue(flags: Record<string, boolean> = {}): ReturnType<typeof vi.fn> {
   const f = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
-      if (url.pathname.endsWith('/dapps.json')) return Response.json({ flags, variants: {} })
+      if (url.pathname === '/internal/feature-flags') return Response.json({ flags, variants: {} })
       if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
       if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listing()], total: 1 })
       return new Response('', { status: 404 })

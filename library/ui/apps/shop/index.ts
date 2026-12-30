@@ -128,6 +128,7 @@ export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
 export {
+  ShopCardStatus,
   ShopCataloguePrice,
   ShopCatalogueCreditsAmount,
   ShopCatalogueManaAmount

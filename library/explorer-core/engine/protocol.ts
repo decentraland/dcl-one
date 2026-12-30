@@ -1204,6 +1204,8 @@ export interface SceneInfoMessage {
   /** The parcel the title was resolved for, and the realm it is in. */
   parcel?: { x: number; y: number }
   realm?: string
+  /** That realm's address, which names a World whose realm goes by another name; absent from an older bridge. */
+  baseUrl?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
   /** Genesis City; anything else is a World or a local realm. */

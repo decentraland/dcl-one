@@ -48,6 +48,8 @@ export function parseGotoTarget(text: string): GotoTarget {
 export const WORLD_SUFFIX = '.dcl.eth'
 // name.dcl.eth (a NAME: letters and digits) or an ENS name.eth, the names worldName keeps
 const WORLD = /^(?:[A-Za-z0-9]+\.dcl|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\.eth$/i
+// a world a realm already is: any ENS name, subdomains included (a.name.eth), which Go to does not take
+const REALM_WORLD = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+eth$/i
 const WORLD_SHORT_NAME = /^[A-Za-z0-9]+$/
 
 /** Genesis City's terrain, as `[minX, minY, maxX, maxY]` inclusive: the rectangle around the city's
@@ -64,10 +66,11 @@ export function isWorldName(name: string): boolean {
 
 /** The world a realm is, lowercased, from the realm's own name (`name.dcl.eth`) or its address on
  *  a worlds server (`…/world/name.dcl.eth`); null for a realm that is no world. A short name is
- *  not enough here: other realms have one too. */
+ *  not enough here: other realms have one too. Only the address's path counts: a link can carry
+ *  any query. */
 export function worldOfRealm(realm: string): string | null {
-  const name = /\/world\/([^/?#]+)\/?$/.exec(realm)?.[1] ?? realm
-  return WORLD.test(name) ? name.toLowerCase() : null
+  const name = /^[^?#]*\/world\/([^/?#]+)\/?(?:[?#]|$)/.exec(realm)?.[1] ?? realm
+  return REALM_WORLD.test(name) ? name.toLowerCase() : null
 }
 
 /** The address first: a worlds server may give a world's realm a name that is not the world's. */
