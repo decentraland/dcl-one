@@ -82,7 +82,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool, Row};
 
 use super::casts::{self, RowCount};
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_NFT, LogGroup};
+use super::chain_walk::{self, ChainIndex, ChainNet, FixedRead, INDEXER_NFT, LogGroup};
 use crate::chain_index::rpc::RpcLog;
 use crate::land_authz::events::{TOPIC_CREATE_ESTATE, parse_estate_data};
 use crate::land_authz::{ESTATE_REGISTRY_MAINNET, ESTATE_REGISTRY_SEPOLIA};
@@ -118,6 +118,23 @@ pub const KIND_LAND_DATA: &str = "land_data";
 
 pub const DCL_REGISTRAR: &str = "0x2a187453064356c898cae034eaed119e1663acb8";
 pub const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
+/// The LAND and Estate names' filters, on a chain with those registries.
+fn land_groups(deployments: deployments::Deployments) -> Vec<LogGroup> {
+    let Some(registries) = deployments.land else {
+        return Vec::new();
+    };
+    vec![
+        LogGroup {
+            addresses: vec![registries.land_registry.to_string()],
+            topics: json!([[TOPIC_LAND_UPDATE]]),
+        },
+        LogGroup {
+            addresses: vec![registries.estate_registry.to_string()],
+            topics: json!([[TOPIC_CREATE_ESTATE, TOPIC_LAND_UPDATE]]),
+        },
+    ]
+}
 
 fn collection_topics(net: ChainNet) -> serde_json::Value {
     match net {
@@ -1141,6 +1158,21 @@ impl ChainIndex for NftIndex {
         self.deployments.start
     }
 
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        let (start, topics) = (self.deployments.start, collection_topics(self.net));
+        let mut reads: Vec<FixedRead> = self
+            .deployments
+            .fixed_contracts()
+            .into_iter()
+            .chain([("$collections", start)])
+            .map(|(contract, from)| FixedRead::new(contract, from, topics.clone()))
+            .collect();
+        for group in land_groups(self.deployments) {
+            reads.extend(FixedRead::group(group, start));
+        }
+        reads
+    }
+
     async fn groups(
         &self,
         pool: &PgPool,
@@ -1197,16 +1229,7 @@ impl ChainIndex for NftIndex {
             addresses,
             topics: collection_topics(self.net),
         }];
-        if let Some(registries) = self.deployments.land {
-            groups.push(LogGroup {
-                addresses: vec![registries.land_registry.to_string()],
-                topics: json!([[TOPIC_LAND_UPDATE]]),
-            });
-            groups.push(LogGroup {
-                addresses: vec![registries.estate_registry.to_string()],
-                topics: json!([[TOPIC_CREATE_ESTATE, TOPIC_LAND_UPDATE]]),
-            });
-        }
+        groups.extend(land_groups(self.deployments));
         Ok(groups)
     }
 

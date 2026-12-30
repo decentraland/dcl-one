@@ -12,7 +12,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_SALES, LogGroup};
+use super::chain_walk::{self, ChainIndex, ChainNet, FixedRead, INDEXER_SALES, LogGroup};
 use super::{nft_index, sales_index};
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
 
@@ -66,6 +66,24 @@ pub(crate) fn decode_name(log: &RpcLog, time: i64) -> anyhow::Result<NamePurchas
     })
 }
 
+fn filter() -> Vec<LogGroup> {
+    vec![
+        super::sale_terms::group(ChainNet::Ethereum),
+        LogGroup {
+            addresses: vec![ERC721_BID.into()],
+            topics: json!([[
+                sales_index::TOPIC_BID_CREATED,
+                sales_index::TOPIC_BID_ACCEPTED,
+                sales_index::TOPIC_BID_CANCELLED
+            ]]),
+        },
+        LogGroup {
+            addresses: NAME_CONTROLLERS.iter().map(|&a| a.to_owned()).collect(),
+            topics: json!([[TOPIC_NAME_BOUGHT]]),
+        },
+    ]
+}
+
 pub struct EthereumSalesIndex;
 
 #[async_trait::async_trait]
@@ -86,6 +104,13 @@ impl ChainIndex for EthereumSalesIndex {
         nft_index::deployments::Deployments::mainnet(self.net()).start
     }
 
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        filter()
+            .into_iter()
+            .flat_map(|group| FixedRead::group(group, self.start_block()))
+            .collect()
+    }
+
     async fn groups(
         &self,
         _: &PgPool,
@@ -93,21 +118,7 @@ impl ChainIndex for EthereumSalesIndex {
         _: u64,
         _: (u64, i64),
     ) -> anyhow::Result<Vec<LogGroup>> {
-        Ok(vec![
-            super::sale_terms::group(self.net()),
-            LogGroup {
-                addresses: vec![ERC721_BID.into()],
-                topics: json!([[
-                    sales_index::TOPIC_BID_CREATED,
-                    sales_index::TOPIC_BID_ACCEPTED,
-                    sales_index::TOPIC_BID_CANCELLED
-                ]]),
-            },
-            LogGroup {
-                addresses: NAME_CONTROLLERS.iter().map(|&a| a.to_owned()).collect(),
-                topics: json!([[TOPIC_NAME_BOUGHT]]),
-            },
-        ])
+        Ok(filter())
     }
 
     async fn write(

@@ -30,6 +30,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
 pub use crate::chain_index::runtime::Budget;
@@ -895,8 +897,10 @@ impl Owner {
 /// Grants the calling job a new generation of the projection (`indexer`,
 /// `net`) and returns it, creating the row when there is none: at
 /// `start_block - 1` and bound to `chain_id`, the chain the source proved.
-/// Run it on the session that holds the job's lease ([`Holdings::owner`]),
-/// so the grant belongs to the lease the job holds.
+/// Returns too the filter the history was read with ([`filter_id`]): `filter`
+/// for a new row, or for one from before the filter was kept. Run it on the
+/// session that holds the job's lease ([`Holdings::owner`]), so the grant
+/// belongs to the lease the job holds.
 pub async fn claim(
     conn: &mut PgConnection,
     indexer: &str,
@@ -904,7 +908,8 @@ pub async fn claim(
     start_block: u64,
     full_history: bool,
     chain_id: i64,
-) -> sqlx::Result<i64> {
+    filter: &str,
+) -> sqlx::Result<(i64, String)> {
     use sqlx::Connection;
     let mut tx = conn.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '2000ms'")
@@ -913,21 +918,23 @@ pub async fn claim(
     sqlx::query("SET LOCAL lock_timeout = '1500ms'")
         .execute(&mut *tx)
         .await?;
-    let generation: i64 = sqlx::query_scalar(
-        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, owner_generation, sepolia_trade_v1) \
-         VALUES ($1, $2, $3, $3 - 1, $4, $5, 1, $1 = 'trade_events' AND $5 = 11155111) \
-         ON CONFLICT (indexer, network) DO UPDATE SET owner_generation = shop.chain_cursor.owner_generation + 1 \
-         RETURNING owner_generation",
+    let claimed: (i64, String) = sqlx::query_as(
+        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, owner_generation, sepolia_trade_v1, filter) \
+         VALUES ($1, $2, $3, $3 - 1, $4, $5, 1, $1 = 'trade_events' AND $5 = 11155111, $6) \
+         ON CONFLICT (indexer, network) DO UPDATE SET owner_generation = shop.chain_cursor.owner_generation + 1, \
+             filter = COALESCE(shop.chain_cursor.filter, EXCLUDED.filter) \
+         RETURNING owner_generation, filter",
     )
     .bind(indexer)
     .bind(net.db_name())
     .bind(casts::to_i64(start_block)?)
     .bind(full_history)
     .bind(chain_id)
+    .bind(filter)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(generation)
+    Ok(claimed)
 }
 
 /// The projections one job holds: each is claimed once per acquisition of
@@ -964,18 +971,45 @@ impl Holdings {
             _ => {
                 let start = settings.start_override(net).unwrap_or(ix.start_block());
                 let full_history = start <= ix.start_block();
-                let generation = match lease {
-                    Some(lease) => lease
-                        .with_connection(move |conn| {
-                            Box::pin(claim(conn, indexer, net, start, full_history, chain_id))
-                        })
-                        .await
-                        .context("claiming the projection on the lease's session")?,
+                let filter = filter_id(ix);
+                let (generation, stored) = match lease {
+                    Some(lease) => {
+                        let filter = filter.clone();
+                        lease
+                            .with_connection(move |conn| {
+                                Box::pin(async move {
+                                    claim(
+                                        conn,
+                                        indexer,
+                                        net,
+                                        start,
+                                        full_history,
+                                        chain_id,
+                                        &filter,
+                                    )
+                                    .await
+                                })
+                            })
+                            .await
+                            .context("claiming the projection on the lease's session")?
+                    }
                     None => {
                         let mut conn = pool.acquire().await?;
-                        claim(&mut conn, indexer, net, start, full_history, chain_id).await?
+                        claim(
+                            &mut conn,
+                            indexer,
+                            net,
+                            start,
+                            full_history,
+                            chain_id,
+                            &filter,
+                        )
+                        .await?
                     }
                 };
+                if stored != filter {
+                    tracing::error!(indexer, network = net.db_name(), %stored, %filter, "marketplace index: its contracts or topics changed since its history was read, so its old blocks can lack logs until a rebuild");
+                }
                 let started = Started::default();
                 self.held
                     .lock()
@@ -1911,6 +1945,66 @@ pub fn within_publish_lag(net: ChainNet, head: u64, indexed: u64) -> bool {
     head.saturating_sub(indexed) <= net.confirmations() + net.publish_lag()
 }
 
+/// A read that the code or the settings of an index fix: the `topics` it asks
+/// of a contract, or of a `$set` of contracts found while walking, from a block.
+#[derive(Clone, Debug)]
+pub struct FixedRead {
+    pub contract: String,
+    pub from: u64,
+    pub topics: Value,
+}
+
+impl FixedRead {
+    pub fn new(contract: &str, from: u64, topics: Value) -> Self {
+        Self {
+            contract: contract.to_ascii_lowercase(),
+            from,
+            topics,
+        }
+    }
+
+    pub fn group(group: LogGroup, from: u64) -> impl Iterator<Item = Self> {
+        let LogGroup { addresses, topics } = group;
+        addresses
+            .into_iter()
+            .map(move |contract| Self::new(&contract, from, topics.clone()))
+    }
+}
+
+/// Names what `ix` reads ([`ChainIndex::fixed_reads`]), whatever the order it
+/// lists it in. `shop.chain_cursor.filter` keeps the name a history was read
+/// with: under another one, its old blocks can lack logs.
+pub fn filter_id(ix: &dyn ChainIndex) -> String {
+    let mut reads: Vec<String> = ix
+        .fixed_reads()
+        .into_iter()
+        .map(|read| {
+            let positions: Vec<String> = read
+                .topics
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|position| {
+                    let mut any: Vec<String> = match position {
+                        Value::Array(topics) => topics.iter().map(Value::to_string).collect(),
+                        one => vec![one.to_string()],
+                    };
+                    any.iter_mut()
+                        .for_each(|topic| topic.make_ascii_lowercase());
+                    any.sort();
+                    any.dedup();
+                    any.join(",")
+                })
+                .collect();
+            format!("{} {} {}", read.contract, read.from, positions.join(" "))
+        })
+        .collect();
+    reads.sort();
+    reads.dedup();
+    let text = format!("{}\n{}", ix.chain_id(), reads.join("\n"));
+    hex::encode(Sha256::digest(text))
+}
+
 /// One indexer's side of the walk: where it starts, what it asks for, how
 /// it writes a window, how it folds, and how it undoes a reorg.
 #[async_trait::async_trait]
@@ -1924,6 +2018,8 @@ pub trait ChainIndex: Send + Sync {
     }
     /// The first block a full history reads (the contracts' deployment).
     fn start_block(&self) -> u64;
+    /// What [`Self::groups`] asks for that does not come from the database.
+    fn fixed_reads(&self) -> Vec<FixedRead>;
     /// The filter groups of window `[from, to]`; `anchor` is an exact
     /// (block, time) at or before `from` for time-bounded address sets.
     async fn groups(
@@ -2401,7 +2497,7 @@ async fn rebuild(
              fold_through = NULL, folded_block = NULL, folded_at = NULL, full_history = $4, chain_id = $5, \
              sepolia_trade_v1 = sepolia_trade_v1 OR ($1 = 'trade_events' AND $5 = 11155111), \
              quarantined_at = NULL, quarantine_reason = NULL, rebuild_requested_at = NULL, diverged_at = NULL, \
-             rebuilds = rebuilds + 1, updated_at = timezone('UTC', now()) \
+             rebuilds = rebuilds + 1, filter = $6, updated_at = timezone('UTC', now()) \
          WHERE indexer = $1 AND network = $2",
     )
     .bind(owner.indexer)
@@ -2409,6 +2505,7 @@ async fn rebuild(
     .bind(to)
     .bind(full_history)
     .bind(owner.chain_id)
+    .bind(filter_id(ix))
     .execute(&mut *tx)
     .await?;
     if let Some(hash) = boundary {

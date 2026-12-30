@@ -12749,6 +12749,9 @@ mod supervisor {
         fn start_block(&self) -> u64 {
             self.inner().start_block()
         }
+        fn fixed_reads(&self) -> Vec<chain_walk::FixedRead> {
+            self.inner().fixed_reads()
+        }
         async fn groups(
             &self,
             pool: &PgPool,
@@ -17499,6 +17502,51 @@ mod recovery {
         db.drop().await;
     }
 
+    /// A cursor keeps the filter its history was read with while the index
+    /// goes on serving; only a rebuild, which reads it all again, changes it.
+    #[tokio::test]
+    async fn a_cursor_names_the_filter_its_history_was_read_with() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let (_, url) = chain_of(1_000, vec![], 10_000).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(1_000, 10), false);
+        let filter = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        let set = |change: &'static str| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE shop.chain_cursor SET {change}"
+                )))
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let current = Some(chain_walk::filter_id(&MANA));
+        assert!(publish(&st, &url, &MANA).await.published);
+        assert_eq!(filter().await, current);
+
+        set("filter = 'another'").await;
+        assert!(publish(&st, &url, &MANA).await.published);
+        assert_eq!(filter().await.as_deref(), Some("another"));
+
+        set("rebuild_requested_at = timezone('UTC', now())").await;
+        assert!(pass(&st, &url, &MANA).await.rebuilt);
+        assert_eq!(filter().await, current);
+
+        // A row from before the filter was kept.
+        set("filter = NULL").await;
+        assert!(publish(&st, &url, &MANA).await.published);
+        assert_eq!(filter().await, current);
+        db.drop().await;
+    }
+
     /// Each projection keeps its newest 64 points, and an operator's rebuild
     /// drops them all with the history.
     #[tokio::test]
@@ -19964,6 +20012,7 @@ mod sale_refold;
 
 mod cancelled_trades;
 mod conformance;
+mod filters;
 mod historical_routes;
 mod replay;
 mod royalties;

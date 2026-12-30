@@ -157,6 +157,22 @@ tests:
           - {labels: '{instance="down"}', value: 1}
           - {labels: '{instance="removed"}', value: 1}
 
+  - name: a history read with another filter warns until a rebuild
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_filter_changed{job="catalyst-index",source="nft",network="matic"}'
+        values: '1x10 0x10'
+      - series: 'catalyst_index_filter_changed{job="catalyst-index",source="sales",network="matic"}'
+        values: 'NaN+0x20'
+    promql_expr_test:
+      - expr: 'sum by (source) (ALERTS{alertname="CatalystIndexFilterChanged",alertstate="firing"})'
+        eval_time: 8m
+        exp_samples:
+          - {labels: '{source="nft"}', value: 1}
+      - expr: 'sum by (source) (ALERTS{alertname="CatalystIndexFilterChanged",alertstate="firing"})'
+        eval_time: 15m
+        exp_samples: []
+
   - name: stopped and quarantined cursors, and a stale mirror making progress
     interval: 1m
     input_series:

@@ -86,7 +86,9 @@ a decision when the publication is unavailable.
    ownership and workload in [DATABASE.md](../../DATABASE.md#market-chain-index-cursors).
 3. **Select the writer.** Use the event adapter below for simple event histories.
    For a custom `ChainIndex`, return the filters for the requested range
-   from `groups`. Validate emitters and payloads in the decoder. Use the
+   from `groups`, and list the contracts and topics that the code fixes in
+   `fixed_reads`: the cursor records them, and a later change to them raises
+   an alert until the old blocks are read. Validate emitters and payloads in the decoder. Use the
    connection passed to `write` for all window writes and report rows
    actually written. Use `record_coverage` for additional filter evidence.
    Let the walker advance to the end the source proved, which can be

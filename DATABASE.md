@@ -11666,6 +11666,17 @@ pass claims the projection again and acts.
    WHERE indexer = '<indexer>' AND network = '<network>';
   ```
 
+- *A changed filter*. `filter` names the contracts and topics that the
+  history was read with (`chain_walk::filter_id`): a new row and a rebuild
+  write it, and a row from before the column takes the current one. When the
+  index asks for others, `CatalystIndexFilterChanged` fires and the index
+  goes on walking and serving, but the blocks it had already read can lack
+  the logs of the new contracts or topics. Request a rebuild as above, or run
+  the repair that the release names, which writes the new `filter` itself.
+  Contracts found while walking (the collections) are not part of the name.
+  The name does not see a rollback: if a release that asks for fewer logs ran
+  after the rebuild, request another one once the newer release is back.
+
 - *Rebuild a quarantined legacy Sepolia trade cursor*. Use this when the
   legacy V2-start cursor was quarantined and Revalidate cannot prove its
   checkpoint. Confirm from the deployment configuration that this database

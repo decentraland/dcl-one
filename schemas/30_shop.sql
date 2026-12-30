@@ -659,6 +659,9 @@ CREATE TABLE shop.chain_cursor (
     -- An old binary omits this column when claiming its lease. It cannot
     -- take the Sepolia trades cursor and publish a history missing V1.
     sepolia_trade_v1 boolean NOT NULL DEFAULT false,
+    -- Names the contracts and topics the history was read with: written with
+    -- the row and by a rebuild. The index reports a history read with others.
+    filter text,
     PRIMARY KEY (indexer, network),
     CONSTRAINT chain_cursor_indexer_known CHECK (indexer IN ('nft', 'trade_events', 'rentals', 'mana_transfers', 'sales', 'committee', 'rentals_sepolia', 'third_party_registry', 'collections')),
     CONSTRAINT chain_cursor_sepolia_trade_v1 CHECK (

@@ -66,6 +66,13 @@ groups:
         labels: {team: operators, severity: critical}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} is quarantined'
+      # It keeps serving. Only the blocks read before the change can lack logs.
+      - alert: CatalystIndexFilterChanged
+        expr: catalyst_index_filter_changed{job="catalyst-index"} == 1
+        for: 5m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: '{{ $labels.source }} on {{ $labels.network }} read its history with other contracts or topics and needs a rebuild'
       # Full history outside a configured stop. Quarantine has its own alert.
       - record: catalyst_index:expects_publication
         expr: |

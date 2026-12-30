@@ -42,7 +42,9 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
-use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
+use super::chain_walk::{
+    self, ChainIndex, ChainNet, FixedRead, INDEXER_COLLECTIONS, LogGroup, Owner,
+};
 use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, RpcLog};
@@ -684,21 +686,28 @@ pub fn groups_for(
     collections.sort();
     collections.dedup();
     let filter: HashSet<String> = collections.iter().cloned().collect();
-    let topics: Vec<String> = COLLECTION_TOPICS
-        .iter()
-        .map(|t| format!("{t:#x}"))
-        .collect();
     let mut groups = vec![LogGroup {
         addresses: live.iter().map(|f| f.to_string()).collect(),
-        topics: json!([[format!("{:#x}", Factory::ProxyCreated::SIGNATURE_HASH)]]),
+        topics: factory_topics(),
     }];
     if !collections.is_empty() {
         groups.push(LogGroup {
             addresses: collections,
-            topics: json!([topics]),
+            topics: collection_topics(),
         });
     }
     (groups, filter)
+}
+
+fn factory_topics() -> Value {
+    json!([[format!("{:#x}", Factory::ProxyCreated::SIGNATURE_HASH)]])
+}
+
+fn collection_topics() -> Value {
+    json!([COLLECTION_TOPICS
+        .iter()
+        .map(|t| format!("{t:#x}"))
+        .collect::<Vec<_>>()])
 }
 
 #[async_trait::async_trait]
@@ -725,6 +734,18 @@ impl ChainIndex for CollectionsIndex {
 
     fn begin_pass(&self) {
         self.reset();
+    }
+
+    fn fixed_reads(&self) -> Vec<FixedRead> {
+        let factories = self.factories.contracts.iter();
+        factories
+            .map(|(factory, from)| FixedRead::new(factory, *from, factory_topics()))
+            .chain([FixedRead::new(
+                "$collections",
+                self.start_block(),
+                collection_topics(),
+            )])
+            .collect()
     }
 
     async fn groups(
