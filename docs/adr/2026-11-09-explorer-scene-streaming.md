@@ -351,7 +351,9 @@ the same kind.
   The scan supplies the desired footprint. A loading stand-in reserves no tiles. A ready
   stand-in excludes the parcels it can cover. A near LOD gets its complete footprint from
   its definition. A resolved ownership conflict clips the near visuals to the remaining
-  parcels. Unresolved pointers and parcels outside the scan do not shrink the definition.
+  parcels. Each retained parcel keeps the height limit of its original connected region.
+  Unresolved pointers and parcels beyond the known realm bounds do not shrink the definition
+  or invalidate a handoff.
   The stand-in colliders cannot be clipped, so a partial replacement removes the whole
   collider subtree until ownership is restored. This leaves the retained parcels without
   stand-in collision during a conflict. Live scene colliders are independent.
@@ -362,6 +364,11 @@ the same kind.
   the cached checksums of tiles covering that parcel. The next layout pass replaces those
   tiles and their active substitutes even if the focus and excluded parcels stayed the
   same. It drops all cached revisions of each affected tile because they share texture paths.
+  Ancestors cover the same changed parcel, so none can stand in for the old tile. If
+  the new archive is missing, the whole tile stays blank while the download retries.
+  When only the realm bounds grow, a displayed edge tile stays in place until the
+  new parcels resolve and the replacement key can be computed. A confirmed change
+  to an existing parcel still retires stale draws immediately.
 - **No hysteresis at the edge.** A far LOD goes as soon as the focus parcel moves one of its
   parcels' tiles above level 1, and comes back when it moves back. Holding it any longer would
   split a level-2 tile around it, the cost the edge exists to avoid, so a player stepping back

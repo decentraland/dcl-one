@@ -388,24 +388,23 @@ pub fn spawn_imposters(
     );
     // A new deployment can reuse the same parcel. The layout then stays the same,
     // but a retained tile covering it must request its new spec.
-    let mut invalidated = manager
-        .pointers
-        .bypass_change_detection()
-        .take_invalidated_tiles();
+    let pointers = manager.pointers.bypass_change_detection();
+    let mut invalidated = pointers.take_invalidated_tiles();
     if let Some(previous) = last_run_state.as_ref() {
-        if (previous.3, previous.4) != (run_state.3, run_state.4) {
-            for (_, request, substitute) in &current_imposters {
-                for tile in std::iter::once(request).chain(substitute.map(|sub| &sub.0)) {
-                    if tile.footprint(previous.3, previous.4)
-                        != tile.footprint(run_state.3, run_state.4)
-                    {
-                        invalidated
-                            .get_or_insert_default()
-                            .insert((tile.parcel, tile.level));
-                    }
-                }
-            }
-        }
+        manager
+            .data
+            .bypass_change_detection()
+            .pending_edges
+            .collect_ready(
+                pointers,
+                (previous.3, previous.4),
+                current_imposters
+                    .iter()
+                    .flat_map(|(_, request, substitute)| {
+                        std::iter::once(request).chain(substitute.map(|sub| &sub.0))
+                    }),
+                &mut invalidated,
+            );
     }
     if let Some(tiles) = &invalidated {
         manager.data.invalidate_tiles(tiles);
@@ -595,8 +594,60 @@ impl AssetLoadRequest {
     }
 }
 
+/// A range-based realm may grow before it lists the new edge parcels. Keep
+/// the previous draw until we can request a replacement for the larger tile.
+#[derive(Default)]
+struct PendingEdges {
+    generation: u64,
+    tiles: HashSet<(IVec2, usize)>,
+}
+
+impl PendingEdges {
+    fn collect_ready<'a>(
+        &mut self,
+        pointers: &mut ScenePointers,
+        previous: (IVec2, IVec2),
+        drawn: impl Iterator<Item = &'a SceneImposter>,
+        invalidated: &mut Option<HashSet<(IVec2, usize)>>,
+    ) {
+        let current = (pointers.min(), pointers.max());
+        let resized = previous != current;
+        if !resized && (self.tiles.is_empty() || self.generation == pointers.generation()) {
+            return;
+        }
+
+        self.generation = pointers.generation();
+        // Rebuild from current requests and substitutes so a departed tile
+        // never holds a pending entry across successive expansions.
+        let pending = std::mem::take(&mut self.tiles);
+        for tile in drawn {
+            let key = (tile.parcel, tile.level);
+            let grew = resized
+                && tile.footprint(previous.0, previous.1) != tile.footprint(current.0, current.1);
+            if !grew && !pending.contains(&key) {
+                continue;
+            }
+            // A confirmed ownership change takes priority even while other
+            // parcels of the same tile are unknown.
+            if invalidated
+                .as_ref()
+                .is_some_and(|tiles| tiles.contains(&key))
+                || self.tiles.contains(&key)
+            {
+                continue;
+            }
+            if pointers.crc(tile.parcel, tile.level).is_some() {
+                invalidated.get_or_insert_default().insert(key);
+            } else {
+                self.tiles.insert(key);
+            }
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct ImposterManagerData {
+    pending_edges: PendingEdges,
     pub mips: HashMap<(IVec2, usize, u128), ImposterSpecResolveState>,
 
     pub loading_mips: HashMap<(IVec2, usize, u128), ImposterSpecLoadState>,
@@ -679,6 +730,7 @@ const MAX_ASSET_DOWNLOADS: usize = 10;
 
 impl<'w, 's> ImposterSpecManager<'w, 's> {
     fn clear(&mut self) {
+        self.data.pending_edges = PendingEdges::default();
         self.data.mips.clear();
         self.data.loading_mips.clear();
         self.data.prev_loading_mips.clear();
@@ -1711,6 +1763,114 @@ fn load_imposters(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deployment(hash: &str) -> PointerResult {
+        PointerResult::Exists {
+            hash: hash.into(),
+            urn: None,
+        }
+    }
+
+    fn displayed_edge_tile() -> (App, Entity) {
+        let mut app = test_imposter_app(false);
+        app.insert_resource(AppConfig {
+            scene_imposter_distances: vec![0.0, 128.0],
+            ..default()
+        })
+        .init_resource::<CurrentRealm>()
+        .init_resource::<ScenePointers>()
+        .init_resource::<LiveScenes>()
+        .init_resource::<BakingIngredients>()
+        .init_resource::<CurrentImposterScene>()
+        .init_resource::<ImposterTiling>()
+        .add_systems(Update, spawn_imposters);
+        let world = app.world_mut();
+        let mut pointers = world.resource_mut::<ScenePointers>();
+        pointers.set_realm(IVec2::ZERO, IVec2::new(0, 3));
+        pointers.insert(IVec2::ZERO, deployment("first"));
+        pointers.insert(IVec2::Y, PointerResult::Nothing);
+        assert!(pointers.crc(IVec2::ZERO, 1).is_some());
+        world.run_schedule(Update); // realm change
+        world.run_schedule(Update); // first layout
+        let entity = world
+            .query::<(Entity, &SceneImposter)>()
+            .iter(world)
+            .find(|(_, tile)| tile.parcel == IVec2::ZERO && tile.level == 1)
+            .unwrap()
+            .0;
+        (app, entity)
+    }
+
+    #[test]
+    fn growth_keeps_an_edge_draw_until_its_new_parcels_resolve_without_moving() {
+        let (mut app, old) = displayed_edge_tile();
+        let world = app.world_mut();
+        // Another tile extends the realm. Neither new parcel of our tile is known yet.
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::new(1, 3), deployment("other"));
+        world.run_schedule(Update);
+        assert!(world.get::<SceneImposter>(old).is_some());
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::X, deployment("new"));
+        world.run_schedule(Update);
+        assert!(world.get::<SceneImposter>(old).is_some());
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::ONE, PointerResult::Nothing);
+        world.run_schedule(Update);
+        assert!(world.get_entity(old).is_err());
+        assert_eq!(
+            world
+                .query::<&SceneImposter>()
+                .iter(world)
+                .filter(|tile| tile.parcel == IVec2::ZERO && tile.level == 1)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn discovering_a_new_edge_parcel_is_not_a_redeployment() {
+        let (mut app, old) = displayed_edge_tile();
+        let world = app.world_mut();
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::X, deployment("new"));
+        world.run_schedule(Update);
+        assert!(world.get::<SceneImposter>(old).is_some());
+        world.resource_mut::<ScenePointers>().set_all_scenes_known();
+        world.run_schedule(Update);
+        assert!(world.get_entity(old).is_err());
+    }
+
+    #[test]
+    fn a_changed_deployment_retires_the_draw_even_at_an_unresolved_edge() {
+        let (mut app, old) = displayed_edge_tile();
+        let world = app.world_mut();
+        let mut pointers = world.resource_mut::<ScenePointers>();
+        pointers.insert(IVec2::new(1, 3), deployment("other"));
+        pointers.insert(IVec2::ZERO, deployment("replacement"));
+        assert_eq!(pointers.crc(IVec2::ZERO, 1), None);
+        world.run_schedule(Update);
+        assert!(world.get_entity(old).is_err());
+    }
+
+    #[test]
+    fn a_new_deployment_replaces_the_draw_with_an_unchanged_layout() {
+        let (mut app, old) = displayed_edge_tile();
+        let world = app.world_mut();
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::ZERO, deployment("replacement"));
+        world.run_schedule(Update);
+        assert!(world.get_entity(old).is_err());
+        assert!(world
+            .query::<&SceneImposter>()
+            .iter(world)
+            .any(|tile| tile.parcel == IVec2::ZERO && tile.level == 1));
+    }
 
     #[test]
     fn realm_growth_changes_empty_children_and_partial_parents_only() {

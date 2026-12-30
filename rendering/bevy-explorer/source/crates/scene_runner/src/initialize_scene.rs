@@ -1200,13 +1200,17 @@ impl ScenePointers {
         self.pointers.len() >= expected_count as usize
     }
 
+    pub(crate) fn in_bounds(&self, parcel: IVec2) -> bool {
+        parcel.cmpge(self.min()).all() && parcel.cmple(self.max()).all()
+    }
+
     pub fn get(&self, parcel: impl Borrow<IVec2>) -> Option<&PointerResult> {
         if self.realm_bounds.0.cmpgt(self.realm_bounds.1).any() {
             // Invalid realm or still being loaded
             return None;
         }
         let parcel: &IVec2 = parcel.borrow();
-        if parcel.cmplt(self.realm_bounds.0).any() || parcel.cmpgt(self.realm_bounds.1).any() {
+        if !self.in_bounds(*parcel) {
             return Some(&PointerResult::NOTHING);
         }
         self.pointers
@@ -1449,7 +1453,11 @@ impl ScenePointers {
 
         // The cache handles the new keys below. Also refresh retained draws whose
         // footprint did not change, even if a bounds change already cleared the cache.
-        if self.requested_levels > 0 && self.get(parcel).is_some_and(|previous| previous != &result)
+        // Beyond the old bounds, get() reports an artificial empty parcel. Learning
+        // about it grows the footprint instead of replacing a known deployment.
+        if self.requested_levels > 0
+            && self.in_bounds(parcel)
+            && self.get(parcel).is_some_and(|previous| previous != &result)
         {
             for level in 0..self.requested_levels {
                 let origin = (parcel >> level as u32) << level as u32;

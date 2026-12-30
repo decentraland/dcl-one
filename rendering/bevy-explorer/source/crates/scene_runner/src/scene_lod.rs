@@ -180,7 +180,8 @@ pub struct SceneHandoff {
 fn changed_parcel(pointers: &ScenePointers, hash: &str, parcel: IVec2) -> bool {
     match pointers.scene_hash(parcel) {
         Ok(other) => other != hash,
-        Err(NoParcelScene::Empty) => true,
+        // An empty answer beyond the current realm is provisional until the bounds grow.
+        Err(NoParcelScene::Empty) => pointers.in_bounds(parcel),
         Err(_) => false,
     }
 }
@@ -660,13 +661,7 @@ impl SceneLod {
     /// Only a resolved contradiction can shrink a definition. A missing scan entry,
     /// unknown pointer or parcel beyond the currently known realm bounds cannot.
     fn reconcile_near(&mut self, pointers: &ScenePointers) -> bool {
-        let keep = |parcel: &IVec2| match pointers.get(parcel) {
-            Some(PointerResult::Exists { hash, .. }) => hash == &self.hash,
-            Some(PointerResult::Nothing) => {
-                parcel.cmplt(pointers.min()).any() || parcel.cmpgt(pointers.max()).any()
-            }
-            None => true,
-        };
+        let keep = |parcel: &IVec2| !changed_parcel(pointers, &self.hash, *parcel);
         if let Some(full) = &self.unclipped {
             let mut retained = full.iter().copied().filter(keep);
             if retained.clone().eq(self.parcels.iter().copied()) {
@@ -1053,21 +1048,21 @@ fn update_scene_lods(
                             .entity(entity)
                             .despawn_related::<Children>()
                             .remove::<StandInBounds>()
-                            .insert((
+                            .try_insert((
                                 Visibility::Hidden,
                                 SceneResourceLookup::default(),
                                 ComponentTracker::default(),
                             ));
                     } else {
-                        clips.refresh(entity, &lod.parcels);
+                        clips.refresh(entity, &lod);
                         if was_clipped != lod.unclipped.is_some() {
                             clips.sync_colliders(&mut commands, entity, &lod);
                         }
                     }
                 }
             } else if rescan && lod.level == LodLevel::Far && lod.parcels != scene.parcels {
-                clips.refresh(entity, &scene.parcels);
                 lod.parcels.clone_from(&scene.parcels);
+                clips.refresh(entity, &lod);
             }
             let visuals = if matches!(lod.state, LodState::Nothing) {
                 Visuals::Nothing
@@ -1460,7 +1455,7 @@ fn start_scene_lods(
                     // the one mesh, a url loaded under the scene's hash so its download ranks
                     // under it. Nothing walks on a far LOD: it has no colliders part
                     commands.entity(root).insert((
-                        placement(base, &lod.parcels, storage_buffers.as_deref_mut()),
+                        placement(base, lod, storage_buffers.as_deref_mut()),
                         StandInContent(lod.hash.clone()),
                     ));
                     lod.state = LodState::Ready(vec![StandInModel {
@@ -1535,11 +1530,9 @@ fn start_scene_lods(
                         definition.metadata.as_ref().map(ToString::to_string),
                     );
                 }
-                commands.entity(root).insert(placement(
-                    base,
-                    &lod.parcels,
-                    storage_buffers.as_deref_mut(),
-                ));
+                commands
+                    .entity(root)
+                    .insert(placement(base, lod, storage_buffers.as_deref_mut()));
                 // a url the scene does not deploy, loaded under the scene's content path so it
                 // ranks with the stand-in's other downloads
                 let Some(url) = ipfas.ipfs().bevy_lod_descriptor(&lod.hash) else {
@@ -1829,12 +1822,12 @@ impl StandInClips<'_, '_> {
 
     /// Publish one clip for materials already drawn, their negative-scale copies and any
     /// containers still loading. The caller updates tile exclusion in the same system.
-    fn refresh(&mut self, root: Entity, parcels: &[IVec2]) {
+    fn refresh(&mut self, root: Entity, lod: &SceneLod) {
         let Ok((mut bounds, lookup)) = self.roots.get_mut(root) else {
             // Pending roots first get their clip in start_scene_lods.
             return;
         };
-        *bounds = clip_bounds(parcels, self.buffers.as_deref_mut());
+        *bounds = lod.clip_bounds(self.buffers.as_deref_mut());
         if let Some(materials) = self.materials.as_deref_mut() {
             for handle in lookup.materials.values() {
                 let inverted = self.inverted.as_ref().and_then(|copies| copies.get(handle));
@@ -1849,29 +1842,45 @@ impl StandInClips<'_, '_> {
     }
 }
 
-/// Where a stand-in's root goes: at the scene's base parcel, its models' materials clipped to
-/// `parcels`.
+/// Place the root at the base parcel and clip its models to its current footprint.
 fn placement(
     base: IVec2,
-    parcels: &[IVec2],
+    lod: &SceneLod,
     storage_buffers: Option<&mut Assets<ShaderStorageBuffer>>,
 ) -> (Transform, StandInBounds) {
     let origin = base.as_vec2() * PARCEL_SIZE;
     (
         Transform::from_translation(Vec3::new(origin.x, 0.0, -origin.y)),
-        clip_bounds(parcels, storage_buffers),
+        lod.clip_bounds(storage_buffers),
     )
 }
 
-fn clip_bounds(
-    parcels: &[IVec2],
-    storage_buffers: Option<&mut Assets<ShaderStorageBuffer>>,
-) -> StandInBounds {
-    let regions = scene_regions(parcels.iter().copied())
-        .into_iter()
-        .map(|region| BoundRegion::new(region.min, region.max, region.count))
-        .collect::<Vec<_>>();
-    StandInBounds(SceneBounds::new(&regions, storage_buffers))
+impl SceneLod {
+    fn clip_bounds(
+        &self,
+        storage_buffers: Option<&mut Assets<ShaderStorageBuffer>>,
+    ) -> StandInBounds {
+        // Losing a parcel can split a building's region. Keep its original
+        // height on both sides of the gap. Disconnected regions may differ.
+        let mut counts = HashMap::new();
+        if let Some(full) = &self.unclipped {
+            for region in scene_regions(full.iter().copied()) {
+                for x in region.min.x..=region.max.x {
+                    for y in region.min.y..=region.max.y {
+                        counts.insert(IVec2::new(x, y), region.count);
+                    }
+                }
+            }
+        }
+        let regions = scene_regions(self.parcels.iter().copied())
+            .into_iter()
+            .map(|region| {
+                let count = counts.get(&region.min).copied().unwrap_or(region.count);
+                BoundRegion::new(region.min, region.max, count)
+            })
+            .collect::<Vec<_>>();
+        StandInBounds(SceneBounds::new(&regions, storage_buffers))
+    }
 }
 
 /// The scene's base parcel and parcels, read from its `scene.json` as the live scene reads them.
@@ -3256,8 +3265,10 @@ mod tests {
         ] {
             for root in [near, far] {
                 let world = app.world_mut();
-                world.entity_mut(root).insert(clip_bounds(&parcels, None));
-                world.get_mut::<SceneLod>(root).unwrap().parcels = parcels.clone();
+                let mut lod = world.get_mut::<SceneLod>(root).unwrap();
+                lod.parcels.clone_from(&parcels);
+                let bounds = lod.clip_bounds(None);
+                world.entity_mut(root).insert(bounds);
             }
             for _ in 0..5 {
                 app.update();
@@ -3282,8 +3293,10 @@ mod tests {
         world.entity_mut(near_model).insert(processed_model());
         world.entity_mut(far_model).insert(processed_model());
         let set_clip = |world: &mut World, parcels: Vec<IVec2>| {
-            world.entity_mut(far).insert(clip_bounds(&parcels, None));
-            world.get_mut::<SceneLod>(far).unwrap().parcels = parcels;
+            let mut lod = world.get_mut::<SceneLod>(far).unwrap();
+            lod.parcels = parcels;
+            let bounds = lod.clip_bounds(None);
+            world.entity_mut(far).insert(bounds);
         };
         set_clip(world, vec![IVec2::ZERO]);
         app.update();
@@ -5029,7 +5042,7 @@ mod tests {
         let mut lod = world.get_mut::<SceneLod>(root).unwrap();
         lod.state = LodState::Ready(Vec::new());
         lod.visuals = Visuals::Shown;
-        let bounds = clip_bounds(&lod.parcels, None);
+        let bounds = lod.clip_bounds(None);
         world
             .entity_mut(root)
             .insert((bounds, SceneEntityDefinitionHandle(Handle::default())));
@@ -5043,9 +5056,11 @@ mod tests {
         let check = |world: &World, parcels: &[IVec2]| {
             let lod = world.get::<SceneLod>(root).unwrap();
             assert_eq!(lod.covered_parcels(), parcels);
+            // The horizontal clip changes, but both parcels belong to the same
+            // two-parcel definition. Retained buildings must keep their tops.
             assert_eq!(
                 world.get::<StandInBounds>(root).unwrap().0,
-                clip_bounds(parcels, None).0
+                SceneBounds::rect(&BoundRegion::new(IVec2::ZERO, *parcels.last().unwrap(), 2))
             );
             assert!(world.get::<GltfPart>(model).is_some());
             assert!(world.get::<RendererSceneContext>(live).is_some());
@@ -5090,9 +5105,10 @@ mod tests {
         lod.parcels = vec![IVec2::ZERO];
         lod.state = LodState::Ready(Vec::new());
         lod.visuals = Visuals::Shown;
+        let bounds = lod.clip_bounds(None);
         world
             .entity_mut(root)
-            .insert((clip_bounds(&[IVec2::ZERO], None), Visibility::Inherited));
+            .insert((bounds, Visibility::Inherited));
         let colliders = world.spawn((StandInColliders, ChildOf(root))).id();
         let model = world.spawn((GltfPart::Visuals, ChildOf(root))).id();
 
@@ -5121,6 +5137,27 @@ mod tests {
         let lod = world.get::<SceneLod>(root).unwrap();
         assert!(matches!(lod.state, LodState::Pending));
         assert_eq!(lod.parcels, [IVec2::ZERO]);
+    }
+
+    #[test]
+    fn handoffs_and_near_clips_agree_beyond_the_known_realm() {
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::ZERO, IVec2::ZERO);
+        let mut near = lod(LodState::Definition(Handle::default()), Visuals::Off);
+        near.parcels = vec![IVec2::X];
+        assert!(!near.reconcile_near(&pointers));
+        assert!(!changed_parcel(&pointers, &near.hash, IVec2::X));
+        pointers.insert(
+            IVec2::X * 2,
+            PointerResult::Exists {
+                hash: "other".into(),
+                urn: None,
+            },
+        );
+        pointers.insert(IVec2::X, PointerResult::Nothing);
+        assert!(changed_parcel(&pointers, &near.hash, IVec2::X));
+        assert!(near.reconcile_near(&pointers));
+        assert!(near.parcels.is_empty());
     }
 
     #[test]
@@ -5196,11 +5233,14 @@ mod tests {
         assert_eq!(lod.parcels, &plaza[..66]);
 
         let partial = &plaza[..66];
-        let (transform, bounds) = placement(
-            base,
-            partial,
-            Some(&mut world.resource_mut::<Assets<ShaderStorageBuffer>>()),
-        );
+        let (transform, bounds) =
+            world.resource_scope(|world, mut buffers: Mut<Assets<ShaderStorageBuffer>>| {
+                placement(
+                    base,
+                    world.get::<SceneLod>(far).unwrap(),
+                    Some(&mut buffers),
+                )
+            });
         let original = SceneBound::new(&bounds.0, 1.25);
         let old_table = original.cells.clone();
         let mut material = gltf_scene_material(&StandardMaterial::default(), original);
