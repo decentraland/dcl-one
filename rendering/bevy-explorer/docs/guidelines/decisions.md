@@ -948,6 +948,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   keeps the previous realm available, leaves any lobby hold in place and reports a refusal.
   A direct World link starts on the default realm under a separate hold. If a provider
   override would start inside a World, the deployment's own provider supplies main.
+  A provider pointing inside a World makes an idle lobby and a position link held
+  for terms look identical to the engine. Both release to main on final refusal,
+  so cancelling a pick in that unusual lobby can open Genesis behind the picker.
   A login change retries the original link silently once the next login has an address.
   The engine leaves a trip started by welcome or consent held for the host to retry.
   Welcome remembers its destination across a ban. A desktop guest entering directly

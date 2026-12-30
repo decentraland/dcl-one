@@ -59,11 +59,8 @@ impl Plugin for BootWorldPlugin {
         // All launch plugins have built. Welcome and consent request their
         // own change when the player enters, even if installed after us.
         if app.world().contains_resource::<WorldHold>() {
-            // The lobby launches with the provider's /main. A provider override
-            // can make that look like a World, but the player hasn't picked one.
-            if self.realm == common::structs::default_home_realm() {
-                return;
-            }
+            // A position link held for terms can use the provider's /main too.
+            // The realm and parcel alone cannot distinguish it from the lobby.
             app.insert_resource(HeldWorldLink::Host(crate::map_realm_name(&self.realm)));
         } else {
             app.insert_resource(HeldWorldLink::Direct)

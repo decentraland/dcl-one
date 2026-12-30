@@ -31,12 +31,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let provider = format!("{base}/world/fixture.dcl.eth");
     set_services([
         (Service::WorldsServer, base.as_str()),
-        (
-            Service::RealmProvider,
-            "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
-        ),
+        (Service::RealmProvider, provider.as_str()),
     ])
     .unwrap();
     let (paused, loading) = mpsc::channel();
@@ -51,11 +49,13 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
         ReplacementSwitch,
         WelcomeSwitch,
         WelcomeBan,
+        WelcomeCancel,
         BootSwitch,
         BootSignOut,
     }
     use DuringLoad::*;
     let cases = [
+        WelcomeCancel,
         SignOut,
         SwitchAccount,
         PlatformBan,
@@ -78,6 +78,9 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                 ("/about", r#"{"configurations":{"map":{"sizes":[]}}}"#),
                 ("/scenes", r#"{"total":0,"scenes":[]}"#),
             ];
+            if matches!(change, WelcomeCancel) {
+                responses.truncate(1); // only /permissions before the password is cancelled
+            }
             if matches!(change, SwitchAndTravel) {
                 responses.extend([
                     ("/next/about", r#"{"configurations":{"map":{"sizes":[]}}}"#),
@@ -155,35 +158,39 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
             })
             .add_systems(PostUpdate, change_realm);
         let direct = matches!(change, BootSwitch | BootSignOut);
-        let parcel = IVec2::new(4, -2);
-        let welcome = matches!(change, WelcomeSwitch | WelcomeBan);
+        let welcome = matches!(change, WelcomeSwitch | WelcomeBan | WelcomeCancel);
         if welcome {
             app.insert_resource(WorldHold);
         }
+        // A ?position=0,0 link held for terms uses the provider's /main, even
+        // when the provider itself points inside a password-protected World.
+        let (destination, parcel, target) = if matches!(change, WelcomeCancel) {
+            (
+                common::structs::default_home_realm(),
+                IVec2::ZERO,
+                RealmInitialLocation::new(Some(IVec2::ZERO), None),
+            )
+        } else {
+            (
+                "fixture.dcl.eth".to_owned(),
+                IVec2::new(4, -2),
+                RealmInitialLocation::Base {
+                    spawn_point: Some("first".to_owned()),
+                },
+            )
+        };
         if direct || welcome || matches!(change, ReplacementSwitch) {
             app.add_plugins(BootWorldPlugin {
                 realm: if direct || welcome {
-                    "fixture.dcl.eth"
+                    destination.clone()
                 } else {
-                    "other.dcl.eth"
-                }
-                .to_owned(),
+                    "other.dcl.eth".to_owned()
+                },
                 parcel: Some(parcel),
             });
             app.finish();
         } else if held {
-            // ?realmProvider=.../world/club.dcl.eth without a realm. The lobby
-            // starts on the provider's /main, then a pick can be interrupted.
-            let realm = common::structs::default_home_realm();
-            assert!(ipfs::world_access::requires_admission(
-                &ipfs::map_realm_name(&realm)
-            ));
-            app.insert_resource(WorldHold).add_plugins(BootWorldPlugin {
-                realm,
-                parcel: None,
-            });
-            app.finish();
-            assert!(!app.world().contains_resource::<HeldWorldLink>());
+            app.insert_resource(WorldHold);
         }
         app.update();
         app.world()
@@ -194,10 +201,8 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
         let (response, mut reply) = RpcResultSender::channel();
         if !direct {
             app.world_mut().send_event(ChangeRealmEvent::Request {
-                target: RealmInitialLocation::Base {
-                    spawn_point: Some("first".to_owned()),
-                },
-                new_realm: "fixture.dcl.eth".to_owned(),
+                target,
+                new_realm: destination,
                 content_server_override: None,
                 response,
                 report: false,
@@ -210,7 +215,8 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
             app.update();
             if let Ok(prompt) = prompts.try_recv() {
                 prompts_seen += 1;
-                prompt.answer.send(Some("fixture".to_owned())).unwrap();
+                let answer = (!matches!(change, WelcomeCancel)).then(|| "fixture".to_owned());
+                prompt.answer.send(answer).unwrap();
             }
             if loading.try_recv().is_ok() {
                 // The destination answered /about, but its scene list is still pending.
@@ -291,6 +297,7 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                         assert!(!app.world().contains_resource::<WorldHold>());
                         break;
                     }
+                    WelcomeCancel => panic!("cancelled entry must not load the scene list"),
                     Unchanged => {}
                 }
                 resume.send(()).unwrap();
@@ -316,6 +323,19 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                     break;
                 }
             } else if let Some(result) = reply.poll_once().unwrap() {
+                if matches!(change, WelcomeCancel) {
+                    assert_eq!(prompts_seen, 1);
+                    assert_eq!(
+                        result,
+                        Err("this world needs a password to enter".to_owned())
+                    );
+                    let world = app.world();
+                    assert_eq!(world.resource::<CurrentRealm>().about_url, previous);
+                    assert!(world.resource::<WorldCommsSecret>().0.is_none());
+                    assert!(!world.contains_resource::<WorldHold>());
+                    assert!(!world.contains_resource::<HeldWorldLink>());
+                    break;
+                }
                 assert!(resumed);
                 let outcome = app
                     .world_mut()
