@@ -3,7 +3,7 @@ import type { Entity } from '@dcl/sdk/ecs';
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 
 /**
- * The floor under an open blueprint: a grid on nothing. The engine shows the blueprint alone, on a
+ * The floor under an open level: a grid on nothing. The engine shows the level alone, on a
  * plain colour (`/editor_isolate`). The grid follows the camera and has no colliders: clicks go
  * through.
  */

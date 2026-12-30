@@ -3,7 +3,7 @@ export interface SceneRunPosterOptions {
   iframe: { focus(): void };
   /** True once when a Script edit landed while the scene was frozen. */
   takeDeferredReload: () => boolean;
-  /** True once when parts of a blueprint can be in the scene, which its code would see. */
+  /** True once when parts of a level can be in the scene, which its code would see. */
   takeStage: () => boolean;
   /** Reloads the scene to its initial state; it lands frozen. */
   reset: () => void;
@@ -25,10 +25,10 @@ export function createSceneRunPoster(options: SceneRunPosterOptions): (running: 
     // build-reload-bridge): Play must run THAT bundle, not resume the instance
     // built before the edit. reset() reloads and lands frozen; the re-requested
     // Play is deferred by its #resetting guard and applied on reset-complete.
-    // What was shown of a blueprint leaves the scene the same way.
+    // What was shown of a level leaves the scene the same way.
     const isEdited = running && options.takeDeferredReload();
     if (isEdited || (running && options.takeStage())) {
-      const reason = isEdited ? 'Script edited while paused' : 'a blueprint was shown in it';
+      const reason = isEdited ? 'Script edited while paused' : 'a level was shown in it';
       console.info(`[bevy] reloading the scene before Play (${reason})`);
       options.reset();
       options.requestRunning(true);

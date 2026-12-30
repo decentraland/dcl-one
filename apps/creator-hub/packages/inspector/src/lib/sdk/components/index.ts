@@ -102,15 +102,15 @@ export type SmartItemComponent = {
   version: number;
 };
 
-export type BlueprintOverride = { part: number; component: string; path: string[] };
+export type LevelOverride = { part: number; component: string; path: string[] };
 
-export type BlueprintInstanceComponent = {
-  /** The id of the blueprint. */
-  blueprint: string;
-  /** What the blueprint's contents were when this copy was last brought up to date. */
+export type LevelInstanceComponent = {
+  /** The id of the level. */
+  level: string;
+  /** What the level's contents were when this copy was last brought up to date. */
   revision: string;
   parts: { part: number; entity: Entity }[];
-  overrides: BlueprintOverride[];
+  overrides: LevelOverride[];
 };
 
 export type EditorComponentsTypes = {
@@ -131,7 +131,7 @@ export type EditorComponentsTypes = {
   Tile: TileComponent;
   CustomAsset: CustomAssetComponent;
   SmartItem: SmartItemComponent;
-  BlueprintInstance: BlueprintInstanceComponent;
+  LevelInstance: LevelInstanceComponent;
   AdminTools: AdminTools;
   VideoScreen: VideoScreen;
   Rewards: Rewards;
@@ -160,9 +160,7 @@ export type EditorComponents = {
   Tile: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Tile']>;
   CustomAsset: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['CustomAsset']>;
   SmartItem: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['SmartItem']>;
-  BlueprintInstance: LastWriteWinElementSetComponentDefinition<
-    EditorComponentsTypes['BlueprintInstance']
-  >;
+  LevelInstance: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['LevelInstance']>;
   AdminTools: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['AdminTools']>;
   VideoScreen: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['VideoScreen']>;
   Rewards: LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Rewards']>;
@@ -322,7 +320,7 @@ export function createEditorComponents(engine: IEngine): EditorComponents {
     Tile: inspectorComponents['inspector::Tile'],
     CustomAsset: inspectorComponents['inspector::CustomAsset'],
     SmartItem: inspectorComponents['inspector::SmartItem'],
-    BlueprintInstance: inspectorComponents['inspector::BlueprintInstance'],
+    LevelInstance: inspectorComponents['inspector::LevelInstance'],
     ActionTypes: ActionTypes as unknown as LastWriteWinElementSetComponentDefinition<
       EditorComponentsTypes['ActionTypes']
     >,

@@ -27,7 +27,7 @@ import {
 } from '../../../hooks/useHotkey';
 import type { EditorCameraMode } from '../../../lib/renderer/types';
 import { deactivateTool } from '../../../lib/tools/active';
-import { useBlueprintTabs } from '../../Blueprints/context';
+import { useLevelTabs } from '../../Levels/context';
 import { EditorToolButtons } from '../../EditorTools';
 import { BevyGizmos } from '../BevyGizmos';
 import { PreviewControls } from '../PreviewControls';
@@ -47,9 +47,9 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const sceneInfoContent = useAppSelector(selectSceneInfo).content;
   const dispatch = useAppDispatch();
   const [uiState, updateUIState] = useInspectorUIState();
-  const blueprintTabs = useBlueprintTabs();
-  // An open blueprint has nothing of the scene's.
-  const isDocument = !!blueprintTabs?.document;
+  const levelTabs = useLevelTabs();
+  // An open level has nothing of the scene's.
+  const isDocument = !!levelTabs?.document;
 
   const showSceneInfoButton = !!sceneInfoContent;
   const isSceneInfoPanelOpen = !!uiState?.sceneInfoPanelVisible;
@@ -71,7 +71,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
     if (!editorCamera) return;
     editorCamera.setMode(editorCamera.getMode() === 'free' ? 'avatar' : 'free');
   }, [editorCamera]);
-  // The player is in the scene, not in an open blueprint.
+  // The player is in the scene, not in an open level.
   useHotkey([TOGGLE_FREE_CAMERA], handleToggleFreeCamera, undefined, { enabled: !isDocument });
   const handleSetCameraMode = useCallback(
     (mode: EditorCameraMode) => {
@@ -93,9 +93,9 @@ const BevyToolbar = withSdk(({ sdk }) => {
       dispatch(setSceneRunIntent({ running: true }));
       sceneRun.setRunning(true);
     };
-    if (blueprintTabs) blueprintTabs.leaveToPlay(play);
+    if (levelTabs) levelTabs.leaveToPlay(play);
     else play();
-  }, [dispatch, sceneRun, blueprintTabs]);
+  }, [dispatch, sceneRun, levelTabs]);
   const handlePauseScene = useCallback(() => {
     if (!sceneRun) return;
     dispatch(setSceneRunIntent({ running: false }));

@@ -14,7 +14,7 @@ vi.mock('../../redux/data-layer', async original => ({
   getActiveDataLayer: () => shown.document ?? host,
 }));
 
-describe('when a tool opens in a blueprint', () => {
+describe('when a tool opens in a level', () => {
   afterEach(() => (shown.document = null));
 
   it('should save to the undo history of that one, also after the scene is back', async () => {

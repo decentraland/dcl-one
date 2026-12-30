@@ -279,7 +279,7 @@ function cameraSystem(dt: number): void {
 // 60fps) is plenty for the minimap dot to track smoothly.
 let poseTick = 0;
 // Where the camera was in the last frame. The pose is also posted once it comes to rest,
-// so what the inspector has is exact then: it flies back there after a blueprint.
+// so what the inspector has is exact then: it flies back there after a level.
 let lastPose = '';
 let isMoving = false;
 

@@ -41,7 +41,7 @@ describe('createCameraBridge', () => {
       bridge.disconnect();
     });
 
-    it('should tell the scene whether an open blueprint is shown, and on what', () => {
+    it('should tell the scene whether an open level is shown, and on what', () => {
       const bridge = createCameraBridge({ channel });
       bridge.setStageShown(true);
       bridge.setStageShown(true, '#35424f');

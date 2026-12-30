@@ -124,14 +124,14 @@ describe('when the editor writes scene.json after the project changed', () => {
 });
 
 describe('the picture of the scene', () => {
-  it.each([true, false])('should not be of a blueprint that is open: %s', async isShown => {
+  it.each([true, false])('should not be of a level that is open: %s', async isShown => {
     generateThumbnail.mockClear();
     const store = createTestStore();
     const wrapper = ({ children }: { children: ReactNode }) => (
       <Provider store={store as never}>{children}</Provider>
     );
     const { saveAndGetThumbnail } = renderHook(() => useEditor(), { wrapper }).result.current;
-    const scene = { isBlueprintShown: async () => isShown };
+    const scene = { isLevelShown: async () => isShown };
     await saveAndGetThumbnail({ project: PROJECT, scene } as unknown as RPCInfo);
     expect(generateThumbnail).toHaveBeenCalledTimes(isShown ? 0 : 1);
   });

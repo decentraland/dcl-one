@@ -9,9 +9,9 @@ import {
 } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
 import { titleCaseNode } from '../../lib/utils/title-case';
-import { useBlueprints } from '../Blueprints/context';
-import { countOf } from '../Blueprints/labels';
-import { useComponentChanges } from '../Blueprints/useComponentChanges';
+import { useLevels } from '../Levels/context';
+import { countOf } from '../Levels/labels';
+import { useComponentChanges } from '../Levels/useComponentChanges';
 import { Button } from '../Button';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import { ArrowDownIcon } from '../Icons/Design';
@@ -103,11 +103,9 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     entities.length === 1 ? entities[0] : undefined,
     props.component?.componentName,
   );
-  const blueprints = useBlueprints();
+  const levels = useLevels();
   const resetChanges = () =>
-    void blueprints?.run(
-      async () => changes && blueprints.session?.reset(changes.top, changes.overrides),
-    );
+    void levels?.run(async () => changes && levels.session?.reset(changes.top, changes.overrides));
 
   const hasMenu = !!props.onRemoveContainer || clipboardEnabled;
 
@@ -170,7 +168,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Reset to Blueprint
+                Reset to Level Values
               </Button>
             ) : null}
             {props.onRemoveContainer ? (

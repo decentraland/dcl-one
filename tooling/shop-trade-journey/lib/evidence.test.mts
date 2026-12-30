@@ -455,6 +455,20 @@ describe("Evidence", () => {
     assert.deepEqual(evidence.run.planned.map((p) => p.name), ["one", "tidy", "two"]);
     assert.throws(() => evidence.goTo("one"), /not planned/);
   });
+  it("cleans up to the last step, whatever each says, and counts what they spent", async () => {
+    const evidence = new Evidence(newFolder(join(root, "cleans-up")), record(["one", "two", "back", "tidy"]), priced(0.1), 0.2);
+    await evidence.step("one", "A", async () => {});
+    await assert.rejects(evidence.step("two", "A", () => Promise.reject(new Waiting("read up to block 7"))), Waiting);
+    const did: string[] = [];
+    await evidence.cleansUp([
+      { name: "one", actor: "A", run: async () => void did.push("one") },
+      { name: "back", actor: "A", onFailure: "goes on", run: (s) => (s.sent(HASH, "the harness"), did.push("back"), Promise.reject(new Waiting("read up to block 8"))) },
+      { name: "tidy", actor: "A", run: async () => void did.push("tidy") },
+    ]);
+    assert.deepEqual(did, ["back", "tidy"]);
+    assert.deepEqual(evidence.run.steps.map((s) => [s.name, s.ok, s.tx.length]), [["one", true, 0], ["two", false, 0], ["back", false, 1], ["tidy", true, 0]]);
+    assert.equal(outcome({ ...evidence.run, endedAt: "2026-12-29T10:00:00.000Z" }), "blocked");
+  });
   it("keeps no trace of a window that was shown what a key signed for real", async () => {
     const { evidence, actors } = await filmed("traces", {});
     const kept: string[] = [];

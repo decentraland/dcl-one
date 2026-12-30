@@ -209,18 +209,18 @@ describe('resolveWritableWithin', () => {
     },
   );
 
-  it('should resolve the unsaved edits of a blueprint, but not a link to another file', async () => {
-    await fs.mkdir(path.join(base, '.editor', 'blueprints'), { recursive: true });
+  it('should resolve the unsaved edits of a level, but not a link to another file', async () => {
+    await fs.mkdir(path.join(base, '.editor', 'levels'), { recursive: true });
     await fs.writeFile(path.join(base, '.editor', 'project.json'), '{}');
     await fs.symlink(
       path.join(base, '.editor', 'project.json'),
-      path.join(base, '.editor', 'blueprints', 'gate.json'),
+      path.join(base, '.editor', 'levels', 'gate.json'),
     );
 
-    await expect(resolveWritableWithin(base, '.editor/blueprints/door.json')).resolves.toBe(
-      path.join(base, '.editor', 'blueprints', 'door.json'),
+    await expect(resolveWritableWithin(base, '.editor/levels/door.json')).resolves.toBe(
+      path.join(base, '.editor', 'levels', 'door.json'),
     );
-    await expect(resolveWritableWithin(base, '.editor/blueprints/gate.json')).rejects.toThrow(
+    await expect(resolveWritableWithin(base, '.editor/levels/gate.json')).rejects.toThrow(
       /cannot modify/,
     );
     await expect(resolveWritableWithin(base, '.editor/project.json')).rejects.toThrow(

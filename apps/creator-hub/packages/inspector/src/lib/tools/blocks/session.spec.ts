@@ -253,7 +253,7 @@ describe('the Blocks session', () => {
     expect(volumeOf(models()[0].src)).toBeCloseTo(5);
   });
 
-  it('should draw anywhere in a blueprint, which has no parcels and no budget of its own', async () => {
+  it('should draw anywhere in a level, which has no parcels and no budget of its own', async () => {
     for (const component of engine.componentsIter()) {
       if (component.componentName.startsWith('inspector::SceneMetadata')) {
         (component as any).deleteFrom(engine.RootEntity);

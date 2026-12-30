@@ -170,14 +170,14 @@
   line-height: 1.5;
 }
 
-/* The component is changed on this copy of a blueprint only. The fields that show it are marked
+/* The component is changed on this copy of a level only. The fields that show it are marked
    themselves, so this is for a closed section, and for one without such a field. */
 .Container > .title > .changed-mark {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background-color: var(--blueprint);
+  background-color: var(--level);
 }
 
 .Container.open:has(> .content .Block.changed) > .title > .changed-mark {

@@ -65,9 +65,9 @@ export enum Method {
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
   UPDATE_SMART_ITEMS = 'update_smart_items',
-  IS_BLUEPRINT_SHOWN = 'is_blueprint_shown',
-  HAS_UNSAVED_BLUEPRINT = 'has_unsaved_blueprint',
-  ASK_TO_SAVE_BLUEPRINT = 'ask_to_save_blueprint',
+  IS_LEVEL_SHOWN = 'is_level_shown',
+  HAS_UNSAVED_LEVEL = 'has_unsaved_level',
+  ASK_TO_SAVE_LEVEL = 'ask_to_save_level',
   SET_RECORDING = 'set_recording',
 }
 
@@ -142,9 +142,9 @@ export type Params = {
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
   [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
-  [Method.IS_BLUEPRINT_SHOWN]: Record<string, never>;
-  [Method.HAS_UNSAVED_BLUEPRINT]: Record<string, never>;
-  [Method.ASK_TO_SAVE_BLUEPRINT]: Record<string, never>;
+  [Method.IS_LEVEL_SHOWN]: Record<string, never>;
+  [Method.HAS_UNSAVED_LEVEL]: Record<string, never>;
+  [Method.ASK_TO_SAVE_LEVEL]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -191,9 +191,9 @@ export type Result = {
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
   [Method.UPDATE_SMART_ITEMS]: void;
-  [Method.IS_BLUEPRINT_SHOWN]: boolean;
-  [Method.HAS_UNSAVED_BLUEPRINT]: boolean;
-  [Method.ASK_TO_SAVE_BLUEPRINT]: boolean;
+  [Method.IS_LEVEL_SHOWN]: boolean;
+  [Method.HAS_UNSAVED_LEVEL]: boolean;
+  [Method.ASK_TO_SAVE_LEVEL]: boolean;
   [Method.SET_RECORDING]: { ok: true };
 };
 
@@ -236,7 +236,7 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
   override request<T extends Method>(method: `${T}`, params: Params[T]): Promise<Result[T]> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The creator answers this one, whenever they do.
-    if (method === Method.ASK_TO_SAVE_BLUEPRINT) return super.request(method, params);
+    if (method === Method.ASK_TO_SAVE_LEVEL) return super.request(method, params);
     const timeoutMs = method === Method.SAVE_SCENE ? SAVE_SCENE_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new SceneRpcTimeoutError(method)), timeoutMs);
@@ -293,22 +293,21 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
   };
 
   /**
-   * Asks the creator to save the blueprint they are editing, if it isn't saved. False when what
+   * Asks the creator to save the level they are editing, if it isn't saved. False when what
    * was about to happen should not go on.
    */
-  settleBlueprint = async (): Promise<boolean> => {
+  settleLevel = async (): Promise<boolean> => {
     try {
-      if (!(await this.request('has_unsaved_blueprint', {}))) return true;
+      if (!(await this.request('has_unsaved_level', {}))) return true;
     } catch {
       // No inspector on screen, or one that is still loading: nothing is open in it.
       return true;
     }
-    return this.request('ask_to_save_blueprint', {});
+    return this.request('ask_to_save_level', {});
   };
 
-  /** Whether the viewport shows an open blueprint in place of the scene. Not while it loads. */
-  isBlueprintShown = (): Promise<boolean> =>
-    this.request('is_blueprint_shown', {}).catch(() => false);
+  /** Whether the viewport shows an open level in place of the scene. Not while it loads. */
+  isLevelShown = (): Promise<boolean> => this.request('is_level_shown', {}).catch(() => false);
 
   setTarget = (x: number, y: number, z: number) => {
     return this.request('set_camera_target', { x, y, z });

@@ -401,13 +401,15 @@ describe('in-world shop lands', () => {
     expect(within(card).getByRole('button', { name: 'BUY' })).toBeInTheDocument()
   })
 
-  it('offers VIEW in place of BUY on a LAND with no open order', async () => {
+  it('offers VIEW in place of BUY on a LAND with no open order, outlined beside JUMP IN', async () => {
     serve({ flags: MARKETPLACE_ON, lands: [{ ...parcelRow(), order: null }] })
-    renderShop()
+    renderShop({ jumpIn: vi.fn(() => 'sent' as const) })
     await openLands()
     const card = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
     expect(within(card).queryByRole('button', { name: 'BUY' })).toBeNull()
-    expect(within(card).getByRole('button', { name: 'VIEW' })).toBeInTheDocument()
+    // Two buttons side by side never look alike: VIEW, which leaves for the web, is outlined beside JUMP IN's fill.
+    expect(within(card).getByRole('button', { name: 'VIEW' })).toHaveAttribute('data-variant', 'ghost')
+    expect(within(card).getByRole('button', { name: 'JUMP IN' })).toHaveAttribute('data-variant', 'secondary')
   })
 
   it('goes back to the last page there is when the one opened has sold out meanwhile', async () => {

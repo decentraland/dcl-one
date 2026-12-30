@@ -1,7 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 
-import { canRearrange } from '../sdk/blueprints';
 import type { SdkContextValue } from '../sdk/context';
+import { canRearrange } from '../sdk/levels';
 import type { GizmoType } from '../utils/gizmo';
 
 /** Clears the selection and returns the gizmo its first entity had, for the copies to keep. */
@@ -15,7 +15,7 @@ export function takeSelectionGizmo(
   return gizmo;
 }
 
-/** Copies `entities` in order, save the parts of a blueprint copy, each placed after the previous copy, as one change. */
+/** Copies `entities` in order, save the parts of a copy of a level, each placed after the previous copy, as one change. */
 export function duplicateEntities(
   sdk: SdkContextValue,
   entities: readonly Entity[],

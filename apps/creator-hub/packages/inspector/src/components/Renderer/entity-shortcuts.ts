@@ -1,7 +1,7 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 
-import type { Clip } from '../../lib/sdk/blueprints';
-import { areBlueprintsEnabled, canRearrange, copyEntities } from '../../lib/sdk/blueprints';
+import type { Clip } from '../../lib/sdk/levels';
+import { areLevelsEnabled, canRearrange, copyEntities } from '../../lib/sdk/levels';
 import { Event } from '../../lib/logic/analytics';
 import { duplicateEntities, takeSelectionGizmo } from '../../lib/logic/duplicate-entities';
 import { trackEntityAction } from '../../lib/logic/entity-analytics';
@@ -21,7 +21,7 @@ const getSelected = ({ operations }: SdkContextValue) =>
 export function copySelectedEntities(sdk: SdkContextValue): Copied {
   const { engine } = sdk;
   const entities = getSelected(sdk);
-  return { engine, entities, clip: areBlueprintsEnabled() ? copyEntities(engine, entities) : null };
+  return { engine, entities, clip: areLevelsEnabled() ? copyEntities(engine, entities) : null };
 }
 
 export function deleteSelectedEntities(sdk: SdkContextValue) {

@@ -85,9 +85,9 @@ describe('when a scene has Blocks files', () => {
   };
   const left = () => fs.readdirSync(path.join(dir, 'assets/blocks')).length;
 
-  it('should keep what only an unsaved blueprint names, but leave it out of a deploy', () => {
-    const blueprint = JSON.stringify({ src: block(4) });
-    write('.editor/blueprints/lamp.json', JSON.stringify({ base: '1', blueprint }));
+  it('should keep what only an unsaved level names, but leave it out of a deploy', () => {
+    const level = JSON.stringify({ src: block(4) });
+    write('.editor/levels/lamp.json', JSON.stringify({ base: '1', level }));
     age();
     const before = left();
     deleteUnusedBlocksFiles(dir);

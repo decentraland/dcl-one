@@ -1,8 +1,8 @@
 import React from 'react';
 import { cx } from '../../lib/utils/cx';
-import { findChanges } from '../Blueprints/changes';
-import { useBlueprints } from '../Blueprints/context';
-import { ResetField } from '../Blueprints/ResetField';
+import { findChanges } from '../Levels/changes';
+import { useLevels } from '../Levels/context';
+import { ResetField } from '../Levels/ResetField';
 import { Label } from '../ui';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import type { Props } from './types';
@@ -12,7 +12,7 @@ import './Block.css';
 const Block = React.forwardRef<HTMLDivElement, React.PropsWithChildren<Props>>(
   ({ label, info, error, className, children, onClick }, ref) => {
     // The block around the field that was changed is the one that is marked.
-    const changes = useBlueprints() ? findChanges(children, type => type === MemoBlock) : null;
+    const changes = useLevels() ? findChanges(children, type => type === MemoBlock) : null;
     return (
       <div
         ref={ref}

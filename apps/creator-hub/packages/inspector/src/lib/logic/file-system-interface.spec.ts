@@ -8,7 +8,7 @@ describe('reading a folder', () => {
     ['.', ''],
     ['./assets', 'assets'],
     ['/assets', 'assets'],
-    ['.editor/blueprints', '.editor/blueprints'],
+    ['.editor/levels', '.editor/levels'],
   ])('should ask the storage for %s as "%s"', async (path, expected) => {
     const list = vi.fn(async () => []);
     await createFileSystemInterface({ list } as unknown as Storage).readdir(path);

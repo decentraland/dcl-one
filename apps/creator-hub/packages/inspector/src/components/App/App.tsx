@@ -19,7 +19,7 @@ import { getHiddenPanels } from '../../redux/ui';
 import { PanelName } from '../../redux/ui/types';
 import { ROOT } from '../../lib/sdk/tree';
 
-import { EachDocument, OriginalNote, TabBar, useBlueprintTabs } from '../Blueprints';
+import { EachDocument, OriginalNote, TabBar, useLevelTabs } from '../Levels';
 import { SdkScope } from '../SdkProvider';
 import { EditorToolPanel } from '../EditorTools';
 import { EntityInspector } from '../EntityInspector';
@@ -46,7 +46,7 @@ const App = () => {
   const selectedEntity = useSelectedEntity();
   const activeTool = useActiveTool();
   const scene = useSceneSdk();
-  const tabs = useBlueprintTabs();
+  const tabs = useLevelTabs();
   const activeTab = tabs?.active ?? null;
   const { height } = useWindowSize();
 

@@ -208,7 +208,7 @@ export class SceneContext {
     return this.#entities.values();
   }
 
-  /** What open blueprints are under, apart from the scene. See `lib/sdk/stage.ts`. */
+  /** What open levels are under, apart from the scene. See `lib/sdk/stage.ts`. */
   readonly stageNode: TransformNode;
   #stageRoot: Entity | null = null;
 

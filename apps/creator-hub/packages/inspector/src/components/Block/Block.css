@@ -115,7 +115,7 @@
   }
 }
 
-/* A value that is changed on this copy of a blueprint only: a line at the edge of the panel, a bold
+/* A value that is changed on this copy of a level only: a line at the edge of the panel, a bold
    label, and a button beside it that takes the change back. */
 .Block.changed {
   position: relative;
@@ -139,7 +139,7 @@
   left: -10px;
   width: 3px;
   border-radius: 0 2px 2px 0;
-  background-color: var(--blueprint);
+  background-color: var(--level);
 }
 
 .Container > .content > .Field:has([data-changed]) {

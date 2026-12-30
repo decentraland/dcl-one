@@ -14,8 +14,8 @@ import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { stageCustomAsset } from '../../../redux/data-layer';
 import { getSelectedAssetsTab, selectAssetsTab } from '../../../redux/ui';
 import { AssetsTab } from '../../../redux/ui/types';
-import { canRearrange, findCopy } from '../../../lib/sdk/blueprints';
-import { useBlueprints } from '../../Blueprints';
+import { canRearrange, findCopy } from '../../../lib/sdk/levels';
+import { useLevels } from '../../Levels';
 import { useTree } from '../../../hooks/sdk/useTree';
 
 const ContextMenu = (value: Entity) => {
@@ -29,12 +29,11 @@ const ContextMenu = (value: Entity) => {
   const dispatch = useAppDispatch();
   const currentTab = useAppSelector(getSelectedAssetsTab);
   const { select } = useTree();
-  const blueprints = useBlueprints();
-  const canCreateBlueprint =
-    !!blueprints && !!sdk && !isRoot(value) && canRearrange(sdk.engine, value);
-  const found = blueprints && sdk ? findCopy(sdk.engine, value) : null;
+  const levels = useLevels();
+  const canCreateLevel = !!levels && !!sdk && !isRoot(value) && canRearrange(sdk.engine, value);
+  const found = levels && sdk ? findCopy(sdk.engine, value) : null;
   const copy = found?.top === value && !hasMultipleSelection ? found : null;
-  const blueprint = copy && blueprints?.state.blueprints.get(copy.link.blueprint);
+  const level = copy && levels?.state.levels.get(copy.link.level);
 
   const handleCreateCustomAsset = useCallback(async () => {
     if (!sdk) return;
@@ -53,9 +52,9 @@ const ContextMenu = (value: Entity) => {
     dispatch(selectAssetsTab({ tab: AssetsTab.CreateCustomAsset }));
   }, [selectedEntities, dispatch, currentTab, sdk, value, select, hasMultipleSelection]);
 
-  const handleCreateBlueprint = useCallback(
-    () => blueprints?.startCreating(hasMultipleSelection ? selectedEntities : [value]),
-    [blueprints, hasMultipleSelection, selectedEntities, value],
+  const handleCreateLevel = useCallback(
+    () => levels?.startCreating(hasMultipleSelection ? selectedEntities : [value]),
+    [levels, hasMultipleSelection, selectedEntities, value],
   );
 
   const handleAddComponent = async (id: string) => {
@@ -80,22 +79,22 @@ const ContextMenu = (value: Entity) => {
     <>
       {copy && (
         <>
-          {blueprint && blueprints?.tabs && (
+          {level && levels?.tabs && (
             <Item
-              itemID="open-blueprint"
-              onClick={() => blueprints.tabs?.open(blueprint.id, copy.top)}
+              itemID="open-level"
+              onClick={() => levels.tabs?.open(level.id, copy.top)}
             >
               <EditorNodeTypePrefab
                 size={16}
-                color="var(--blueprint)"
+                color="var(--level)"
                 aria-hidden
               />
-              Open {blueprint.name}
+              Open {level.name}
             </Item>
           )}
           <Item
             itemID="select-copies"
-            onClick={() => void blueprints?.actions.selectAll(copy.link.blueprint)}
+            onClick={() => void levels?.actions.selectAll(copy.link.level)}
           >
             <EditorHexagons
               size={16}
@@ -105,13 +104,13 @@ const ContextMenu = (value: Entity) => {
           </Item>
           <Item
             itemID="unlink-copy"
-            onClick={() => void blueprints?.actions.unlink(copy)}
+            onClick={() => void levels?.actions.unlink(copy)}
           >
             <EditorLink
               size={16}
               aria-hidden
             />
-            Unlink from blueprint
+            Unlink from level
           </Item>
           <Separator />
         </>
@@ -120,16 +119,16 @@ const ContextMenu = (value: Entity) => {
         <CustomAssetIcon />
         Create Custom Item
       </Item>
-      {canCreateBlueprint && (
+      {canCreateLevel && (
         <Item
-          itemID="create-blueprint"
-          onClick={handleAction(handleCreateBlueprint)}
+          itemID="create-level"
+          onClick={handleAction(handleCreateLevel)}
         >
           <EditorNodeTypePrefab
             size={16}
             aria-hidden
           />
-          Create Blueprint
+          Create Level
         </Item>
       )}
       {!hasMultipleSelection && availableComponents.length > 0 && (

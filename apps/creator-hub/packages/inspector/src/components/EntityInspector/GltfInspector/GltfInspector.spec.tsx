@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   tool: {},
 }));
 
-vi.mock('../../Blueprints', () => ({ useBlueprintTabs: () => ({ document: mocks.document }) }));
+vi.mock('../../Levels', () => ({ useLevelTabs: () => ({ document: mocks.document }) }));
 vi.mock('../../../hooks/sdk/useSdk', () => ({
   useSdk: () => ({
     engine: sdkEngine,
@@ -38,7 +38,7 @@ vi.mock('../../../lib/tools/registry', () => ({
 describe('the tool that edits a model', () => {
   afterEach(cleanup);
 
-  it('should be offered in the scene, and in an open blueprint if the tool works there', () => {
+  it('should be offered in the scene, and in an open level if the tool works there', () => {
     const editModel = { label: 'Edit shape', applies: () => true };
     mocks.tool = { editModel };
     render(<GltfInspector entity={512 as Entity} />);
@@ -48,7 +48,7 @@ describe('the tool that edits a model', () => {
     render(<GltfInspector entity={512 as Entity} />);
     expect(screen.queryByRole('button', { name: 'Edit shape' })).toBeNull();
     cleanup();
-    mocks.tool = { editModel, worksInBlueprints: true };
+    mocks.tool = { editModel, worksInLevels: true };
     render(<GltfInspector entity={512 as Entity} />);
     expect(screen.getByRole('button', { name: 'Edit shape' })).toBeTruthy();
   });
