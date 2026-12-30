@@ -1615,6 +1615,27 @@ describe("the cart page", () => {
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
   });
 
+  it("short on Credits with MANA that can pay: packs that can't be read leave the cart's MANA button to pay with", async () => {
+    const { demo } = renderCart(
+      {
+        session: "web3",
+        balanceCents: 0,
+        lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }],
+        handlers: { packs: () => ({ status: 503, body: {} }) },
+      },
+      (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n),
+    );
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
+    const dialog = await screen.findByTestId("cart-checkout");
+    await within(dialog).findByTestId("packs-failed");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("cart-checkout")).toBeNull();
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    expect(await screen.findByTestId("authorize-step-action")).toBeTruthy();
+    expect(demo.cart.getSnapshot().lines[0]!.method).toBe("mana");
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder" || r.name === "authorizeCreditBatch")).toBe(false);
+  });
+
   it("the Credits rail on lines left on MANA re-prices them and stops: the buyer sees the Credits total before paying", async () => {
     const order = { offer: (s: Parameters<typeof creatorOrder>[0]) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" as const };
     const { demo } = renderCart({ session: "web3", lines: [order] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n));

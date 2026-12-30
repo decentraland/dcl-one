@@ -19,6 +19,7 @@ import {
   cardRefusal,
 } from "@shop/credits/credits";
 import { useBalance, useCreditPacks } from "./hooks";
+import { PacksFailed } from "./PacksFailed";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
@@ -96,23 +97,38 @@ function Pack({ pack, index, group, picked, bonus, recommended, onPick, onBuy }:
   );
 }
 
-function PackGrid({ packs, loading, onSelect }: { packs: CreditPack[]; loading: boolean; onSelect(pack: CreditPack): void }) {
+/** How many packs the Shop sells: the cards held while they load. */
+const WAITING = [0, 1, 2, 3];
+
+/**
+ * The packs, each in a place its skeleton holds while they load. The skeletons stay under the cards that take over from
+ * them, so one fades into the other (creditspage.css).
+ */
+export function PackGrid({ packs, loading, onSelect }: { packs: CreditPack[]; loading: boolean; onSelect(pack: CreditPack): void }) {
   const group = useId();
   const [picked, setPicked] = useState<string | null>(null);
-  if (loading) {
-    return (
-      <div className="shop-credits__grid" role="status" aria-label={`Loading ${CURRENCY.name} packs\u2026`}>
-        {[0, 1, 2, 3].map((i) => (
-          <Skeleton key={i} className="shop-credits__skeleton" tone="overlay" data-testid="pack-skeleton" />
-        ))}
-      </div>
-    );
-  }
+  // Packs that were here from the start have nothing to fade from.
+  const [waited, setWaited] = useState(loading);
+  if (loading && !waited) setWaited(true);
   const recommended = recommendedPackId(packs);
   return (
-    <div className="shop-credits__grid" role="group" aria-label={`${CURRENCY.name} packs`}>
-      {packs.map((pack, i) => (
-        <Pack key={pack.id} pack={pack} index={i} group={group} picked={picked === pack.id} bonus={packBonus(pack, packs)} recommended={pack.id === recommended} onPick={setPicked} onBuy={onSelect} />
+    <div
+      className="shop-credits__grid"
+      role={loading ? "status" : "group"}
+      aria-label={loading ? `Loading ${CURRENCY.name} packs\u2026` : `${CURRENCY.name} packs`}
+      data-waited={waited || undefined}
+    >
+      {(loading ? WAITING : packs).map((pack, i) => (
+        <div key={i} className="shop-credits__place">
+          {waited ? (
+            <div className="shop-credits__wait" data-over={!loading || undefined} data-testid={loading ? "pack-skeleton" : undefined}>
+              <Skeleton className="shop-credits__skeleton" tone="neutral" />
+            </div>
+          ) : null}
+          {typeof pack === "number" ? null : (
+            <Pack key={pack.id} pack={pack} index={i} group={group} picked={picked === pack.id} bonus={packBonus(pack, packs)} recommended={pack.id === recommended} onPick={setPicked} onBuy={onSelect} />
+          )}
+        </div>
       ))}
     </div>
   );
@@ -156,7 +172,7 @@ function CreditsScreen() {
   const wallet = useShopWallet();
   const account = wallet.account;
   const qc = useQueryClient();
-  const { packs, isLoading } = useCreditPacks();
+  const { packs, isLoading, isError: packsFailed, retry: retryPacks } = useCreditPacks();
   // The node's card switch (`cardPurchases` on the wallet's balance read). Signed out, the packs show and a pick
   // asks for sign-in; a balance that can't be read leaves the node's own refusal to say so.
   const balance = useBalance(account);
@@ -207,7 +223,7 @@ function CreditsScreen() {
       const ac = new AbortController();
       abortRef.current = ac;
       try {
-        const result = await pollCreditGrant(orderId, { signal: ac.signal, packs }, services.client);
+        const result = await pollCreditGrant(orderId, { signal: ac.signal, packs: packs ?? undefined }, services.client);
         void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.balance] });
         void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
         if (result.status === "credited") {
@@ -356,12 +372,14 @@ function CreditsScreen() {
                   <Alert className="shop-credits__note">Payment canceled — no charge was made. Pick a pack whenever you’re ready.</Alert>
                 ) : null}
 
-                {card === undefined || card === "open" ? (
-                  <PackGrid packs={packs} loading={isLoading || card === undefined} onSelect={(p) => void startCheckout(p)} />
-                ) : (
+                {card !== undefined && card !== "open" ? (
                   <Alert tone="warning" className="shop-credits__note" data-testid="credits-card-closed" data-card={card}>
                     {CARD_CLOSED[card]}
                   </Alert>
+                ) : packsFailed ? (
+                  <PacksFailed className="shop-credits__note" onRetry={retryPacks} />
+                ) : (
+                  <PackGrid packs={packs ?? []} loading={isLoading || !packs || card === undefined} onSelect={(p) => void startCheckout(p)} />
                 )}
               </div>
 
@@ -407,7 +425,7 @@ function CreditsScreen() {
               You can find your {CURRENCY.name} in your balance.
             </Alert>
             {granted != null ? (
-              <ShopCreditsAdded credits={granted} image={grantedPackArt(granted, packs)} aria-hidden="true" />
+              <ShopCreditsAdded credits={granted} image={grantedPackArt(granted, packs ?? undefined)} aria-hidden="true" />
             ) : null}
             <div className="shop-credits__actions">
               <Button variant="secondary" size="xl" onClick={reset}>
