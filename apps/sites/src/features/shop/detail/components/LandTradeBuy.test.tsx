@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
@@ -52,12 +52,6 @@ beforeEach(() => {
   vi.mocked(tradeSellerPermission).mockReset().mockResolvedValue("on");
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
-
-// A busy machine can leave a test without its turn for seconds: only how long one waits, never for what.
-configure({ asyncUtilTimeout: 10_000 });
-const until = vi.waitFor;
-vi.waitFor = (check, options = 10_000) => until(check, options);
-vi.setConfig({ testTimeout: 30_000 });
 
 /** The page's query client, as the dialog's own page holds it. */
 let pageQueries: QueryClient | null = null;
@@ -130,7 +124,11 @@ async function buy(land?: typeof LAND, listed = trade, { saved = false, openedBy
   invalidations = vi.spyOn(pageQueries!, "invalidateQueries");
   // Enabled once the listing and the wallet's network are read.
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
-  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  // Enabled while it still reads the balance or the seller's permission too, and a press then does nothing.
+  await vi.waitFor(() => {
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+  });
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
   /** Another account signs in with the dialog open. */
   const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
@@ -323,7 +321,10 @@ describe("LandTradeBuy", () => {
     );
     const { rerender } = render(page(false));
     fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
-    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    });
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     // Drawn, and read out.
     await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));

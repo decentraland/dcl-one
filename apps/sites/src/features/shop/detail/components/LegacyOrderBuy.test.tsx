@@ -115,7 +115,11 @@ async function buy({ saved = false, openedBy, onClose = () => {} }: { saved?: bo
 
   // Enabled once the wallet's network is read.
   expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
-  await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  // Enabled while it still reads the balance or the seller's permission too, and a press then does nothing.
+  await vi.waitFor(() => {
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+  });
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
   /** Another account signs in with the dialog open. */
   const signIn = (account: string) => rerender(page({ ...demo, host: { ...demo.host, identity: demoIdentity(account) } }));
@@ -301,7 +305,10 @@ describe("LegacyOrderBuy", () => {
     );
     const { rerender } = render(page(false));
     fireEvent.click(within(await screen.findByTestId("order-price-moved")).getByRole("checkbox"));
-    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    });
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     // Drawn, and read out.
     await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent(APPROVAL_CONFIRMED));
