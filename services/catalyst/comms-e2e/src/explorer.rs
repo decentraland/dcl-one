@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, watch};
 
 use crate::engine::{Ctx, Timeline};
 use crate::fault::{Direction, Fault, FaultLink};
@@ -177,6 +178,12 @@ impl Default for ExplorerOptions {
 pub struct Answer {
     pub ok: bool,
     pub output: String,
+}
+
+/// A sampled console answer with the time its command was accepted, on a shared run clock.
+pub(crate) struct TimedAnswer {
+    pub at: Duration,
+    pub answer: Answer,
 }
 
 impl Answer {
@@ -394,7 +401,9 @@ impl Explorer {
     async fn run(&self, line: &str, deadline: Duration, record: bool) -> Result<Answer> {
         let started = Instant::now();
         let id = self.send_command(line).await?;
-        let answer = self.wait_for_answer(line, id, started, deadline).await?;
+        let answer = self
+            .wait_for_answer(line, id, started, deadline, Duration::from_millis(20))
+            .await?;
         if record {
             self.timeline.record(
                 &self.name,
@@ -418,6 +427,7 @@ impl Explorer {
         id: Value,
         started: Instant,
         deadline: Duration,
+        poll_interval: Duration,
     ) -> Result<Answer> {
         loop {
             let result = self.call("dcl/console_result", json!({ "id": id })).await?;
@@ -440,8 +450,53 @@ impl Explorer {
                     deadline.as_millis()
                 );
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(poll_interval).await;
         }
+    }
+
+    /// Samples a read-only console command continuously. Commands are issued as fast as the
+    /// console accepts them, with a concurrent reader so collecting results does not halve the
+    /// sampling cadence. The bounded queue limits outstanding calls. Acceptance times are
+    /// independent of the response-polling latency, and within a frame or two of the engine's
+    /// frame times: a reply that carries its frame's own time is placed by that instead.
+    pub(crate) async fn trace(
+        &self,
+        line: &str,
+        origin: Instant,
+        stop: watch::Receiver<bool>,
+    ) -> Result<Vec<TimedAnswer>> {
+        let (sender, mut receiver) = mpsc::channel(32);
+        let send = async {
+            while !*stop.borrow() {
+                let started = Instant::now();
+                let id = self.send_command(line).await?;
+                let at = origin.elapsed();
+                sender
+                    .send((id, started, at))
+                    .await
+                    .context("trace reader stopped")?;
+            }
+            drop(sender);
+            Ok::<(), anyhow::Error>(())
+        };
+        let read = async {
+            let mut samples = Vec::new();
+            while let Some((id, started, at)) = receiver.recv().await {
+                let answer = self
+                    .wait_for_answer(
+                        line,
+                        id,
+                        started,
+                        Duration::from_secs(5),
+                        Duration::from_millis(1),
+                    )
+                    .await?;
+                samples.push(TimedAnswer { at, answer });
+            }
+            Ok::<_, anyhow::Error>(samples)
+        };
+        let (_, samples) = tokio::try_join!(send, read)?;
+        Ok(samples)
     }
 
     /// Sends one console command without waiting for its answer: for a burst of commands that

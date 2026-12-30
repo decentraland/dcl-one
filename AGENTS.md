@@ -193,6 +193,8 @@ as its LiveKit client, so a change to either updates it in the same change: the 
 page's buttons, `/press_key`, `/live_record`, `/pulse_connection`, `/room_connection`,
 `/room_diagnostics`, `/movement_profile`, `/foreign_movement`, `/session_graphics`, `/teleport`,
 `/move_player_to`, the web driver's flags and JSON requests),
+the replies to `/player_position`, `/movement_profile` and `/foreign_movement`
+(`src/scenarios/explorer_replication.rs`),
 or the `join` line protocol, its stdin commands and stdout JSON events (`src/livekit.rs`). Its
 README, "What the explorer answers", lists the replies it reads; `cargo test -p
 catalyst-comms-e2e` covers the parsers, and the explorer scenarios check them against a build.

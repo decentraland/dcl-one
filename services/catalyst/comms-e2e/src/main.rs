@@ -651,7 +651,15 @@ mod tests {
             .filter(|scenario| listing(scenario).contains("runs only when the run names it"))
             .map(|scenario| scenario.name)
             .collect();
-        assert_eq!(by_name, vec!["crowd-visit"]);
+        assert_eq!(
+            by_name,
+            vec![
+                "crowd-visit",
+                "explorer-replication-clean",
+                "explorer-replication-100ms-jitter",
+                "explorer-replication-150ms-jitter",
+            ]
+        );
     }
 
     #[test]
