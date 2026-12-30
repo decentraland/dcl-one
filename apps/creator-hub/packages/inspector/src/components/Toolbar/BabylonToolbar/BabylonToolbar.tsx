@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { BiUndo, BiRedo, BiSave, BiBadgeCheck } from 'react-icons/bi';
 import { FaPencilAlt } from 'react-icons/fa';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -92,14 +93,14 @@ const BabylonToolbar = withSdk(({ sdk }) => {
         <ToolbarButton
           className="save"
           onClick={canSave ? handleSaveClick : undefined}
-          title={canSave ? 'Save changes' : 'All changes saved'}
+          title={canSave ? t('Save changes') : t('All changes saved')}
         >
           {canSave ? <BiSave /> : <BiBadgeCheck />}
         </ToolbarButton>
       )}
       <ToolbarButton
         className="undo"
-        title="Undo"
+        title={t('Undo')}
         disabled={!canUndo}
         onClick={canUndo ? handleUndoClick : undefined}
       >
@@ -107,7 +108,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
       </ToolbarButton>
       <ToolbarButton
         className="redo"
-        title="Redo"
+        title={t('Redo')}
         disabled={!canRedo}
         onClick={canRedo ? handleRedoClick : undefined}
       >
@@ -121,7 +122,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
           <ToolbarButton
             className="edit-scene"
             onClick={handleEditScene}
-            title="Edit Scene"
+            title={t('Edit Scene')}
           >
             <FaPencilAlt />
           </ToolbarButton>
@@ -130,7 +131,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
           <ToolbarButton
             className={cx('scene-info', { active: isSceneInfoPanelOpen })}
             onClick={handleToggleSceneInfo}
-            title="Scene Info"
+            title={t('Scene Info')}
           >
             <InfoIcon />
           </ToolbarButton>

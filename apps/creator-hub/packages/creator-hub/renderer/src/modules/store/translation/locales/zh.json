@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "语言",
-          "help": "场景编辑器仅提供英文版。"
+          "label": "语言"
         },
         "scenes_folder": {
           "label": "场景文件夹",

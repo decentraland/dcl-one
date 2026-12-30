@@ -16,6 +16,7 @@ import { getRoot } from '../../lib/sdk/nodes';
 import type { DropType } from '../../components/Tree/utils';
 import { useChange } from './useChange';
 import { useSdk } from './useSdk';
+import { t } from '../../lib/i18n';
 
 /**
  * Used to get a tree and the functions to work with it
@@ -58,9 +59,9 @@ export const useTree = () => {
 
   const getLabel = useCallback(
     (entity: Entity) => {
-      if (entity === ROOT) return 'Scene';
-      if (entity === PLAYER) return 'Player';
-      if (entity === CAMERA) return 'Camera';
+      if (entity === ROOT) return t('Scene');
+      if (entity === PLAYER) return t('Player');
+      if (entity === CAMERA) return t('Camera');
       if (!sdk) return entity.toString();
       const { Name } = sdk.components;
       return Name.has(entity) ? Name.get(entity).value : entity.toString();

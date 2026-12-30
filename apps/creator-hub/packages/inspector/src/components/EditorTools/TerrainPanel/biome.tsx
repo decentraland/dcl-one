@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { inSentence, t } from '../../../lib/i18n';
 import { BIOMES, biomeById } from '../../../lib/tools/terrain/biomes';
 import type { Biome } from '../../../lib/tools/terrain/biomes';
 import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
@@ -40,7 +41,7 @@ export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy, more }) =
       <div
         className={styles.biomes}
         role="radiogroup"
-        aria-label="Biome"
+        aria-label={t('Biome')}
       >
         {BIOMES.map((biome, i) => (
           <button
@@ -74,8 +75,10 @@ export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy, more }) =
           aria-live="polite"
         >
           {ready(state, current)
-            ? `${current.line}. Shift clears its plants`
-            : `The first stroke adds ${current.label.toLowerCase()}'s texture and models to the scene`}
+            ? t('{line}. Shift clears its plants', { line: current.line })
+            : t("The first stroke adds {label}'s texture and models to the scene", {
+                label: inSentence(current.label),
+              })}
         </p>
         <BrushSliders
           state={state}
@@ -89,12 +92,14 @@ export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy, more }) =
 /** What each biome paints with, and where to tune it. */
 export const BiomeMore: React.FC<Props & { busy: boolean }> = ({ state }) => {
   const biome = biomeById(state.brush.biome);
-  const texture = BUILTIN_TEXTURES.find(t => t.id === biome.texture);
+  const texture = BUILTIN_TEXTURES.find(({ id }) => id === biome.texture);
+  const painted = { biome: biome.label, texture: texture ? t(texture.name) : biome.texture };
   return (
     <div className={styles.biomeMore}>
       <p className={styles.status}>
-        {biome.label} paints {texture?.name ?? biome.texture}
-        {biome.grass ? ' with grass' : ''}, and scatters:
+        {biome.grass
+          ? t('{biome} paints {texture} with grass, and scatters:', painted)
+          : t('{biome} paints {texture}, and scatters:', painted)}
       </p>
       <ul className={styles.biomeList}>
         {biome.models.map(m => (
@@ -105,8 +110,9 @@ export const BiomeMore: React.FC<Props & { busy: boolean }> = ({ state }) => {
         ))}
       </ul>
       <p className={styles.status}>
-        A heavier model is picked more often. Each model's size, spacing and lean are in Scatter's
-        settings; the texture's rules are in Paint's.
+        {t(
+          "A heavier model is picked more often. Each model's size, spacing and lean are in Scatter's settings; the texture's rules are in Paint's.",
+        )}
       </p>
     </div>
   );

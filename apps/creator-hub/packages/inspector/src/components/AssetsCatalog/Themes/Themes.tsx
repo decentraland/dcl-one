@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../../../lib/i18n';
 import { getContentsUrl } from '../../../lib/logic/catalog';
 import type { Props } from './types';
 import './Themes.css';
@@ -20,7 +21,9 @@ const Themes: React.FC<Props> = ({ catalog, onClick }) => {
           />
           <div className="theme-info">
             <h4 className="theme-info-name">{value.name}</h4>
-            <div className="theme-info-items">{value.assets.length} items</div>
+            <div className="theme-info-items">
+              {t('{count} items', { count: value.assets.length })}
+            </div>
           </div>
         </div>
       ))}

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { TbArrowsShuffle, TbEraser, TbPalette, TbPhoto, TbPlus, TbTree, TbX } from 'react-icons/tb';
 
+import { t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import type { Preset } from '../../../lib/tools/terrain/generate';
 import { WATER_STYLES } from '../../../lib/tools/terrain/codec';
@@ -56,15 +57,20 @@ export const CardBody: React.FC<{ more: React.ReactNode; children?: React.ReactN
 // Pictures of each preset as the tool makes it on a 3×3 scene, taken in the Bevy viewport from
 // one camera in a low morning sun so the slopes shade, cropped inside the scene.
 export const PRESETS: { preset: Preset; label: string; art: string; line: string }[] = [
-  { preset: 'flat', label: 'Flat', art: flatArt, line: 'Level ground to build on' },
-  { preset: 'rolling', label: 'Rolling hills', art: rollingArt, line: 'Soft hills all over' },
+  { preset: 'flat', label: t('Flat'), art: flatArt, line: t('Level ground to build on') },
+  { preset: 'rolling', label: t('Rolling hills'), art: rollingArt, line: t('Soft hills all over') },
   {
     preset: 'valley',
-    label: 'Valley with pond',
+    label: t('Valley with pond'),
     art: valleyArt,
-    line: 'High sides around a low middle with a pond',
+    line: t('High sides around a low middle with a pond'),
   },
-  { preset: 'island', label: 'Island', art: islandArt, line: 'Land in the middle, water around' },
+  {
+    preset: 'island',
+    label: t('Island'),
+    art: islandArt,
+    line: t('Land in the middle, water around'),
+  },
 ];
 
 /** A labelled slider with its value beside it, small enough for a card. */
@@ -96,10 +102,10 @@ export const BrushSliders: React.FC<Props & { strength?: boolean; sizeLabel?: st
   state,
   perform,
   strength = true,
-  sizeLabel = 'Size',
+  sizeLabel = t('Size'),
 }) => (
   <div className={styles.sliders}>
-    <Hint label="[ and ] over the viewport">
+    <Hint label={t('[ and ] over the viewport')}>
       <MiniSlider
         label={sizeLabel}
         min={MIN_BRUSH_RADIUS}
@@ -111,9 +117,9 @@ export const BrushSliders: React.FC<Props & { strength?: boolean; sizeLabel?: st
       />
     </Hint>
     {strength && (
-      <Hint label="Shift+[ and Shift+] over the viewport">
+      <Hint label={t('Shift+[ and Shift+] over the viewport')}>
         <MiniSlider
-          label="Strength"
+          label={t('Strength')}
           min={MIN_BRUSH_STRENGTH}
           max={1}
           step={0.05}
@@ -129,35 +135,45 @@ export const BrushSliders: React.FC<Props & { strength?: boolean; sizeLabel?: st
 const KIND_TILES: { kind: SculptKind; label: string; icon: React.ReactNode; title: string }[] = [
   {
     kind: 'raise',
-    label: 'Raise',
+    label: t('Raise'),
     icon: SCULPT_ICONS.raise,
-    title: 'Pushes ground up. Shift lowers',
+    title: t('Pushes ground up. Shift lowers'),
   },
-  { kind: 'lower', label: 'Lower', icon: SCULPT_ICONS.lower, title: 'Digs it down. Shift raises' },
+  {
+    kind: 'lower',
+    label: t('Lower'),
+    icon: SCULPT_ICONS.lower,
+    title: t('Digs it down. Shift raises'),
+  },
   {
     kind: 'smooth',
-    label: 'Smooth',
+    label: t('Smooth'),
     icon: SCULPT_ICONS.smooth,
-    title: 'Evens out bumps. Ctrl smooths with any brush',
+    title: t('Evens out bumps. Ctrl smooths with any brush'),
   },
   {
     kind: 'flatten',
-    label: 'Flatten',
+    label: t('Flatten'),
     icon: SCULPT_ICONS.flatten,
-    title: 'Levels to one height. Alt+click picks it',
+    title: t('Levels to one height. Alt+click picks it'),
   },
-  { kind: 'ramp', label: 'Ramp', icon: SCULPT_ICONS.ramp, title: 'Click a start, then an end' },
+  {
+    kind: 'ramp',
+    label: t('Ramp'),
+    icon: SCULPT_ICONS.ramp,
+    title: t('Click a start, then an end'),
+  },
   {
     kind: 'stamp',
-    label: 'Stamp',
+    label: t('Stamp'),
     icon: SCULPT_ICONS.stamp,
-    title: 'Presses a shape into the ground',
+    title: t('Presses a shape into the ground'),
   },
   {
     kind: 'holes',
-    label: 'Hole',
+    label: t('Hole'),
     icon: SCULPT_ICONS.holes,
-    title: 'Cuts through the ground. Shift fills',
+    title: t('Cuts through the ground. Shift fills'),
   },
 ];
 
@@ -170,7 +186,7 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform, more }) => {
       <div
         className={styles.tiles}
         role="radiogroup"
-        aria-label="Sculpt brush"
+        aria-label={t('Sculpt brush')}
       >
         {KIND_TILES.map((tile, i) => (
           <button
@@ -197,7 +213,7 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform, more }) => {
           <div
             className={styles.chips}
             role="radiogroup"
-            aria-label="Stamp"
+            aria-label={t('Stamp')}
           >
             {state.stamps.map(st => (
               <button
@@ -208,7 +224,7 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform, more }) => {
                 className={styles.chip}
                 onClick={() => void perform({ type: 'setBrush', brush: { stamp: st.id } })}
               >
-                {st.name}
+                {t(st.name)}
               </button>
             ))}
           </div>
@@ -219,15 +235,15 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform, more }) => {
             aria-live="polite"
           >
             {state.rampStart
-              ? `From ${state.rampStart.y.toFixed(2)} m · click the end`
-              : 'Click the start'}
+              ? t('From {y} m · click the end', { y: state.rampStart.y.toFixed(2) })
+              : t('Click the start')}
           </p>
         )}
         <BrushSliders
           state={state}
           perform={perform}
           strength={plain}
-          sizeLabel={kind === 'ramp' ? 'Width' : 'Size'}
+          sizeLabel={kind === 'ramp' ? t('Width') : t('Size')}
         />
       </CardBody>
     </>
@@ -250,23 +266,23 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore,
       <div
         className={styles.swatches}
         role="radiogroup"
-        aria-label="Paint layer"
+        aria-label={t('Paint layer')}
       >
         <button
           type="button"
           role="radio"
           aria-checked={!tint && state.brush.layer === AUTO_LAYER}
-          aria-label="Auto"
+          aria-label={t('Auto')}
           className={styles.swatch}
           {...hover({
             id: 'paint-auto',
             art: <span className={`${styles.previewSwatch} ${styles.swatchAuto}`}>A</span>,
-            line: "Hands the ground back to the layers' slope rules",
+            line: t("Hands the ground back to the layers' slope rules"),
           })}
           onClick={() => pickLayer(AUTO_LAYER)}
         >
           <span className={`${styles.swatchArt} ${styles.swatchAuto}`}>A</span>
-          <span className={styles.swatchName}>Auto</span>
+          <span className={styles.swatchName}>{t('Auto')}</span>
           <kbd className={styles.key}>0</kbd>
         </button>
         {state.layers.map((layer, index) => (
@@ -285,7 +301,7 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore,
                   style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
                 />
               ),
-              line: `Paints ${layer.name}. Shift paints it away`,
+              line: t('Paints {name}. Shift paints it away', { name: layer.name }),
             })}
             onClick={() => pickLayer(index)}
           >
@@ -298,19 +314,19 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore,
           </button>
         ))}
         {state.layers.length < state.maxLayers && (
-          <Hint label="Add a layer">
+          <Hint label={t('Add a layer')}>
             <button
               type="button"
               className={styles.swatch}
               disabled={busy}
-              aria-label="Add a layer"
+              aria-label={t('Add a layer')}
               aria-expanded={adding}
               onClick={() => setAdding(!adding)}
             >
               <span className={`${styles.swatchArt} ${styles.swatchAdd}`}>
                 <TbPlus size={20} />
               </span>
-              <span className={styles.swatchName}>Add</span>
+              <span className={styles.swatchName}>{t('Add')}</span>
             </button>
           </Hint>
         )}
@@ -327,7 +343,7 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore,
           </div>
         )}
         <div className={styles.actions}>
-          <Hint label="Colour the ground; Shift removes the tint">
+          <Hint label={t('Colour the ground; Shift removes the tint')}>
             <button
               type="button"
               className={styles.action}
@@ -336,16 +352,16 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore,
                 void perform({ type: 'setBrush', brush: { paintMode: tint ? 'texture' : 'tint' } })
               }
             >
-              <TbPalette /> Tint
+              <TbPalette /> {t('Tint')}
             </button>
           </Hint>
-          <Hint label="Paint a layer from a greyscale image, and the layer's own settings">
+          <Hint label={t("Paint a layer from a greyscale image, and the layer's own settings")}>
             <button
               type="button"
               className={styles.action}
               onClick={openMore}
             >
-              <TbPhoto /> From image
+              <TbPhoto /> {t('From image')}
             </button>
           </Hint>
         </div>
@@ -404,7 +420,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
       <div
         className={styles.segmented}
         role="radiogroup"
-        aria-label="Scatter"
+        aria-label={t('Scatter')}
       >
         {(['models', 'grass'] as const).map(mode => (
           <button
@@ -414,7 +430,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
             aria-checked={state.brush.scatterMode === mode}
             onClick={() => void perform({ type: 'setBrush', brush: { scatterMode: mode } })}
           >
-            {mode === 'models' ? 'Models' : 'Grass'}
+            {mode === 'models' ? t('Models') : t('Grass')}
           </button>
         ))}
       </div>
@@ -422,14 +438,18 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
         <div
           className={styles.swatches}
           role="group"
-          aria-label="Grows on"
+          aria-label={t('Grows on')}
         >
           {state.layers.map(layer => {
             const on = state.grass.layers.includes(layer.id);
             return (
               <Hint
                 key={layer.id}
-                label={on ? `Grass grows on ${layer.name}` : `No grass on ${layer.name}`}
+                label={
+                  on
+                    ? t('Grass grows on {name}', { name: layer.name })
+                    : t('No grass on {name}', { name: layer.name })
+                }
               >
                 <button
                   type="button"
@@ -463,7 +483,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
           <div
             className={styles.models}
             role="group"
-            aria-label="Models in the brush"
+            aria-label={t('Models in the brush')}
           >
             {state.scatter.map((m, i) => {
               const scene = picture(m.name);
@@ -495,7 +515,11 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
                       ),
                       line:
                         m.problem ??
-                        `${m.name}: ${m.copies} placed, ${m.triangles.toLocaleString()} triangles each`,
+                        t('{name}: {copies} placed, {triangles} triangles each', {
+                          name: m.name,
+                          copies: m.copies,
+                          triangles: m.triangles.toLocaleString(),
+                        }),
                     })}
                     onClick={() => toggle(i)}
                   >
@@ -514,14 +538,17 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
                   <Hint
                     label={
                       m.copies > 0
-                        ? `Remove ${m.name} and its ${m.copies} ${m.copies === 1 ? 'copy' : 'copies'}`
-                        : `Remove ${m.name}`
+                        ? t(
+                            'Remove {name} and its {count, plural, one {# copy} other {# copies}}',
+                            { name: m.name, count: m.copies },
+                          )
+                        : t('Remove {name}', { name: m.name })
                     }
                   >
                     <button
                       type="button"
                       className={styles.modelRemove}
-                      aria-label={`Remove ${m.name}`}
+                      aria-label={t('Remove {name}', { name: m.name })}
                       disabled={busy}
                       onClick={() => void perform({ type: 'removeScatterModel', index: i })}
                     >
@@ -531,17 +558,17 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
                 </div>
               );
             })}
-            <Hint label="Add a model from the scene or the asset packs">
+            <Hint label={t('Add a model from the scene or the asset packs')}>
               <button
                 type="button"
                 className={styles.model}
                 disabled={busy}
-                aria-label="Add a model"
+                aria-label={t('Add a model')}
                 aria-expanded={adding}
                 onClick={() => setAdding(!adding)}
               >
                 <TbPlus size={26} />
-                <span className={styles.swatchName}>Add</span>
+                <span className={styles.swatchName}>{t('Add')}</span>
               </button>
             </Hint>
           </div>
@@ -564,7 +591,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
               </div>
             )}
             <div className={styles.actions}>
-              <Hint label="Remove copies instead of placing them (as Shift does)">
+              <Hint label={t('Remove copies instead of placing them (as Shift does)')}>
                 <button
                   type="button"
                   className={styles.action}
@@ -573,7 +600,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
                     void perform({ type: 'setBrush', brush: { erase: !state.brush.erase } })
                   }
                 >
-                  <TbEraser /> Erase
+                  <TbEraser /> {t('Erase')}
                 </button>
               </Hint>
             </div>
@@ -589,9 +616,9 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy, more })
 };
 
 const WATER_LINES: Record<WaterStyle, string> = {
-  lake: 'Clear blue water, for lakes and ponds',
-  tropical: 'Bright turquoise, clear in the shallows',
-  swamp: 'Murky green, for bogs and marshes',
+  lake: t('Clear blue water, for lakes and ponds'),
+  tropical: t('Bright turquoise, clear in the shallows'),
+  swamp: t('Murky green, for bogs and marshes'),
 };
 
 export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
@@ -601,7 +628,7 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
       <div
         className={styles.waterStyles}
         role="radiogroup"
-        aria-label="Water style"
+        aria-label={t('Water style')}
       >
         {WATER_STYLES.map(style => (
           <button
@@ -635,7 +662,7 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform, more }) => {
       <CardBody more={more}>
         {/* What a spot would do shows at the pointer, so the panel stays still. */}
         <p className={styles.status}>
-          Click a hollow to fill it, or open ground to flood up to the scene’s edge
+          {t('Click a hollow to fill it, or open ground to flood up to the scene’s edge')}
         </p>
       </CardBody>
     </>
@@ -660,7 +687,7 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
       <div
         className={styles.presets}
         role="radiogroup"
-        aria-label="New ground"
+        aria-label={t('New ground')}
       >
         {PRESETS.map(p => (
           <button
@@ -700,7 +727,7 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
       </div>
       <CardBody more={more}>
         <div className={styles.actions}>
-          <Hint label="Previews new random hills; press again for others">
+          <Hint label={t('Previews new random hills; press again for others')}>
             <button
               type="button"
               className={styles.action}
@@ -721,16 +748,18 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
                 });
               }}
             >
-              <TbArrowsShuffle /> Roll new hills
+              <TbArrowsShuffle /> {t('Roll new hills')}
             </button>
           </Hint>
-          <Hint label="Import or export a heightmap, shape hills by hand, raise the base level">
+          <Hint
+            label={t('Import or export a heightmap, shape hills by hand, raise the base level')}
+          >
             <button
               type="button"
               className={styles.action}
               onClick={openMore}
             >
-              <TbPhoto /> Import map
+              <TbPhoto /> {t('Import map')}
             </button>
           </Hint>
         </div>
@@ -742,7 +771,7 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
               disabled={busy}
               onClick={() => void perform({ type: 'applyGenerate' })}
             >
-              Keep it
+              {t('Keep it')}
             </Button>
             <Button
               variant="secondary"
@@ -750,7 +779,7 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
               disabled={busy}
               onClick={() => void perform({ type: 'cancelGenerate' })}
             >
-              Cancel
+              {t('Cancel')}
             </Button>
           </div>
         )}

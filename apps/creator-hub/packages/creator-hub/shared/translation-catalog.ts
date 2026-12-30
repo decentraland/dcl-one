@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { TYPE, parse, type MessageFormatElement } from '@formatjs/icu-messageformat-parser';
 
 /**
- * What the translate command (`scripts/translate/run.ts`) and the locale tests know about the
- * translation files. The app itself does not load this module.
+ * What the translate command (`scripts/translate/run.ts`) and the locale tests of the app and
+ * of the scene editor know about the translation files. The app itself does not load this module.
  */
 
 /** The texts of one language by the path of their key: `{ 'navbar.menu.home': 'Home' }`. */
@@ -62,9 +62,17 @@ export function argumentNames(message: string): string[] {
   return [...names].sort();
 }
 
-/** Why a translation cannot be used in place of the English text, or null when it can. */
-export function translationProblem(english: string, translation: unknown): string | null {
+/**
+ * Why a translation cannot be used in place of the English text, or null when it can. A text that is
+ * not an ICU message shows as it is written.
+ */
+export function translationProblem(
+  english: string,
+  translation: unknown,
+  isMessage = true,
+): string | null {
   if (typeof translation !== 'string' || (english.trim() && !translation.trim())) return 'no text';
+  if (!isMessage) return null;
   try {
     const expected = argumentNames(english).join(', ');
     const actual = argumentNames(translation).join(', ');
@@ -73,3 +81,7 @@ export function translationProblem(english: string, translation: unknown): strin
     return `not a valid message: ${(error as Error).message}`;
   }
 }
+
+/** Characters that Simplified Chinese writes in another way. */
+export const TRADITIONAL_CHINESE =
+  /[個們來這時會對學國開關閉發現點選擇設為與資訊檔載儲權審構頁屬標籤語應無錯誤請輸從還經將產頭貼圖場動態長實際擁幫創專數據連網鏈結視覽編輯變啟項構單後邊幣錢號獲過運錄區塊級類稱組織處總體費賣買賺贊確認證讀寫聽說話給]/;

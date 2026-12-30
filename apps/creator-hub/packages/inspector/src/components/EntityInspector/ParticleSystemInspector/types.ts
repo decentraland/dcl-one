@@ -1,6 +1,8 @@
 import type { Entity } from '@dcl/ecs';
 import { TextureFilterMode, TextureWrapMode } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
+
 export enum ShapeType {
   POINT = 'point',
   SPHERE = 'sphere',
@@ -9,10 +11,10 @@ export enum ShapeType {
 }
 
 export const SHAPE_TYPE_OPTIONS = [
-  { label: 'Point', value: ShapeType.POINT },
-  { label: 'Sphere', value: ShapeType.SPHERE },
-  { label: 'Cone', value: ShapeType.CONE },
-  { label: 'Box', value: ShapeType.BOX },
+  { label: t('Point'), value: ShapeType.POINT },
+  { label: t('Sphere'), value: ShapeType.SPHERE },
+  { label: t('Cone'), value: ShapeType.CONE },
+  { label: t('Box'), value: ShapeType.BOX },
 ];
 
 export enum BlendMode {
@@ -22,9 +24,9 @@ export enum BlendMode {
 }
 
 export const BLEND_MODE_OPTIONS = [
-  { label: 'Alpha', value: String(BlendMode.PSB_ALPHA) },
-  { label: 'Additive', value: String(BlendMode.PSB_ADD) },
-  { label: 'Multiply', value: String(BlendMode.PSB_MULTIPLY) },
+  { label: t('Alpha'), value: String(BlendMode.PSB_ALPHA) },
+  { label: t('Additive'), value: String(BlendMode.PSB_ADD) },
+  { label: t('Multiply'), value: String(BlendMode.PSB_MULTIPLY) },
 ];
 
 export enum PlaybackState {
@@ -34,9 +36,9 @@ export enum PlaybackState {
 }
 
 export const PLAYBACK_STATE_OPTIONS = [
-  { label: 'Playing', value: String(PlaybackState.PS_PLAYING) },
-  { label: 'Paused', value: String(PlaybackState.PS_PAUSED) },
-  { label: 'Stopped', value: String(PlaybackState.PS_STOPPED) },
+  { label: t('Playing'), value: String(PlaybackState.PS_PLAYING) },
+  { label: t('Paused'), value: String(PlaybackState.PS_PAUSED) },
+  { label: t('Stopped'), value: String(PlaybackState.PS_STOPPED) },
 ];
 
 export enum SimulationSpace {
@@ -45,20 +47,20 @@ export enum SimulationSpace {
 }
 
 export const SIMULATION_SPACE_OPTIONS = [
-  { label: 'Local', value: String(SimulationSpace.PSS_LOCAL) },
-  { label: 'World', value: String(SimulationSpace.PSS_WORLD) },
+  { label: t('Local'), value: String(SimulationSpace.PSS_LOCAL) },
+  { label: t('World'), value: String(SimulationSpace.PSS_WORLD) },
 ];
 
 export const WRAP_MODE_OPTIONS = [
-  { label: 'Repeat', value: String(TextureWrapMode.TWM_REPEAT) },
-  { label: 'Clamp', value: String(TextureWrapMode.TWM_CLAMP) },
-  { label: 'Mirror', value: String(TextureWrapMode.TWM_MIRROR) },
+  { label: t('Repeat'), value: String(TextureWrapMode.TWM_REPEAT) },
+  { label: t('Clamp'), value: String(TextureWrapMode.TWM_CLAMP) },
+  { label: t('Mirror'), value: String(TextureWrapMode.TWM_MIRROR) },
 ];
 
 export const FILTER_MODE_OPTIONS = [
-  { label: 'Point', value: String(TextureFilterMode.TFM_POINT) },
-  { label: 'Bilinear', value: String(TextureFilterMode.TFM_BILINEAR) },
-  { label: 'Trilinear', value: String(TextureFilterMode.TFM_TRILINEAR) },
+  { label: t('Point'), value: String(TextureFilterMode.TFM_POINT) },
+  { label: t('Bilinear'), value: String(TextureFilterMode.TFM_BILINEAR) },
+  { label: t('Trilinear'), value: String(TextureFilterMode.TFM_TRILINEAR) },
 ];
 
 // Engine defaults for unset texture modes (used for display only; unset values stay unset).

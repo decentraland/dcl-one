@@ -1,6 +1,7 @@
 import type { Entity, TransformType } from '@dcl/ecs';
 
 import type { ToolKeyEvent, ToolPointerEvent, ToolTransform } from '../../renderer/types';
+import { t } from '../../i18n';
 import { ToolPermissionError } from '../manifest';
 import { IMAGE_FILE } from '../terrain/session/state';
 import type { EcsEdit, ToolContext, ToolSession } from '../types';
@@ -245,12 +246,13 @@ type Base = 'ground' | 'hole' | number;
 
 const metres = (n: number) => `${Number(n.toFixed(2))}`;
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
+/** Names of new entities, in English in every scene. */
 const NAMES: Record<ShapeKind, string> = {
-  box: 'Block',
+  box: 'Block', // untranslated: saved in the scene
   ramp: 'Ramp',
-  stairs: 'Stairs',
+  stairs: 'Stairs', // untranslated: saved in the scene
   cylinder: 'Cylinder',
-  arch: 'Arch',
+  arch: 'Arch', // untranslated: saved in the scene
 };
 const isShape = (mode: BlocksMode): mode is ShapeKind => mode in NAMES;
 const climbs = (mode: BlocksMode) => mode === 'ramp' || mode === 'stairs';
@@ -431,7 +433,9 @@ export async function startBlocksSession(
     setState({
       error:
         e instanceof ToolPermissionError
-          ? 'A block with a script or other components on it can’t be removed here. Delete it from the scene’s entity list.'
+          ? t(
+              'A block with a script or other components on it can’t be removed here. Delete it from the scene’s entity list.',
+            )
           : e instanceof Error
             ? e.message
             : String(e),
@@ -693,7 +697,7 @@ export async function startBlocksSession(
     const made = (await ctx.scene.query<GltfValue>(GLTF)).find(
       m => m.value.src === value.src && !before.has(m.entity),
     );
-    if (!made) throw new Error('The new block did not reach the scene');
+    if (!made) throw new Error(t('The new block did not reach the scene'));
     b.entity = made.entity;
   };
 
@@ -716,7 +720,7 @@ export async function startBlocksSession(
       if (newest.get(b.key) === block && drag?.key !== b.key) b.block = block;
       const bytes = bakeBlock(block);
       // A file that can't be read back would leave a block nobody can edit.
-      if (!readBlock(bytes)) throw new Error('That can’t be saved, so it was undone.');
+      if (!readBlock(bytes)) throw new Error(t('That can’t be saved, so it was undone.'));
       const src = await blockPath(bytes);
       read.set(src, block);
       const files = { ...(await textures.missing(blockTextures(block))), [src]: bytes };
@@ -790,7 +794,7 @@ export async function startBlocksSession(
     if (hit) {
       const { solid } = hit.b.block.shapes[hit.shape];
       if (normalize(sceneNormal(hit.b, solid, hit.faceId))[1] < 0.999) {
-        return 'Start on the ground or on a flat top, not on a side.';
+        return t('Start on the ground or on a flat top, not on a side.');
       }
       const level = toScene(hit.b.placement, hit.point)[1];
       const at = onLevel(ray, level);
@@ -804,7 +808,7 @@ export async function startBlocksSession(
     if (!at) return null;
     // Through a hole the ray goes on under the ground beside it.
     if ((ctx.ground?.heightAt(at[0], at[2]) ?? 0) > COVER) {
-      return 'That is under the ground. Start inside the hole.';
+      return t('That is under the ground. Start inside the hole.');
     }
     return { at, on: ctx.ground?.hasHole(at[0], at[2]) ? 0 : 'ground' };
   };
@@ -904,12 +908,16 @@ export async function startBlocksSession(
       readout: [
         `${metres(size.x)} × ${metres(size.z)} m${tall}`,
         ...(slope ? [`${Math.round(slope)}°`] : []),
-        ...(below ? [`${metres(below)} m into the ground`] : []),
+        ...(below ? [t('{depth} m into the ground', { depth: metres(below) })] : []),
       ].join(', '),
       drawing: drawn.phase,
       notice:
         notice ??
-        (steep ? `Too steep to walk up: ${WALKABLE_DEGREES}° is the most a player climbs.` : null),
+        (steep
+          ? t('Too steep to walk up: {WALKABLE_DEGREES}° is the most a player climbs.', {
+              WALKABLE_DEGREES,
+            })
+          : null),
     });
   };
 
@@ -1396,7 +1404,7 @@ export async function startBlocksSession(
 
   const startTrim = (ray: Ray) => {
     const found = trimAt(ray);
-    if (!found) return pick(ray) && 'A trim doesn’t fit along this edge.';
+    if (!found) return pick(ray) && t('A trim doesn’t fit along this edge.');
     const { hit, edge, path } = found;
     const { solid } = hit.b.block.shapes[hit.shape];
     const placed = { ...solid, vertices: solid.vertices.map(placer(hit.b)) };
@@ -1407,12 +1415,12 @@ export async function startBlocksSession(
     return {
       cursor: 'grabbing',
       update: (now: Ray) => {
-        const t = dot(sub(p, now.origin), normal) / dot(now.dir, normal);
-        if (!Number.isFinite(t) || t <= 0) return null;
-        const size = snap(dot(sub(along(now.origin, now.dir, t), p), inward), small());
+        const reach = dot(sub(p, now.origin), normal) / dot(now.dir, normal);
+        if (!Number.isFinite(reach) || reach <= 0) return null;
+        const size = snap(dot(sub(along(now.origin, now.dir, reach), p), inward), small());
         if (size < FINE / 2) return null;
         const trim = trimSolid(path, size, state.options.trimDepth, PLAIN);
-        if (!trim) return 'A trim that wide doesn’t fit here.';
+        if (!trim) return t('A trim that wide doesn’t fit here.');
         const made = blockOf([trim]);
         return (
           outside(made, made.block) || {
@@ -1536,7 +1544,7 @@ export async function startBlocksSession(
 
   const startRailing = (ray: Ray) => {
     const repeats = state.options.railingOf === 'item';
-    if (repeats && !item) return 'Pick the item to repeat first.';
+    if (repeats && !item) return t('Pick the item to repeat first.');
     const floor = floorAt(ray);
     if (!floor || typeof floor === 'string') return floor;
     const { at: from } = floor;
@@ -1841,7 +1849,7 @@ export async function startBlocksSession(
     const more = [...others].flatMap(key => blocks.get(key) ?? []);
     if (!b || more.length === 0) return null;
     if (more.some(o => o.entity === null || parents.has(o.entity))) {
-      setState({ notice: 'One of these blocks has items attached to it, so it has to stay.' });
+      setState({ notice: t('One of these blocks has items attached to it, so it has to stay.') });
       return null;
     }
     return { b, more };
@@ -1872,7 +1880,7 @@ export async function startBlocksSession(
     // The others take the first one's scale, which can leave them too small to be shapes.
     if (!block.shapes.every(({ solid }) => isSound(solid))) {
       return setState({
-        notice: 'These blocks are scaled too differently. Pick the smallest one first.',
+        notice: t('These blocks are scaled too differently. Pick the smallest one first.'),
       });
     }
     setState({ busy: true });
@@ -1898,7 +1906,7 @@ export async function startBlocksSession(
       const isStill = ({ o, block, at }: (typeof now)[number]) =>
         blocks.has(o.key) && o.block === block && JSON.stringify(o.placement) === at;
       if (!now.every(isStill)) {
-        return setState({ notice: 'One of these blocks changed meanwhile. Try again.' });
+        return setState({ notice: t('One of these blocks changed meanwhile. Try again.') });
       }
       if ('problem' in result) return setState({ notice: COMBINE_PROBLEMS[result.problem] });
       const { shapes } = result;
@@ -2002,7 +2010,7 @@ export async function startBlocksSession(
     if (entity === undefined) return;
     const known = await useItem(entity);
     if (disposed || state.aside !== 'item') return;
-    if (!known) return setState({ notice: 'That has no model to repeat. Pick another item.' });
+    if (!known) return setState({ notice: t('That has no model to repeat. Pick another item.') });
     // Copies end to end, to begin with.
     const every = Math.max(0.1, Math.round(lengthAlong(item!, 0) * 100) / 100);
     const options = { ...state.options, itemEvery: every, itemTurn: 0 };
@@ -2294,7 +2302,7 @@ export async function startBlocksSession(
           return restyle(action.whole, (block, target) => shade(block, target, action.degrees));
         case 'select': {
           const b = [...blocks.values()].find(o => o.entity === action.entity);
-          if (!b) return setState({ notice: 'This block can’t be edited here.' });
+          if (!b) return setState({ notice: t('This block can’t be edited here.') });
           await stepBack();
           select([b]);
           setState({ mode: 'push' });

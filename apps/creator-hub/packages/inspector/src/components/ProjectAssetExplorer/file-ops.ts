@@ -3,6 +3,7 @@
  * Paths here are relative to the scene folder, e.g. `assets/my-pack/model.glb`.
  */
 
+import { t } from '../../lib/i18n';
 import { DIRECTORY, getParentPath } from '../../lib/data-layer/host/fs-utils';
 import { resolveScriptFile } from '../../lib/utils/script-files';
 
@@ -90,13 +91,13 @@ export function splitName(name: string, isFolder = false): { base: string; ext: 
 /** Returns an error message when `name` can't be used as a file/folder name, otherwise undefined. */
 export function validateName(name: string, siblings: Iterable<string>, current?: string) {
   const trimmed = name.trim();
-  if (!trimmed) return 'The name cannot be empty';
-  if (trimmed === '.' || trimmed === '..') return 'Invalid name';
-  if (/[\\/:*?"<>|]/.test(trimmed)) return 'The name contains invalid characters';
+  if (!trimmed) return t('The name cannot be empty');
+  if (trimmed === '.' || trimmed === '..') return t('Invalid name');
+  if (/[\\/:*?"<>|]/.test(trimmed)) return t('The name contains invalid characters');
   if (trimmed !== current) {
     for (const sibling of siblings) {
       if (sibling !== current && sibling.toLowerCase() === trimmed.toLowerCase()) {
-        return `"${trimmed}" already exists in this folder`;
+        return t('"{trimmed}" already exists in this folder', { trimmed });
       }
     }
   }

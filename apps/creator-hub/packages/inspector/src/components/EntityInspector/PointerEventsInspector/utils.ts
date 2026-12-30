@@ -1,6 +1,8 @@
 import type { PBPointerEvents_Entry, PBPointerEvents_Info } from '@dcl/ecs';
 import { InputAction, PointerEventType } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
+
 export function mapValueToPointerEvent(value: string): PointerEventType | undefined {
   return POINTER_EVENTS_TYPES.find($ => $.value === Number(value))?.value;
 }
@@ -22,6 +24,7 @@ export function getDefaultPointerEvent(
     eventType: def?.eventType ?? PointerEventType.PET_DOWN,
     eventInfo: {
       button: InputAction.IA_ANY,
+      // untranslated: players read it in the scene
       hoverText: 'Interact',
       maxDistance: 10,
       showFeedback: true,
@@ -38,77 +41,77 @@ export const DEFAULTS = getDefaultPointerEvent();
 export const INPUT_ACTIONS = [
   {
     value: 0,
-    label: 'Pointer',
+    label: t('Pointer'),
   },
   {
     value: 1,
-    label: 'Primary (E)',
+    label: t('Primary (E)'),
   },
   {
     value: 2,
-    label: 'Secondary (F)',
+    label: t('Secondary (F)'),
   },
   {
     value: 3,
-    label: 'Any',
+    label: t('Any'),
   },
   {
     value: 4,
-    label: 'Forward',
+    label: t('Forward'),
   },
   {
     value: 5,
-    label: 'Backward',
+    label: t('Backward'),
   },
   {
     value: 6,
-    label: 'Right',
+    label: t('Right'),
   },
   {
     value: 7,
-    label: 'Left',
+    label: t('Left'),
   },
   {
     value: 8,
-    label: 'Jump',
+    label: t('Jump'),
   },
   {
     value: 9,
-    label: 'Walk',
+    label: t('Walk'),
   },
   {
     value: 10,
-    label: 'Action 3',
+    label: t('Action 3'),
   },
   {
     value: 11,
-    label: 'Action 4',
+    label: t('Action 4'),
   },
   {
     value: 12,
-    label: 'Action 5',
+    label: t('Action 5'),
   },
   {
     value: 13,
-    label: 'Action 6',
+    label: t('Action 6'),
   },
 ];
 
 export const POINTER_EVENTS_TYPES = [
   {
     value: 0,
-    label: 'Up',
+    label: t('Up##the button is let go'),
   },
   {
     value: 1,
-    label: 'Down',
+    label: t('Down##the button is pressed'),
   },
   {
     value: 2,
-    label: 'Hover enter',
+    label: t('Hover enter'),
   },
   {
     value: 3,
-    label: 'Hover leave',
+    label: t('Hover leave'),
   },
 ];

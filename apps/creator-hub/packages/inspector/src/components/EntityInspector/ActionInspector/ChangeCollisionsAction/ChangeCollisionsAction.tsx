@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Dropdown, InfoTooltip } from '../../../ui';
 import { COLLISION_LAYERS } from '../../GltfInspector/utils';
@@ -45,7 +46,7 @@ const ChangeCollisionsAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
   );
 
   const collisionOptions = [
-    { value: '', label: 'Undefined' },
+    { value: '', label: t('Undefined') },
     ...COLLISION_LAYERS.map(layer => ({
       value: layer.value.toString(),
       label: layer.label,
@@ -59,14 +60,16 @@ const ChangeCollisionsAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
           <Dropdown
             label={
               <>
-                Visible collisions{' '}
+                {t('Visible collisions')}{' '}
                 <InfoTooltip
-                  text="Collision layer for visible meshes. Controls which layers can interact with the visible parts of the entity (e.g., player movement, pointer events)."
+                  text={t(
+                    'Collision layer for visible meshes. Controls which layers can interact with the visible parts of the entity (e.g., player movement, pointer events).',
+                  )}
                   position="top center"
                 />
               </>
             }
-            placeholder="Select Visible Collisions"
+            placeholder={t('Select Visible Collisions')}
             options={collisionOptions}
             value={payload.visibleCollisions?.toString() ?? ''}
             onChange={handleChangeVisibleCollisions}
@@ -76,14 +79,16 @@ const ChangeCollisionsAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
           <Dropdown
             label={
               <>
-                Invisible collisions{' '}
+                {t('Invisible collisions')}{' '}
                 <InfoTooltip
-                  text="Collision layer for invisible meshes. Controls which layers can interact with invisible collision geometry (meshes who's name ends in _collider)."
+                  text={t(
+                    'Collision layer for invisible meshes. Controls which layers can interact with invisible collision geometry (meshes whose name ends in _collider).',
+                  )}
                   position="top center"
                 />
               </>
             }
-            placeholder="Select Invisible Collisions"
+            placeholder={t('Select Invisible Collisions')}
             options={collisionOptions}
             value={payload.invisibleCollisions?.toString() ?? ''}
             onChange={handleChangeInvisibleCollisions}

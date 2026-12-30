@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import type { EcsEdit } from '../../types';
 import type { Coords, TerrainField } from '../field';
+import { t } from '../../../i18n';
 import { parcelKey } from '../field';
 import { VISIBLE_LIFT, chunkOrigin } from '../mesh';
 import type { EngineBake } from '../engine';
@@ -186,6 +187,7 @@ export function installSave(shared: Shared): void {
         ecs.push({
           op: 'createEntity',
           ref: `water:${body.id}`,
+          // untranslated: names an entity of the scene
           name: `Water ${body.id}`,
           parent,
           components: {
@@ -250,6 +252,7 @@ export function installSave(shared: Shared): void {
       ecs.push({
         op: 'createEntity',
         ref: `grass:${key}`,
+        // untranslated: names an entity of the scene
         name: `Grass ${parcel.x},${parcel.y}`,
         parent,
         components: {
@@ -454,7 +457,7 @@ export function installSave(shared: Shared): void {
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
     // The session doesn't know what the scene holds: saves still queued would write over it.
     if (shared.loadFailed) {
-      throw new Error(shared.state.error ?? 'The terrain could not be read. Try again.');
+      throw new Error(shared.state.error ?? t('The terrain could not be read. Try again.'));
     }
     // Every edit rewrites terrain.json with a new revision, so its undo shows in that file
     // even when it changed no model (a layer setting, a locked area).

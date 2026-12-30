@@ -571,6 +571,9 @@ importers:
       hotkeys-js:
         specifier: ^3.13.5
         version: 3.13.15
+      intl-messageformat:
+        specifier: 10.5.14
+        version: 10.5.14
       manifold-3d:
         specifier: 4.0.0
         version: 4.0.0

@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { BiCube as EntityIcon } from 'react-icons/bi';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { engine } from '@dcl/ecs';
 import type { Entity } from '@dcl/ecs';
@@ -98,9 +99,11 @@ const EntityField: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
     const filtered = (components ?? []).filter(Boolean) as Array<{ componentName: string }>;
     if (filtered.length > 0) {
       const componentsName = filtered.map(component => component.componentName.split('::')[1]);
-      return `No entities available with ${componentsName.join(', ')}.`;
+      return t('No entities available with {components}.', {
+        components: componentsName.join(', '),
+      });
     } else {
-      return 'No entities found.';
+      return t('No entities found.');
     }
   }, [components]);
 
@@ -110,7 +113,7 @@ const EntityField: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
       options={options}
       value={value}
       label={label}
-      placeholder="Select Entity"
+      placeholder={t('Select Entity')}
       empty={emptyMessage}
       disabled={disabled}
       error={error}

@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { InfoTooltip } from '../../ui';
 import { formatFileName } from '../utils';
 
@@ -20,11 +21,11 @@ export function Error({
   const getErrorMessage = useCallback((error: ValidationError): string => {
     switch (error?.type) {
       case 'type':
-        return 'File type not supported';
+        return t('File type not supported');
       case 'model':
-        return 'The model has some issues';
+        return t('The model has some issues');
       case 'size':
-        return 'File size is too large';
+        return t('File size is too large');
       default:
         return '';
     }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../../lib/i18n';
 import { debounce } from '../../../../../lib/utils/debounce';
 import type { FieldConfig } from '../field-configs';
 import { SegmentKind } from '../../../shared/tree-model';
@@ -243,7 +244,7 @@ export const MixedContentField: React.FC<MixedContentFieldProps> = ({
           bindModeRef.current = true;
           setPickerOpen(true);
         }}
-        aria-label="Bind to variable"
+        aria-label={t('Bind to variable')}
       />
       {pickerOpen ? (
         <VariablePicker

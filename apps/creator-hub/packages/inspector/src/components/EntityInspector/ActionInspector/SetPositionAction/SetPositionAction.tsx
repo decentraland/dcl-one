@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { CheckboxField, TextField, InfoTooltip } from '../../../ui';
 import { Block } from '../../../Block';
@@ -71,7 +72,7 @@ const SetPositionAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   return (
     <div className="SetPositionActionContainer">
       <div className="row">
-        <Block label="Position">
+        <Block label={t('Position')}>
           <TextField
             leftLabel="X"
             type="number"
@@ -99,9 +100,11 @@ const SetPositionAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         <Block
           label={
             <>
-              Relative{' '}
+              {t('Relative')}{' '}
               <InfoTooltip
-                text="When enabled, the position is relative to the entity's current position. When disabled, the position is absolute (relative to the scene origin)."
+                text={t(
+                  "When enabled, the position is relative to the entity's current position. When disabled, the position is absolute (relative to the scene origin).",
+                )}
                 position="top center"
               />
             </>

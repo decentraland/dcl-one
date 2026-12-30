@@ -1,9 +1,10 @@
+import { t } from '../../lib/i18n';
 import { Filter } from './Filters/types';
 import type { AssetNode, AssetNodeFolder, AssetNodeItem, IAsset } from './types';
 import { getOpenTarget, isBuiltInPath, mapAssetTypeToFilter } from './utils';
 import { getParentPath } from './file-ops';
 
-export const ROOT = 'File System';
+export const ROOT = t('File System');
 
 const joinPath = (parent: string, child: string): string => {
   if (!parent) return child;

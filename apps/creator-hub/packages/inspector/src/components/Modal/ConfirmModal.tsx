@@ -1,5 +1,6 @@
 import type React from 'react';
 
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { Button } from '../Button';
 import Modal from './Modal';
@@ -29,7 +30,7 @@ export function ConfirmModal({
   title,
   children,
   confirmLabel,
-  cancelLabel = 'Cancel',
+  cancelLabel = t('Cancel'),
   destructive = false,
   onConfirm,
   onCancel,

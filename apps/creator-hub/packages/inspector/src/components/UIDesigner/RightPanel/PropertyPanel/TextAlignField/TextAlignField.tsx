@@ -8,6 +8,7 @@ import {
   MdVerticalAlignTop,
 } from 'react-icons/md';
 
+import { t } from '../../../../../lib/i18n';
 import { radioGroupKeyDown, radioTabIndex } from '../radio-group';
 import { TEXT_ALIGN_MODES, splitTextAlign, textAlignMode } from '../text-align';
 
@@ -27,7 +28,14 @@ const ICONS: Record<string, React.ReactNode> = {
   bottom: <MdVerticalAlignBottom aria-hidden />,
 };
 
-const capitalize = (word: string) => `${word[0].toUpperCase()}${word.slice(1)}`;
+const LABELS: Record<string, string> = {
+  left: t('Left'),
+  center: t('Center'),
+  right: t('Right'),
+  top: t('Top'),
+  middle: t('Middle'),
+  bottom: t('Bottom'),
+};
 
 function AxisGroup<T extends string>({
   label,
@@ -53,8 +61,8 @@ function AxisGroup<T extends string>({
           type="button"
           role="radio"
           aria-checked={key === current}
-          aria-label={capitalize(key)}
-          title={`${label}: ${key}`}
+          aria-label={LABELS[key]}
+          title={`${label}: ${LABELS[key]}`}
           tabIndex={radioTabIndex(keys, current, index)}
           className="ui-designer-text-align-cell ui-designer-toggle"
           onClick={() => onPick(key)}
@@ -72,13 +80,13 @@ export const TextAlignField: React.FC<TextAlignFieldProps> = ({ value, onChange 
   return (
     <div className="ui-designer-text-align">
       <AxisGroup
-        label="Horizontal alignment"
+        label={t('Horizontal alignment')}
         keys={TEXT_ALIGN_MODES.horizontal}
         current={current.horizontal}
         onPick={horizontal => onChange(textAlignMode({ ...current, horizontal }))}
       />
       <AxisGroup
-        label="Vertical alignment"
+        label={t('Vertical alignment')}
         keys={TEXT_ALIGN_MODES.vertical}
         current={current.vertical}
         onPick={vertical => onChange(textAlignMode({ ...current, vertical }))}

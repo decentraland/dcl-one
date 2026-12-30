@@ -1,3 +1,4 @@
+import { allOf, t } from '../../lib/i18n';
 const GLB_MAGIC = 0x46546c67;
 const JSON_CHUNK = 0x4e4f534a;
 const GLB_HEADER = 12;
@@ -47,7 +48,9 @@ export function unsupportedCompressionMessage(header: ModelHeader | undefined): 
   const required = Array.isArray(header?.extensionsRequired) ? header.extensionsRequired : [];
   const names = new Set(required.map($ => UNSUPPORTED_COMPRESSION[$]).filter($ => !!$));
   if (names.size === 0) return undefined;
-  return `${[...names].join(' and ')} compression is not supported. Export the model without it.`;
+  return t('{names} compression is not supported. Export the model without it.', {
+    names: allOf.format(names as Set<string>),
+  });
 }
 
 /** The files a model names beside it: its buffers and its images, by URI. */

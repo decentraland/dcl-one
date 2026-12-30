@@ -3,6 +3,7 @@ import { EditorNodeTypePrefab } from '@dcl/one-ui';
 import { VscClose as CloseIcon } from 'react-icons/vsc';
 
 import { useSceneName } from './useSceneName';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { useLevels } from './context';
 
@@ -46,7 +47,7 @@ export function TabBar() {
       className={styles.bar}
       ref={listRef}
       role="tablist"
-      aria-label="Open in the editor"
+      aria-label={t('Open in the editor')}
       onKeyDown={handleKeyDown}
     >
       <div
@@ -95,8 +96,10 @@ export function TabBar() {
           <button
             type="button"
             className={cx(styles.close, { [styles.dirty]: isDirty })}
-            aria-label={isDirty ? `Close ${name}, not saved` : `Close ${name}`}
-            title={isDirty ? 'Not saved' : 'Close'}
+            aria-label={
+              isDirty ? t('Close {name}, not saved', { name }) : t('Close {name}', { name })
+            }
+            title={isDirty ? t('Not saved') : t('Close')}
             onClick={() => tabs.close(id)}
           >
             <CloseIcon aria-hidden />

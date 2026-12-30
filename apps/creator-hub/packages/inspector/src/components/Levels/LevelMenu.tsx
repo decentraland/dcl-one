@@ -9,6 +9,7 @@ import {
   GeneralEdit,
 } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { ContextMenu } from '../ContexMenu/ContextMenu';
 import { useLevels } from './context';
 import { usePlacing } from './usePlacing';
@@ -45,7 +46,7 @@ export function LevelMenu() {
             className={styles.menuMark}
             aria-hidden
           />
-          Open
+          {t('Open')}
           <kbd className={styles.menuKey}>↵</kbd>
         </Item>
       )}
@@ -68,7 +69,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Select all copies
+        {t('Select all copies')}
       </Item>
       <Separator />
       <Item
@@ -79,7 +80,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Rename
+        {t('Rename')}
       </Item>
       <Item
         itemID="duplicate"
@@ -89,7 +90,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Duplicate
+        {t('Duplicate')}
       </Item>
       <Item
         itemID="delete"
@@ -99,7 +100,7 @@ export function LevelMenu() {
           size={16}
           aria-hidden
         />
-        Delete
+        {t('Delete')}
       </Item>
     </ContextMenu>
   );

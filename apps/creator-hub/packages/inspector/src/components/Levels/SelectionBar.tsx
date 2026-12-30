@@ -2,13 +2,14 @@ import React from 'react';
 import type { Entity } from '@dcl/ecs';
 import { EditorNodeTypePrefab } from '@dcl/one-ui';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 import { useEntitiesWith } from '../../hooks/sdk/useEntitiesWith';
 import { getSelectedCopy } from '../../lib/sdk/levels';
 import { useAppSelector } from '../../redux/hooks';
 import { getSceneRunIntent } from '../../redux/ui';
 import { useLevels } from './context';
-import { countOf } from './labels';
+
 import { OpenHint } from './OpenHint';
 import { SmallButton } from './SmallButton';
 import { useCreateSelection } from './useCreateSelection';
@@ -45,7 +46,7 @@ export const SelectionBar = withSdk(({ sdk }) => {
             key={copy.top}
             className={styles.bar}
             role="toolbar"
-            aria-label="Selected copy"
+            aria-label={t('Selected copy')}
           >
             <strong className={styles.name}>
               <EditorNodeTypePrefab
@@ -58,15 +59,15 @@ export const SelectionBar = withSdk(({ sdk }) => {
             {tabs && (
               <SmallButton
                 tinted
-                title={`Open ${level.name}`}
+                title={t('Open {name}', { name: level.name })}
                 onClick={() => tabs.open(level.id, copy.top)}
               >
-                Open <kbd aria-hidden>↵</kbd>
+                {t('Open')} <kbd aria-hidden>↵</kbd>
               </SmallButton>
             )}
             {others > 1 && (
               <SmallButton onClick={() => void actions.selectAll(level.id)}>
-                Select all {others}
+                {t('Select all {others}', { others })}
               </SmallButton>
             )}
           </div>
@@ -75,12 +76,14 @@ export const SelectionBar = withSdk(({ sdk }) => {
             key={selection.join()}
             className={styles.bar}
             role="toolbar"
-            aria-label="Selected entities"
+            aria-label={t('Selected entities')}
           >
             <strong className={styles.name}>
               <span className={styles.ellipsis}>
                 {selection.length > 1
-                  ? countOf(selection.length, 'entity', 'entities')
+                  ? t('{count, plural, one {# entity} other {# entities}}', {
+                      count: selection.length,
+                    })
                   : getName(selection[0])}
               </span>
             </strong>
@@ -88,7 +91,7 @@ export const SelectionBar = withSdk(({ sdk }) => {
               tinted
               onClick={() => levels.startCreating(selection)}
             >
-              Create level
+              {t('Create level')}
             </SmallButton>
           </div>
         ) : null}

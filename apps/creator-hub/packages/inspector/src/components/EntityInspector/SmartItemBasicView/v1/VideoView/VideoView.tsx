@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import { useDrop } from 'react-dnd';
+import { t } from '../../../../../lib/i18n';
 import { cx } from '../../../../../lib/utils/cx';
 import type { Entity } from '@dcl/ecs';
 import { withSdk, type WithSdkProps } from '../../../../../hoc/withSdk';
@@ -68,7 +69,7 @@ export default React.memo(
     const renderUrlInfo = useCallback(() => {
       return (
         <InfoTooltip
-          text="Video URL or Video file to display in the Player."
+          text={t('Video URL or Video file to display in the Player.')}
           position="right center"
           link="https://docs.decentraland.org/creator/scenes-sdk7/media/video-playing"
         />
@@ -84,7 +85,11 @@ export default React.memo(
     return (
       <div className={cx({ hover: isHover })}>
         <Block
-          label={<>Path/URL {renderUrlInfo()}</>}
+          label={
+            <>
+              {t('Path/URL')} {renderUrlInfo()}
+            </>
+          }
           ref={drop}
         >
           <TextField
@@ -94,21 +99,21 @@ export default React.memo(
             error={files && !isValid}
           />
         </Block>
-        <Block label="Playback">
+        <Block label={t('Playback')}>
           <CheckboxField
-            label="Start playing"
+            label={t('Start playing')}
             checked={!!playing.value}
             {...playing}
           />
           <CheckboxField
-            label="Loop"
+            label={t('Loop')}
             checked={!!loop.value}
             {...loop}
           />
         </Block>
         <Block
           className="volume"
-          label="Volume"
+          label={t('Volume')}
         >
           <RangeField
             {...volume}

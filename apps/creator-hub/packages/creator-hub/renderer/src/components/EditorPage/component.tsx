@@ -19,6 +19,7 @@ import { isProjectError } from '/shared/types/projects';
 import { RENDERER } from '/shared/types/settings';
 import { isWorkspaceError } from '/shared/types/workspace';
 
+import { selectors as translationSelectors } from '/@/modules/store/translation';
 import { t } from '/@/modules/store/translation/utils';
 import { captureViewportFallback, initRpc } from '/@/modules/rpc';
 import { resizeImage } from '/@/modules/image';
@@ -819,7 +820,9 @@ export function EditorPage() {
     [project, isDeploying, handlePublishScene, handleDeployWorld, handleDeployLand],
   );
 
+  const locale = useSelector(translationSelectors.getLocale);
   const iframeUrl = buildInspectorUrl({
+    locale,
     inspectorPort,
     useBevy,
     supportsUiDesigner,

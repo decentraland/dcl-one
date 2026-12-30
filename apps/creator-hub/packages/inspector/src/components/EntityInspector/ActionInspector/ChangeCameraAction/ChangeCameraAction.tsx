@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../../lib/i18n';
 import { Dropdown, Label, InfoTooltip } from '../../../ui';
 import { withSdk } from '../../../../hoc/withSdk';
 import type { Props } from './types';
@@ -16,8 +17,8 @@ const ChangeCameraAction: React.FC<Props & { sdk: any }> = ({ value, onUpdate, s
 
   const options = useMemo(() => {
     const cameraOptions: Array<{ label: string; value: string }> = [
-      { label: 'None', value: '0' },
-      { label: 'This Entity', value: '' },
+      { label: t('None'), value: '0' },
+      { label: t('This Entity'), value: '' },
     ];
 
     if (VirtualCamera) {
@@ -74,7 +75,7 @@ const ChangeCameraAction: React.FC<Props & { sdk: any }> = ({ value, onUpdate, s
       {hasVirtualCamera && !value.virtualCameraEntity && (
         <div className="row">
           <Label
-            text={`Will use this entity's camera (${entityName})`}
+            text={t("Will use this entity's camera ({entityName})", { entityName })}
             keepCase
           />
         </div>
@@ -83,9 +84,11 @@ const ChangeCameraAction: React.FC<Props & { sdk: any }> = ({ value, onUpdate, s
         <Dropdown
           label={
             <>
-              Camera{' '}
+              {t('Camera')}{' '}
               <InfoTooltip
-                text="Select which camera to switch to. 'None' returns to the default player camera. 'This Entity' uses the camera component on this entity. Other options are cameras from other entities in the scene."
+                text={t(
+                  "Select which camera to switch to. 'None' returns to the default player camera. 'This Entity' uses the camera component on this entity. Other options are cameras from other entities in the scene.",
+                )}
                 position="top center"
               />
             </>
@@ -93,7 +96,7 @@ const ChangeCameraAction: React.FC<Props & { sdk: any }> = ({ value, onUpdate, s
           options={options}
           value={currentValue}
           onChange={handleChangeEntity}
-          placeholder="Select Camera"
+          placeholder={t('Select Camera')}
         />
       </div>
     </div>

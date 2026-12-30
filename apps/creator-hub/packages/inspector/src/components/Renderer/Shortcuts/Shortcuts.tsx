@@ -5,6 +5,7 @@ import {
   MdKeyboard as KeyboardIcon,
 } from 'react-icons/md';
 import { HiOutlineViewfinderCircle as ResetCameraIcon } from 'react-icons/hi2';
+import { t, tRich } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { useContainerSize } from '../../../hooks/useContainerSize';
@@ -18,6 +19,8 @@ import './Shortcuts.css';
 const ICON_SIZE = 18;
 const isMac = /Mac|iPhone|iPod|iPad/.test(navigator.userAgent);
 const prefixKey = isMac ? '⌘' : 'ctrl';
+
+const key = (text: React.ReactNode) => <span className="Key">{text}</span>;
 
 const Shortcuts: React.FC<Props> = ({
   viewport,
@@ -51,12 +54,12 @@ const Shortcuts: React.FC<Props> = ({
     <div className="Shortcuts">
       <div className="Buttons">
         <InfoTooltip
-          text="Reset Camera"
+          text={t('Reset Camera')}
           trigger={
             <Button
               variant="secondary"
               size="sm"
-              aria-label="Reset Camera"
+              aria-label={t('Reset Camera')}
               onClick={onResetCamera}
             >
               <ResetCameraIcon size={ICON_SIZE} />
@@ -66,12 +69,12 @@ const Shortcuts: React.FC<Props> = ({
         />
         <div className="ZoomButtons">
           <InfoTooltip
-            text="Zoom In"
+            text={t('Zoom In')}
             trigger={
               <Button
                 variant="secondary"
                 size="sm"
-                aria-label="Zoom In"
+                aria-label={t('Zoom In')}
                 onClick={onZoomIn}
               >
                 <ZoomInIcon size={ICON_SIZE} />
@@ -80,12 +83,12 @@ const Shortcuts: React.FC<Props> = ({
             position="top center"
           />
           <InfoTooltip
-            text="Zoom Out"
+            text={t('Zoom Out')}
             trigger={
               <Button
                 variant="secondary"
                 size="sm"
-                aria-label="Zoom Out"
+                aria-label={t('Zoom Out')}
                 onClick={onZoomOut}
               >
                 <ZoomOutIcon size={ICON_SIZE} />
@@ -95,12 +98,12 @@ const Shortcuts: React.FC<Props> = ({
           />
         </div>
         <InfoTooltip
-          text="View Shortcuts"
+          text={t('View Shortcuts')}
           trigger={
             <Button
               variant="secondary"
               size="sm"
-              aria-label="View Shortcuts"
+              aria-label={t('View Shortcuts')}
               className={cx({ Active: showShortcuts })}
               onClick={handleToggleShortcutsOverlay}
             >
@@ -118,11 +121,11 @@ const Shortcuts: React.FC<Props> = ({
           className="Overlay"
           style={{ maxHeight: maxOverlayHeight }}
         >
-          <h2 className="Header">Shortcuts</h2>
+          <h2 className="Header">{t('Shortcuts')}</h2>
           <div className="Items">
-            <h5 className="SubHeader">General</h5>
+            <h5 className="SubHeader">{t('General')}</h5>
             <div className="Item">
-              <div className="Title">Pan Camera</div>
+              <div className="Title">{t('Pan Camera')}</div>
               <div className="Description">
                 <span className="Key">W</span>
                 <span className="Key">A</span>
@@ -133,84 +136,87 @@ const Shortcuts: React.FC<Props> = ({
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Rotate Camera</div>
+              <div className="Title">{t('Rotate Camera')}</div>
               <div className="Description Vertical">
                 <div>
-                  <span className="Key">Right Mouse Button</span>+<span className="Key">Drag</span>
+                  <span className="Key">{t('Right Mouse Button')}</span>+
+                  <span className="Key">{t('Drag')}</span>
                 </div>
-                <span className="Option">or</span>
+                <span className="Option">{t('or')}</span>
                 <div>
-                  Hold <span className="Key">{isMac ? 'Option' : 'Alt'}</span>+
-                  <span className="Key">Click & Drag</span>
+                  {tRich('Hold <key>{modifier}</key>+<key>Click & Drag</key>', {
+                    modifier: isMac ? t('Option') : 'Alt',
+                    key,
+                  })}
                 </div>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Select Multiple Items</div>
+              <div className="Title">{t('Select Multiple Items')}</div>
               <div className="Description">
-                Hold<span className="Key">{prefixKey}</span>and click
+                {tRich('Hold <key>{modifier}</key> and click', { modifier: prefixKey, key })}
               </div>
             </div>
             {areaSelect && (
               <>
                 <div className="Item">
-                  <div className="Title">Select an Area</div>
+                  <div className="Title">{t('Select an Area')}</div>
                   <div className="Description">
-                    <span className="Key">Click & Drag</span>
+                    <span className="Key">{t('Click & Drag')}</span>
                   </div>
                 </div>
                 <div className="Item">
-                  <div className="Title">Add an Area</div>
+                  <div className="Title">{t('Add an Area')}</div>
                   <div className="Description">
-                    Hold<span className="Key">shift</span>and drag
+                    {tRich('Hold <key>shift</key> and drag', { key })}
                   </div>
                 </div>
                 <div className="Item">
-                  <div className="Title">Deselect an Area</div>
+                  <div className="Title">{t('Deselect an Area')}</div>
                   <div className="Description">
-                    Hold<span className="Key">{prefixKey}</span>and drag
+                    {tRich('Hold <key>{modifier}</key> and drag', { modifier: prefixKey, key })}
                   </div>
                 </div>
               </>
             )}
             <div className="Item">
-              <div className="Title">Save</div>
+              <div className="Title">{t('Save')}</div>
               <div className="Description">
                 <span className="Key">{prefixKey}</span>+<span className="Key">S</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Undo</div>
+              <div className="Title">{t('Undo')}</div>
               <div className="Description">
                 <span className="Key">{prefixKey}</span>+<span className="Key">Z</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Redo</div>
+              <div className="Title">{t('Redo')}</div>
               <div className="Description">
                 <span className="Key">{prefixKey}</span>+<span className="Key">Y</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Copy</div>
+              <div className="Title">{t('Copy')}</div>
               <div className="Description">
                 <span className="Key">{prefixKey}</span>+<span className="Key">C</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Paste</div>
+              <div className="Title">{t('Paste')}</div>
               <div className="Description">
                 <span className="Key">{prefixKey}</span>+<span className="Key">V</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Reset Camera</div>
+              <div className="Title">{t('Reset Camera')}</div>
               <div className="Description">
-                <span className="Key">space</span>
+                <span className="Key">{t('space')}</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Zoom In / Out</div>
+              <div className="Title">{t('Zoom In / Out')}</div>
               <div className="Description">
                 <span className="Key">+</span>
                 <span className="Key">-</span>
@@ -218,59 +224,55 @@ const Shortcuts: React.FC<Props> = ({
             </div>
           </div>
           <div className="Items">
-            <h5 className="SubHeader">Item Selected</h5>
+            <h5 className="SubHeader">{t('Item Selected')}</h5>
             <div className="Item">
-              <div className="Title">Snap to Grid</div>
-              <div className="Description">
-                Hold<span className="Key">shift</span>
-              </div>
+              <div className="Title">{t('Snap to Grid')}</div>
+              <div className="Description">{tRich('Hold <key>shift</key>', { key })}</div>
             </div>
             <div className="Item">
-              <div className="Title">Toggle Positioning</div>
-              <div className="Description">
-                <span className="Key">M</span>or<span className="Key">G</span>
-              </div>
+              <div className="Title">{t('Toggle Positioning')}</div>
+              <div className="Description">{tRich('<key>M</key> or <key>G</key>', { key })}</div>
             </div>
             <div className="Item">
-              <div className="Title">Toggle Rotating</div>
+              <div className="Title">{t('Toggle Rotating')}</div>
               <div className="Description">
                 <span className="Key">R</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Toggle Scaling</div>
+              <div className="Title">{t('Toggle Scaling')}</div>
               <div className="Description">
                 <span className="Key">X</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Duplicate</div>
+              <div className="Title">{t('Duplicate')}</div>
               <div className="Description">
                 <span className="Key">{prefixKey}</span>+<span className="Key">D</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Delete</div>
+              <div className="Title">{t('Delete')}</div>
               <div className="Description">
-                <span className="Key">del</span>or
-                <span className="Key">backspace</span>
+                {tRich('<key>del</key> or <key>backspace</key>', { key })}
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Focus on Selected</div>
+              <div className="Title">{t('Focus on Selected')}</div>
               <div className="Description">
                 <span className="Key">F</span>
               </div>
             </div>
           </div>
           <div className="Items">
-            <h5 className="SubHeader">Transform by an Exact Amount</h5>
+            <h5 className="SubHeader">{t('Transform by an Exact Amount')}</h5>
             <p className="Note">
-              After picking a tool, type the amount instead of dragging. Typed values ignore
-              snapping, and move the selection relative to where it is now.
+              {t(
+                'After picking a tool, type the amount instead of dragging. Typed values ignore snapping, and move the selection relative to where it is now.',
+              )}
             </p>
             <div className="Item">
-              <div className="Title">Choose an Axis</div>
+              <div className="Title">{t('Choose an Axis')}</div>
               <div className="Description">
                 <span className="Key">X</span>
                 <span className="Key">Y</span>
@@ -278,7 +280,7 @@ const Shortcuts: React.FC<Props> = ({
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Enter an Amount</div>
+              <div className="Title">{t('Enter an Amount')}</div>
               <div className="Description">
                 <span className="Key">0</span>-<span className="Key">9</span>
                 <span className="Key">.</span>
@@ -286,27 +288,27 @@ const Shortcuts: React.FC<Props> = ({
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Apply or Cancel</div>
+              <div className="Title">{t('Apply or Cancel')}</div>
               <div className="Description">
-                <span className="Key">enter</span>or<span className="Key">esc</span>
+                {tRich('<key>enter</key> or <key>esc</key>', { key })}
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Rotate 15° on X</div>
+              <div className="Title">{t('Rotate 15° on X')}</div>
               <div className="Description">
                 <span className="Key">R</span>
                 <span className="Key">X</span>
                 <span className="Key">1</span>
                 <span className="Key">5</span>
-                <span className="Key">enter</span>
+                <span className="Key">{t('enter')}</span>
               </div>
             </div>
             <div className="Item">
-              <div className="Title">Scale Up ×2</div>
+              <div className="Title">{t('Scale Up ×2')}</div>
               <div className="Description">
                 <span className="Key">X</span>
                 <span className="Key">2</span>
-                <span className="Key">enter</span>
+                <span className="Key">{t('enter')}</span>
               </div>
             </div>
           </div>

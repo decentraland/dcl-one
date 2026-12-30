@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useContextMenu, Item } from 'react-contexify';
 import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
 import { EditorHide, EditorShow } from '@dcl/one-ui';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { DeleteIcon, DuplicateIcon, RenameIcon } from '../Icons/ContextMenu';
 import type { Entity } from '@dcl/ecs';
@@ -289,7 +290,7 @@ const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect })
                   ) : (
                     <div>
                       {sp.name}
-                      {isDefault && <span className="main-badge">(Main)</span>}
+                      {isDefault && <span className="main-badge">{t('(Main)')}</span>}
                     </div>
                   )}
                   <div className="action-area">
@@ -319,7 +320,7 @@ const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect })
                       className="selectable-area"
                     >
                       <span className="tree-icon camera-target-icon" />
-                      <div>Camera Target</div>
+                      <div>{t('Camera Target')}</div>
                     </div>
                   </div>
                 </div>
@@ -361,20 +362,20 @@ const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect })
             className="selectable-area"
           >
             <span className="tree-icon player-icon" />
-            <div>Player</div>
+            <div>{t('Player')}</div>
             <div className="action-area">
               <div className="action-button">
                 <InfoTooltip
                   text={
                     <>
-                      The player&apos;s avatar. Nested items are fixed to the player&apos;s
-                      position.&nbsp;
+                      {t("The player's avatar. Nested items are fixed to the player's position.")}
+                      &nbsp;
                       <a
                         href="https://docs.decentraland.org/creator/scene-editor/get-started/scene-editor-essentials#special-entities"
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        Learn more
+                        {t('Learn more')}
                       </a>
                     </>
                   }
@@ -395,14 +396,14 @@ const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect })
             if (contextMenuIndex !== null) setEditingIndex(contextMenuIndex);
           })}
         >
-          <RenameIcon /> Rename
+          <RenameIcon /> {t('Rename')}
         </Item>
         <Item
           onClick={handleAction(() => {
             if (contextMenuIndex !== null) handleDuplicate(contextMenuIndex);
           })}
         >
-          <DuplicateIcon /> Duplicate
+          <DuplicateIcon /> {t('Duplicate')}
         </Item>
         <Item
           disabled={spawnPoints.length <= 1}
@@ -410,7 +411,7 @@ const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect })
             if (contextMenuIndex !== null) handleDelete(contextMenuIndex);
           })}
         >
-          <DeleteIcon /> Delete
+          <DeleteIcon /> {t('Delete')}
         </Item>
       </Menu>
     </div>

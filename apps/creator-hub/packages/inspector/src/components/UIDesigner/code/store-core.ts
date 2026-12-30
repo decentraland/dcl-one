@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../lib/i18n';
 import { getCodeParser } from '../../../lib/logic/code-parser';
 import { markOwnWrite } from '../../../lib/logic/own-writes';
 import { getStorage } from '../../../lib/data-layer/client/storage';
@@ -416,7 +417,7 @@ export async function loadAndParse(
       ...UNPARSED,
       filename,
       source,
-      error: 'Code parser unavailable (Creator Hub / Electron only)',
+      error: t('Code parser unavailable (Creator Hub / Electron only)'),
     });
     return;
   }
@@ -430,13 +431,13 @@ export async function loadAndParse(
           ...UNPARSED,
           filename,
           source,
-          error: 'This file has a syntax error. Fix it in the code to edit it here.',
+          error: t('This file has a syntax error. Fix it in the code to edit it here.'),
         });
         reduxStore.dispatch(resetNodeState());
         // An undo would write an older text over the one being worked on.
         clearHistory(filename);
       } else {
-        set({ parsing: false, error: 'Syntax error — change not saved' });
+        set({ parsing: false, error: t('Syntax error — change not saved') });
       }
       return;
     }
@@ -483,7 +484,7 @@ export async function loadAndParse(
       bindingSurface,
       actions,
       program,
-      error: parsed || emptyRoot ? null : 'This file does not follow the UI Designer convention',
+      error: parsed || emptyRoot ? null : t('This file does not follow the UI Designer convention'),
       emptyRoot,
     });
     if (sameFile && parsed) reanchorNodeState(prevParsed, parsed);
@@ -910,7 +911,7 @@ export async function removeRootUnlocked(filename: string): Promise<string[] | n
     const referrers = await findReferrers(name, filename);
     if (referrers.length > 0) {
       const names = referrers.map(r => r.label);
-      set({ error: `Can't delete ${name} — used by ${names.join(', ')}` });
+      set({ error: t("Can't delete {name} — used by {users}", { name, users: names.join(', ') }) });
       return names;
     }
   }

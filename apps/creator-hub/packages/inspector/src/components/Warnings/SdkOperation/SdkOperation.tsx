@@ -1,11 +1,12 @@
 import React from 'react';
 
+import { t } from '../../../lib/i18n';
 import { useAppSelector } from '../../../redux/hooks';
 import { ErrorType, selectSdkOperationError } from '../../../redux/sdk';
 import { Warning } from '../Warning';
 
 const mapError = {
-  [ErrorType.AncestorSelected]: "You can't select an ancestor of an already selected entity",
+  [ErrorType.AncestorSelected]: t("You can't select an ancestor of an already selected entity"),
 };
 
 const SdkOperation: React.FC = () => {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { HybridField, Types as HybridFieldTypes } from '../HybridField';
 import { Dropdown } from '../Dropdown';
 import { OPTIONS, COLORS, Options } from './utils';
@@ -6,7 +7,7 @@ import { type Props, type ColorOptions } from './types';
 
 import './ColorField.css';
 
-const NONE_COLOR: ColorOptions = { label: 'None', value: '' };
+const NONE_COLOR: ColorOptions = { label: t('None'), value: '' };
 
 const getColorOptions = (clearable: boolean): ColorOptions[] => {
   const options: ColorOptions[] = COLORS.map(color => ({
@@ -45,7 +46,7 @@ const ColorField: React.FC<Props> = ({
 
     if (!isValidColor && value) {
       options.unshift({
-        label: '-- Mixed Values --',
+        label: t('-- Mixed Values --'),
         selected: true,
         disabled: true,
         value: value,

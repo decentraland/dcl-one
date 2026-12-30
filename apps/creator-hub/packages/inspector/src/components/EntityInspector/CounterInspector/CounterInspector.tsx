@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 
 import { ComponentName } from '@dcl/asset-packs';
+import { t } from '../../../lib/i18n';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
 import { getComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -41,12 +42,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Counter"
+      label={t('Counter')}
       className="CounterInspector"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Counter tracks numerical values that change based on player actions. Use it for conditional logic and to trigger actions when reaching certain values."
+          text={t(
+            'Counter tracks numerical values that change based on player actions. Use it for conditional logic and to trigger actions when reaching certain values.',
+          )}
           link="https://docs.decentraland.org/creator/scene-editor/interactivity/states-and-conditions#counter"
           type="help"
         />
@@ -57,7 +60,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     >
       <TextField
         autoSelect
-        leftLabel="Value"
+        leftLabel={t('Value')}
         type="number"
         {...getInputProps('value')}
       />

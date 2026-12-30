@@ -4,6 +4,7 @@
  * (tests, a host that serves no worker). Requests are answered in the order they are sent.
  */
 import type { EngineReply, EngineRequest } from './engine';
+import { t } from '../../i18n';
 import { TerrainEngine, buffersOf } from './engine';
 
 export const TERRAIN_WORKER_FILE = 'terrain-worker.js';
@@ -66,7 +67,7 @@ export function workerEngine(url: string | URL, onFallback?: () => void): Terrai
   };
   worker.onerror = event => {
     event.preventDefault();
-    fail(event.message || 'The terrain worker stopped');
+    fail(event.message || t('The terrain worker stopped'));
   };
   return {
     get inWorker() {
@@ -82,7 +83,7 @@ export function workerEngine(url: string | URL, onFallback?: () => void): Terrai
     dispose() {
       worker?.terminate();
       worker = null;
-      for (const p of pending.values()) p.reject(new Error('The terrain session ended'));
+      for (const p of pending.values()) p.reject(new Error(t('The terrain session ended')));
       pending.clear();
     },
   };

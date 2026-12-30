@@ -18,6 +18,7 @@ import {
 } from '../../../lib/logic/wearables';
 import { toHex } from '../../ui/ColorField/utils';
 import type { WearableItem } from './catalog';
+import { t } from '../../../lib/i18n';
 
 export type Color3 = NonNullable<PBAvatarShape['skinColor']>;
 
@@ -74,7 +75,7 @@ export function toWearableRows(
           ? getCategoryLabel(item.category)
           : baseSlot
             ? getCategoryLabel(baseSlot)
-            : 'Wearable',
+            : t('Wearable'),
         source: item?.source ?? (baseSlot ? 'base' : undefined),
         thumbnail: item?.thumbnail,
         invalid: false,
@@ -88,7 +89,7 @@ export function toWearableRows(
       category,
       categoryLabel: category
         ? getCategoryLabel(category)
-        : 'Not a wearable: use a URN or a name_category.glb file',
+        : t('Not a wearable: use a URN or a name_category.glb file'),
       source: category ? 'scene' : undefined,
       invalid: !category,
     };

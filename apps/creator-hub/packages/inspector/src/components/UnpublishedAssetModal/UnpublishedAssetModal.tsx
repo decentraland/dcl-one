@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { t, tRich } from '../../lib/i18n';
 import { DIRECTORY, getParentPath } from '../../lib/data-layer/host/fs-utils';
 import { getPublishRulesWith } from '../../lib/logic/project-files';
 import { getSceneClient } from '../../lib/rpc/scene';
@@ -78,7 +79,7 @@ function UnpublishedAssetModal() {
     );
     setBusy(false);
     if (moved.length) close();
-    else setError(`Could not move it to ${destination}/.`);
+    else setError(t('Could not move it to {destination}/.', { destination }));
   }, [path, destination, transferMany, close]);
 
   const handleInclude = useCallback(async () => {
@@ -90,7 +91,7 @@ function UnpublishedAssetModal() {
       await client.savePublishRules(rulesToInclude);
     } catch (reason) {
       setBusy(false);
-      setError(`Could not include it: ${(reason as Error).message}`);
+      setError(t('Could not include it: {message}', { message: (reason as Error).message }));
       return;
     }
     dispatch(updatePublishRules(rulesToInclude));
@@ -108,24 +109,26 @@ function UnpublishedAssetModal() {
       className={styles.modal}
       aria={{ labelledby: 'unpublished-asset-title', describedby: 'unpublished-asset-body' }}
     >
-      <h2 id="unpublished-asset-title">This asset won't be published</h2>
+      <h2 id="unpublished-asset-title">{t("This asset won't be published")}</h2>
       <div id="unpublished-asset-body">
         <p>
-          <code>{path}</code> won't be part of your scene when you publish it. It shows here in the
-          editor, but players won't see it.
+          {tRich(
+            "<code>{path}</code> won't be part of your scene when you publish it. It shows here in the editor, but players won't see it.",
+            { path, code: text => <code>{text}</code> },
+          )}
         </p>
         <p>
-          Your scene's <code>.dclignore</code> file leaves it out.{' '}
-          {canMove ? (
-            <>
-              Move it to <code>{destination}/</code> to publish it with the scene; everything in the
-              scene that uses it will point to the new place.
-            </>
-          ) : rulesToInclude !== null ? (
-            'Include it to publish it with the scene.'
-          ) : (
-            'To publish it, remove the line of that file that covers it.'
-          )}
+          {tRich("Your scene's <code>.dclignore</code> file leaves it out.", {
+            code: text => <code>{text}</code>,
+          })}{' '}
+          {canMove
+            ? tRich(
+                'Move it to <code>{destination}</code> to publish it with the scene; everything in the scene that uses it will point to the new place.',
+                { destination: `${destination}/`, code: text => <code>{text}</code> },
+              )
+            : rulesToInclude !== null
+              ? t('Include it to publish it with the scene.')
+              : t('To publish it, remove the line of that file that covers it.')}
         </p>
         {error !== null && (
           <p
@@ -143,7 +146,7 @@ function UnpublishedAssetModal() {
           onClick={close}
           disabled={busy}
         >
-          {canMove || rulesToInclude !== null ? 'Keep it out' : 'Close'}
+          {canMove || rulesToInclude !== null ? t('Keep it out') : t('Close')}
         </Button>
         {canMove && (
           <Button
@@ -152,7 +155,7 @@ function UnpublishedAssetModal() {
             onClick={handleMove}
             disabled={busy}
           >
-            {busy ? 'Moving…' : 'Move to assets folder'}
+            {busy ? t('Moving…') : t('Move to assets folder')}
           </Button>
         )}
         {rulesToInclude !== null && (
@@ -162,7 +165,7 @@ function UnpublishedAssetModal() {
             onClick={handleInclude}
             disabled={busy}
           >
-            {busy ? 'Including…' : 'Include when publishing'}
+            {busy ? t('Including…') : t('Include when publishing')}
           </Button>
         )}
       </div>

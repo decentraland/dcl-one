@@ -1,6 +1,7 @@
 import type { Coords, TerrainField } from './field';
 import type { GreyImage } from './generate';
 import { greyAt } from './generate';
+import { msg } from '../../i18n';
 
 /**
  * Brush stamps: a height shape pressed into the ground at once, scaled to the brush,
@@ -12,12 +13,12 @@ export type StampMode = 'raise' | 'lower' | 'raise-to';
 export const STAMP_MODES: StampMode[] = ['raise', 'lower', 'raise-to'];
 
 export const STAMP_PRESETS = [
-  { id: 'hill', name: 'Hill' },
-  { id: 'crater', name: 'Crater' },
-  { id: 'mesa', name: 'Mesa' },
-  { id: 'dune', name: 'Dune' },
-  { id: 'ridge', name: 'Ridge' },
-  { id: 'boulders', name: 'Boulders' },
+  { id: 'hill', name: msg('Hill') },
+  { id: 'crater', name: msg('Crater') },
+  { id: 'mesa', name: msg('Mesa') },
+  { id: 'dune', name: msg('Dune') },
+  { id: 'ridge', name: msg('Ridge') },
+  { id: 'boulders', name: msg('Boulders') },
 ] as const;
 export type StampPresetId = (typeof STAMP_PRESETS)[number]['id'];
 

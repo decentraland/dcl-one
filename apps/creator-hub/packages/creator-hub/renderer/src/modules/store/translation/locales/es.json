@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "Idioma",
-          "help": "El editor de escenas solo está disponible en inglés."
+          "label": "Idioma"
         },
         "scenes_folder": {
           "label": "Carpeta de escenas",

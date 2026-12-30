@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { Item, Submenu, Separator } from 'react-contexify';
 import { EditorHexagons, EditorLink, EditorNodeTypePrefab } from '@dcl/one-ui';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../lib/i18n';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
 import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponent';
 import { getComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -89,7 +90,7 @@ const ContextMenu = (value: Entity) => {
                 color="var(--level)"
                 aria-hidden
               />
-              Open {level.name}
+              {t('Open {name}', { name: level.name })}
             </Item>
           )}
           <Item
@@ -100,7 +101,7 @@ const ContextMenu = (value: Entity) => {
               size={16}
               aria-hidden
             />
-            Select all copies
+            {t('Select all copies')}
           </Item>
           <Item
             itemID="unlink-copy"
@@ -110,14 +111,14 @@ const ContextMenu = (value: Entity) => {
               size={16}
               aria-hidden
             />
-            Unlink from level
+            {t('Unlink from level')}
           </Item>
           <Separator />
         </>
       )}
       <Item onClick={handleAction(handleCreateCustomAsset)}>
         <CustomAssetIcon />
-        Create Custom Item
+        {t('Create Custom Item')}
       </Item>
       {canCreateLevel && (
         <Item
@@ -128,14 +129,14 @@ const ContextMenu = (value: Entity) => {
             size={16}
             aria-hidden
           />
-          Create Level
+          {t('Create Level')}
         </Item>
       )}
       {!hasMultipleSelection && availableComponents.length > 0 && (
         <>
           <Separator />
           <Submenu
-            label="Add component"
+            label={t('Add component')}
             itemID="add-component"
           >
             {availableComponents.map(

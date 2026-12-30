@@ -10,6 +10,7 @@ import React, {
 
 import DclLogomark from '@atoms/DclLogomark';
 
+import { t } from '../../../lib/i18n';
 import {
   getBuiltInEmote,
   getContentsUrl,
@@ -178,7 +179,7 @@ const SmartItemTooltipContent: React.FC<{ asset: AssetType }> = ({ asset }) => {
 
           {asset.author && (
             <div className="SmartItemTooltipAuthor">
-              <span>Created by</span>{' '}
+              <span>{t('Created by')}</span>{' '}
               {isFoundationAuthor ? (
                 <DclLogomark size={16} />
               ) : (
@@ -312,7 +313,7 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
             <>
               {value.name}
               <br />
-              Built-in: available in every scene.
+              {t('Built-in: available in every scene.')}
             </>
           ) : (
             value.name

@@ -51,6 +51,8 @@ export type InspectorConfig = {
    * as `dcl.terrain`. Creator Hub passes the ones enabled in its Experimental settings.
    */
   experimentalTools: string[];
+  /** Language of the editor's texts, e.g. "es". English when there is no translation for it. */
+  locale: string;
 };
 
 export type GlobalWithConfig = typeof globalThis & {
@@ -120,5 +122,6 @@ export function getConfig(): InspectorConfig {
     uiEditorSupported: readBoolParam(params, 'uiEditorSupported', config?.uiEditorSupported),
     uiDesignerOpen: readBoolParam(params, 'uiDesignerOpen', config?.uiDesignerOpen, false),
     experimentalTools: readListParam(params, 'experimentalTools', config?.experimentalTools),
+    locale: params.get('locale') || config?.locale || 'en',
   };
 }

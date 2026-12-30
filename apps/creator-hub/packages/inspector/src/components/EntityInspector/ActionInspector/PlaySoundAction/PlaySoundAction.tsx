@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { addBasePath } from '../../../../lib/logic/add-base-path';
 
@@ -88,7 +89,7 @@ const PlaySoundAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderPathInfo = useMemo(
     () => (
       <InfoTooltip
-        text="You can drag and drop an audio file from the Local Assets"
+        text={t('You can drag and drop an audio file from the Local Assets')}
         position="right center"
       />
     ),
@@ -97,7 +98,11 @@ const PlaySoundAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
 
   const renderGlobalInfo = useMemo(
     () => (
-      <InfoTooltip text="When enabled, the sound plays globally and is not affected by the player's position. When disabled, the sound is positional and its volume decreases with distance." />
+      <InfoTooltip
+        text={t(
+          "When enabled, the sound plays globally and is not affected by the player's position. When disabled, the sound is positional and its volume decreases with distance.",
+        )}
+      />
     ),
     [],
   );
@@ -107,7 +112,11 @@ const PlaySoundAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       <div className="row">
         <div className="field">
           <FileUploadField
-            label={<>Path {renderPathInfo}</>}
+            label={
+              <>
+                {t('Path')} {renderPathInfo}
+              </>
+            }
             value={payload.src}
             accept={ACCEPTED_FILE_TYPES['audio']}
             options={audioOptions}
@@ -119,7 +128,7 @@ const PlaySoundAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         </div>
         <div className="field">
           <Dropdown
-            label="Play Mode"
+            label={t('Play Mode')}
             value={payload.loop ? PLAY_MODE.LOOP : PLAY_MODE.PLAY_ONCE}
             options={PLAY_MODE_OPTIONS}
             onChange={handleChangePlayMode}
@@ -129,7 +138,7 @@ const PlaySoundAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       <div className="row">
         <div className="field volume">
           <RangeField
-            label="Volume"
+            label={t('Volume')}
             value={volumeFromAudioSource(value.volume)}
             onChange={handleChangeVolume}
             isValidValue={isValidVolume}
@@ -137,7 +146,11 @@ const PlaySoundAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
         </div>
         <div className="row">
           <CheckboxField
-            label={<>Global {renderGlobalInfo}</>}
+            label={
+              <>
+                {t('Global')} {renderGlobalInfo}
+              </>
+            }
             checked={!!payload.global}
             onChange={handleChangeGlobal}
           />

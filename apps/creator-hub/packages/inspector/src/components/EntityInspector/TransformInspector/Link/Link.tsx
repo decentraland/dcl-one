@@ -1,4 +1,5 @@
 import { useCallback, useRef } from 'react';
+import { t } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 import { ScaleOffIcon, ScaleOnIcon } from '../../../Icons/Design';
 
@@ -28,8 +29,8 @@ export function Link({ field, getInputProps }: Props) {
         type="button"
         className={cx('Link', { active: !!value })}
         aria-pressed={!!value}
-        aria-label="Scale proportionally"
-        title="Scale proportionally"
+        aria-label={t('Scale proportionally')}
+        title={t('Scale proportionally')}
         onClick={handleClick}
       >
         {value ? <ScaleOnIcon /> : <ScaleOffIcon />}

@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import { EditorHide, EditorShow } from '@dcl/one-ui';
 
 import type { WithSdkProps } from '../../../hoc/withSdk';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { CAMERA, PLAYER, ROOT } from '../../../lib/sdk/tree';
@@ -75,7 +76,7 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
       <div
         className="action-button"
         role="button"
-        aria-label={isEntityLocked ? 'Unlock item' : 'Lock item'}
+        aria-label={isEntityLocked ? t('Unlock item') : t('Lock item')}
         onClick={handleToggleLockComponent}
       >
         {isEntityLocked ? (
@@ -98,7 +99,7 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
       <div
         className="action-button"
         role="button"
-        aria-label={isEntityHidden ? 'Show item' : 'Hide item'}
+        aria-label={isEntityHidden ? t('Show item') : t('Hide item')}
         onClick={handleToggleHideComponent}
       >
         {/* Each eye is named by the action it offers. */}
@@ -141,7 +142,7 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
                     target="_blank"
                     rel="noopener"
                   >
-                    Learn more
+                    {t('Learn more')}
                   </a>
                 </>
               ) : null}
@@ -161,17 +162,19 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
       {isEntity && toggleVisibleButton()}
       {isPlayer &&
         infoTooltip(
-          'The player’s avatar. Nested items are fixed to the player’s position.',
+          t('The player’s avatar. Nested items are fixed to the player’s position.'),
           'https://docs.decentraland.org/creator/scene-editor/get-started/scene-editor-essentials#special-entities',
         )}
       {isCamera &&
         infoTooltip(
-          'The player’s camera. Nested items remain fixed to the camera’s position.',
+          t('The player’s camera. Nested items remain fixed to the camera’s position.'),
           'https://docs.decentraland.org/creator/scene-editor/get-started/scene-editor-essentials#special-entities',
         )}
       {isRoot &&
         infoTooltip(
-          'The root entity. All items in the scene are children of this entity. Open it to adjust the scene settings.',
+          t(
+            'The root entity. All items in the scene are children of this entity. Open it to adjust the scene settings.',
+          ),
           'https://docs.decentraland.org/creator/scenes-sdk7/kinds-of-projects/scene-metadata',
         )}
     </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { t } from '../../../../../lib/i18n';
 import { isValidIdentifier } from '../../../../../lib/sdk/operations/validators';
 import { DiamondPlus } from '../../DiamondPlus';
 import { usePopoverPosition } from '../../../../ui/usePopoverPosition';
@@ -55,11 +56,11 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
   const commitNew = useCallback(async () => {
     const trimmed = name.trim();
     if (!isValidIdentifier(trimmed)) {
-      setError('Not a valid name (letters, digits, _ ; no leading digit)');
+      setError(t('Not a valid name (letters, digits, _ ; no leading digit)'));
       return;
     }
     if (bindingSurface.variables.some(v => v.name === trimmed)) {
-      setError('Name already in use');
+      setError(t('Name already in use'));
       return;
     }
     const type = (KIND_TO_CODE_TYPES[field.kind] ?? ['string'])[0];
@@ -75,7 +76,7 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
       style={{ position: 'fixed', top: pos.top, left: pos.left }}
     >
       {items.length === 0 ? (
-        <div className="ui-designer-variable-picker-empty">No compatible variables.</div>
+        <div className="ui-designer-variable-picker-empty">{t('No compatible variables.')}</div>
       ) : null}
       {items.map(item => (
         <button
@@ -97,7 +98,7 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
             autoCorrect="off"
             autoCapitalize="off"
             value={name}
-            placeholder="Variable name"
+            placeholder={t('Variable name')}
             onChange={e => {
               setName(e.target.value);
               setError(undefined);
@@ -117,7 +118,7 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
             }`}
             onClick={() => void commitNew()}
           >
-            ADD
+            {t('ADD')}
           </button>
           {error ? <div className="ui-designer-variable-picker-error">{error}</div> : null}
         </div>
@@ -132,7 +133,7 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
           }}
         >
           <DiamondPlus />
-          Add new variable
+          {t('Add new variable')}
         </button>
       )}
     </div>,

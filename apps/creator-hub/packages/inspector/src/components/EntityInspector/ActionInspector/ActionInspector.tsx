@@ -12,6 +12,7 @@ import {
 } from '@dcl/asset-packs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { getComponentValue, useComponentValue } from '../../../hooks/sdk/useComponentValue';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
@@ -74,70 +75,70 @@ import type { Props } from './types';
 import './ActionInspector.css';
 
 const ActionMapOption: Record<string, string> = {
-  [ActionType.PLAY_ANIMATION]: 'Play Animation',
-  [ActionType.STOP_ANIMATION]: 'Stop Animation',
-  [ActionType.SET_STATE]: 'Set State',
-  [ActionType.START_TWEEN]: 'Start Tween',
-  [ActionType.SET_COUNTER]: 'Set Counter',
-  [ActionType.INCREMENT_COUNTER]: 'Increment Counter',
-  [ActionType.DECREASE_COUNTER]: 'Decrease Counter',
-  [ActionType.PLAY_SOUND]: 'Play Sound',
-  [ActionType.STOP_SOUND]: 'Stop Sound',
-  [ActionType.SET_VISIBILITY]: 'Set Visibility',
-  [ActionType.ATTACH_TO_PLAYER]: 'Attach to Player',
-  [ActionType.DETACH_FROM_PLAYER]: 'Detach from Player',
-  [ActionType.TELEPORT_PLAYER]: 'Teleport Player',
-  [ActionType.MOVE_PLAYER]: 'Move Player',
-  [ActionType.PLAY_DEFAULT_EMOTE]: 'Play Emote',
-  [ActionType.PLAY_CUSTOM_EMOTE]: 'Play Custom Emote',
-  [ActionType.OPEN_LINK]: 'Open Link',
-  [ActionType.PLAY_AUDIO_STREAM]: 'Play Audio Stream',
-  [ActionType.STOP_AUDIO_STREAM]: 'Stop Audio Stream',
-  [ActionType.PLAY_VIDEO_STREAM]: 'Play Video',
-  [ActionType.STOP_VIDEO_STREAM]: 'Stop Video',
-  [ActionType.SHOW_TEXT]: 'Show Text',
-  [ActionType.HIDE_TEXT]: 'Hide Text',
-  [ActionType.START_DELAY]: 'Start Delay',
-  [ActionType.STOP_DELAY]: 'Stop Delay',
-  [ActionType.START_LOOP]: 'Start Loop',
-  [ActionType.STOP_LOOP]: 'Stop Loop',
-  [ActionType.CLONE_ENTITY]: 'Clone',
-  [ActionType.SPAWN_ENTITY]: 'Spawn Entity',
-  [ActionType.LOAD_LEVEL]: 'Load Level',
-  [ActionType.UNLOAD_LEVEL]: 'Unload Level',
-  [ActionType.REMOVE_ENTITY]: 'Remove',
-  [ActionType.SHOW_IMAGE]: 'Show Image',
-  [ActionType.HIDE_IMAGE]: 'Hide Image',
-  [ActionType.FOLLOW_PLAYER]: 'Follow Player',
-  [ActionType.STOP_FOLLOWING_PLAYER]: 'Stop Following Player',
-  [ActionType.MOVE_PLAYER_HERE]: 'Move Player Here',
-  [ActionType.PLAYER_FACE_ITEM]: 'Player Face Item',
-  [ActionType.DAMAGE]: 'Damage',
-  [ActionType.PLACE_ON_PLAYER]: 'Place On Player',
-  [ActionType.ROTATE_AS_PLAYER]: 'Rotate As Player',
-  [ActionType.PLACE_ON_CAMERA]: 'Place On Camera',
-  [ActionType.ROTATE_AS_CAMERA]: 'Rotate As Camera',
-  [ActionType.SET_POSITION]: 'Set Position',
-  [ActionType.SET_ROTATION]: 'Set Rotation',
-  [ActionType.SET_SCALE]: 'Set Scale',
-  [ActionType.RANDOM]: 'Random Action',
-  [ActionType.BATCH]: 'Batch Actions',
-  [ActionType.HEAL_PLAYER]: 'Heal Player',
-  [ActionType.CLAIM_AIRDROP]: 'Claim Airdrop',
-  [ActionType.LIGHTS_ON]: 'Lights On',
-  [ActionType.LIGHTS_OFF]: 'Lights Off',
-  [ActionType.LIGHTS_MODIFY]: 'Lights Modify',
-  [ActionType.CHANGE_CAMERA]: 'Select Camera',
-  [ActionType.CHANGE_TEXT]: 'Change Text',
-  [ActionType.STOP_TWEEN]: 'Stop Tween',
-  [ActionType.SLIDE_TEXTURE]: 'Slide Texture',
-  [ActionType.FREEZE_PLAYER]: 'Freeze Player',
-  [ActionType.UNFREEZE_PLAYER]: 'Unfreeze Player',
-  [ActionType.CHANGE_COLLISIONS]: 'Change Collisions',
-  [ActionType.CHANGE_SKYBOX]: 'Change Skybox',
-  [ActionType.RESET_SKYBOX]: 'Reset Skybox',
-  [ActionType.LOG_TO_CONSOLE]: 'Log to Console',
-  [ActionType.DELETE]: 'Delete',
+  [ActionType.PLAY_ANIMATION]: t('Play Animation'),
+  [ActionType.STOP_ANIMATION]: t('Stop Animation'),
+  [ActionType.SET_STATE]: t('Set State'),
+  [ActionType.START_TWEEN]: t('Start Tween'),
+  [ActionType.SET_COUNTER]: t('Set Counter'),
+  [ActionType.INCREMENT_COUNTER]: t('Increment Counter'),
+  [ActionType.DECREASE_COUNTER]: t('Decrease Counter'),
+  [ActionType.PLAY_SOUND]: t('Play Sound'),
+  [ActionType.STOP_SOUND]: t('Stop Sound'),
+  [ActionType.SET_VISIBILITY]: t('Set Visibility'),
+  [ActionType.ATTACH_TO_PLAYER]: t('Attach to Player'),
+  [ActionType.DETACH_FROM_PLAYER]: t('Detach from Player'),
+  [ActionType.TELEPORT_PLAYER]: t('Teleport Player'),
+  [ActionType.MOVE_PLAYER]: t('Move Player'),
+  [ActionType.PLAY_DEFAULT_EMOTE]: t('Play Emote'),
+  [ActionType.PLAY_CUSTOM_EMOTE]: t('Play Custom Emote'),
+  [ActionType.OPEN_LINK]: t('Open Link'),
+  [ActionType.PLAY_AUDIO_STREAM]: t('Play Audio Stream'),
+  [ActionType.STOP_AUDIO_STREAM]: t('Stop Audio Stream'),
+  [ActionType.PLAY_VIDEO_STREAM]: t('Play Video'),
+  [ActionType.STOP_VIDEO_STREAM]: t('Stop Video'),
+  [ActionType.SHOW_TEXT]: t('Show Text'),
+  [ActionType.HIDE_TEXT]: t('Hide Text'),
+  [ActionType.START_DELAY]: t('Start Delay'),
+  [ActionType.STOP_DELAY]: t('Stop Delay'),
+  [ActionType.START_LOOP]: t('Start Loop'),
+  [ActionType.STOP_LOOP]: t('Stop Loop'),
+  [ActionType.CLONE_ENTITY]: t('Clone'),
+  [ActionType.SPAWN_ENTITY]: t('Spawn Entity'),
+  [ActionType.LOAD_LEVEL]: t('Load Level'),
+  [ActionType.UNLOAD_LEVEL]: t('Unload Level'),
+  [ActionType.REMOVE_ENTITY]: t('Remove'),
+  [ActionType.SHOW_IMAGE]: t('Show Image'),
+  [ActionType.HIDE_IMAGE]: t('Hide Image'),
+  [ActionType.FOLLOW_PLAYER]: t('Follow Player'),
+  [ActionType.STOP_FOLLOWING_PLAYER]: t('Stop Following Player'),
+  [ActionType.MOVE_PLAYER_HERE]: t('Move Player Here'),
+  [ActionType.PLAYER_FACE_ITEM]: t('Player Face Item'),
+  [ActionType.DAMAGE]: t('Damage'),
+  [ActionType.PLACE_ON_PLAYER]: t('Place On Player'),
+  [ActionType.ROTATE_AS_PLAYER]: t('Rotate As Player'),
+  [ActionType.PLACE_ON_CAMERA]: t('Place On Camera'),
+  [ActionType.ROTATE_AS_CAMERA]: t('Rotate As Camera'),
+  [ActionType.SET_POSITION]: t('Set Position'),
+  [ActionType.SET_ROTATION]: t('Set Rotation'),
+  [ActionType.SET_SCALE]: t('Set Scale'),
+  [ActionType.RANDOM]: t('Random Action'),
+  [ActionType.BATCH]: t('Batch Actions'),
+  [ActionType.HEAL_PLAYER]: t('Heal Player'),
+  [ActionType.CLAIM_AIRDROP]: t('Claim Airdrop'),
+  [ActionType.LIGHTS_ON]: t('Lights On'),
+  [ActionType.LIGHTS_OFF]: t('Lights Off'),
+  [ActionType.LIGHTS_MODIFY]: t('Lights Modify'),
+  [ActionType.CHANGE_CAMERA]: t('Select Camera'),
+  [ActionType.CHANGE_TEXT]: t('Change Text'),
+  [ActionType.STOP_TWEEN]: t('Stop Tween'),
+  [ActionType.SLIDE_TEXTURE]: t('Slide Texture'),
+  [ActionType.FREEZE_PLAYER]: t('Freeze Player'),
+  [ActionType.UNFREEZE_PLAYER]: t('Unfreeze Player'),
+  [ActionType.CHANGE_COLLISIONS]: t('Change Collisions'),
+  [ActionType.CHANGE_SKYBOX]: t('Change Skybox'),
+  [ActionType.RESET_SKYBOX]: t('Reset Skybox'),
+  [ActionType.LOG_TO_CONSOLE]: t('Log to Console'),
+  [ActionType.DELETE]: t('Delete'),
 };
 
 export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) => {
@@ -929,8 +930,8 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           <div className="row">
             <div className="field">
               <Dropdown
-                label="Select State"
-                placeholder="Select a State"
+                label={t('Select State')}
+                placeholder={t('Select a State')}
                 options={[...states.map(state => ({ label: state, value: state }))]}
                 value={getPartialPayload<ActionType.SET_STATE>(action)?.state}
                 onChange={e => handleChangeState(e, idx)}
@@ -954,7 +955,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           <div className="row">
             <div className="field">
               <TextField
-                label="Counter Value"
+                label={t('Counter Value')}
                 type="number"
                 value={getPartialPayload<ActionType.SET_COUNTER>(action)?.counter}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChangeCounter(e, idx)}
@@ -969,7 +970,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           <div className="row">
             <div className="field">
               <TextField
-                label="Amount"
+                label={t('Amount')}
                 type="number"
                 value={getPartialPayload<ActionType.INCREMENT_COUNTER>(action)?.amount}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChangeAmount(e, idx)}
@@ -984,7 +985,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           <div className="row">
             <div className="field">
               <TextField
-                label="Amount"
+                label={t('Amount')}
                 type="number"
                 value={getPartialPayload<ActionType.DECREASE_COUNTER>(action)?.amount}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChangeAmount(e, idx)}
@@ -1017,33 +1018,36 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           <div className="row">
             <div className="field">
               <Dropdown
-                label="Select an Anchor Point"
-                placeholder="Select an Anchor Point"
+                label={t('Select an Anchor Point')}
+                placeholder={t('Select an Anchor Point')}
                 options={[
-                  { value: AvatarAnchorPointType.AAPT_POSITION, label: 'Avatar Position' },
-                  { value: AvatarAnchorPointType.AAPT_NAME_TAG, label: 'Name Tag' },
-                  { value: AvatarAnchorPointType.AAPT_NECK, label: 'Neck' },
-                  { value: AvatarAnchorPointType.AAPT_SPINE, label: 'Spine' },
-                  { value: AvatarAnchorPointType.AAPT_SPINE1, label: 'Spine 1' },
-                  { value: AvatarAnchorPointType.AAPT_SPINE2, label: 'Spine 2' },
-                  { value: AvatarAnchorPointType.AAPT_HIP, label: 'Hip' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_SHOULDER, label: 'Left Shoulder' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_ARM, label: 'Left Arm' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_FOREARM, label: 'Left Forearm' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_HAND, label: 'Left Hand' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_HAND_INDEX, label: 'Left Hand Index' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_SHOULDER, label: 'Right Shoulder' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_ARM, label: 'Right Arm' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_FOREARM, label: 'Right Forearm' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_HAND, label: 'Right Hand' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_UP_LEG, label: 'Left Up Leg' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_LEG, label: 'Left Leg' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_FOOT, label: 'Left Foot' },
-                  { value: AvatarAnchorPointType.AAPT_LEFT_TOE_BASE, label: 'Left Toe Base' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_UP_LEG, label: 'Right Up Leg' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_LEG, label: 'Right Leg' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_FOOT, label: 'Right Foot' },
-                  { value: AvatarAnchorPointType.AAPT_RIGHT_TOE_BASE, label: 'Right Toe Base' },
+                  { value: AvatarAnchorPointType.AAPT_POSITION, label: t('Avatar Position') },
+                  { value: AvatarAnchorPointType.AAPT_NAME_TAG, label: t('Name Tag') },
+                  { value: AvatarAnchorPointType.AAPT_NECK, label: t('Neck') },
+                  { value: AvatarAnchorPointType.AAPT_SPINE, label: t('Spine') },
+                  { value: AvatarAnchorPointType.AAPT_SPINE1, label: t('Spine 1') },
+                  { value: AvatarAnchorPointType.AAPT_SPINE2, label: t('Spine 2') },
+                  { value: AvatarAnchorPointType.AAPT_HIP, label: t('Hip') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_SHOULDER, label: t('Left Shoulder') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_ARM, label: t('Left Arm') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_FOREARM, label: t('Left Forearm') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_HAND, label: t('Left Hand') },
+                  {
+                    value: AvatarAnchorPointType.AAPT_LEFT_HAND_INDEX,
+                    label: t('Left Hand Index'),
+                  },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_SHOULDER, label: t('Right Shoulder') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_ARM, label: t('Right Arm') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_FOREARM, label: t('Right Forearm') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_HAND, label: t('Right Hand') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_UP_LEG, label: t('Left Up Leg') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_LEG, label: t('Left Leg') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_FOOT, label: t('Left Foot') },
+                  { value: AvatarAnchorPointType.AAPT_LEFT_TOE_BASE, label: t('Left Toe Base') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_UP_LEG, label: t('Right Up Leg') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_LEG, label: t('Right Leg') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_FOOT, label: t('Right Foot') },
+                  { value: AvatarAnchorPointType.AAPT_RIGHT_TOE_BASE, label: t('Right Toe Base') },
                 ]}
                 value={getPartialPayload<ActionType.ATTACH_TO_PLAYER>(action)?.anchorPointId}
                 onChange={e => handleChangeAnchorPoint(e, idx)}
@@ -1229,9 +1233,11 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               <TextField
                 label={
                   <>
-                    Multiplier{' '}
+                    {t('Multiplier')}{' '}
                     <InfoTooltip
-                      text="Multiplier for healing amount. A value of 1 heals the player by the base amount, higher values heal more, lower values heal less."
+                      text={t(
+                        'Multiplier for healing amount. A value of 1 heals the player by the base amount, higher values heal more, lower values heal less.',
+                      )}
                       position="top center"
                     />
                   </>
@@ -1320,7 +1326,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           <div className="row">
             <div className="field">
               <TextField
-                label="Message"
+                label={t('Message')}
                 type="text"
                 value={getPartialPayload<ActionType.LOG_TO_CONSOLE>(action)?.message}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
@@ -1375,12 +1381,14 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
   return (
     <Container
-      label="Actions"
+      label={t('Actions')}
       className="ActionInspector"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Actions list the capabilities of entities, from playing animations to changing visibility. Customize or add new actions, which are activated by triggers."
+          text={t(
+            'Actions list the capabilities of entities, from playing animations to changing visibility. Customize or add new actions, which are activated by triggers.',
+          )}
           link="https://docs.decentraland.org/creator/scene-editor/interactivity/smart-items-advanced"
           type="help"
         />
@@ -1395,14 +1403,14 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
             <div className="row">
               <TextField
                 type="text"
-                label="Name"
+                label={t('Name')}
                 value={action.name}
                 onChange={e => handleChangeName(e, idx)}
                 autoSelect
               />
               <Dropdown
-                label="Select an Action"
-                placeholder="Select an Action"
+                label={t('Select an Action')}
+                placeholder={t('Select an Action')}
                 disabled={availableActions.length === 0}
                 options={availableActions
                   .map(availableAction => {
@@ -1429,13 +1437,13 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                 className="RemoveButton"
                 onClick={e => handleRemoveAction(e, idx)}
               >
-                <RemoveIcon /> Remove Action
+                <RemoveIcon /> {t('Remove Action')}
               </Button>
             </MoreOptionsMenu>
           </Block>
         );
       })}
-      <AddButton onClick={handleAddNewAction}>Add New Action</AddButton>
+      <AddButton onClick={handleAddNewAction}>{t('Add New Action')}</AddButton>
     </Container>
   );
 });

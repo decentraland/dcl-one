@@ -9,7 +9,6 @@ import type { BaseTabProps } from '../../types';
 
 const GeneralTab: React.FC<BaseTabProps> = ({ settings, updateSettings }) => {
   const labelId = useId();
-  const helpId = useId();
   const language = toLocale(settings.language);
 
   const handleLanguageChange = useCallback(
@@ -32,7 +31,6 @@ const GeneralTab: React.FC<BaseTabProps> = ({ settings, updateSettings }) => {
           className="SettingsSelect"
           menuClassName="SettingsSelectMenu"
           aria-labelledby={labelId}
-          aria-describedby={helpId}
           icon={<KeyboardArrowDownIcon />}
           value={language}
           renderValue={value => LANGUAGES[value].name}
@@ -60,13 +58,6 @@ const GeneralTab: React.FC<BaseTabProps> = ({ settings, updateSettings }) => {
             </SelectOption>
           ))}
         </Select>
-        <Text
-          variant="body2"
-          id={helpId}
-          className="SettingsHint"
-        >
-          {t('modal.app_settings.fields.language.help')}
-        </Text>
       </div>
     </div>
   );

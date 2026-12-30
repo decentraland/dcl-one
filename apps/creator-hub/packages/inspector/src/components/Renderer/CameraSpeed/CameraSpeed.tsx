@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import './CameraSpeed.css';
+import { t } from '../../../lib/i18n';
 import { cx as classNames } from '../../../lib/utils/cx';
 import { withSdk } from '../../../hoc/withSdk';
 
@@ -29,7 +30,7 @@ const CameraSpeed = withSdk(({ sdk }) => {
 
   return (
     <div className={classNames('CameraSpeed', { visible: visible, invisible: !visible })}>
-      Camera speed: {speed.toFixed(1)} m/s
+      {t('Camera speed: {speed} m/s', { speed: speed.toFixed(1) })}
     </div>
   );
 });

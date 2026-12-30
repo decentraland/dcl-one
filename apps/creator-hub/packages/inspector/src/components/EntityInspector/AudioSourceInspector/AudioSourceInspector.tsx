@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -71,12 +72,14 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="AudioSource"
+      label={t('AudioSource')}
       className={cx('AudioSource')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Enables the playback of sound in your scene. The item emits sound that originates from its location, from an .mp3 file in your scene project"
+          text={t(
+            'Enables the playback of sound in your scene. The item emits sound that originates from its location, from an .mp3 file in your scene project',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/sounds"
           type="help"
         />
@@ -88,30 +91,32 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       <Block>
         <FileUploadField
           {...audioClipUrl}
-          label="Path"
+          label={t('Path')}
           accept={ACCEPTED_FILE_TYPES['audio']}
           options={audioOptions}
           error={files && !isValid}
           isValidFile={isAudio}
         />
       </Block>
-      <Block label="Playback">
+      <Block label={t('Playback')}>
         <CheckboxField
-          label="Start playing"
+          label={t('Start playing')}
           checked={!!playing.value}
           {...playing}
         />
         <CheckboxField
-          label="Loop"
+          label={t('Loop')}
           checked={!!loop.value}
           {...loop}
         />
         <CheckboxField
           label={
             <>
-              Global{' '}
+              {t('Global')}{' '}
               <InfoTooltip
-                text="Plays at the same volume everywhere in the scene, no matter how far the player is from this item. When off, the sound comes from the item's position and fades with distance."
+                text={t(
+                  "Plays at the same volume everywhere in the scene, no matter how far the player is from this item. When off, the sound comes from the item's position and fades with distance.",
+                )}
                 type="help"
               />
             </>
@@ -123,7 +128,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       <Block className="volume">
         <RangeField
           {...volume}
-          label="Volume"
+          label={t('Volume')}
           isValidValue={isValidVolume}
         />
       </Block>
@@ -133,9 +138,11 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
           type="number"
           label={
             <>
-              Pitch{' '}
+              {t('Pitch')}{' '}
               <InfoTooltip
-                text="Playback speed multiplier that shifts the sound's pitch: 1 plays the original sound, 2 plays twice as fast (one octave higher), 0.5 plays half as fast (one octave lower)."
+                text={t(
+                  "Playback speed multiplier that shifts the sound's pitch: 1 plays the original sound, 2 plays twice as fast (one octave higher), 0.5 plays half as fast (one octave lower).",
+                )}
                 type="help"
               />
             </>

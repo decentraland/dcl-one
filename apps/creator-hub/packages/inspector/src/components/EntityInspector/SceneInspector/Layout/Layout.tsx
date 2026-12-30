@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
 import { areConnected } from '@dcl/ecs';
 
+import { t } from '../../../../lib/i18n';
 import { Dropdown } from '../../../ui';
 import { Block } from '../../../Block';
 import { Button } from '../../../Button';
@@ -101,13 +102,13 @@ function Layout({ value, onChange }: Props) {
   }, [numberOfCoords, enabledCoords, base]);
 
   const title = useMemo(() => {
-    if (mode === Mode.ADVANCED) return 'Set Coordinates';
+    if (mode === Mode.ADVANCED) return t('Set Coordinates');
     return `${numberOfCoords} Parcel${numberOfCoords === 1 ? '' : 's'}`;
   }, [numberOfCoords, mode]);
 
   const instruction = useMemo(() => {
-    if (mode === Mode.ADVANCED) return 'Type in the layout coordinates you want to deploy';
-    return 'Click individual tiles to exclude/include them from the layout';
+    if (mode === Mode.ADVANCED) return t('Type in the layout coordinates you want to deploy');
+    return t('Click individual tiles to exclude/include them from the layout');
   }, [mode]);
 
   return (
@@ -140,17 +141,17 @@ function Layout({ value, onChange }: Props) {
       ) : (
         <>
           <Block
-            label="Grid Size"
+            label={t('Grid Size')}
             className="grid"
           >
             <Dropdown
-              label="Rows"
+              label={t('Rows')}
               value={getOption(axisLengths.y)}
               options={TILE_OPTIONS}
               onChange={handleGridChange('y')}
             />
             <Dropdown
-              label="Columns"
+              label={t('Columns')}
               value={getOption(axisLengths.x)}
               options={TILE_OPTIONS}
               onChange={handleGridChange('x')}
@@ -160,7 +161,7 @@ function Layout({ value, onChange }: Props) {
               size="sm"
               onClick={handleModeChange(Mode.ADVANCED)}
             >
-              Set Coordinates (Advanced)
+              {t('Set Coordinates (Advanced)')}
             </Button>
             <Button
               variant="primary"
@@ -169,11 +170,11 @@ function Layout({ value, onChange }: Props) {
               onClick={applyCurrentState}
               disabled={!!gridError}
             >
-              Apply Layout
+              {t('Apply Layout')}
             </Button>
           </Block>
           <Block className="limitations">
-            <span>About Scene Limitations</span>
+            <span>{t('About Scene Limitations')}</span>
             <a
               href="https://docs.decentraland.org/creator/scenes-sdk7/optimizing/scene-limitations"
               target="_blank"

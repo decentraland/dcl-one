@@ -1,4 +1,5 @@
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../lib/i18n';
 import { getCodeParser } from '../../../lib/logic/code-parser';
 import { YGPT_ABSOLUTE, YGPT_RELATIVE } from '../../../lib/sdk/ui-transform-constants';
 import { store as reduxStore } from '../../../redux/store';
@@ -240,6 +241,7 @@ export function widgetJsx(
     jsx = jsx.replace('uiTransform={{ ', `uiTransform={{ ${freePositionFields(pos)}, `);
   }
   if (!named) return jsx;
+  // untranslated: names go into the code of the scene
   const kind: WidgetKind = preset === 'image' ? 'Image' : type === 'UiEntity' ? 'Container' : type;
   return withNodeName(jsx, uniqueName(kind, collectNodeLabels(state.parsed?.root)));
 }
@@ -248,7 +250,10 @@ export function widgetJsx(
 export function guardImportName(name: string, from?: string): boolean {
   if (!state.program || !importClashes(state.program as any, name, from)) return true;
   set({
-    error: `Can't add ${name} here: this file already uses that name for something else. Rename it in the code first.`,
+    error: t(
+      "Can't add {name} here: this file already uses that name for something else. Rename it in the code first.",
+      { name },
+    ),
   });
   return false;
 }
@@ -357,7 +362,11 @@ export async function spliceInsertComponentUnlocked(
   const nested = await rendersFile(componentName, filename);
   // The check reads files: meanwhile the open one may have been reloaded, or another one opened.
   if (state.filename !== filename || state.source !== source) {
-    set({ error: `${componentName} was not added: the file changed meanwhile. Try again.` });
+    set({
+      error: t('{componentName} was not added: the file changed meanwhile. Try again.', {
+        componentName,
+      }),
+    });
     return;
   }
   if (nested) {

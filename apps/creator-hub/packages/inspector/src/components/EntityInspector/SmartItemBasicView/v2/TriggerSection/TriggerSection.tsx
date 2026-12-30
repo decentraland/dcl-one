@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo } from 'react';
 import type { Entity } from '@dcl/ecs';
 import type { Action, Trigger, TriggerAction, TriggerCondition } from '@dcl/asset-packs';
+import { t } from '../../../../../lib/i18n';
 import { withSdk } from '../../../../../hoc/withSdk';
 import { getComponentValue, useComponentValue } from '../../../../../hooks/sdk/useComponentValue';
 import { useComponentsWith } from '../../../../../hooks/sdk/useComponentsWith';
@@ -220,7 +221,7 @@ const TriggerSection = withSdk<TriggerSectionProps>(({ sdk, entity, label, basic
               onChange={e => handleChangeEntity(e, idx, trigger)}
             />
             <Dropdown
-              placeholder="Action"
+              placeholder={t('Action')}
               options={actions}
               value={action.name}
               searchable
@@ -230,7 +231,7 @@ const TriggerSection = withSdk<TriggerSectionProps>(({ sdk, entity, label, basic
           <div className="RightMenu">
             <MoreOptionsMenu>
               <RemoveButton onClick={e => handleRemoveAction(e, idx, trigger)}>
-                Remove Action
+                {t('Remove Action')}
               </RemoveButton>
             </MoreOptionsMenu>
           </div>
@@ -256,12 +257,12 @@ const TriggerSection = withSdk<TriggerSectionProps>(({ sdk, entity, label, basic
 
   return (
     <Container
-      label={label || 'Trigger Actions'}
+      label={label || t('Trigger Actions')}
       border
     >
       <div className="TriggerActionContainer">
         {trigger.actions.map(renderAction)}
-        <AddButton onClick={_e => handleAddAction(trigger)}>Assign Action</AddButton>
+        <AddButton onClick={_e => handleAddAction(trigger)}>{t('Assign Action')}</AddButton>
       </div>
     </Container>
   );

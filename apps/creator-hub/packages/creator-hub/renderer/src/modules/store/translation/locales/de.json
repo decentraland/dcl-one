@@ -156,8 +156,8 @@
       },
       "retry": "Wiederholen",
       "revert": "KI-Änderungen zurücknehmen",
-      "revert_blocked": "Rückgängig machen nicht möglich: Eine andere KI-App hat die Szene danach geändert, und ihre Änderungen würden jetzt ebenfalls entfernt. Nutze stattdessen „Undo“ im Editor.",
-      "revert_failed": "Die KI-Änderungen konnten nicht rückgängig gemacht werden. Nutze stattdessen „Undo“ im Editor.",
+      "revert_blocked": "Rückgängig machen nicht möglich: Eine andere KI-App hat die Szene danach geändert, und ihre Änderungen würden jetzt ebenfalls entfernt. Nutze stattdessen „Rückgängig“ im Editor.",
+      "revert_failed": "Die KI-Änderungen konnten nicht rückgängig gemacht werden. Nutze stattdessen „Rückgängig“ im Editor.",
       "selection": "Auswahl: {names}",
       "selection_clear": "Leeren",
       "asset_mention": "Asset: {name}",
@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "Sprache",
-          "help": "Der Szeneneditor ist nur auf Englisch verfügbar."
+          "label": "Sprache"
         },
         "scenes_folder": {
           "label": "Szenenordner",
@@ -987,7 +986,7 @@
       "smart_items_partly_updated": "{count, plural, one {# Smart Item wurde} other {# Smart Items wurden}} aktualisiert, und {failed, plural, one {# konnte nicht heruntergeladen werden. Es hat noch die alte Version} other {# konnten nicht heruntergeladen werden. Sie haben noch die alte Version}}.",
       "smart_items_up_to_date": "Die Smart Items in dieser Szene sind bereits auf dem neuesten Stand.",
       "smart_items_update_failed": "Die Smart Items konnten nicht aktualisiert werden. An deiner Szene hat sich nichts geändert.",
-      "smart_items_half_updated": "Die Aktualisierung der Smart Items ist mittendrin fehlgeschlagen, und einige ihrer Dateien haben sich möglicherweise geändert. Nutze „Undo“ oder lösche diese Items und füge sie erneut hinzu.",
+      "smart_items_half_updated": "Die Aktualisierung der Smart Items ist mittendrin fehlgeschlagen, und einige ihrer Dateien haben sich möglicherweise geändert. Nutze „Rückgängig“ oder lösche diese Items und füge sie erneut hinzu.",
       "installing_dependencies": "Abhängigkeiten werden installiert...",
       "installing_dependencies_failed": "Abhängigkeiten konnten nicht installiert werden",
       "invalid_scenes_folder": "Ungültiger Szenenordner. Bitte lege in den Einstellungen einen gültigen Szenenordner fest, bevor du eine Szene erstellst.",

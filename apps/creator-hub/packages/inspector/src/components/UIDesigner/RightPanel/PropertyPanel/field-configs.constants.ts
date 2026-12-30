@@ -1,3 +1,4 @@
+import { t } from '../../../../lib/i18n';
 import { flattenedToErgonomicPath } from '../../code/transform-patch';
 import type { EnumOption, FieldKind } from './field-configs.types';
 
@@ -60,51 +61,51 @@ export const DROPDOWN = 'core::UiDropdown';
 export const UI_EVENTS = 'ui::events';
 
 export const FLEX_DIRECTION_OPTIONS: EnumOption[] = [
-  { value: 0, label: 'Row' },
-  { value: 1, label: 'Column' },
-  { value: 2, label: 'Column reverse' },
-  { value: 3, label: 'Row reverse' },
+  { value: 0, label: t('Row') },
+  { value: 1, label: t('Column') },
+  { value: 2, label: t('Column reverse') },
+  { value: 3, label: t('Row reverse') },
 ];
 
 export const JUSTIFY_CONTENT_OPTIONS: EnumOption[] = [
-  { value: 0, label: 'Flex start' },
-  { value: 1, label: 'Center' },
-  { value: 2, label: 'Flex end' },
-  { value: 3, label: 'Space between' },
-  { value: 4, label: 'Space around' },
-  { value: 5, label: 'Space evenly' },
+  { value: 0, label: t('Flex start') },
+  { value: 1, label: t('Center') },
+  { value: 2, label: t('Flex end') },
+  { value: 3, label: t('Space between') },
+  { value: 4, label: t('Space around') },
+  { value: 5, label: t('Space evenly') },
 ];
 
 export const ALIGN_OPTIONS: EnumOption[] = [
-  { value: 0, label: 'Auto' },
-  { value: 1, label: 'Flex start' },
-  { value: 2, label: 'Center' },
-  { value: 3, label: 'Flex end' },
-  { value: 4, label: 'Stretch' },
-  { value: 5, label: 'Baseline' },
-  { value: 6, label: 'Space between' },
-  { value: 7, label: 'Space around' },
+  { value: 0, label: t('Auto') },
+  { value: 1, label: t('Flex start') },
+  { value: 2, label: t('Center') },
+  { value: 3, label: t('Flex end') },
+  { value: 4, label: t('Stretch') },
+  { value: 5, label: t('Baseline') },
+  { value: 6, label: t('Space between') },
+  { value: 7, label: t('Space around') },
 ];
 
 export const DISPLAY_OPTIONS: EnumOption[] = [
-  { value: 0, label: 'Flex' },
-  { value: 1, label: 'None' },
+  { value: 0, label: t('Flex') },
+  { value: 1, label: t('None') },
 ];
 
 export const FLEX_WRAP_OPTIONS: EnumOption[] = [
-  { value: 0, label: 'No wrap' },
-  { value: 1, label: 'Wrap' },
-  { value: 2, label: 'Wrap reverse' },
+  { value: 0, label: t('No wrap') },
+  { value: 1, label: t('Wrap') },
+  { value: 2, label: t('Wrap reverse') },
 ];
 
 export const FONT_OPTIONS: EnumOption[] = [
-  { value: 0, label: 'Sans serif' },
-  { value: 1, label: 'Serif' },
-  { value: 2, label: 'Monospace' },
+  { value: 0, label: t('Sans serif') },
+  { value: 1, label: t('Serif') },
+  { value: 2, label: t('Monospace') },
 ];
 
 export const TEXTURE_MODE_OPTIONS: EnumOption[] = [
-  { value: 1, label: 'Crop' },
-  { value: 0, label: 'Sliced' },
-  { value: 2, label: 'Stretched' },
+  { value: 1, label: t('Crop') },
+  { value: 0, label: t('Sliced') },
+  { value: 2, label: t('Stretched') },
 ];

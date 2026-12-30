@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 
+import { t } from '../../../../lib/i18n';
 import { useAssetOptions } from '../../../../hooks/useAssetOptions';
 import ImportAsset from '../../../ImportAsset';
 import type { TreeNode } from '../../../ProjectAssetExplorer/ProjectView';
@@ -21,7 +22,7 @@ const hasExtension = (path: string, extensions: string[]) =>
   extensions.some(extension => path.toLowerCase().endsWith(extension));
 
 // Picking it stores '', the value the script reads as "no file" (the Skybox's regular sky).
-const NONE_OPTION = { label: 'None', value: '' };
+const NONE_OPTION = { label: t('None'), value: '' };
 
 // A string param tagged `@format image` (or audio, video, model): picks a scene file of that kind
 // from a dropdown, the file tree or the disk, as the Material texture and AudioSource fields do.
@@ -43,7 +44,7 @@ export function FileParamField({ label, value, format, error, disabled, onChange
       accept={accept}
       options={options}
       isValidFile={isValidFile}
-      error={value && !hasExtension(value, accept) ? 'Invalid file type' : error}
+      error={value && !hasExtension(value, accept) ? t('Invalid file type') : error}
       onChange={e => onChange(e.target.value)}
     />
   );

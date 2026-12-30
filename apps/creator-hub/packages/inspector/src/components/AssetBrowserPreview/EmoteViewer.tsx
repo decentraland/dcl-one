@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MdPause, MdPlayArrow, MdRepeat } from 'react-icons/md';
 import { PreviewEmoteEventType } from '@dcl/schemas';
 import type { PreviewEmote } from '@dcl/schemas';
+import { t } from '../../lib/i18n';
 import { toEmoteWithBlobs } from '../AssetPreview/utils';
 import { WearablePreview, isPreviewMessage } from '../WearablePreview';
 import type { PreviewController } from '../WearablePreview';
@@ -215,16 +216,16 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
       {!loaded && !failed && <div className="PreviewPane-spinner" />}
       {failed && !loaded && (
         <div className="PreviewPane-placeholder EmoteViewer-failed">
-          <span>Avatar preview unavailable</span>
+          <span>{t('Avatar preview unavailable')}</span>
         </div>
       )}
-      <span className="EmoteViewer-badge">Emote · previewed on avatar</span>
+      <span className="EmoteViewer-badge">{t('Emote · previewed on avatar')}</span>
       {loaded && length > 0 && (
         <div className="EmoteViewer-timeline">
           <button
             onClick={togglePlay}
-            title={playing ? 'Pause' : 'Play'}
-            aria-label={playing ? 'Pause animation' : 'Play animation'}
+            title={playing ? t('Pause') : t('Play')}
+            aria-label={playing ? t('Pause animation') : t('Play animation')}
           >
             {playing ? <MdPause /> : <MdPlayArrow />}
           </button>
@@ -235,7 +236,7 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
             step={0.01}
             value={Math.min(time, length)}
             onChange={event => scrub(Number(event.target.value))}
-            aria-label="Animation position"
+            aria-label={t('Animation position')}
             style={
               { '--progress': `${(Math.min(time, length) / length) * 100}%` } as React.CSSProperties
             }
@@ -246,8 +247,8 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
           <button
             className={loop ? 'active' : ''}
             onClick={toggleLoop}
-            title={loop ? 'Loop on' : 'Loop off'}
-            aria-label="Toggle loop"
+            title={loop ? t('Loop on') : t('Loop off')}
+            aria-label={t('Toggle loop')}
             aria-pressed={loop}
           >
             <MdRepeat />

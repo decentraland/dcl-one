@@ -1,5 +1,6 @@
 import { TbMountain } from 'react-icons/tb';
 
+import { t } from '../../i18n';
 import { TerrainPanel } from '../../../components/EditorTools/TerrainPanel';
 import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { EditorTool } from '../types';
@@ -45,7 +46,7 @@ export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
       catalog: true,
     },
   },
-  label: 'Terrain',
+  label: t('Terrain'),
   icon: TbMountain,
   experimental: true,
   activate: startTerrainSession,

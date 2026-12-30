@@ -1,5 +1,6 @@
 import type { ToolOverlayShape } from '../../../renderer/types';
 import type { TerrainField } from '../field';
+import { t } from '../../../i18n';
 import { CELL_HOLE } from '../field';
 import { halfWeightRadius } from '../brush';
 import { effectiveLayerAt, slopeAt } from '../effective';
@@ -135,12 +136,14 @@ export function installCursor(shared: Shared): void {
 
   const waterBlock: Shared['waterBlock'] = (point, water, from = point) => {
     if (shared.bareParcelAt(point)) return NO_TERRAIN_HINT;
-    if (!water) return 'No room for water here: the ground is at the scene’s height limit.';
+    if (!water) return t('No room for water here: the ground is at the scene’s height limit.');
     const over = waterOver(from);
     // Open water spreads over all the lower ground, so under or over other water it makes a
     // second sheet. A hollow may still be filled higher than the water in it.
     const again = water.open ? over > -Infinity : over >= water.level - 0.01;
-    return again ? 'This water is already here. Change its level or look in More settings.' : null;
+    return again
+      ? t('This water is already here. Change its level or look in More settings.')
+      : null;
   };
 
   const drawCursor = () => {
@@ -349,7 +352,7 @@ export function installCursor(shared: Shared): void {
     return {
       height: Math.round(point.y * 100) / 100,
       slope: Math.round(slopeAt(shared.field, point.x, point.z)),
-      layer: hole ? 'Hole' : (shared.settings.layers[layer]?.name ?? ''),
+      layer: hole ? t('Hole') : (shared.settings.layers[layer]?.name ?? ''),
     };
   };
 

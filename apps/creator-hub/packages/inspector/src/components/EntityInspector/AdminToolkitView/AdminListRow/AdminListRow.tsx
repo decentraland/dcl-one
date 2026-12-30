@@ -1,6 +1,7 @@
 import React from 'react';
 import { VscTrash as RemoveIcon } from 'react-icons/vsc';
 
+import { t } from '../../../../lib/i18n';
 import { Block } from '../../../Block';
 import { Button } from '../../../Button';
 import MoreOptionsMenu from '../../MoreOptionsMenu';
@@ -26,7 +27,7 @@ const AdminListRow: React.FC<React.PropsWithChildren<Props>> = ({ index, onRemov
           className="RemoveButton"
           onClick={onRemove}
         >
-          <RemoveIcon /> Remove
+          <RemoveIcon /> {t('Remove')}
         </Button>
       </MoreOptionsMenu>
     </div>

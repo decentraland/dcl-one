@@ -4,6 +4,7 @@ import { ComponentName } from '@dcl/asset-packs';
 
 import type { Component } from '../../lib/sdk/components';
 import type { SdkContextValue } from '../../lib/sdk/context';
+import { t } from '../../lib/i18n';
 import { isResettable } from '../../lib/sdk/operations/reset-component';
 import { getDataLayerInterface } from '../../redux/data-layer';
 import { readScript } from '../../components/EntityInspector/ScriptInspector/utils';
@@ -143,10 +144,15 @@ export const useComponentClipboard = <T>(
         value: normalized,
       };
       await writeClipboard(JSON.stringify(payload, null, 2));
-      await pushNotification('success', `${getDisplayName(component.componentName)} values copied`);
+      await pushNotification(
+        'success',
+        t('{componentName} values copied', {
+          componentName: getDisplayName(component.componentName),
+        }),
+      );
     } catch (error) {
       console.error('Failed to copy component values', error);
-      await pushNotification('error', 'Failed to copy values');
+      await pushNotification('error', t('Failed to copy values'));
     }
   }, [target, component, pushNotification]);
 
@@ -174,25 +180,34 @@ export const useComponentClipboard = <T>(
     const targetName = getDisplayName(component.componentName);
 
     if (!parsed) {
-      await pushNotification('error', `Clipboard does not contain ${targetName} values`);
+      await pushNotification(
+        'error',
+        t('Clipboard does not contain {targetName} values', { targetName }),
+      );
       return;
     }
 
     if (parsed[CLIPBOARD_TAG] !== component.componentName) {
       const sourceName = getDisplayName(parsed[CLIPBOARD_TAG]);
-      await pushNotification('error', `Cannot paste ${sourceName} values into ${targetName}`);
+      await pushNotification(
+        'error',
+        t('Cannot paste {sourceName} values into {targetName}', { sourceName, targetName }),
+      );
       return;
     }
 
     if (!isLastWriteWinComponent(component)) {
-      await pushNotification('error', `Paste not supported for ${targetName}`);
+      await pushNotification('error', t('Paste not supported for {targetName}', { targetName }));
       return;
     }
 
     const value = stripTreePointers(component.componentName, parsed.value) as T;
 
     if (!matchesSchemaShape(value, component.schema.create())) {
-      await pushNotification('error', `Cannot paste malformed ${targetName} values`);
+      await pushNotification(
+        'error',
+        t('Cannot paste malformed {targetName} values', { targetName }),
+      );
       return;
     }
 
@@ -202,10 +217,10 @@ export const useComponentClipboard = <T>(
         sdk.operations.updateValue(lwwComponent, entity, value as Partial<T>);
       }
       await sdk.operations.dispatch();
-      await pushNotification('success', `${targetName} values pasted`);
+      await pushNotification('success', t('{targetName} values pasted', { targetName }));
     } catch (error) {
       console.error('Failed to paste component values', error);
-      await pushNotification('error', 'Failed to paste values');
+      await pushNotification('error', t('Failed to paste values'));
     }
   }, [target, component, sdk, pushNotification]);
 
@@ -224,10 +239,10 @@ export const useComponentClipboard = <T>(
         for (const entity of entities) sdk.operations.resetComponent(entity, component);
       }
       await sdk.operations.dispatch();
-      await pushNotification('success', `${targetName} values reset`);
+      await pushNotification('success', t('{targetName} values reset', { targetName }));
     } catch (error) {
       console.error('Failed to reset component values', error);
-      await pushNotification('error', 'Failed to reset values');
+      await pushNotification('error', t('Failed to reset values'));
     }
   }, [target, component, sdk, pushNotification]);
 

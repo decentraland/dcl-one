@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavbarPhotos } from '@dcl/one-ui';
+import { t } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 
 import { useAssetUrl } from '../../../../hooks/useAssetUrl';
@@ -18,13 +19,12 @@ import './ThumbnailPreview.css';
 const DOCS_URL =
   'https://docs.decentraland.org/creator/scenes-sdk7/kinds-of-projects/scene-metadata#scene-thumbnail';
 
-const GUIDANCE =
-  `Use a .png or .jpg image with a 16:9 aspect ratio, ideally ${THUMBNAIL_RECOMMENDED_WIDTH}×${THUMBNAIL_RECOMMENDED_HEIGHT}px. ` +
-  'Other aspect ratios are not accepted. Some parts of the platform show only the central square ' +
-  `(${THUMBNAIL_RECOMMENDED_HEIGHT}×${THUMBNAIL_RECOMMENDED_HEIGHT} of a ${THUMBNAIL_RECOMMENDED_WIDTH}×${THUMBNAIL_RECOMMENDED_HEIGHT} image): ` +
-  'the shaded sides are cut off there, so keep text and logos out of them.';
+const GUIDANCE = t(
+  'Use a .png or .jpg image with a 16:9 aspect ratio, ideally {width}×{height}px. Other aspect ratios are not accepted. Some parts of the platform show only the central square ({height}×{height} of a {width}×{height} image): the shaded sides are cut off there, so keep text and logos out of them.',
+  { width: THUMBNAIL_RECOMMENDED_WIDTH, height: THUMBNAIL_RECOMMENDED_HEIGHT },
+);
 
-const LOAD_ERROR = 'The thumbnail image could not be loaded.';
+const LOAD_ERROR = t('The thumbnail image could not be loaded.');
 
 type InfoProps = {
   /** The loaded image's size, when there is one. */
@@ -36,12 +36,16 @@ export const ThumbnailInfo: React.FC<InfoProps> = ({ dimensions }) => (
   <InfoTooltip
     text={
       dimensions
-        ? `${GUIDANCE} This image is ${dimensions.width} × ${dimensions.height}px.`
+        ? t('{GUIDANCE} This image is {width} × {height}px.', {
+            GUIDANCE,
+            width: dimensions.width,
+            height: dimensions.height,
+          })
         : GUIDANCE
     }
     link={DOCS_URL}
     type="help"
-    label="Thumbnail format"
+    label={t('Thumbnail format')}
   />
 );
 
@@ -89,7 +93,7 @@ const ThumbnailPreviewComponent: React.FC<Props> = ({ path, onDimensionsChange }
         {url && !failed ? (
           <img
             src={url}
-            alt="Scene thumbnail"
+            alt={t('Scene thumbnail')}
             onLoad={handleLoad}
             onError={handleError}
           />

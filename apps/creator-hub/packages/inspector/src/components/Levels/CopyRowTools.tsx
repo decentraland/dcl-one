@@ -2,11 +2,12 @@ import React from 'react';
 import type { Entity } from '@dcl/ecs';
 import { TbLogin2 } from 'react-icons/tb';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 import { findCopy } from '../../lib/sdk/levels';
 import { cx } from '../../lib/utils/cx';
 import { useLevels } from './context';
-import { countOf } from './labels';
+
 import { useCopyRow } from './useOverview';
 
 import styles from './CopyRowTools.module.css';
@@ -27,8 +28,12 @@ export const CopyRowTools = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
         <span
           className={styles.changes}
           role="img"
-          aria-label={`${countOf(changes, 'change')} on this copy only`}
-          title={`${countOf(changes, 'change')} on this copy only`}
+          aria-label={t('{count, plural, one {# change} other {# changes}} on this copy only', {
+            count: changes,
+          })}
+          title={t('{count, plural, one {# change} other {# changes}} on this copy only', {
+            count: changes,
+          })}
         >
           <span className={styles.dot} />
           {isCopy && changes}
@@ -38,8 +43,8 @@ export const CopyRowTools = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
         <button
           type="button"
           className={styles.open}
-          aria-label="Open level"
-          title="Open level (Enter)"
+          aria-label={t('Open level')}
+          title={t('Open level (Enter)')}
           onClick={event => {
             // The row would select the copy.
             event.stopPropagation();

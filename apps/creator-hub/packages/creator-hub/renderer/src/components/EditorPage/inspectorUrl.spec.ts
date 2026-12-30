@@ -9,6 +9,7 @@ import type { InspectorUrlInput } from './inspectorUrl';
 function baseInput(overrides: Partial<InspectorUrlInput> = {}): InspectorUrlInput {
   return {
     inspectorPort: 8000,
+    locale: 'en',
     useBevy: false,
     supportsUiDesigner: true,
     bevyRealm: null,
@@ -51,6 +52,10 @@ describe('buildInspectorUrl', () => {
     it('should identify the host application to analytics', () => {
       expect(buildParams().get('segmentAppId')).toBe('creator-hub');
     });
+  });
+
+  it('should tell the inspector the language of the app', () => {
+    expect(buildParams({ locale: 'ja' }).get('locale')).toBe('ja');
   });
 
   describe("when the scene's sdk does not support the UI designer", () => {

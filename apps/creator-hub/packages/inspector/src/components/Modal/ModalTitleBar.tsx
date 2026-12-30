@@ -1,5 +1,7 @@
 import { IoClose } from 'react-icons/io5';
 
+import { t } from '../../lib/i18n';
+
 type Props = {
   title: string;
   onClose: () => void;
@@ -15,7 +17,7 @@ export function ModalTitleBar({ title, onClose, closeDisabled }: Props) {
       <button
         type="button"
         className="CloseButton"
-        aria-label="Close"
+        aria-label={t('Close')}
         onClick={onClose}
         disabled={closeDisabled}
       >

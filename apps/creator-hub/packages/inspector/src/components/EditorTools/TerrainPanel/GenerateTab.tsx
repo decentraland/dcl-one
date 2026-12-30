@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { Button } from '../../Button';
 import { CheckboxField, RangeField } from '../../ui';
 import type { GenerateRecipe, GreyImage, HeightPicture } from '../../../lib/tools/terrain/generate';
@@ -43,16 +44,16 @@ const ApplyBar: React.FC<{
       disabled={busy || !canApply}
       onClick={onApply}
     >
-      Apply
+      {t('Apply')}
     </Button>
-    <Hint label="Back to the other ways to make ground; the ground stays as it was">
+    <Hint label={t('Back to the other ways to make ground; the ground stays as it was')}>
       <Button
         variant="secondary"
         size="sm"
         disabled={busy}
         onClick={onCancel}
       >
-        Cancel
+        {t('Cancel')}
       </Button>
     </Hint>
   </div>
@@ -78,7 +79,7 @@ const HillsForm: React.FC<Props & { busy: boolean; close(): void }> = ({
   return (
     <div className={styles.layerEditor}>
       <RangeField
-        label="Height (m)"
+        label={t('Height (m)')}
         min={0.5}
         max={top}
         step={0.5}
@@ -86,7 +87,7 @@ const HillsForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         onChange={e => set({ height: numberOf(e) })}
       />
       <RangeField
-        label="Hill size (m)"
+        label={t('Hill size (m)')}
         min={4}
         max={96}
         step={2}
@@ -94,7 +95,7 @@ const HillsForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         onChange={e => set({ size: numberOf(e) })}
       />
       <RangeField
-        label="Roughness"
+        label={t('Roughness')}
         min={0}
         max={0.8}
         step={0.05}
@@ -102,7 +103,7 @@ const HillsForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         onChange={e => set({ roughness: numberOf(e) })}
       />
       <RangeField
-        label="Base (m)"
+        label={t('Base (m)')}
         min={0}
         max={Math.max(0, top - recipe.height)}
         step={0.5}
@@ -114,7 +115,7 @@ const HillsForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         size="sm"
         onClick={() => set({ seed: 1 + Math.floor(Math.random() * 9999) })}
       >
-        Randomize
+        {t('Randomize')}
       </Button>
       <ApplyBar
         busy={busy}
@@ -146,7 +147,7 @@ const PictureCanvas: React.FC<{ picture: HeightPicture }> = ({ picture }) => {
       width={picture.width}
       height={picture.height}
       role="img"
-      aria-label="The terrain the heightmap gives, seen from above"
+      aria-label={t('The terrain the heightmap gives, seen from above')}
     />
   );
 };
@@ -158,7 +159,7 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
   close,
 }) => {
   const top = Math.max(1, Math.floor(state.maxHeight));
-  const picker = useImagePicker('Heightmap image', file => void open(file));
+  const picker = useImagePicker(t('Heightmap image'), file => void open(file));
   const [image, setImage] = useState<{ grey: GreyImage; name: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [settings, setSettings] = useState({
@@ -205,11 +206,14 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
           size="sm"
           onClick={picker.open}
         >
-          {image ? 'Choose another…' : 'Choose an image…'}
+          {image ? t('Choose another…') : t('Choose an image…')}
         </Button>
         {image && <span className={styles.hint}>{image.name}</span>}
         <Info
-          text={`Black is the lowest ground and white the highest; the image's top is the scene's north. A 16-bit greyscale PNG gives the smoothest slopes; JPEG and WebP are read at 8 bits. Up to ${MAX_HEIGHTMAP_SIDE} pixels a side. Heights stop at this scene's limit of ${state.maxHeight.toFixed(1)} m.`}
+          text={t(
+            "Black is the lowest ground and white the highest; the image's top is the scene's north. A 16-bit greyscale PNG gives the smoothest slopes; JPEG and WebP are read at 8 bits. Up to {MAX_HEIGHTMAP_SIDE} pixels a side. Heights stop at this scene's limit of {maxHeight} m.",
+            { MAX_HEIGHTMAP_SIDE, maxHeight: state.maxHeight.toFixed(1) },
+          )}
         />
       </div>
       {picker.input}
@@ -218,13 +222,15 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         <figure className={styles.heightmapPreview}>
           <PictureCanvas picture={state.generatePicture} />
           <figcaption className={styles.hint}>
-            What applying gives, seen from above with north up. Clear areas are outside the scene.
+            {t(
+              'What applying gives, seen from above with north up. Clear areas are outside the scene.',
+            )}
           </figcaption>
         </figure>
       )}
       <div className={styles.row}>
         <RangeField
-          label="Black (m)"
+          label={t('Black (m)')}
           min={0}
           max={top}
           step={0.5}
@@ -232,7 +238,7 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
           onChange={e => set({ low: Math.min(numberOf(e), settings.high) })}
         />
         <RangeField
-          label="White (m)"
+          label={t('White (m)')}
           min={0}
           max={top}
           step={0.5}
@@ -241,16 +247,16 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         />
       </div>
       <Segmented
-        label="Fit"
+        label={t('Fit')}
         value={settings.fit}
         options={[
-          { value: 'stretch', label: 'Stretch', hint: 'The whole image covers the scene' },
-          { value: 'crop', label: 'Crop', hint: 'Keeps the image’s shape, centred' },
+          { value: 'stretch', label: t('Stretch'), hint: t('The whole image covers the scene') },
+          { value: 'crop', label: t('Crop'), hint: t('Keeps the image’s shape, centred') },
         ]}
         onChange={fit => set({ fit })}
       />
       <RangeField
-        label="Smooth"
+        label={t('Smooth')}
         min={0}
         max={3}
         step={1}
@@ -284,11 +290,12 @@ const BaseForm: React.FC<Props & { busy: boolean; close(): void }> = ({
   return (
     <div className={styles.layerEditor}>
       <p className={styles.text}>
-        Lifts all the ground, so you can dig ponds and valleys down to 0 m: nothing is walkable
-        below that. The scene's outer edge still meets its neighbours at 0 when the edge lock is on.
+        {t(
+          "Lifts all the ground, so you can dig ponds and valleys down to 0 m: nothing is walkable below that. The scene's outer edge still meets its neighbours at 0 when the edge lock is on.",
+        )}
       </p>
       <RangeField
-        label="Raise by (m)"
+        label={t('Raise by (m)')}
         min={0.5}
         max={Math.max(1, Math.floor(state.maxHeight / 2))}
         step={0.5}
@@ -296,7 +303,7 @@ const BaseForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         onChange={e => setAmount(numberOf(e))}
       />
       <CheckboxField
-        label="Move the scene's items up too"
+        label={t("Move the scene's items up too")}
         checked={moveItems}
         onChange={e => setMoveItems(e.target.checked)}
       />
@@ -328,7 +335,7 @@ export const GenerateMore: React.FC<Props & { busy: boolean }> = props => {
             disabled={props.busy}
             onClick={() => setForm('hills')}
           >
-            Hills…
+            {t('Hills…')}
           </Button>
           <Button
             variant="secondary"
@@ -336,7 +343,7 @@ export const GenerateMore: React.FC<Props & { busy: boolean }> = props => {
             disabled={props.busy}
             onClick={() => setForm('heightmap')}
           >
-            Import heightmap…
+            {t('Import heightmap…')}
           </Button>
           <Button
             variant="secondary"
@@ -344,16 +351,16 @@ export const GenerateMore: React.FC<Props & { busy: boolean }> = props => {
             disabled={props.busy}
             onClick={() => setForm('base')}
           >
-            Raise base level…
+            {t('Raise base level…')}
           </Button>
-          <Hint label="Saves the heights as a 16-bit greyscale PNG that imports back exactly">
+          <Hint label={t('Saves the heights as a 16-bit greyscale PNG that imports back exactly')}>
             <Button
               variant="secondary"
               size="sm"
               disabled={props.busy}
               onClick={() => void perform({ type: 'exportHeightmap' })}
             >
-              Export 16-bit PNG
+              {t('Export 16-bit PNG')}
             </Button>
           </Hint>
         </div>
@@ -378,12 +385,14 @@ export const GenerateMore: React.FC<Props & { busy: boolean }> = props => {
       )}
       {form === null ? (
         <p className={styles.hint}>
-          Make new ground for the whole scene. You see it in the viewport before it's kept.
+          {t("Make new ground for the whole scene. You see it in the viewport before it's kept.")}
         </p>
       ) : (
         state.generating && (
           <p className={styles.hint}>
-            Apply keeps what the viewport shows (Ctrl+Z undoes it); Cancel puts the old ground back.
+            {t(
+              'Apply keeps what the viewport shows (Ctrl+Z undoes it); Cancel puts the old ground back.',
+            )}
           </p>
         )
       )}

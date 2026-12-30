@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useDrop, useDragLayer } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
+import { t, tRich } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import type { Vector3Type } from '@dcl/ecs';
 
@@ -185,8 +186,8 @@ const Renderer: React.FC = () => {
     if (clip) return void levels?.run(async () => levels.session?.paste(clip));
     void pushNotification(
       'info',
-      'A part of a level can’t be pasted in another tab',
-      'Place the whole level from its card instead',
+      t('A part of a level can’t be pasted in another tab'),
+      t('Place the whole level from its card instead'),
     );
   }, [sdk, levels, copied, isUIDesignerOpen, pushNotification]);
 
@@ -363,7 +364,10 @@ const Renderer: React.FC = () => {
       await importCatalogAssetToFilesystem(asset);
       if (!isMounted()) return;
       setIsLoading(false);
-      void pushNotification('success', `Added "${asset.name}" to the local assets`);
+      void pushNotification(
+        'success',
+        t('Added "{name}" to the local assets', { name: asset.name }),
+      );
       return;
     }
 
@@ -607,7 +611,7 @@ const Renderer: React.FC = () => {
         }}
         className={cx('single-tile-hint', { 'is-visible': !placeSingleTile && showSingleTileHint })}
       >
-        Hold <b>SHIFT</b> to place a single tile
+        {tRich('Hold <b>SHIFT</b> to place a single tile', { b: text => <b>{text}</b> })}
       </div>
     </div>
   );

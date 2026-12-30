@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useDrag } from 'react-dnd';
 
+import { t } from '../../lib/i18n';
 import { DropTypesEnum } from '../../lib/sdk/drag-drop';
 import { cx } from '../../lib/utils/cx';
 import { useLevels } from './context';
@@ -23,7 +24,7 @@ function NameInput({ name, onSubmit, onCancel }: NameInputProps) {
     <input
       className={styles.nameInput}
       value={value}
-      aria-label="Level name"
+      aria-label={t('Level name')}
       autoFocus
       onFocus={event => event.currentTarget.select()}
       onChange={event => setValue(event.target.value)}
@@ -93,7 +94,11 @@ export function LevelCard({ id, name, usage }: Props) {
         className={styles.face}
         aria-label={`${name}, ${usage}`}
         aria-pressed={isSelected}
-        title={`Drag “${name}” into the scene${tabs ? ', or double-click to open it' : ''}`}
+        title={
+          tabs
+            ? t('Drag “{name}” into the scene, or double-click to open it', { name })
+            : t('Drag “{name}” into the scene', { name })
+        }
         data-test-id="level-tile"
         onClick={() => setCard({ selected: id })}
         onDoubleClick={() => tabs?.open(id)}
@@ -134,10 +139,10 @@ export function LevelCard({ id, name, usage }: Props) {
       {tabs && (
         <SmallButton
           className={styles.open}
-          aria-label={`Open the ${name} level`}
+          aria-label={t('Open the {name} level', { name })}
           onClick={() => tabs.open(id)}
         >
-          Open
+          {t('Open')}
         </SmallButton>
       )}
     </li>

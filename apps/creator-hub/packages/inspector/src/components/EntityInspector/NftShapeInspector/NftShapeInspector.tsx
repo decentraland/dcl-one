@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ChangeEvent } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
@@ -43,7 +44,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const getFieldError = useCallback(
     (field: 'contract' | 'token') => {
       if (touchedFields[field] && !urnTokens[field]) {
-        return `${field.charAt(0).toUpperCase() + field.slice(1)} is required`;
+        return field === 'contract' ? t('Contract is required') : t('Token is required');
       }
       return undefined;
     },
@@ -81,12 +82,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="NftShape"
+      label={t('NftShape')}
       className={cx('NftShape')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="NftShape displays an image, gif, or video NFT as a framed picture"
+          text={t('NftShape displays an image, gif, or video NFT as a framed picture')}
           link="https://docs.decentraland.org/creator/scenes-sdk7/media/display-a-certified-nft"
           type="help"
         />
@@ -96,18 +97,18 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       onRemoveContainer={handleRemove}
     >
       <Block
-        label="Urn"
+        label={t('Urn')}
         className="urn"
       >
         <Dropdown
           options={NETWORKS}
-          label="Network"
+          label={t('Network')}
           value={urnTokens.network}
           onChange={e => handleUrnTokenChange({ network: Number(e.target.value) })}
         />
         <TextField
           type="text"
-          label="Contract"
+          label={t('Contract')}
           value={urnTokens.contract}
           onChange={e => handleUrnTokenChange({ contract: e.target.value.toLowerCase() })}
           onBlur={() => handleFieldBlur('contract')}
@@ -116,7 +117,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         />
         <TextField
           type="text"
-          label="Token"
+          label={t('Token')}
           value={urnTokens.token}
           onChange={e => handleUrnTokenChange({ token: e.target.value })}
           onBlur={() => handleFieldBlur('token')}
@@ -124,13 +125,13 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           autoSelect
         />
       </Block>
-      <Block label="Color">
+      <Block label={t('Color')}>
         <ColorField
           key={`nft-shape-inspector-color-${color.value?.toString() ?? ''}`}
           {...color}
         />
       </Block>
-      <Block label="Frame style">
+      <Block label={t('Frame style')}>
         <Dropdown
           options={NFT_STYLES}
           {...style}

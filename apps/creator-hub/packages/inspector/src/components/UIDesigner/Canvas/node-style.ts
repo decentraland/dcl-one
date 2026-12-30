@@ -1,5 +1,6 @@
 import type React from 'react';
 
+import { t } from '../../../lib/i18n';
 import {
   YGD_NONE,
   YGPT_ABSOLUTE,
@@ -107,7 +108,7 @@ function color4ToRgba(c: { r: number; g: number; b: number; a?: number }): strin
 const DEFAULT_BORDER_COLOR = { r: 0, g: 0, b: 0, a: 1 };
 
 export const TEXT_VALUE_FIELD: FieldConfig = {
-  label: 'Text',
+  label: t('Text'),
   componentId: 'core::UiText',
   path: 'value',
   kind: 'string',

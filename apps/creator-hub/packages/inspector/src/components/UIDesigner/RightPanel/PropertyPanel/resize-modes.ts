@@ -6,6 +6,7 @@ import {
   YGU_PERCENT,
   YGU_POINT,
 } from '../../../../lib/sdk/ui-transform-constants';
+import { t } from '../../../../lib/i18n';
 
 export type ResizeMode = 'fixed' | 'percent' | 'hug' | 'fill';
 export type ResizeAxis = 'width' | 'height';
@@ -18,10 +19,10 @@ const isAbsolute = (t: Record<string, unknown>): boolean =>
 const ALL_MODES: ResizeMode[] = ['fixed', 'percent', 'hug', 'fill'];
 
 export const MODE_LABELS: Record<ResizeMode, string> = {
-  fixed: 'Fixed',
-  percent: 'Percent',
-  hug: 'Hug',
-  fill: 'Fill',
+  fixed: t('Fixed'),
+  percent: t('Percent'),
+  hug: t('Hug'),
+  fill: t('Fill##take the free space'),
 };
 
 export function mainAxisFor(parentFlexDirection: number): ResizeAxis {

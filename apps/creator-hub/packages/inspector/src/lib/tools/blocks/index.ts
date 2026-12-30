@@ -1,5 +1,6 @@
 import { TbBox } from 'react-icons/tb';
 
+import { t } from '../../i18n';
 import { BlocksPanel } from '../../../components/EditorTools/BlocksPanel';
 import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { EditorTool } from '../types';
@@ -23,13 +24,13 @@ export const blocksTool: EditorTool<BlocksState, BlocksAction> = {
       selection: true,
     },
   },
-  label: 'Blocks',
+  label: t('Blocks'),
   icon: TbBox,
   experimental: true,
   worksInLevels: true,
   activate: startBlocksSession,
   editModel: {
-    label: 'Edit shape',
+    label: t('Edit shape'),
     applies: isBlockPath,
     action: entity => ({ type: 'select', entity }),
   },

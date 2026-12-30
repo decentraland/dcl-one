@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { TextField } from '../TextField';
@@ -53,7 +54,7 @@ const ColorPicker: React.FC<Props> = ({
       <TextField
         className="ColorPickerTextField"
         label={label}
-        placeholder="Pick a colour"
+        placeholder={t('Pick a colour')}
         onClick={() => !disabled && setOpen(o => !o)}
         value={color ? color.slice(1) : value.toString()}
         error={error}

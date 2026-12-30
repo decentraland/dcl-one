@@ -1,4 +1,5 @@
 import React, { useCallback } from 'react';
+import { t } from '../../../../lib/i18n';
 import { cx } from '../../../../lib/utils/cx';
 import Pill from '../../Pill/Pill';
 import type { Props as Option } from '../Option/types';
@@ -25,7 +26,7 @@ const MultipleOption: React.FC<Props> = ({ className, minWidth, value, onRemove 
           key={`action-${value}-${idx}`}
           className={option.className}
           content={option.label ?? option.value}
-          removeLabel={`Remove ${option.label ?? option.value}`}
+          removeLabel={t('Remove {name}', { name: String(option.label ?? option.value) })}
           onRemove={e => handleRemoveOption(e, option)}
         />
       ))}

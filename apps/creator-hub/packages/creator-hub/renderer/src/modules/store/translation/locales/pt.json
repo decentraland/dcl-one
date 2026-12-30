@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "Idioma",
-          "help": "O editor de cenas está disponível somente em inglês."
+          "label": "Idioma"
         },
         "scenes_folder": {
           "label": "Pasta de cenas",
@@ -761,7 +760,7 @@
         },
         "experimental_terrain": {
           "toggle": "Ferramenta de terreno",
-          "help": "Adiciona um botão Terrain à barra de ferramentas do editor de cenas, para esculpir o solo da sua cena. O terreno é salvo como modelos 3D comuns, então aparece em todos os clientes do Decentraland. As cenas abertas são recarregadas quando você altera esta opção."
+          "help": "Adiciona um botão Terreno à barra de ferramentas do editor de cenas, para esculpir o solo da sua cena. O terreno é salvo como modelos 3D comuns, então aparece em todos os clientes do Decentraland. As cenas abertas são recarregadas quando você altera esta opção."
         },
         "experimental_levels": {
           "toggle": "Níveis",
@@ -769,7 +768,7 @@
         },
         "experimental_blocks": {
           "toggle": "Ferramenta de blocos",
-          "help": "Adiciona um botão Blocks à barra de ferramentas do editor de cenas, para desenhar caixas, rampas e escadas e moldá-las puxando suas faces. Os blocos são salvos como modelos 3D comuns, então aparecem em todos os clientes do Decentraland. As cenas abertas são recarregadas quando você altera esta opção."
+          "help": "Adiciona um botão Blocos à barra de ferramentas do editor de cenas, para desenhar caixas, rampas e escadas e moldá-las puxando suas faces. Os blocos são salvos como modelos 3D comuns, então aparecem em todos os clientes do Decentraland. As cenas abertas são recarregadas quando você altera esta opção."
         },
         "dcl_dev_play": {
           "toggle": "Usar dcl.dev/play para a prévia na web",

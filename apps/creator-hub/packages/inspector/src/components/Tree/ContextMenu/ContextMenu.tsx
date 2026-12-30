@@ -1,6 +1,7 @@
 import React from 'react';
 import { Item } from 'react-contexify';
 
+import { t } from '../../../lib/i18n';
 import { ContextMenu as Menu } from '../../ContexMenu';
 import { AddChildIcon, DeleteIcon, DuplicateIcon, RenameIcon } from '../../Icons/ContextMenu';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
@@ -26,7 +27,7 @@ function ContextMenu({
   enableEdit = true,
   enableRemove = true,
   enableDuplicate = true,
-  addChildLabel = 'Add child',
+  addChildLabel = t('Add child'),
   addChildIcon = <AddChildIcon />,
   onAddChild,
   onEdit,
@@ -47,7 +48,7 @@ function ContextMenu({
         id="rename"
         onClick={handleAction(onEdit)}
       >
-        <RenameIcon /> Rename
+        <RenameIcon /> {t('Rename')}
       </Item>
       <Item
         hidden={!enableAdd}
@@ -63,7 +64,7 @@ function ContextMenu({
         id="duplicate"
         onClick={handleAction(onDuplicate)}
       >
-        <DuplicateIcon /> Duplicate
+        <DuplicateIcon /> {t('Duplicate')}
       </Item>
       <Item
         hidden={!enableRemove}
@@ -71,7 +72,7 @@ function ContextMenu({
         id="delete"
         onClick={handleAction(onRemove)}
       >
-        <DeleteIcon /> Delete
+        <DeleteIcon /> {t('Delete')}
       </Item>
       {extra}
     </Menu>

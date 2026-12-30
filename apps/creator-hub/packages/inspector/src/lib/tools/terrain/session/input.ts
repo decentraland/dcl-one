@@ -1,4 +1,5 @@
 import type { ToolKeyEvent, ToolPointerEvent } from '../../../renderer/types';
+import { t } from '../../../i18n';
 import { raycastTerrain } from '../ray';
 import { NO_MASK, strokeMask } from '../masks';
 import { BIOMES } from '../biomes';
@@ -117,14 +118,14 @@ export function installInput(shared: Shared): void {
         shared.state.mode === 'scatter' &&
         shared.brushModels().length === 0
       ) {
-        shared.setState({ hint: 'Add a model to scatter first.' });
+        shared.setState({ hint: t('Add a model to scatter first.') });
         return;
       }
       let biome: Shared['strokeBiome'] = null;
       if (!locks && shared.state.mode === 'biome') {
         biome = shared.biomeSetup(shared.state.brush.biome);
         if (!biome) {
-          shared.setState({ hint: 'Getting the biome ready…' });
+          shared.setState({ hint: t('Getting the biome ready…') });
           void shared.session.perform({ type: 'prepareBiome', biome: shared.state.brush.biome });
           return;
         }

@@ -2,6 +2,7 @@ import type { PayloadAction } from '@reduxjs/toolkit';
 import { call, put } from 'redux-saga/effects';
 
 import type { IDataLayer } from '..';
+import { t } from '../../../lib/i18n';
 import {
   SCENE_INFO_FILE,
   setSceneInfoContent,
@@ -24,7 +25,7 @@ export function* saveSceneInfoContentSaga(action: PayloadAction<string>) {
     });
     yield put(setSceneInfoContent(action.payload));
   } catch (e) {
-    yield put(setSceneInfoError('Failed to save scene description'));
+    yield put(setSceneInfoError(t('Failed to save scene description')));
   } finally {
     yield put(setSceneInfoLoading(false));
   }

@@ -29,6 +29,7 @@ import {
 import type { CombineKind } from '../../../lib/tools/blocks/combine';
 import type { BlocksMode } from '../../../lib/tools/blocks/modes';
 import type { BlocksAction, BlocksOptions, BlocksState } from '../../../lib/tools/blocks/session';
+import { t } from '../../../lib/i18n';
 import { GRID_SIZES } from '../../../lib/tools/blocks/session';
 import type { ToolPanelProps } from '../../../lib/tools/types';
 import { CheckboxField } from '../../ui';
@@ -47,54 +48,62 @@ export type Selected = NonNullable<BlocksState['selected']>;
 type Tile = { label: string; icon: React.ReactNode; line: string };
 
 const MODE_TILES: Record<Exclude<BlocksMode, 'paint' | 'combine'>, Tile> = {
-  box: { label: 'Box', icon: <TbBox />, line: 'Walls, floors and steps' },
-  ramp: { label: 'Ramp', icon: <TbTriangle />, line: 'A slope to walk up' },
-  stairs: { label: 'Stairs', icon: <TbStairs />, line: 'Steps players walk up smoothly' },
-  cylinder: { label: 'Cylinder', icon: <TbCylinder />, line: 'Columns and round floors' },
-  arch: { label: 'Arch', icon: <TbBuildingArch />, line: 'A round opening to walk through' },
-  railing: { label: 'Railing', icon: <TbFence />, line: 'Posts and rails, on stairs too' },
+  box: { label: t('Box'), icon: <TbBox />, line: t('Walls, floors and steps') },
+  ramp: { label: t('Ramp'), icon: <TbTriangle />, line: t('A slope to walk up') },
+  stairs: { label: t('Stairs'), icon: <TbStairs />, line: t('Steps players walk up smoothly') },
+  cylinder: { label: t('Cylinder'), icon: <TbCylinder />, line: t('Columns and round floors') },
+  arch: { label: t('Arch'), icon: <TbBuildingArch />, line: t('A round opening to walk through') },
+  railing: { label: t('Railing'), icon: <TbFence />, line: t('Posts and rails, on stairs too') },
   trim: {
-    label: 'Trim',
+    label: t('Trim'),
     icon: <TbBorderOuter />,
-    line: 'Skirtings, cornices, door and window frames',
+    line: t('Skirtings, cornices, door and window frames'),
   },
   push: {
-    label: 'Push / pull',
+    label: t('Push / pull'),
     icon: <TbArrowsVertical />,
-    line: 'Makes the block longer or shorter on one side',
+    line: t('Makes the block longer or shorter on one side'),
   },
   extrude: {
-    label: 'Extrude',
+    label: t('Extrude'),
     icon: <TbStackPush />,
-    line: 'Grows a new section out of a face, to shape on its own',
+    line: t('Grows a new section out of a face, to shape on its own'),
   },
   inset: {
-    label: 'Inset',
+    label: t('Inset'),
     icon: <TbSquareDot />,
-    line: 'Frames a smaller face inside one, to push or pull next',
+    line: t('Frames a smaller face inside one, to push or pull next'),
   },
-  edge: { label: 'Edges', icon: <TbLine />, line: 'Slants a side. Shift+click picks several' },
+  edge: {
+    label: t('Edges'),
+    icon: <TbLine />,
+    line: t('Slants a side. Shift+click picks several'),
+  },
   corner: {
-    label: 'Corners',
+    label: t('Corners'),
     icon: <TbShape />,
-    line: 'Moves one point. Shift+click picks several',
+    line: t('Moves one point. Shift+click picks several'),
   },
   cut: {
-    label: 'Loop cut',
+    label: t('Loop cut'),
     icon: <TbSlice />,
-    line: 'Splits the faces all the way round, to shape each part',
+    line: t('Splits the faces all the way round, to shape each part'),
   },
   bevel: {
-    label: 'Bevel',
+    label: t('Bevel'),
     icon: <TbRadiusTopRight />,
-    line: 'Cuts an edge off, flat or round. A face takes all its edges',
+    line: t('Cuts an edge off, flat or round. A face takes all its edges'),
   },
   repeat: {
-    label: 'Repeat',
+    label: t('Repeat'),
     icon: <TbBoxMultiple />,
-    line: 'A row of copies, for columns and fences',
+    line: t('A row of copies, for columns and fences'),
   },
-  mirror: { label: 'Mirror', icon: <TbFlipVertical />, line: 'A mirrored copy against one side' },
+  mirror: {
+    label: t('Mirror'),
+    icon: <TbFlipVertical />,
+    line: t('A mirrored copy against one side'),
+  },
 };
 
 /** The ways to work in one task, with their number keys. */
@@ -141,30 +150,30 @@ export const ModeTiles: React.FC<Props & { label: string; modes: BlocksMode[] }>
 const COMBINE_TILES: Array<Tile & { action: BlocksAction; id: CombineKind | 'merge' }> = [
   {
     id: 'subtract',
-    label: 'Cut out',
+    label: t('Cut out'),
     icon: <TbLayersSubtract />,
-    line: 'Cuts the blue blocks out of the orange one, which stays',
+    line: t('Cuts the blue blocks out of the orange one, which stays'),
     action: { type: 'combine', kind: 'subtract' },
   },
   {
     id: 'union',
-    label: 'Join',
+    label: t('Join'),
     icon: <TbLayersUnion />,
-    line: 'Makes them one solid shape',
+    line: t('Makes them one solid shape'),
     action: { type: 'combine', kind: 'union' },
   },
   {
     id: 'intersect',
-    label: 'Overlap',
+    label: t('Overlap'),
     icon: <TbLayersIntersect />,
-    line: 'Keeps only the part they share',
+    line: t('Keeps only the part they share'),
     action: { type: 'combine', kind: 'intersect' },
   },
   {
     id: 'merge',
-    label: 'Merge',
+    label: t('Merge'),
     icon: <TbStack2 />,
-    line: 'Makes them one item, each shape as it is',
+    line: t('Makes them one item, each shape as it is'),
     action: { type: 'merge' },
   },
 ];
@@ -191,7 +200,7 @@ export const CombineTiles: React.FC<Props> = ({ state, perform }) => {
     <div
       className={overlay.tiles}
       role="group"
-      aria-label="Combine blocks"
+      aria-label={t('Combine blocks')}
     >
       {COMBINE_TILES.map(({ id, label, icon, line, action }) => (
         <button
@@ -221,27 +230,27 @@ export const CombineRoles: React.FC<Props & { selected: Selected }> = ({
   selected: { others },
 }) => (
   <div className={styles.roles}>
-    <dl aria-label="What Cut out does with each block">
+    <dl aria-label={t('What Cut out does with each block')}>
       <div data-role="stays">
-        <dt>Orange block</dt>
-        <dd>Stays</dd>
+        <dt>{t('Orange block')}</dt>
+        <dd>{t('Stays')}</dd>
       </div>
       {others > 0 && (
         <div data-role="cuts">
-          <dt>{others === 1 ? 'Blue block' : `${others} blue blocks`}</dt>
-          <dd>Cut out of it, then gone</dd>
+          <dt>{others === 1 ? t('Blue block') : t('{others} blue blocks', { others })}</dt>
+          <dd>{t('Cut out of it, then gone')}</dd>
         </div>
       )}
     </dl>
     {others === 1 && (
-      <Hint label="Keep the other block instead">
+      <Hint label={t('Keep the other block instead')}>
         <button
           type="button"
           className={overlay.action}
           disabled={state.busy}
           onClick={() => void perform({ type: 'swap' })}
         >
-          <TbArrowsExchange aria-hidden="true" /> Swap
+          <TbArrowsExchange aria-hidden="true" /> {t('Swap')}
         </button>
       </Hint>
     )}
@@ -250,7 +259,7 @@ export const CombineRoles: React.FC<Props & { selected: Selected }> = ({
 
 /** While the editor's own selection has the viewport: what to do there, and the way back. */
 export const AsideCard: React.FC<Props> = ({ state, perform }) => {
-  const title = state.aside === 'item' ? 'Pick an item' : 'Move blocks';
+  const title = state.aside === 'item' ? t('Pick an item') : t('Move blocks');
   return (
     <div
       className={overlay.card}
@@ -273,7 +282,7 @@ export const AsideCard: React.FC<Props> = ({ state, perform }) => {
             className={overlay.action}
             onClick={() => void perform({ type: 'pickItem', on: false })}
           >
-            Cancel
+            {t('Cancel')}
           </button>
         </div>
       )}
@@ -295,17 +304,17 @@ const SIZES: Record<
 
 export const Snapping: React.FC<Props> = ({ state, perform }) => (
   <div className={styles.snapping}>
-    <Hint label="Sizes and positions land on lines this far apart. G over the viewport">
+    <Hint label={t('Sizes and positions land on lines this far apart. G over the viewport')}>
       <span>
         <CheckboxField
-          label="Snap to grid (m)"
+          label={t('Snap to grid (m)')}
           checked={state.snapping}
           onChange={e => void perform({ type: 'snapping', on: e.target.checked })}
         />
       </span>
     </Hint>
     <Segmented
-      label="Grid size in metres"
+      label={t('Grid size in metres')}
       value={String(state.grid)}
       disabled={!state.snapping}
       options={GRID_SIZES.map(size => ({ value: String(size), label: String(size) }))}
@@ -334,11 +343,11 @@ export const ModeOptions: React.FC<Props> = ({ state: { mode, options, item }, p
     case 'bevel':
       return (
         <Segmented
-          label="Bevel"
+          label={t('Bevel')}
           value={options.round ? 'round' : 'flat'}
           options={[
-            { value: 'flat', label: 'Flat' },
-            { value: 'round', label: 'Round' },
+            { value: 'flat', label: t('Flat') },
+            { value: 'round', label: t('Round') },
           ]}
           onChange={value => set({ round: value === 'round' })}
         />
@@ -347,26 +356,26 @@ export const ModeOptions: React.FC<Props> = ({ state: { mode, options, item }, p
       return (
         <>
           <Segmented
-            label="Trim"
+            label={t('Trim')}
             value={options.trimAround ? 'around' : 'edge'}
             options={[
-              { value: 'around', label: 'All round' },
-              { value: 'edge', label: 'One edge' },
+              { value: 'around', label: t('All round') },
+              { value: 'edge', label: t('One edge') },
             ]}
             onChange={value => set({ trimAround: value === 'around' })}
           />
-          {size('trimDepth', 'Stands out')}
+          {size('trimDepth', t('Stands out'))}
         </>
       );
     case 'railing':
       return (
         <>
           <Segmented
-            label="Railing"
+            label={t('Railing')}
             value={options.railingOf}
             options={[
-              { value: 'posts', label: 'Posts and rails' },
-              { value: 'item', label: 'An item', hint: 'Copies of an item of your scene' },
+              { value: 'posts', label: t('Posts and rails') },
+              { value: 'item', label: t('An item'), hint: t('Copies of an item of your scene') },
             ]}
             onChange={railingOf => {
               set({ railingOf });
@@ -375,8 +384,8 @@ export const ModeOptions: React.FC<Props> = ({ state: { mode, options, item }, p
           />
           {options.railingOf === 'posts' ? (
             <>
-              {size('railingHeight', 'Height')}
-              {size('railingSpacing', 'Between posts')}
+              {size('railingHeight', t('Height'))}
+              {size('railingSpacing', t('Between posts'))}
             </>
           ) : (
             <>
@@ -384,22 +393,24 @@ export const ModeOptions: React.FC<Props> = ({ state: { mode, options, item }, p
                 <button
                   type="button"
                   className={`${overlay.action} ${styles.item}`}
-                  aria-label={item ? `Repeats ${item}. Pick another item` : 'Pick an item'}
+                  aria-label={
+                    item ? t('Repeats {item}. Pick another item', { item }) : t('Pick an item')
+                  }
                   onClick={() => void perform({ type: 'pickItem', on: true })}
                 >
                   <TbPointer aria-hidden="true" />
-                  <span>{item ?? 'Pick an item'}</span>
+                  <span>{item ?? t('Pick an item')}</span>
                 </button>
               </div>
               {item && (
                 <>
-                  {size('itemEvery', 'One every')}
+                  {size('itemEvery', t('One every'))}
                   <div className={styles.snapping}>
-                    <Hint label="From the way that lays its long side along the railing">
-                      <span>Turn each one (°)</span>
+                    <Hint label={t('From the way that lays its long side along the railing')}>
+                      <span>{t('Turn each one (°)')}</span>
                     </Hint>
                     <Segmented
-                      label="Turn each one"
+                      label={t('Turn each one')}
                       value={String(options.itemTurn)}
                       options={[0, 90, 180, 270].map(turn => ({
                         value: String(turn),
@@ -408,7 +419,9 @@ export const ModeOptions: React.FC<Props> = ({ state: { mode, options, item }, p
                       onChange={turn => set({ itemTurn: Number(turn) })}
                     />
                   </div>
-                  <p className={overlay.status}>Copies its model, not its scripts or actions.</p>
+                  <p className={overlay.status}>
+                    {t('Copies its model, not its scripts or actions.')}
+                  </p>
                 </>
               )}
             </>
@@ -416,7 +429,7 @@ export const ModeOptions: React.FC<Props> = ({ state: { mode, options, item }, p
         </>
       );
     case 'repeat':
-      return size('gap', 'Gap');
+      return size('gap', t('Gap'));
     default:
       return null;
   }
@@ -430,16 +443,20 @@ export const BlockActions: React.FC<Props & { selected: Selected }> = ({ perform
       className={overlay.action}
       onClick={() => void perform({ type: 'duplicate' })}
     >
-      <TbCopy aria-hidden="true" /> Duplicate
+      <TbCopy aria-hidden="true" /> {t('Duplicate')}
     </button>
-    <Hint label="Delete over the viewport">
+    <Hint label={t('Delete over the viewport')}>
       <button
         type="button"
         className={overlay.action}
         onClick={() => void perform({ type: 'delete' })}
       >
         <TbTrash aria-hidden="true" />{' '}
-        {selected.others > 0 ? `Delete ${selected.others + 1} blocks` : 'Delete'}
+        {selected.others > 0
+          ? t('Delete {count, plural, one {# block} other {# blocks}}', {
+              count: selected.others + 1,
+            })
+          : t('Delete')}
       </button>
     </Hint>
   </div>

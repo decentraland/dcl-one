@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 
+import { t } from '../../../../../lib/i18n';
 import { withSdk } from '../../../../../hoc/withSdk';
 
 import { Accordion } from '../../../../ui';
@@ -29,7 +30,7 @@ const AdminToolsBasicView = withSdk<Props>(({ sdk, entity }) => {
   return (
     <div className="AdminToolsBasicViewInspector">
       <Accordion
-        label="TEXT ANNOUNCEMENTS"
+        label={t('TEXT ANNOUNCEMENTS')}
         className="PanelSection border"
         enabled={!!adminComponent.textAnnouncementControl?.isEnabled}
         onToggleEnabled={enabled => handleToggleEnabled('textAnnouncementControl', enabled)}
@@ -37,7 +38,7 @@ const AdminToolsBasicView = withSdk<Props>(({ sdk, entity }) => {
         <TextAnnouncementControl entity={entity} />
       </Accordion>
       <Accordion
-        label="VIDEO SCREENS"
+        label={t('VIDEO SCREENS')}
         className="PanelSection border"
         enabled={!!adminComponent.videoControl?.isEnabled}
         onToggleEnabled={enabled => handleToggleEnabled('videoControl', enabled)}
@@ -45,7 +46,7 @@ const AdminToolsBasicView = withSdk<Props>(({ sdk, entity }) => {
         <VideoControl entity={entity} />
       </Accordion>
       <Accordion
-        label="SMART ITEM ACTIONS"
+        label={t('SMART ITEM ACTIONS')}
         className="PanelSection border"
         enabled={!!adminComponent.smartItemsControl?.isEnabled}
         onToggleEnabled={enabled => handleToggleEnabled('smartItemsControl', enabled)}

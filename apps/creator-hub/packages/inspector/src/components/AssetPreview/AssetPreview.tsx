@@ -54,6 +54,7 @@ function usePreviewOutcome(onScreenshot: (thumbnail?: string) => void) {
 
   useEffect(() => {
     const giveUp = setTimeout(
+      // untranslated: a log
       () => finish(undefined, `no preview after ${GIVE_UP_AFTER_MS}ms`),
       GIVE_UP_AFTER_MS,
     );
@@ -200,6 +201,7 @@ function PngPreview({ value, onScreenshot, onLoad }: Props) {
   const img = new Image(WIDTH, HEIGHT);
   img.src = url;
 
+  // untranslated: a log
   img.onerror = () => finish(undefined, `could not decode ${value.name}`);
 
   img.onload = () => {

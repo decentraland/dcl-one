@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BsCaretDown } from 'react-icons/bs';
 import { BiCheckbox, BiCheckboxChecked } from 'react-icons/bi';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -71,7 +72,7 @@ export const Gizmos = withSdk(({ sdk }) => {
         })}
         disabled={disableGizmos}
         onClick={() => chooseGizmo(GizmoType.FREE)}
-        title="Free movement tool"
+        title={t('Free movement tool')}
       />
       <ToolbarButton
         className={cx('gizmo position', {
@@ -79,7 +80,7 @@ export const Gizmos = withSdk(({ sdk }) => {
         })}
         disabled={disableGizmos}
         onClick={() => chooseGizmo(GizmoType.POSITION)}
-        title="Translation tool"
+        title={t('Translation tool')}
       />
       <ToolbarButton
         className={cx('gizmo rotation', {
@@ -87,7 +88,7 @@ export const Gizmos = withSdk(({ sdk }) => {
         })}
         disabled={disableGizmos}
         onClick={() => chooseGizmo(GizmoType.ROTATION)}
-        title="Rotation tool"
+        title={t('Rotation tool')}
       />
       <ToolbarButton
         className={cx('gizmo scale', {
@@ -95,7 +96,7 @@ export const Gizmos = withSdk(({ sdk }) => {
         })}
         disabled={disableGizmos}
         onClick={() => chooseGizmo(GizmoType.SCALE)}
-        title="Scaling tool"
+        title={t('Scaling tool')}
       />
       <BsCaretDown
         className="open-panel"
@@ -103,7 +104,7 @@ export const Gizmos = withSdk(({ sdk }) => {
       />
       <div className={cx('panel', { visible: showPanel })}>
         <div className="title">
-          <label>Snap</label>
+          <label>{t('Snap')}</label>
           <SnapToggleIcon
             className="icon"
             onClick={toggle}
@@ -115,7 +116,7 @@ export const Gizmos = withSdk(({ sdk }) => {
           <Snap gizmo={GizmoType.SCALE} />
         </div>
         <div className="title">
-          <label>Align to world</label>
+          <label>{t('Align to world')}</label>
           <WorldAlignmentIcon
             className="icon"
             onClick={() => setGizmoWorldAligned(!isGizmoWorldAligned)}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { EasingFunction } from '@dcl/ecs';
 import { TweenType } from '@dcl/asset-packs';
@@ -22,17 +23,17 @@ import {
 } from './types';
 
 const TweenTypeOptions = [
-  { label: 'Move Item', value: TweenType.MOVE_ITEM },
-  { label: 'Rotate Item', value: TweenType.ROTATE_ITEM },
-  { label: 'Scale Item', value: TweenType.SCALE_ITEM },
-  { label: 'Move Continuous', value: ContinuousTweenType.MOVE_CONTINUOUS },
-  { label: 'Rotate Continuous', value: ContinuousTweenType.ROTATE_CONTINUOUS },
+  { label: t('Move Item'), value: TweenType.MOVE_ITEM },
+  { label: t('Rotate Item'), value: TweenType.ROTATE_ITEM },
+  { label: t('Scale Item'), value: TweenType.SCALE_ITEM },
+  { label: t('Move Continuous'), value: ContinuousTweenType.MOVE_CONTINUOUS },
+  { label: t('Rotate Continuous'), value: ContinuousTweenType.ROTATE_CONTINUOUS },
 ];
 
 const UnsupportedModeLabels: Record<string, string> = {
-  textureMove: 'Texture Move',
-  textureMoveContinuous: 'Texture Move Continuous',
-  moveRotateScale: 'Move, Rotate & Scale',
+  textureMove: t('Texture Move'),
+  textureMoveContinuous: t('Texture Move Continuous'),
+  moveRotateScale: t('Move, Rotate & Scale'),
 };
 
 const EasingFunctionOptions = [
@@ -55,22 +56,22 @@ const EasingFunctionOptions = [
 ];
 
 const EasingFunctionMapOption: Record<string, string> = {
-  [EasingFunction.EF_LINEAR]: 'Linear',
-  [EasingFunction.EF_EASEINQUAD]: 'Ease in Quad',
-  [EasingFunction.EF_EASEOUTQUAD]: 'Ease out Quad',
-  [EasingFunction.EF_EASEQUAD]: 'Ease Quad',
-  [EasingFunction.EF_EASEINSINE]: 'Ease in Sine',
-  [EasingFunction.EF_EASEOUTSINE]: 'Ease out Sine',
-  [EasingFunction.EF_EASESINE]: 'Ease in/out Sine',
-  [EasingFunction.EF_EASEINEXPO]: 'Ease in Expo',
-  [EasingFunction.EF_EASEOUTEXPO]: 'Ease out Expo',
-  [EasingFunction.EF_EASEEXPO]: 'Ease in/out Expo',
-  [EasingFunction.EF_EASEINELASTIC]: 'Ease in Elastic',
-  [EasingFunction.EF_EASEOUTELASTIC]: 'Ease out Elastic',
-  [EasingFunction.EF_EASEELASTIC]: 'Ease in/out Elastic',
-  [EasingFunction.EF_EASEINBOUNCE]: 'Ease in Bounce',
-  [EasingFunction.EF_EASEOUTBOUNCE]: 'Ease out Bounce',
-  [EasingFunction.EF_EASEBOUNCE]: 'Ease in/out Bounce',
+  [EasingFunction.EF_LINEAR]: t('Linear'),
+  [EasingFunction.EF_EASEINQUAD]: t('Ease in Quad'),
+  [EasingFunction.EF_EASEOUTQUAD]: t('Ease out Quad'),
+  [EasingFunction.EF_EASEQUAD]: t('Ease Quad'),
+  [EasingFunction.EF_EASEINSINE]: t('Ease in Sine'),
+  [EasingFunction.EF_EASEOUTSINE]: t('Ease out Sine'),
+  [EasingFunction.EF_EASESINE]: t('Ease in/out Sine'),
+  [EasingFunction.EF_EASEINEXPO]: t('Ease in Expo'),
+  [EasingFunction.EF_EASEOUTEXPO]: t('Ease out Expo'),
+  [EasingFunction.EF_EASEEXPO]: t('Ease in/out Expo'),
+  [EasingFunction.EF_EASEINELASTIC]: t('Ease in Elastic'),
+  [EasingFunction.EF_EASEOUTELASTIC]: t('Ease out Elastic'),
+  [EasingFunction.EF_EASEELASTIC]: t('Ease in/out Elastic'),
+  [EasingFunction.EF_EASEINBOUNCE]: t('Ease in Bounce'),
+  [EasingFunction.EF_EASEOUTBOUNCE]: t('Ease out Bounce'),
+  [EasingFunction.EF_EASEBOUNCE]: t('Ease in/out Bounce'),
 };
 
 export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
@@ -139,7 +140,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     ? [
         ...TweenTypeOptions,
         {
-          label: `${UnsupportedModeLabels[unsupportedMode] ?? unsupportedMode} (not editable)`,
+          label: t('{mode} (not editable)', {
+            mode: UnsupportedModeLabels[unsupportedMode] ?? unsupportedMode,
+          }),
           value: UNSUPPORTED_TWEEN_TYPE,
           disabled: true,
         },
@@ -148,12 +151,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Tween"
+      label={t('Tween')}
       className={cx('Tween')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="More information related the tweens in the following link."
+          text={t('More information about tweens in the following link.')}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/move-entities"
           type="help"
         />
@@ -165,16 +168,18 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block
         label={
           <>
-            Tween Type{' '}
+            {t('Tween Type')}{' '}
             <InfoTooltip
-              text="Move, Rotate and Scale Item animate from a start to an end value over the Duration. Move Continuous and Rotate Continuous keep the item moving or spinning at a constant speed, with no end value."
+              text={t(
+                'Move, Rotate and Scale Item animate from a start to an end value over the Duration. Move Continuous and Rotate Continuous keep the item moving or spinning at a constant speed, with no end value.',
+              )}
               type="help"
             />
           </>
         }
       >
         <Dropdown
-          placeholder="Select a Tween Type"
+          placeholder={t('Select a Tween Type')}
           options={tweenTypeOptions}
           {...typeProps}
           onChange={handleTypeChange}
@@ -182,7 +187,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       </Block>
       {!isContinuous && !isUnsupported && (
         <>
-          <Block label="Start">
+          <Block label={t('Start')}>
             <TextField
               autoSelect
               leftLabel="X"
@@ -202,7 +207,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               {...getTweenInputProps('start.z')}
             />
           </Block>
-          <Block label="End">
+          <Block label={t('End')}>
             <TextField
               autoSelect
               leftLabel="X"
@@ -225,13 +230,13 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           <Block>
             <RangeField
               step={0.1}
-              label="Duration"
+              label={t('Duration')}
               {...getTweenInputProps('duration')}
             />
           </Block>
           <Block>
             <Dropdown
-              label="Easing Function"
+              label={t('Easing Function')}
               options={[
                 ...EasingFunctionOptions.map(easingFunctionType => ({
                   label: EasingFunctionMapOption[easingFunctionType],
@@ -248,12 +253,16 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           <Block
             label={
               <>
-                {isRotateContinuous ? 'Rotation Axis (degrees)' : 'Direction'}{' '}
+                {isRotateContinuous ? t('Rotation Axis (degrees)') : t('Direction')}{' '}
                 <InfoTooltip
                   text={
                     isRotateContinuous
-                      ? 'Axis to spin around, entered as Euler degrees: for example 0, 90, 0 spins around Y. Only the axis matters, the angle size is ignored. The rate is set by Speed.'
-                      : 'Direction of travel: for example 0, 0, 1 moves forward along Z. Use a unit-length vector so Speed is exactly meters per second.'
+                      ? t(
+                          'Axis to spin around, entered as Euler degrees: for example 0, 90, 0 spins around Y. Only the axis matters, the angle size is ignored. The rate is set by Speed.',
+                        )
+                      : t(
+                          'Direction of travel: for example 0, 0, 1 moves forward along Z. Use a unit-length vector so Speed is exactly meters per second.',
+                        )
                   }
                   type="help"
                 />
@@ -282,12 +291,16 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           <Block
             label={
               <>
-                {isRotateContinuous ? 'Speed (degrees/sec)' : 'Speed (meters/sec)'}{' '}
+                {isRotateContinuous ? t('Speed (degrees/sec)') : t('Speed (meters/sec)')}{' '}
                 <InfoTooltip
                   text={
                     isRotateContinuous
-                      ? 'How fast the item spins around the axis, in degrees per second. A negative value spins the opposite way.'
-                      : 'How fast the item moves along the Direction, in meters per second. A negative value moves the opposite way.'
+                      ? t(
+                          'How fast the item spins around the axis, in degrees per second. A negative value spins the opposite way.',
+                        )
+                      : t(
+                          'How fast the item moves along the Direction, in meters per second. A negative value moves the opposite way.',
+                        )
                   }
                   type="help"
                 />
@@ -306,9 +319,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         <CheckboxField
           label={
             <>
-              Playing{' '}
+              {t('Playing')}{' '}
               <InfoTooltip
-                text="When on, the tween runs as soon as the scene loads. When off, it is created paused at its Start value and only runs once a script sets playing to true; the Start Tween action creates a separate tween instead of resuming this one."
+                text={t(
+                  'When on, the tween runs as soon as the scene loads. When off, it is created paused at its Start value and only runs once a script sets playing to true; the Start Tween action creates a separate tween instead of resuming this one.',
+                )}
                 type="help"
               />
             </>
@@ -318,7 +333,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         />
         {!isContinuous && (
           <CheckboxField
-            label="Loop"
+            label={t('Loop')}
             checked={!!loop.value}
             {...loop}
           />

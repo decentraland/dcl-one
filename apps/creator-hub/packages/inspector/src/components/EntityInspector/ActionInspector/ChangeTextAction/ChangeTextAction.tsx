@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import type { ActionPayload, ActionType } from '@dcl/asset-packs';
 import type { Color4 } from '@dcl/ecs-math';
+import { t } from '../../../../lib/i18n';
 import { Block } from '../../../Block';
 import { ColorField, TextField } from '../../../ui';
 import { toHex, toColor4 } from '../../../ui/ColorField/utils';
@@ -45,7 +46,7 @@ const ChangeTextAction: React.FC<Props> = ({ value, onUpdate }) => {
       <div className="row">
         <div className="field">
           <TextField
-            label="Text"
+            label={t('Text')}
             value={value.text ?? ''}
             onChange={handleChangeText}
           />
@@ -54,7 +55,7 @@ const ChangeTextAction: React.FC<Props> = ({ value, onUpdate }) => {
       <div className="row">
         <div className="field">
           <TextField
-            label="Font Size"
+            label={t('Font Size')}
             type="number"
             value={value.fontSize ?? 10}
             onChange={handleChangeFontSize}
@@ -64,7 +65,7 @@ const ChangeTextAction: React.FC<Props> = ({ value, onUpdate }) => {
       <div className="row">
         <div className="field">
           <ColorField
-            label="Color"
+            label={t('Color')}
             value={toHex(value.color as Color4)}
             onChange={handleChangeColor}
           />

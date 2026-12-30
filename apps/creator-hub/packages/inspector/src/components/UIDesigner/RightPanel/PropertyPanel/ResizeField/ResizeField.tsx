@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../../lib/i18n';
 import { useAppDispatch, useAppSelector } from '../../../../../redux/hooks';
 import { getAspectLockedNodes, setAspectLocked } from '../../../../../redux/ui-designer';
 import { Dropdown, TextField } from '../../../../ui';
@@ -90,7 +91,9 @@ export const ResizeField: React.FC<ResizeFieldProps> = ({
               <Dropdown
                 options={modes.map(m => ({ value: m, label: MODE_LABELS[m] }))}
                 value={mode}
-                aria-label={`${sub.leftLabel === 'W' ? 'Width' : 'Height'} resize mode`}
+                aria-label={
+                  sub.leftLabel === 'W' ? t('Width resize mode') : t('Height resize mode')
+                }
                 onChange={e => {
                   const next = (e.target as HTMLSelectElement).value as ResizeMode;
                   if (next === mode) return;
@@ -121,8 +124,8 @@ export const ResizeField: React.FC<ResizeFieldProps> = ({
           type="button"
           className="ui-designer-vec-lock ui-designer-toggle"
           aria-pressed={aspectLocked}
-          aria-label={aspectLocked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
-          title={aspectLocked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+          aria-label={aspectLocked ? t('Unlock aspect ratio') : t('Lock aspect ratio')}
+          title={aspectLocked ? t('Unlock aspect ratio') : t('Lock aspect ratio')}
           onClick={() => dispatch(setAspectLocked({ entity, locked: !aspectLocked }))}
         />
       ) : null}

@@ -1,8 +1,8 @@
 import type { PBMaterial } from '@dcl/ecs';
 import { MaterialTransparencyMode } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { toColor3OrUndefined, toColor4, toHexOrUndefined } from '../../ui/ColorField/utils';
-import { mapSelectFieldOptions } from '../../ui/Dropdown/utils';
 import { toString } from '../utils';
 import { fromTexture, toTexture, toNumberOrDefault } from './Texture/utils';
 import type { MaterialInput } from './types';
@@ -132,27 +132,30 @@ export function isValidMaterial(): boolean {
   return true;
 }
 
-export const MATERIAL_TYPES = mapSelectFieldOptions(MaterialType);
+export const MATERIAL_TYPES = [
+  { value: MaterialType.MT_UNLIT, label: t('Unlit') },
+  { value: MaterialType.MT_PBR, label: t('Pbr') },
+];
 
 export const TRANSPARENCY_MODES = [
   {
     value: 0,
-    label: 'Opaque',
+    label: t('Opaque'),
   },
   {
     value: 1,
-    label: 'Alpha test',
+    label: t('Alpha test'),
   },
   {
     value: 2,
-    label: 'Alpha blend',
+    label: t('Alpha blend'),
   },
   {
     value: 3,
-    label: 'Alpha test & blend',
+    label: t('Alpha test & blend'),
   },
   {
     value: 4,
-    label: 'Auto',
+    label: t('Auto'),
   },
 ];

@@ -9,6 +9,7 @@ import { getConfig } from '../../lib/logic/config';
 import { CAMERA, EDITOR_ENTITIES, PLAYER, ROOT } from '../../lib/sdk/tree';
 import { useSdk } from './useSdk';
 import { useChange } from './useChange';
+import { t } from '../../lib/i18n';
 
 export const DISABLED_COMPONENTS: string[] = [
   CoreComponents.AUDIO_STREAM,
@@ -75,11 +76,11 @@ export function getEnabledComponents(disabledComponents = DISABLED_COMPONENTS) {
 const transformComponentName = (value: string): string => {
   switch (value) {
     case CoreComponents.SYNC_COMPONENTS:
-      return 'Multiplayer';
+      return t('Multiplayer');
     case CoreComponents.GLTF_CONTAINER:
       return 'GLTF';
     case CoreComponents.VISIBILITY_COMPONENT:
-      return 'Visibility';
+      return t('Visibility');
     default:
       return value;
   }

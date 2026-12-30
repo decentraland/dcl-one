@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDrag } from 'react-dnd';
+import { t, tRich } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { scrollOnWheel } from '../../lib/utils/wheel';
 
@@ -83,8 +84,10 @@ const EmptyCustomAssets = () => {
         <div className="custom-assets-empty-content">
           <i className="icon-custom-assets" />
           <p>
-            Create custom items by selecting one or more entities, then choosing “
-            <strong>Create Custom Item</strong>” from the right-click menu.
+            {tRich(
+              'Create custom items by selecting one or more entities, then choosing “<strong>Create Custom Item</strong>” from the right-click menu.',
+              { strong: text => <strong>{text}</strong> },
+            )}
           </p>
         </div>
         <a
@@ -92,7 +95,7 @@ const EmptyCustomAssets = () => {
           target="_blank"
           rel="noopener noreferrer"
         >
-          WATCH TUTORIAL
+          {t('WATCH TUTORIAL')}
         </a>
       </div>
     </div>
@@ -159,17 +162,20 @@ export function CustomAssets({ onAddToFilesystem }: CustomAssetsProps) {
       <div className="Assets-toolbar">
         <AssetSearchField
           value={search}
-          placeholder="Search custom items"
+          placeholder={t('Search custom items')}
           onChange={setSearch}
         />
         {search && (
           <span className="Assets-crumbs inline">
-            {visibleAssets.length} of {customAssets.length} items
+            {t('{shown} of {total} items', {
+              shown: visibleAssets.length,
+              total: customAssets.length,
+            })}
           </span>
         )}
       </div>
       {visibleAssets.length === 0 ? (
-        <div className="custom-assets-no-results">No custom items match your search.</div>
+        <div className="custom-assets-no-results">{t('No custom items match your search.')}</div>
       ) : (
         <div className="custom-assets">
           <CustomAssetContextMenu />

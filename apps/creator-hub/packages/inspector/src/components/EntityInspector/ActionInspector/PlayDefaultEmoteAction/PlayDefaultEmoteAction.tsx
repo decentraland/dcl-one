@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Dropdown, InfoTooltip } from '../../../ui';
 import { BUILT_IN_EMOTES } from '../../../../lib/logic/emotes';
@@ -37,7 +38,9 @@ const PlayDefaultEmoteAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
   const renderEmoteInfo = useMemo(
     () => (
       <InfoTooltip
-        text="You must provide the name of the emote. See the documentation for the full list of valid emote names."
+        text={t(
+          'You must provide the name of the emote. See the documentation for the full list of valid emote names.',
+        )}
         link="https://docs.decentraland.org/creator/scenes-sdk7/interactivity/player-avatar#default-animations"
         position="top center"
       />
@@ -49,8 +52,12 @@ const PlayDefaultEmoteAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
     <div className="PlayDefaultEmoteActionContainer">
       <div className="row">
         <Dropdown
-          label={<>Emote {renderEmoteInfo}</>}
-          placeholder="Select an Emote"
+          label={
+            <>
+              {t('Emote')} {renderEmoteInfo}
+            </>
+          }
+          placeholder={t('Select an Emote')}
           options={BUILT_IN_EMOTES}
           value={payload.emote}
           onChange={(e: React.ChangeEvent<HTMLSelectElement>) => handleChangeEmote(e)}

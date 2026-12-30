@@ -1,5 +1,6 @@
 import type { EcsEdit } from '../../types';
 import type { Coords } from '../field';
+import { t } from '../../../i18n';
 import { CELL_LOCK, parcelKey } from '../field';
 import type { Brush } from '../brush';
 import {
@@ -251,7 +252,10 @@ export function installStroke(shared: Shared): void {
     if (parcels.length === 0 || !edit || !shared.field) {
       if (tooWide && (shared.strokeMode === 'scatter' || shared.strokeMode === 'biome')) {
         shared.setState({
-          hint: `${tooWide.name} is too wide to stand here: a copy must stay inside the scene, and this one reaches ${tooWide.reach.toFixed(1)} m from its middle. Paint nearer the middle of the scene or lower its smallest size.`,
+          hint: t(
+            '{name} is too wide to stand here: a copy must stay inside the scene, and this one reaches {reach} m from its middle. Paint nearer the middle of the scene or lower its smallest size.',
+            { name: tooWide.name, reach: tooWide.reach.toFixed(1) },
+          ),
         });
       }
       return;
@@ -301,7 +305,7 @@ export function installStroke(shared: Shared): void {
     shared.lastStamp = { x: at.x, z: at.z };
     const image = stampImage(b.stamp);
     if (!image) {
-      shared.setState({ hint: 'That stamp’s image could not be read.' });
+      shared.setState({ hint: t('That stamp’s image could not be read.') });
       return [];
     }
     const turn = b.stampRotation + (shared.random() - 0.5) * 2 * b.rotationJitter;

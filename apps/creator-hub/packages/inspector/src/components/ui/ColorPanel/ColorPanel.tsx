@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HexColorPicker } from 'react-colorful';
 
+import { t } from '../../../lib/i18n';
 import { usePopoverPosition } from '../usePopoverPosition';
 
 import styles from './ColorPanel.module.css';
@@ -57,7 +58,7 @@ export function ColorPanel({ value, onChange }: ColorPanelProps) {
           aria-hidden="true"
         />
         <input
-          aria-label="Hex colour"
+          aria-label={t('Hex colour')}
           spellCheck={false}
           maxLength={9}
           value={hexDraft ?? hex.slice(1)}
@@ -125,7 +126,7 @@ export function ColorPanelPopover({
       className={styles.popover}
       data-color-panel
       role="dialog"
-      aria-label="Colour"
+      aria-label={t('Colour')}
       style={{ top: position.top, left: position.left }}
     >
       <ColorPanel {...panel} />

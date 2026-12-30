@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 
+import { t } from '../../lib/i18n';
 import { useSceneSdk } from '../../hooks/sdk/useSceneSdk';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { findDropPosition } from '../../lib/logic/drop-position';
@@ -8,7 +9,6 @@ import type { Documents, LevelSession, LevelsState } from '../../lib/sdk/levels'
 import { countCopies, readOverview } from '../../lib/sdk/levels';
 import type { CardState, LevelActions } from './context';
 import { DeleteLevelModal } from './DeleteLevelModal';
-import { countCopiesLabel } from './labels';
 
 type Options = {
   /** What is on screen: the scene or an open level. */
@@ -68,17 +68,23 @@ export function useActions({ sdk, session, documents, state, setCard, run }: Opt
           if (!tops.length) {
             void pushNotification(
               'info',
-              `No copies of ${name} on their own`,
+              t('No copies of {name} on their own', { name }),
               countCopies(overview, id)
-                ? 'It is only inside other levels'
-                : 'Drag its card into the scene',
+                ? t('It is only inside other levels')
+                : t('Drag its card into the scene'),
             );
             return;
           }
           if (inScene) await documents?.activate(null);
           target.operations.updateSelectedEntities(tops, 'replace');
           await target.operations.dispatch();
-          void pushNotification('info', `${countCopiesLabel(tops.length)} of ${name} selected`);
+          void pushNotification(
+            'info',
+            t('{count, plural, one {# copy} other {# copies}} of {name} selected', {
+              count: tops.length,
+              name,
+            }),
+          );
         }),
 
       goTo: copy =>
@@ -96,10 +102,11 @@ export function useActions({ sdk, session, documents, state, setCard, run }: Opt
           await session.unlink(top);
           void pushNotification(
             'info',
-            `${sdk.components.Name.getOrNull(top)?.value} no longer follows ${
-              levels.get(link.level)?.name ?? 'its level'
-            }`,
-            'It is an ordinary group now',
+            t('{copy} no longer follows {level}', {
+              copy: sdk.components.Name.getOrNull(top)?.value,
+              level: levels.get(link.level)?.name ?? t('its level'),
+            }),
+            t('It is an ordinary group now'),
           );
         }),
 
@@ -122,8 +129,8 @@ export function useActions({ sdk, session, documents, state, setCard, run }: Opt
           const name = levels.get(id)?.name;
           void pushNotification(
             'warning',
-            `${name} is used inside ${user}`,
-            'Take it out of there first',
+            t('{name} is used inside {user}', { name, user }),
+            t('Take it out of there first'),
           );
         } else setDeleting(id);
       },

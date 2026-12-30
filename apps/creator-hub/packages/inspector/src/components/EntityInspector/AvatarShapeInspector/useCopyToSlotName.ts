@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 
 import type { WearableCategory } from '../../../lib/logic/wearables';
+import { t } from '../../../lib/i18n';
 import { useSnackbar } from '../../../hooks/useSnackbar';
 import { getAssetCatalog, getDataLayerInterface } from '../../../redux/data-layer';
 import { selectAssetCatalog } from '../../../redux/app';
@@ -28,7 +29,10 @@ export function useCopyToSlotName() {
         await dataLayer.copyFile({ fromPath: path, toPath: target });
       } catch (error) {
         console.error(`Could not copy ${path} to ${target}`, error);
-        void pushNotification('error', `Could not copy ${path} as a ${category} wearable`);
+        void pushNotification(
+          'error',
+          t('Could not copy {path} as a {category} wearable', { path, category }),
+        );
         return undefined;
       }
       dispatch(getAssetCatalog());

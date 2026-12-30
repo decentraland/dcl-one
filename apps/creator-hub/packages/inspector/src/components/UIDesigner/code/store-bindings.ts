@@ -1,3 +1,4 @@
+import { t } from '../../../lib/i18n';
 import { isValidIdentifier } from '../../../lib/sdk/operations/validators';
 import { store as reduxStore } from '../../../redux/store';
 import { getPlatform } from '../../../redux/ui-designer';
@@ -518,7 +519,10 @@ function guardStateNames(what: string): boolean {
   );
   if (!taken) return true;
   set({
-    error: `Can't add ${what}: this file already uses the name ${taken} for something else. Rename it in the code first.`,
+    error: t(
+      "Can't add {what}: this file already uses the name {taken} for something else. Rename it in the code first.",
+      { what, taken },
+    ),
   });
   return false;
 }
@@ -527,8 +531,9 @@ function guardStateNames(what: string): boolean {
 function guardStateType(type?: string): boolean {
   if (!state.program || canEditStateType(state.program as any, type)) return true;
   set({
-    error:
+    error: t(
       "Can't change the variables: the type of state doesn't allow it, and it is not an interface declared in this file. Change it in the code.",
+    ),
   });
   return false;
 }
@@ -547,7 +552,7 @@ export async function addBindVariableUnlocked(
   type: string,
   rawDefault?: string,
 ): Promise<boolean> {
-  if (!guardStateNames('a variable') || !guardStateType(type)) return false;
+  if (!guardStateNames(t('a variable')) || !guardStateType(type)) return false;
   await ensureStateScaffold();
   if (!state.program) return false;
   const edits = addStateProperty(state.program as any, name, type, rawDefault);
@@ -583,8 +588,11 @@ function guardProps(what: string): boolean {
   if (state.program && cn && canUseProps(state.program as any, cn)) return true;
   set({
     error: cn
-      ? `Can't add ${what}: the parameter of ${cn} must be named props. Change it in the code first.`
-      : `Can't add ${what}: this file has no component to add it to.`,
+      ? t(
+          "Can't add {what}: the parameter of {cn} must be named props. Change it in the code first.",
+          { what, cn },
+        )
+      : t("Can't add {what}: this file has no component to add it to.", { what }),
   });
   return false;
 }
@@ -603,10 +611,10 @@ export async function bindEventUnlocked(
     await bindAttributeUnlocked(entityId, name, `() => ${handler}()`);
     return;
   }
-  if (!guardProps('an event')) return;
+  if (!guardProps(t('an event'))) return;
   // A handler written by hand may use a `state` the file imports; only a missing one is declared here.
   if (!bindsName(state.program as any, 'state')) {
-    if (!guardStateNames('an event')) return;
+    if (!guardStateNames(t('an event'))) return;
     await ensureStateScaffold();
   }
   const cn = activeComponentName() as string;
@@ -617,15 +625,16 @@ export async function bindEventUnlocked(
 
 export async function addBindActionUnlocked(name: string): Promise<boolean> {
   // The scaffold declares `state`, `UiAction` and the `props` parameter the action and its call use.
-  if (!guardProps('an event') || !guardStateNames('an event')) return false;
+  if (!guardProps(t('an event')) || !guardStateNames(t('an event'))) return false;
   const program = state.program as any;
   if (
     uiActionTypeEdit(program, activeComponentName() as string) &&
     isNameTaken(program, 'UiAction')
   ) {
     set({
-      error:
+      error: t(
         "Can't add an event: this file already uses the name UiAction for something else. Rename it in the code first.",
+      ),
     });
     return false;
   }
@@ -685,12 +694,15 @@ export function activeComponentName(): string | undefined {
 
 export async function addBindPropUnlocked(name: string, type: string): Promise<void> {
   const cn = activeComponentName();
-  if (!guardProps('an input') || !cn) return;
+  if (!guardProps(t('an input')) || !cn) return;
   const edits = addPropsProperty(state.program as any, state.source, cn, name, propTypeToTs(type));
   if (edits.length) await applySourceEdits(edits);
   else {
     set({
-      error: `Can't add an input: the type of ${cn}'s props is not written in its parameter. Add it in the code.`,
+      error: t(
+        "Can't add an input: the type of {cn}'s props is not written in its parameter. Add it in the code.",
+        { cn },
+      ),
     });
   }
 }

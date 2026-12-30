@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import type { PBInputModifier } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -37,12 +38,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Input Modifier"
+      label={t('Input Modifier')}
       className="InputModifier"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Freezes the player, or stops them from walking, running, jumping and more, while they are in this scene."
+          text={t(
+            'Freezes the player, or stops them from walking, running, jumping and more, while they are in this scene.',
+          )}
           link="https://docs.decentraland.org/creator/sdk7/interactivity/avatars/locomotion/#restrict-locomotion"
           type="help"
         />
@@ -55,9 +58,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         <CheckboxField
           label={
             <>
-              Freeze the player{' '}
+              {t('Freeze the player')}{' '}
               <InfoTooltip
-                text="No key moves the avatar; the player can still turn the camera. Gravity, moving platforms and the scene's own animations still move them."
+                text={t(
+                  "No key moves the avatar; the player can still turn the camera. Gravity, moving platforms and the scene's own animations still move them.",
+                )}
                 type="help"
               />
             </>
@@ -66,7 +71,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           onChange={event => handleChange('disableAll', event.target.checked)}
         />
       </Block>
-      <Block label="Block">
+      <Block label={t('Block')}>
         <div className={styles.grid}>
           {BLOCKABLE.map(({ key, label }) => (
             <CheckboxField
@@ -80,7 +85,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         </div>
       </Block>
       <PlayerComponentNote smartItem={{ name: 'Restrict Actions', script: 'block-actions.ts' }}>
-        Applies only while the player is inside this scene.
+        {t('Applies only while the player is inside this scene.')}
       </PlayerComponentNote>
     </Container>
   );

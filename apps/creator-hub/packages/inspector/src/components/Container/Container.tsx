@@ -7,10 +7,11 @@ import {
   GeneralPaste,
   GeneralReset,
 } from '@dcl/one-ui';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { titleCaseNode } from '../../lib/utils/title-case';
 import { useLevels } from '../Levels/context';
-import { countOf } from '../Levels/labels';
+
 import { useComponentChanges } from '../Levels/useComponentChanges';
 import { Button } from '../Button';
 import { InfoTooltip } from '../ui/InfoTooltip';
@@ -129,7 +130,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Copy Values
+                {t('Copy Values')}
               </Button>
             ) : null}
             {clipboardEnabled ? (
@@ -142,7 +143,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Paste Values
+                {t('Paste Values')}
               </Button>
             ) : null}
             {canReset ? (
@@ -155,7 +156,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Reset Values
+                {t('Reset Values')}
               </Button>
             ) : null}
             {changes ? (
@@ -168,7 +169,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Reset to Level Values
+                {t('Reset to Level Values')}
               </Button>
             ) : null}
             {props.onRemoveContainer ? (
@@ -182,7 +183,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Delete Component
+                {t('Delete Component')}
               </Button>
             ) : null}
           </MoreOptionsMenu>
@@ -224,8 +225,12 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
             <span
               className="changed-mark"
               role="img"
-              aria-label={`${countOf(changes.overrides.length, 'change')} on this copy only`}
-              title={`${countOf(changes.overrides.length, 'change')} on this copy only`}
+              aria-label={t('{count, plural, one {# change} other {# changes}} on this copy only', {
+                count: changes.overrides.length,
+              })}
+              title={t('{count, plural, one {# change} other {# changes}} on this copy only', {
+                count: changes.overrides.length,
+              })}
             />
           )}
           {renderIndicator()}

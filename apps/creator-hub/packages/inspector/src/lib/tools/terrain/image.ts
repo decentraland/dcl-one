@@ -1,3 +1,5 @@
+import { t } from '../../i18n';
+
 /**
  * Reading a layer texture's format and size from its bytes, and checking it against
  * Decentraland's texture rules (creator docs, "Texture size constraints"): PNG or JPEG,
@@ -135,12 +137,14 @@ export async function fitTexture(
   try {
     bitmap = await createImageBitmap(new Blob([bytes as BlobPart]));
   } catch {
-    throw new Error(`${name} could not be read as an image. Use a PNG, JPEG or WebP file.`);
+    throw new Error(
+      t('{name} could not be read as an image. Use a PNG, JPEG or WebP file.', { name }),
+    );
   }
   const size = textureSizeFor(bitmap.width, bitmap.height);
   const canvas = new OffscreenCanvas(size.width, size.height);
   const context = canvas.getContext('2d');
-  if (!context) throw new Error(`${name} could not be converted.`);
+  if (!context) throw new Error(t('{name} could not be converted.', { name }));
   context.imageSmoothingQuality = 'high';
   context.drawImage(bitmap, 0, 0, size.width, size.height);
   const from = `${bitmap.width} × ${bitmap.height}`;
@@ -153,8 +157,14 @@ export async function fitTexture(
   const to = `${size.width} × ${size.height}`;
   const note =
     from === to
-      ? `${name} was converted to ${png ? 'PNG' : 'JPEG'} so every viewer can show it.`
-      : `${name} was resized from ${from} to ${to} pixels: textures need each side a power of two, at most ${MAX_TEXTURE_SIDE}.`;
+      ? t('{name} was converted to {format} so every viewer can show it.', {
+          name,
+          format: png ? 'PNG' : 'JPEG',
+        })
+      : t(
+          '{name} was resized from {from} to {to} pixels: textures need each side a power of two, at most {MAX_TEXTURE_SIDE}.',
+          { name, from, to, MAX_TEXTURE_SIDE },
+        );
   return { bytes: out, note };
 }
 
@@ -164,13 +174,19 @@ export async function fitTexture(
  */
 export function textureProblem(name: string, bytes: Uint8Array): string | null {
   const info = readImageInfo(bytes);
-  if (!info) return `${name} is not a PNG or JPEG image.`;
+  if (!info) return t('{name} is not a PNG or JPEG image.', { name });
   const { width, height } = info;
   if (width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE) {
-    return `${name} is ${width} × ${height} pixels; textures can be at most ${MAX_TEXTURE_SIDE} pixels on a side.`;
+    return t(
+      '{name} is {width} × {height} pixels; textures can be at most {MAX_TEXTURE_SIDE} pixels on a side.',
+      { name, width, height, MAX_TEXTURE_SIDE },
+    );
   }
   if (!isPowerOfTwo(width) || !isPowerOfTwo(height)) {
-    return `${name} is ${width} × ${height} pixels; each side must be a power of two, such as 256, 512 or 1024.`;
+    return t(
+      '{name} is {width} × {height} pixels; each side must be a power of two, such as 256, 512 or 1024.',
+      { name, width, height },
+    );
   }
   return null;
 }

@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useDrag, DragPreviewImage } from 'react-dnd';
 import { BsFillLightningChargeFill as SmartItemIcon } from 'react-icons/bs';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import {
@@ -93,7 +94,7 @@ const Asset = React.forwardRef<HTMLDivElement, AssetProps>(({ value, onAddToFile
           </div>
         )}
         {isGroundItem && <div className="ground-badge item-badge"></div>}
-        {builtInEmote && <div className="built-in-badge">Built-in</div>}
+        {builtInEmote && <div className="built-in-badge">{t('Built-in')}</div>}
       </div>
       <span className="assets-catalog-asset-name">{value.name}</span>
     </div>

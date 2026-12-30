@@ -4,6 +4,7 @@ import { AiOutlineSearch as SearchIcon } from 'react-icons/ai';
 import { VscClose as ClearIcon } from 'react-icons/vsc';
 import { GeneralAdd } from '@dcl/one-ui';
 
+import { t } from '../../../lib/i18n';
 import { analytics, Event } from '../../../lib/logic/analytics';
 import { useAppSelector } from '../../../redux/hooks';
 import { getMobileHudSelected, getSelectedNode } from '../../../redux/ui-designer';
@@ -68,8 +69,8 @@ const LeftPanel: React.FC = () => {
         onContextMenu={e => e.stopPropagation()}
       >
         <TextField
-          placeholder="Search"
-          aria-label="Search GUIs and nodes"
+          placeholder={t('Search')}
+          aria-label={t('Search GUIs and nodes')}
           value={search}
           onChange={e => setSearch(e.target.value)}
           onKeyDown={handleSearchKeyDown}
@@ -79,7 +80,7 @@ const LeftPanel: React.FC = () => {
               <button
                 type="button"
                 className="ClearSearch ui-designer-icon-btn"
-                aria-label="Clear search"
+                aria-label={t('Clear search')}
                 onClick={() => setSearch('')}
               >
                 <ClearIcon aria-hidden />
@@ -103,7 +104,7 @@ const LeftPanel: React.FC = () => {
             >
               <div className="ui-designer-rail-section">
                 <div className="ui-designer-rail-header ui-designer-rail-header-row">
-                  <span>GUIs</span>
+                  <span>{t('GUIs')}</span>
                   <button
                     type="button"
                     className="ui-designer-rail-add ui-designer-icon-btn"
@@ -112,8 +113,8 @@ const LeftPanel: React.FC = () => {
                       void createRoot();
                       analytics.track(Event.CREATE_UI, {});
                     }}
-                    aria-label="New GUI"
-                    title="New GUI"
+                    aria-label={t('New GUI')}
+                    title={t('New GUI')}
                   >
                     {guiRipple}
                     <GeneralAdd aria-hidden="true" />
@@ -133,7 +134,7 @@ const LeftPanel: React.FC = () => {
             >
               <div className="ui-designer-rail-section">
                 <div className="ui-designer-rail-header ui-designer-rail-header-row">
-                  <span>Nodes</span>
+                  <span>{t('Nodes')}</span>
                   <button
                     ref={addNodeRef}
                     type="button"
@@ -143,8 +144,8 @@ const LeftPanel: React.FC = () => {
                       setPickerOpen(true);
                     }}
                     disabled={parent === null && !emptyRoot}
-                    aria-label="Add widget"
-                    title="Add widget"
+                    aria-label={t('Add widget')}
+                    title={t('Add widget')}
                   >
                     {nodeRipple}
                     <GeneralAdd aria-hidden="true" />

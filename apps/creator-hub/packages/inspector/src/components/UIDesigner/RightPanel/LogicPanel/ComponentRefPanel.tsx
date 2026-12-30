@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { IoCubeOutline } from 'react-icons/io5';
 import type { Entity } from '@dcl/ecs';
 
+import { t, tRich } from '../../../../lib/i18n';
 import { Container } from '../../../Container';
 import { CheckboxField, TextField } from '../../../ui';
 import { BindIcon } from '../BindIcon';
@@ -69,23 +70,23 @@ const InstancePropRow: React.FC<{
       {bound ? (
         <em
           className="ui-designer-code-variable-source"
-          title="Bound to an expression — ✕ clears it"
+          title={t('Bound to an expression — ✕ clears it')}
         >
           {current?.expr}
         </em>
       ) : prop.type === 'callback' ? (
         <em
           className="ui-designer-code-variable-source"
-          title="Bind an event handler with the link button"
+          title={t('Bind an event handler with the link button')}
         >
-          (unbound)
+          {t('(unbound)')}
         </em>
       ) : prop.type === 'unknown' ? (
         <em
           className="ui-designer-code-variable-source"
-          title="Non-primitive prop type — edit it in code"
+          title={t('Non-primitive prop type — edit it in code')}
         >
-          (code)
+          {t('(code)')}
         </em>
       ) : prop.type === 'boolean' ? (
         <CheckboxField
@@ -129,8 +130,8 @@ const InstancePropRow: React.FC<{
         <button
           type="button"
           className="ui-designer-code-variable-delete ui-designer-icon-btn ui-designer-compact"
-          title={`Clear ${prop.name}`}
-          aria-label={`Clear ${prop.name}`}
+          title={t('Clear {name}', { name: prop.name })}
+          aria-label={t('Clear {name}', { name: prop.name })}
           onClick={() => void unsetInstanceProp(entity, prop.name)}
         >
           <TrashIcon />
@@ -155,18 +156,23 @@ export const ComponentRefPanel: React.FC<{ node: CodeUINode }> = ({ node }) => {
         <span className="ui-designer-code-gui-name">{name}</span>
       </div>
       <Container
-        label="Inputs"
+        label={t('Inputs')}
         initialOpen
       >
         <div className="ui-designer-code-variables">
           <div className="ui-designer-code-variables-hint">
-            Values passed to this instance. Type a literal or <BindIcon /> a variable or event from
-            this file.
+            {tRich(
+              'Values passed to this instance. Type a literal or {bind} a variable or event from this file.',
+              { bind: <BindIcon /> },
+            )}
           </div>
 
           {declared.length === 0 ? (
             <div className="ui-designer-code-variables-empty">
-              No inputs declared. Open {name} and add inputs (Logic tab) to configure it here.
+              {t(
+                'No inputs declared. Open {name} and add inputs (Logic tab) to configure it here.',
+                { name },
+              )}
             </div>
           ) : (
             declared.map(p => (
@@ -185,7 +191,7 @@ export const ComponentRefPanel: React.FC<{ node: CodeUINode }> = ({ node }) => {
               className="ui-designer-code-open-component"
               onClick={() => void selectRootFile(target.filename)}
             >
-              Open {name}
+              {t('Open {name}', { name })}
             </button>
           ) : null}
         </div>

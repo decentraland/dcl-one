@@ -1,4 +1,5 @@
 import type { Coords } from '../types';
+import { t } from '../../i18n';
 import { sceneHeightLimit } from '../terrain/field';
 import type { Solid, Vec3 } from './solid';
 import { triangulate } from './solid';
@@ -43,7 +44,7 @@ const area = (points: P2[]) =>
     }, 0) / 2,
   );
 
-const OUTSIDE = 'That is outside the scene’s parcels.';
+const OUTSIDE = t('That is outside the scene’s parcels.');
 
 /** Whether a spot is on one of the scene's parcels, their borders included. */
 const onParcels = (layout: SceneLayout, x: number, z: number) =>
@@ -67,7 +68,7 @@ export function outsideScene(
   for (const { vertices, faces } of solids) {
     const placed = vertices.map(place);
     if (placed.some(v => v[1] > limit + NEAR)) {
-      return `That is above the scene’s height limit of ${limit.toFixed(1)} m.`;
+      return t('That is above the scene’s height limit of {limit} m.', { limit: limit.toFixed(1) });
     }
     for (const face of faces) {
       const triangles = triangulate(vertices, face);

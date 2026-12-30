@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
+import { t } from '../../../../../lib/i18n';
 import { BindableField } from '../BindableField';
 import { BindableSubField } from '../BindableSubField';
 import { Dropdown } from '../../../../ui';
@@ -97,15 +98,15 @@ export const LengthVecField = React.memo(function LengthVecField({
             className="ui-designer-vec-lock ui-designer-toggle"
             aria-pressed={aspectLocked}
             disabled={fieldDisabled}
-            aria-label={aspectLocked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
-            title={aspectLocked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+            aria-label={aspectLocked ? t('Unlock aspect ratio') : t('Lock aspect ratio')}
+            title={aspectLocked ? t('Unlock aspect ratio') : t('Lock aspect ratio')}
             onClick={() => dispatch(setAspectLocked({ entity, locked: !aspectLocked }))}
           />
         ) : null}
         <Dropdown
           options={UNIT_OPTIONS}
           value={unit}
-          aria-label="Unit"
+          aria-label={t('Unit')}
           disabled={fieldDisabled}
           onChange={e => {
             const nextUnit = Number(e.target.value);

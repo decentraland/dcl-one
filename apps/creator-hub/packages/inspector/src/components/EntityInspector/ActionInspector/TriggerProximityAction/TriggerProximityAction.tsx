@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType, ProximityLayer } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Dropdown, TextField, InfoTooltip } from '../../../ui';
 import { type Props, LayerOptions } from './types';
@@ -50,7 +51,9 @@ const TriggerProximityAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
   const renderRadiusInfo = useMemo(
     () => (
       <InfoTooltip
-        text="The radius in meters around the entity where players will trigger the damage effect."
+        text={t(
+          'The radius in meters around the entity where players will trigger the damage effect.',
+        )}
         position="top center"
       />
     ),
@@ -60,7 +63,9 @@ const TriggerProximityAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
   const renderHitsInfo = useMemo(
     () => (
       <InfoTooltip
-        text="The number of times the damage effect will be applied. Each hit reduces the player's health."
+        text={t(
+          "The number of times the damage effect will be applied. Each hit reduces the player's health.",
+        )}
         position="top center"
       />
     ),
@@ -70,7 +75,9 @@ const TriggerProximityAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
   const renderLayerInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Select which player layers are affected by the damage. 'All' affects all players, 'Player' affects only players, 'Pointer' affects pointer interactions."
+        text={t(
+          "Select which player layers are affected by the damage. 'All' affects all players, 'Player' affects only players, 'Pointer' affects pointer interactions.",
+        )}
         position="top center"
       />
     ),
@@ -81,21 +88,33 @@ const TriggerProximityAction: React.FC<Props> = ({ value, onUpdate }: Props) => 
     <div className="TriggerProximityActionContainer">
       <div className="row">
         <TextField
-          label={<>Radius {renderRadiusInfo}</>}
+          label={
+            <>
+              {t('Radius')} {renderRadiusInfo}
+            </>
+          }
           type="number"
           value={payload.radius}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChangeRadius(e)}
           autoSelect
         />
         <TextField
-          label={<>Hits {renderHitsInfo}</>}
+          label={
+            <>
+              {t('Hits')} {renderHitsInfo}
+            </>
+          }
           type="number"
           value={payload.hits || 1}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChangeHits(e)}
           autoSelect
         />
         <Dropdown
-          label={<>Layer {renderLayerInfo}</>}
+          label={
+            <>
+              {t('Layer')} {renderLayerInfo}
+            </>
+          }
           options={LayerOptions}
           value={payload.layer || ProximityLayer.ALL}
           onChange={handleChangeLayer}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from 'react';
 
+import { t } from '../../../lib/i18n';
 import {
   isValidNumericInput,
   useComponentInput,
@@ -75,21 +76,23 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
   return (
     <Container
-      label="Transform"
+      label={t('Transform')}
       className="Transform"
       initialOpen={initialOpen}
       component={Transform}
       entity={entities}
       rightContent={
         <InfoTooltip
-          text="Transform defines the position, rotation, and scale of an entity in 3D space. Every entity has a Transform component that determines where and how it appears in the scene."
+          text={t(
+            'Transform defines the position, rotation, and scale of an entity in 3D space. Every entity has a Transform component that determines where and how it appears in the scene.',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/entity-positioning#code-essentials"
           type="help"
         />
       }
     >
       <Block>
-        <Label text="Position" />
+        <Label text={t('Position')} />
         <TextField
           leftLabel="X"
           type="number"
@@ -113,7 +116,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
         />
       </Block>
       <Block>
-        <Label text="Rotation" />
+        <Label text={t('Rotation')} />
         <TextField
           leftLabel="X"
           type="number"
@@ -138,7 +141,7 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
       </Block>
       <Block>
         <Block className="scale-container">
-          <Label text="Scale" />
+          <Label text={t('Scale')} />
           <Link
             field="porportionalScaling"
             getInputProps={_getConfigProps}

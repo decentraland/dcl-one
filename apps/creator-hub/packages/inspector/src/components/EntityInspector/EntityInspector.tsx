@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { type Entity } from '@dcl/ecs';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 
 type WithEntity = { entity: Entity; initialOpen: boolean };
@@ -101,7 +102,7 @@ const MultiEntityInspector = withSdk<{ entities: Entity[] }>(({ sdk, entities })
   return (
     <div className="EntityInspector">
       <div className="EntityHeader">
-        <div className="title">{entities.length} entities selected</div>
+        <div className="title">{t('{count} entities selected', { count: entities.length })}</div>
       </div>
       {inspectors.map(
         ({ name, component: Inspector }, index) =>
@@ -278,7 +279,7 @@ const SingleEntityInspector = withSdk<{ entity: Entity | null }>(({ sdk, entity 
               {isBasicViewEnabled ? (
                 <>
                   <SmartItemBasicView entity={entity} />
-                  <Divider label="Advanced" />
+                  <Divider label={t('Advanced')} />
                 </>
               ) : null}
               {advancedInspectorComponents.map(

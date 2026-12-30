@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "Lingua",
-          "help": "L’editor di scene è disponibile solo in inglese."
+          "label": "Lingua"
         },
         "scenes_folder": {
           "label": "Cartella delle scene",
@@ -761,7 +760,7 @@
         },
         "experimental_terrain": {
           "toggle": "Strumento Terreno",
-          "help": "Aggiunge un pulsante Terrain alla barra degli strumenti dell’editor di scene, per scolpire il suolo della tua scena. Il terreno viene salvato come normali modelli 3D, quindi è visibile in ogni client di Decentraland. Le scene aperte si ricaricano quando cambi questa opzione."
+          "help": "Aggiunge un pulsante Terreno alla barra degli strumenti dell’editor di scene, per scolpire il suolo della tua scena. Il terreno viene salvato come normali modelli 3D, quindi è visibile in ogni client di Decentraland. Le scene aperte si ricaricano quando cambi questa opzione."
         },
         "experimental_levels": {
           "toggle": "Livelli",
@@ -769,7 +768,7 @@
         },
         "experimental_blocks": {
           "toggle": "Strumento Blocchi",
-          "help": "Aggiunge un pulsante Blocks alla barra degli strumenti dell’editor di scene, per disegnare scatole, rampe e scale e modellarle tirandone le facce. I blocchi vengono salvati come normali modelli 3D, quindi sono visibili in ogni client di Decentraland. Le scene aperte si ricaricano quando cambi questa opzione."
+          "help": "Aggiunge un pulsante Blocchi alla barra degli strumenti dell’editor di scene, per disegnare scatole, rampe e scale e modellarle tirandone le facce. I blocchi vengono salvati come normali modelli 3D, quindi sono visibili in ogni client di Decentraland. Le scene aperte si ricaricano quando cambi questa opzione."
         },
         "dcl_dev_play": {
           "toggle": "Usa dcl.dev/play per l’anteprima web",

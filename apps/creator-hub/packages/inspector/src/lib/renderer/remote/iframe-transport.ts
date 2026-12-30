@@ -104,6 +104,7 @@ function defaultMount({
       if (settled) return;
       const contentWindow = iframe.contentWindow;
       if (!contentWindow) {
+        // untranslated: an error for developers
         fail(`Renderer iframe (${url}) has no contentWindow`);
         return;
       }
@@ -114,6 +115,7 @@ function defaultMount({
         dispose: () => iframe.remove(),
       });
     });
+    // untranslated: an error for developers
     iframe.addEventListener('error', () => fail(`Failed to load renderer iframe: ${url}`));
 
     container.appendChild(iframe);

@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "Language",
-          "help": "The scene editor is only available in English."
+          "label": "Language"
         },
         "scenes_folder": {
           "label": "Scenes Folder",

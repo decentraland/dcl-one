@@ -2,6 +2,7 @@ import { RENDERER } from '/shared/types/settings';
 
 import type { RealmUrls } from '/shared/types/ipc';
 import type { Project } from '/shared/types/projects';
+import type { Locale } from '/shared/types/translation';
 
 // Development smart-item CDN. Assets uploaded from a PR via `/upload-assets` land here, so a
 // non-production build can point the inspector at it to test them before merge.
@@ -20,6 +21,8 @@ export type InspectorUrlInput = {
   useDevAssetCatalog?: boolean;
   // Ids of the experimental editor tools to turn on, such as `dcl.terrain`.
   experimentalTools?: string[];
+  // Language of the editor's texts.
+  locale: Locale;
 };
 
 /** Builds the inspector iframe URL, including every host-supplied config query param. */
@@ -32,6 +35,7 @@ export function buildInspectorUrl({
   userId,
   useDevAssetCatalog,
   experimentalTools = [],
+  locale,
 }: InspectorUrlInput): string {
   const htmlUrl = `http://localhost:${import.meta.env.VITE_INSPECTOR_PORT || inspectorPort}`;
   let binIndexJsUrl = `${htmlUrl}/bin/index.js`;
@@ -39,6 +43,8 @@ export function buildInspectorUrl({
   const params = new URLSearchParams();
 
   params.append('renderer', useBevy ? RENDERER.BEVY : RENDERER.BABYLON);
+
+  params.append('locale', locale);
 
   params.append('uiEditorEnabled', 'true');
   params.append('uiEditorSupported', String(supportsUiDesigner));

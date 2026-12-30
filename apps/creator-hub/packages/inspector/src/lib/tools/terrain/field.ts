@@ -1,3 +1,5 @@
+import { msg } from '../../i18n/msg';
+
 /**
  * The terrain's height data for a whole scene, in memory.
  *
@@ -94,7 +96,7 @@ export class TerrainField {
     edges: EdgeSettings = DEFAULT_EDGES,
     cellSize: number = LEGACY_CELL_SIZE,
   ) {
-    if (layout.parcels.length === 0) throw new Error('A terrain needs at least one parcel');
+    if (layout.parcels.length === 0) throw new Error(msg('A terrain needs at least one parcel'));
     this.layout = layout;
     this.cellSize = cellSize;
     this.cellsPerParcel = cellsPerParcel(cellSize);

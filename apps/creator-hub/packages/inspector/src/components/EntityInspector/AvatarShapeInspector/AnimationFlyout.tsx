@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { BUILT_IN_EMOTES } from '../../../lib/logic/emotes';
 import { isWearableUrn } from '../../../lib/logic/wearables';
 import type { AnimationItem } from './catalog';
@@ -84,15 +85,15 @@ export function AnimationFlyout({
     <Flyout
       open={open}
       anchor={anchor}
-      title="Animation"
+      title={t('Animation')}
       search={search}
       onSearch={setSearch}
-      placeholder="Search by name, or paste URN / .glb path"
+      placeholder={t('Search by name, or paste URN / .glb path')}
       onClose={onClose}
       noMatches={noMatches}
     >
       {pasted ? (
-        <FlyoutSection title={isWearableUrn(pasted) ? 'From URN' : 'From path'}>
+        <FlyoutSection title={isWearableUrn(pasted) ? t('From URN') : t('From path')}>
           {tile({
             id: pasted,
             name: pasted.split(/[:/]/).pop() ?? pasted,
@@ -102,17 +103,19 @@ export function AnimationFlyout({
       ) : (
         <>
           <FlyoutSection
-            title="In this scene"
+            title={t('In this scene')}
             empty={
               term
-                ? 'No results'
-                : 'No animation files in the scene. An animation file is a GLB named name_emote.glb, like the ones Import Assets makes.'
+                ? t('No results')
+                : t(
+                    'No animation files in the scene. An animation file is a GLB named name_emote.glb, like the ones Import Assets makes.',
+                  )
             }
           >
             {scene.map($ => tile($, $.id.split('/').pop()))}
           </FlyoutSection>
           <FlyoutSection
-            title="Built-in"
+            title={t('Built-in')}
             loading={!builtIn.length}
           >
             {!term && (
@@ -126,7 +129,7 @@ export function AnimationFlyout({
           </FlyoutSection>
           {term && (
             <FlyoutSection
-              title="Catalog"
+              title={t('Catalog')}
               loading={catalog.loading}
               error={catalog.error}
             >

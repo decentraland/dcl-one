@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { useSdk } from '../../../hooks/sdk/useSdk';
@@ -71,7 +72,7 @@ const PreviewStatus: React.FC = () => {
           className={styles.toast}
           role="status"
         >
-          Camera following player · Shift+C for free camera
+          {t('Camera following player · Shift+C for free camera')}
         </div>
       )}
     </>

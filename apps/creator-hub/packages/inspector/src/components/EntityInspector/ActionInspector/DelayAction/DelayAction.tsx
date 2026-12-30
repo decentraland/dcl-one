@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown, RangeField, InfoTooltip } from '../../../ui';
@@ -75,7 +76,9 @@ const DelayAction = <T extends ActionPayload<ActionType.START_DELAY | ActionType
   const renderActionsInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Lists all the actions that will be triggered after the delay. You may select as many actions as you want."
+        text={t(
+          'Lists all the actions that will be triggered after the delay. You may select as many actions as you want.',
+        )}
         position="top center"
       />
     ),
@@ -88,7 +91,11 @@ const DelayAction = <T extends ActionPayload<ActionType.START_DELAY | ActionType
         <>
           <Block>
             <Dropdown
-              label={<>Action(s) {renderActionsInfo}</>}
+              label={
+                <>
+                  {t('Action(s)')} {renderActionsInfo}
+                </>
+              }
               options={actions}
               value={payload.actions}
               multiple
@@ -98,7 +105,7 @@ const DelayAction = <T extends ActionPayload<ActionType.START_DELAY | ActionType
           <Block>
             <RangeField
               step={0.1}
-              label="Delay in Seconds"
+              label={t('Delay in Seconds')}
               value={payload.timeout}
               onChange={handleChangeDelay}
             />
@@ -107,7 +114,7 @@ const DelayAction = <T extends ActionPayload<ActionType.START_DELAY | ActionType
       ) : (
         <Block>
           <Dropdown
-            label="Action"
+            label={t('Action')}
             options={actions}
             value={payload.action}
             onChange={handleChangeAction}

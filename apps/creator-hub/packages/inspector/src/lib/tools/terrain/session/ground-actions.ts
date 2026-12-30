@@ -1,5 +1,6 @@
 import type { EcsEdit } from '../../types';
 import type { CellSize, EdgeSettings } from '../field';
+import { t } from '../../../i18n';
 import { TerrainField, parcelKey } from '../field';
 import { fillHeight, raiseAll, setHeights } from '../brush';
 import { chunkOrigin } from '../mesh';
@@ -106,6 +107,7 @@ export function groundActions(shared: Shared) {
         ecs.push({
           op: 'createEntity',
           ref: `chunk:${parcelKey(parcel)}`,
+          // untranslated: names an entity of the scene
           name: `Terrain ${parcel.x},${parcel.y}`,
           parent: { ref: 'root' },
           components: {
@@ -170,6 +172,7 @@ export function groundActions(shared: Shared) {
           ecs.push({
             op: 'createEntity',
             ref: `chunk:${key}`,
+            // untranslated: names an entity of the scene
             name: `Terrain ${parcel.x},${parcel.y}`,
             parent: shared.root,
             components: {
@@ -437,7 +440,9 @@ export function groundActions(shared: Shared) {
     async addStamp(name: string, bytes: Uint8Array) {
       const image = await readHeightmap(bytes, name);
       if (image.width > MAX_STAMP_SIDE || image.height > MAX_STAMP_SIDE) {
-        throw new Error(`A stamp image is at most ${MAX_STAMP_SIDE} pixels a side.`);
+        throw new Error(
+          t('A stamp image is at most {MAX_STAMP_SIDE} pixels a side.', { MAX_STAMP_SIDE }),
+        );
       }
       const id = freshId(name, [
         ...STAMP_PRESETS.map(p => p.id),
@@ -483,7 +488,10 @@ export function groundActions(shared: Shared) {
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
       }
       shared.setState({
-        hint: `Exported heightmap.png: black is 0 m, white ${high} m. A copy is in ${path}.`,
+        hint: t('Exported heightmap.png: black is 0 m, white {high} m. A copy is in {path}.', {
+          high,
+          path,
+        }),
       });
     },
   } satisfies Partial<Shared['actions']>;

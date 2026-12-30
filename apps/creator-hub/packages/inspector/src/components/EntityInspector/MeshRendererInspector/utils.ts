@@ -1,5 +1,5 @@
 import type { PBMeshRenderer } from '@dcl/ecs';
-import { mapSelectFieldOptions } from '../../ui/Dropdown/utils';
+import { t } from '../../../lib/i18n';
 import type { MeshRendererInput } from './types';
 import { MeshType } from './types';
 
@@ -74,10 +74,13 @@ export function isValidInput(): boolean {
 }
 
 // A glTF mesh has no editor: the shape is listed only for an entity that already has one.
-export const GLTF_SHAPE = { value: MeshType.MT_GLTF, label: 'Gltf' };
-export const SHAPES = mapSelectFieldOptions(MeshType).filter(
-  shape => shape.value !== MeshType.MT_GLTF,
-);
+export const GLTF_SHAPE = { value: MeshType.MT_GLTF, label: t('Gltf') };
+export const SHAPES = [
+  { value: MeshType.MT_BOX, label: t('Box') },
+  { value: MeshType.MT_SPHERE, label: t('Sphere') },
+  { value: MeshType.MT_CYLINDER, label: t('Cylinder') },
+  { value: MeshType.MT_PLANE, label: t('Plane') },
+];
 
 function getUvs(value?: Record<string, unknown> & { uvs?: number[] }) {
   return (value?.uvs || []).join(',');

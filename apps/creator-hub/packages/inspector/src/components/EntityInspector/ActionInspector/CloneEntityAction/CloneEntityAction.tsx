@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
 import { type Vector3 } from '@dcl/ecs-math';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { TextField, InfoTooltip } from '../../../ui';
 import type { Props } from './types';
@@ -83,7 +84,9 @@ const CloneEntityAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderPositionInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Position where the cloned entity will be placed, relative to the scene origin. X: left/right, Y: up/down, Z: forward/backward."
+        text={t(
+          'Position where the cloned entity will be placed, relative to the scene origin. X: left/right, Y: up/down, Z: forward/backward.',
+        )}
         position="top center"
       />
     ),

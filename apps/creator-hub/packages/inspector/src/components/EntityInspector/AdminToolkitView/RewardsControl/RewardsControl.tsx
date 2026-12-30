@@ -3,6 +3,7 @@ import { VscTrash as RemoveIcon } from 'react-icons/vsc';
 import type { Entity } from '@dcl/ecs';
 
 import type { WithSdkProps } from '../../../../hoc/withSdk';
+import { t } from '../../../../lib/i18n';
 import { withSdk } from '../../../../hoc/withSdk';
 import { useComponentValue } from '../../../../hooks/sdk/useComponentValue';
 import { useComponentsWith } from '../../../../hooks/sdk/useComponentsWith';
@@ -97,7 +98,9 @@ const RewardsControl: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
 
     return rewardsComponentEntities.map(rewardItem => ({
       value: rewardItem.entity,
-      label: Name.getOrNull(rewardItem.entity)?.value || `Reward Item ${rewardItem.entity}`,
+      label:
+        Name.getOrNull(rewardItem.entity)?.value ||
+        t('Reward Item {entity}', { entity: rewardItem.entity }),
       disabled: rewardItem.entity !== 0 && selectedEntities.has(rewardItem.entity), // Allow 0 as it's the default unselected value
     }));
   }, [rewardsComponentEntities, adminComponent?.rewardsControl.rewardItems, Name]);
@@ -120,13 +123,13 @@ const RewardsControl: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
             </div>
             <div className="FieldsContainer">
               <Dropdown
-                label="Airdrop type"
+                label={t('Airdrop type')}
                 value={rewardItem.entity}
                 options={options}
                 onChange={e => handleRewardItemChange(idx, e)}
               />
               <TextField
-                label="Custom Name"
+                label={t('Custom Name')}
                 value={rewardItem.customName}
                 onBlur={e => handleRewardItemNameBlur(idx, e)}
               />
@@ -139,14 +142,14 @@ const RewardsControl: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
                   className="RemoveButton"
                   onClick={() => handleRemoveRewardItem(idx)}
                 >
-                  <RemoveIcon /> Remove
+                  <RemoveIcon /> {t('Remove')}
                 </Button>
               </MoreOptionsMenu>
             </div>
           </Block>
         );
       })}
-      <AddButton onClick={handleAddRewardItem}>Add a new Airdrop</AddButton>
+      <AddButton onClick={handleAddRewardItem}>{t('Add a new Airdrop')}</AddButton>
     </div>
   );
 };

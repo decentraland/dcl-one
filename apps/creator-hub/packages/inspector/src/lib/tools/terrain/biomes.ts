@@ -1,3 +1,5 @@
+import { t } from '../../i18n';
+
 /**
  * Biomes the biome brush paints: one stroke lays the texture, grows grass where the biome has
  * it and scatters the models, each picked by its weight. Textures are the editor's own
@@ -24,7 +26,7 @@ export type Biome = {
 export const BIOMES: Biome[] = [
   {
     id: 'forest',
-    label: 'Forest',
+    label: t('Forest'),
     texture: 'grass',
     models: [
       { name: 'Green Oak Tree', weight: 2, scale: [0.3, 0.5] },
@@ -33,11 +35,11 @@ export const BIOMES: Biome[] = [
       { name: 'Bush', weight: 2 },
     ],
     grass: true,
-    line: 'Grass, oaks, pines, ferns and bushes',
+    line: t('Grass, oaks, pines, ferns and bushes'),
   },
   {
     id: 'meadow',
-    label: 'Meadow',
+    label: t('Meadow'),
     texture: 'bermuda-grass',
     models: [
       { name: 'Yellow Wildflowers', weight: 3 },
@@ -46,11 +48,11 @@ export const BIOMES: Biome[] = [
       { name: 'Dandelion', weight: 1 },
     ],
     grass: true,
-    line: 'Grass and wildflowers',
+    line: t('Grass and wildflowers'),
   },
   {
     id: 'beach',
-    label: 'Beach',
+    label: t('Beach'),
     texture: 'sand',
     models: [
       { name: 'Palm Tree', weight: 1 },
@@ -58,11 +60,11 @@ export const BIOMES: Biome[] = [
       { name: 'Beach Rock', weight: 1, scale: [0.3, 0.6] },
     ],
     grass: false,
-    line: 'Sand, palms, beach grass and rocks',
+    line: t('Sand, palms, beach grass and rocks'),
   },
   {
     id: 'snow',
-    label: 'Snow',
+    label: t('Snow'),
     texture: 'snow',
     models: [
       { name: 'Stylized Pine Tree', weight: 3, scale: [0.3, 0.5] },
@@ -70,11 +72,11 @@ export const BIOMES: Biome[] = [
       { name: 'Moody Dead Tree', weight: 1 },
     ],
     grass: false,
-    line: 'Snow, pines, boulders and bare trees',
+    line: t('Snow, pines, boulders and bare trees'),
   },
   {
     id: 'swamp',
-    label: 'Swamp',
+    label: t('Swamp'),
     texture: 'mud',
     models: [
       { name: 'Shore Grass', weight: 3 },
@@ -83,7 +85,7 @@ export const BIOMES: Biome[] = [
       { name: 'Big Mossy Rock', weight: 1 },
     ],
     grass: true,
-    line: 'Mud, reeds, mushrooms and dead trees',
+    line: t('Mud, reeds, mushrooms and dead trees'),
   },
 ];
 

@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import {
   isValidVolume,
@@ -48,7 +49,9 @@ const PlayAudioStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderUrlInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Audio URL to stream. Must be HTTPS with CORS policies that permit external access. Supported formats: .mp3, .ogg, .aac"
+        text={t(
+          'Audio URL to stream. Must be HTTPS with CORS policies that permit external access. Supported formats: .mp3, .ogg, .aac',
+        )}
         link="https://docs.decentraland.org/creator/scenes-sdk7/media/audio-streaming"
         position="right center"
       />
@@ -68,7 +71,7 @@ const PlayAudioStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
       </Block>
       <Block>
         <RangeField
-          label="Volume"
+          label={t('Volume')}
           value={volumeFromMediaSource(value.volume)}
           onChange={handleChangeVolume}
           isValidValue={isValidVolume}

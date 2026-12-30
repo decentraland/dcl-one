@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { MdOpenInNew } from 'react-icons/md';
 
+import { t } from '../../lib/i18n';
 import { subscribe, getSnapshot, clear, type DebugLogEntry } from '../../lib/logic/debug-log-store';
 import { getSceneClient } from '../../lib/rpc/scene';
 import { useAppSelector } from '../../redux/hooks';
@@ -86,13 +87,13 @@ function DebugConsole() {
     return (
       <div className="DebugConsole DebugConsole--detached">
         <div className="DebugConsole-detachedMessage">
-          <span>Console opened in a separate window</span>
+          <span>{t('Console opened in a separate window')}</span>
           <button
             className="DebugConsole-dockButton"
             onClick={dockBack}
           >
             <MdOpenInNew />
-            <span>Dock back here</span>
+            <span>{t('Dock back here')}</span>
           </button>
         </div>
       </div>
@@ -105,8 +106,8 @@ function DebugConsole() {
         <button
           className="DebugConsole-popOut"
           onClick={popOut}
-          title="Open console in a separate window"
-          aria-label="Open console in a separate window"
+          title={t('Open console in a separate window')}
+          aria-label={t('Open console in a separate window')}
         >
           <MdOpenInNew />
         </button>
@@ -124,7 +125,7 @@ function DebugConsole() {
             />
           ))
         ) : (
-          <div className="DebugConsole-placeholder">Run a scene to see debug output</div>
+          <div className="DebugConsole-placeholder">{t('Run a scene to see debug output')}</div>
         )}
       </div>
     </div>

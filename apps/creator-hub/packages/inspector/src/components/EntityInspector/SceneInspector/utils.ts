@@ -1,5 +1,6 @@
 import { areConnected } from '@dcl/ecs';
 import type { EditorComponentsTypes, SceneCategory } from '../../../lib/sdk/components';
+import { t } from '../../../lib/i18n';
 import { SceneAgeRating } from '../../../lib/sdk/components';
 import type { Coords } from '../../../lib/utils/layout';
 import type { TreeNode } from '../../ProjectAssetExplorer/ProjectView';
@@ -16,6 +17,7 @@ import type { SceneInput } from './types';
 export function fromScene(value: EditorComponentsTypes['Scene']): SceneInput {
   const parcels = value.layout.parcels.map(parcel => parcel.x + ',' + parcel.y).join(' ');
   return {
+    // untranslated: saved in scene.json
     name: value.name || 'My Scene',
     description: value.description || '',
     thumbnail: value.thumbnail || '',
@@ -139,12 +141,19 @@ export function getThumbnailWarnings(
 ): string[] {
   const warnings: string[] = [];
   if (!isImageFile(path)) {
-    warnings.push('The thumbnail must be a .png or .jpg image.');
+    warnings.push(t('The thumbnail must be a .png or .jpg image.'));
   }
   if (dimensions && !hasThumbnailAspectRatio(dimensions.width, dimensions.height)) {
     warnings.push(
-      `The thumbnail is ${dimensions.width}×${dimensions.height}, not 16:9, so it may look stretched. ` +
-        `Use ${THUMBNAIL_RECOMMENDED_WIDTH}×${THUMBNAIL_RECOMMENDED_HEIGHT} or another 16:9 size.`,
+      t(
+        'The thumbnail is {width}×{height}, not 16:9, so it may look stretched. Use {THUMBNAIL_RECOMMENDED_WIDTH}×{THUMBNAIL_RECOMMENDED_HEIGHT} or another 16:9 size.',
+        {
+          width: dimensions.width,
+          height: dimensions.height,
+          THUMBNAIL_RECOMMENDED_WIDTH,
+          THUMBNAIL_RECOMMENDED_HEIGHT,
+        },
+      ),
     );
   }
   return warnings;
@@ -162,14 +171,20 @@ export async function validateThumbnailFile(blob: Blob): Promise<ValidationError
   try {
     dimensions = await getImageDimensions(blob);
   } catch {
-    return { type: 'dimensions', message: 'The file could not be read as an image.' };
+    return { type: 'dimensions', message: t('The file could not be read as an image.') };
   }
   if (hasThumbnailAspectRatio(dimensions.width, dimensions.height)) return undefined;
   return {
     type: 'dimensions',
-    message:
-      `${dimensions.width}×${dimensions.height} is not a supported thumbnail size. ` +
-      `Use a 16:9 image, ideally ${THUMBNAIL_RECOMMENDED_WIDTH}×${THUMBNAIL_RECOMMENDED_HEIGHT}.`,
+    message: t(
+      '{width}×{height} is not a supported thumbnail size. Use a 16:9 image, ideally {THUMBNAIL_RECOMMENDED_WIDTH}×{THUMBNAIL_RECOMMENDED_HEIGHT}.',
+      {
+        width: dimensions.width,
+        height: dimensions.height,
+        THUMBNAIL_RECOMMENDED_WIDTH,
+        THUMBNAIL_RECOMMENDED_HEIGHT,
+      },
+    ),
   };
 }
 

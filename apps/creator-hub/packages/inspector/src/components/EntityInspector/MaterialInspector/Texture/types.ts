@@ -1,6 +1,6 @@
 import { TextureFilterMode, TextureWrapMode } from '@dcl/ecs';
 
-import { mapSelectFieldOptions } from '../../../ui/Dropdown/utils';
+import { t } from '../../../../lib/i18n';
 import type { useComponentInput } from '../../../../hooks/sdk/useComponentInput';
 import type { AssetCatalogResponse } from '../../../../lib/data-layer/remote-data-layer';
 import type { TextureType } from '../types';
@@ -41,38 +41,38 @@ export type TextureInput = {
 export const WRAP_MODES = [
   {
     value: TextureWrapMode.TWM_REPEAT,
-    label: 'Repeat',
+    label: t('Repeat'),
   },
   {
     value: TextureWrapMode.TWM_CLAMP,
-    label: 'Clamp',
+    label: t('Clamp'),
   },
   {
     value: TextureWrapMode.TWM_MIRROR,
-    label: 'Mirror',
+    label: t('Mirror'),
   },
 ];
 
 export const FILTER_MODES = [
   {
     value: TextureFilterMode.TFM_POINT,
-    label: 'Point',
+    label: t('Point'),
   },
   {
     value: TextureFilterMode.TFM_BILINEAR,
-    label: 'Bilinear',
+    label: t('Bilinear'),
   },
   {
     value: TextureFilterMode.TFM_TRILINEAR,
-    label: 'Trilinear',
+    label: t('Trilinear'),
   },
 ];
 
-export const TEXTURE_TYPES = mapSelectFieldOptions({
-  TT_NONE: 'none',
-  TT_TEXTURE: 'texture',
-  TT_VIDEO_TEXTURE: 'videoTexture',
-});
+export const TEXTURE_TYPES = [
+  { value: Texture.TT_NONE, label: t('None') },
+  { value: Texture.TT_TEXTURE, label: t('Texture') },
+  { value: Texture.TT_VIDEO_TEXTURE, label: t('VideoTexture') },
+];
 
 // A UI texture has no editor: the type is listed only for a material that already has one.
-export const UI_TEXTURE_TYPE = { value: Texture.TT_UI_TEXTURE, label: 'UiTexture' };
+export const UI_TEXTURE_TYPE = { value: Texture.TT_UI_TEXTURE, label: t('UiTexture') };

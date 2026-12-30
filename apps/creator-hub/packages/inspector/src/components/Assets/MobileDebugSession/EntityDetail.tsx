@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../../../lib/i18n';
 import * as mobileDebugStore from '../../../lib/logic/mobile-debug-store';
 
 function EntityDetail({
@@ -14,7 +15,11 @@ function EntityDetail({
   return (
     <div className="EntityDetail">
       <div className="EntityDetail-header">
-        Entity {eid} · parent={entity.parent} · {compNames.length} components
+        {t('Entity {eid} · parent={parent} · {count} components', {
+          eid,
+          parent: entity.parent,
+          count: compNames.length,
+        })}
       </div>
       <div className="EntityDetail-components">
         {compNames.map(name => {
@@ -46,7 +51,9 @@ function EntityDetail({
           );
         })}
       </div>
-      <div className="EntityDetail-changesHeader">Changes ({changes.length})</div>
+      <div className="EntityDetail-changesHeader">
+        {t('Changes ({count})', { count: changes.length })}
+      </div>
       <div className="EntityDetail-changes">
         {changes.slice(-100).map((ch, i) => (
           <div

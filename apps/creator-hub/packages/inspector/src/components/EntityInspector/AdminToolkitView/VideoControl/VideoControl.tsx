@@ -2,6 +2,7 @@ import React from 'react';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../hoc/withSdk';
 import { useComponentsWith } from '../../../../hooks/sdk/useComponentsWith';
 import type { EditorComponentsTypes } from '../../../../lib/sdk/components';
@@ -36,7 +37,9 @@ const VideoControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
   const optionsFor = (currentEntity: number) =>
     videoPlayerEntities.map(videoPlayer => ({
       value: videoPlayer.entity,
-      label: Name.getOrNull(videoPlayer.entity)?.value || `Screen ${videoPlayer.entity}`,
+      label:
+        Name.getOrNull(videoPlayer.entity)?.value ||
+        t('Screen {entity}', { entity: videoPlayer.entity }),
       disabled:
         videoPlayer.entity !== 0 &&
         videoPlayer.entity !== currentEntity &&
@@ -47,7 +50,7 @@ const VideoControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
     <div className="VideoControl">
       <CheckboxGroup>
         <CheckboxField
-          label="Disable sound (Only editable in Creator Hub)"
+          label={t('Disable sound (Only editable in Creator Hub)')}
           checked={videoControl.disableVideoPlayersSound || false}
           onChange={e =>
             updateControl('videoControl', { disableVideoPlayersSound: e.target.checked })
@@ -56,11 +59,15 @@ const VideoControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
       </CheckboxGroup>
       <Label
         className="Title"
-        text="Screen Steup"
+        text={t('Screen Setup')}
       />
       <div className="ScreenSetup">
         <InfoIcon size={16} />
-        <Label text="Use the 'Video Screen' Smart Item to add screens to your scene, then select them from the drop down below to manage them through the Admin Tools panel in-world." />
+        <Label
+          text={t(
+            "Use the 'Video Screen' Smart Item to add screens to your scene, then select them from the drop down below to manage them through the Admin Tools panel in-world.",
+          )}
+        />
       </div>
 
       {videoPlayers.map((videoPlayer, idx) => (
@@ -70,7 +77,7 @@ const VideoControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
           onRemove={() => setVideoPlayers(videoPlayers.toSpliced(idx, 1))}
         >
           <Dropdown
-            label={`Video Screen ${idx + 1}`}
+            label={t('Video Screen {number}', { number: idx + 1 })}
             value={videoPlayer.entity}
             options={optionsFor(videoPlayer.entity)}
             onChange={e =>
@@ -80,7 +87,7 @@ const VideoControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
             }
           />
           <TextField
-            label="Custom Name"
+            label={t('Custom Name')}
             value={videoPlayer.customName}
             onBlur={e => {
               if (e.target.value === (videoPlayer.customName ?? '')) return;
@@ -97,7 +104,7 @@ const VideoControl: React.FC<WithSdkProps & Props> = ({ sdk, entity }) => {
           videoPlayerEntities.length === 0 || videoPlayerEntities.length === videoPlayers.length
         }
       >
-        Add a Screen
+        {t('Add a Screen')}
       </AddButton>
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo } from 'react';
 import { validateAssetPath } from '@dcl/asset-packs';
 
+import { t, tRich } from '../../../../lib/i18n';
 import { useAssetOptions } from '../../../../hooks/useAssetOptions';
 import { useAppDispatch } from '../../../../redux/hooks';
 import { setMobileHudHighlight } from '../../../../redux/ui-designer';
@@ -59,15 +60,15 @@ const ActionRow: React.FC<{
             type="radio"
             name="mobile-hud-main"
             checked={isMain}
-            aria-label={`Set ${action} as Main`}
+            aria-label={t('Set {action} as Main', { action })}
             onChange={setMain}
           />
-          Main
+          {t('Main')}
         </label>
         <button
           type="button"
           className="ui-designer-mobile-hud-eye ui-designer-toggle ui-designer-compact"
-          aria-label={button.hide ? `Show ${action}` : `Hide ${action}`}
+          aria-label={button.hide ? t('Show {action}', { action }) : t('Hide {action}', { action })}
           aria-pressed={button.hide}
           onClick={() => setButton({ hide: !button.hide })}
         >
@@ -75,7 +76,7 @@ const ActionRow: React.FC<{
         </button>
       </div>
       <FileUploadField
-        label="Custom Icon"
+        label={t('Custom Icon')}
         value={button.icon ?? ''}
         accept={ACCEPTED_FILE_TYPES.image}
         options={imageOptions}
@@ -107,7 +108,7 @@ const MobileHudPanel: React.FC = () => {
   const config = useMobileHudConfig();
   const assetOptions = useAssetOptions(ACCEPTED_FILE_TYPES.image);
   const imageOptions = useMemo(
-    () => [{ label: 'None', value: '' }, ...assetOptions],
+    () => [{ label: t('None'), value: '' }, ...assetOptions],
     [assetOptions],
   );
 
@@ -117,49 +118,49 @@ const MobileHudPanel: React.FC = () => {
     <div className="ui-designer-mobile-hud-panel">
       <div className="ui-designer-mobile-hud-header">
         <MobileHudIcon />
-        <span className="ui-designer-mobile-hud-title">MobileHUD</span>
+        <span className="ui-designer-mobile-hud-title">{t('MobileHUD')}</span>
         <InfoTooltip
           className="ui-designer-mobile-hud-info"
           type="help"
           position="bottom center"
-          text={
-            <>
-              On the mobile client, players interact with your scene through a set of native
-              on-screen controls. This component lets your scene reshape that HUD. Read more{' '}
-              <a
-                href={DOCS_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="ui-designer-mobile-hud-help-link"
-              >
-                here
-              </a>
-              .
-            </>
-          }
+          text={tRich(
+            'On the mobile client, players interact with your scene through a set of native on-screen controls. This component lets your scene reshape that HUD. Read more <link>here</link>.',
+            {
+              link: text => (
+                <a
+                  href={DOCS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ui-designer-mobile-hud-help-link"
+                >
+                  {text}
+                </a>
+              ),
+            },
+          )}
         />
       </div>
 
       <div className="ui-designer-mobile-hud-toggles">
         <GlobalToggle
-          label="Hide Joystick"
+          label={t('Hide Joystick')}
           checked={config.hideJoystick}
           onChange={v => write({ ...config, hideJoystick: v })}
         />
         <GlobalToggle
-          label="Hide Crosshair"
+          label={t('Hide Crosshair')}
           checked={config.hideCrosshair}
           onChange={v => write({ ...config, hideCrosshair: v })}
         />
         <GlobalToggle
-          label="Hide Input Actions"
+          label={t('Hide Input Actions')}
           checked={allActionsHidden(config)}
           onChange={v => write(withAllActionsHidden(config, v))}
         />
       </div>
 
-      <div className="ui-designer-mobile-hud-section-title">Input Actions</div>
-      <p className="ui-designer-mobile-hud-hint">Choose one action as Main.</p>
+      <div className="ui-designer-mobile-hud-section-title">{t('Input Actions')}</div>
+      <p className="ui-designer-mobile-hud-hint">{t('Choose one action as Main.')}</p>
       <div className="ui-designer-mobile-hud-actions">
         {MOBILE_ACTIONS.map(action => (
           <ActionRow

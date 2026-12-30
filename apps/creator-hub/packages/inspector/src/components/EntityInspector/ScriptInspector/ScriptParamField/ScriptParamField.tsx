@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import type { ActionRef } from '@dcl/asset-packs';
 
+import { t } from '../../../../lib/i18n';
 import { TextField, CheckboxField, RangeField } from '../../../ui';
 import { ColorPicker } from '../../../ui/ColorPicker';
 import { toColor3, toHex } from '../../../ui/ColorField/utils';
@@ -217,7 +218,9 @@ function ParamInput({
     default:
       return (
         <Message
-          text={`${formatLabel(name)}: this setting needs a newer version of Creator Hub to edit.`}
+          text={t('{name}: this setting needs a newer version of Creator Hub to edit.', {
+            name: formatLabel(name),
+          })}
           type={MessageType.WARNING}
         />
       );

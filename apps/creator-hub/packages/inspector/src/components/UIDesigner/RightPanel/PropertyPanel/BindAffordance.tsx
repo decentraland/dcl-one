@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { t } from '../../../../lib/i18n';
 import { VariablePicker } from '../LogicPanel/VariablePicker';
 import type { FieldConfig } from './field-configs';
 
@@ -25,8 +26,8 @@ export const BindAffordance: React.FC<BindAffordanceProps> = ({
       type="button"
       className="ui-designer-bindable-link ui-designer-icon-btn"
       onClick={() => setPickerOpen(true)}
-      aria-label="Bind to variable"
-      title="Bind this field to a variable"
+      aria-label={t('Bind to variable')}
+      title={t('Bind this field to a variable')}
     />
     {pickerOpen && (
       <VariablePicker

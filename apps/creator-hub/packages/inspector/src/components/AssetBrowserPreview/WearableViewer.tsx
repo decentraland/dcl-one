@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { WearableCategory as SchemaWearableCategory } from '@dcl/schemas';
 
 import type { WearableCategory } from '../../lib/logic/wearables';
+import { inSentence, t } from '../../lib/i18n';
 import { BODY_SHAPE_B, getCategoryLabel } from '../../lib/logic/wearables';
 import { BodyShapeToggle } from '../BodyShapeToggle';
 import { toWearableWithBlobs } from '../AssetPreview/utils';
@@ -43,10 +44,12 @@ export function WearableViewer({ file, category, suggestedCategory }: Props) {
       />
       <span className={styles.badge}>
         {category
-          ? `Wearable · ${getCategoryLabel(category)}`
+          ? t('Wearable · {category}', { category: getCategoryLabel(category) })
           : suggestedCategory
-            ? `Wearable · looks like ${getCategoryLabel(suggestedCategory).toLowerCase()}, no slot in its name`
-            : 'Wearable · no slot in its name'}
+            ? t('Wearable · looks like {suggestedCategory}, no slot in its name', {
+                suggestedCategory: inSentence(getCategoryLabel(suggestedCategory)),
+              })
+            : t('Wearable · no slot in its name')}
       </span>
     </div>
   );

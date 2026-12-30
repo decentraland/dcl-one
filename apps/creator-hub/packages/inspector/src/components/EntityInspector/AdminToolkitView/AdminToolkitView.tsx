@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 
@@ -24,19 +25,19 @@ const AdminToolkitView = withSdk<Props>(({ sdk, entity, initialOpen = true }) =>
 
   return (
     <Container
-      label="Admin Tools"
+      label={t('Admin Tools')}
       className="AdminToolkitViewInspector"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Admin Tools enables a whole set of in-world actions for special admin users."
+          text={t('Admin Tools enables a whole set of in-world actions for special admin users.')}
           link="https://docs.decentraland.org/creator/scene-editor/operate-live/scene-admin"
           type="help"
         />
       }
     >
       <Accordion
-        label="VIDEO SCREENS"
+        label={t('VIDEO SCREENS')}
         className="PanelSection"
         enabled={!!adminComponent.videoControl.isEnabled}
         onToggleEnabled={enabled => handleToggleEnabled('videoControl', enabled)}
@@ -45,7 +46,7 @@ const AdminToolkitView = withSdk<Props>(({ sdk, entity, initialOpen = true }) =>
       </Accordion>
 
       <Accordion
-        label="TEXT ANNOUNCEMENTS"
+        label={t('TEXT ANNOUNCEMENTS')}
         className="PanelSection"
         enabled={!!adminComponent.textAnnouncementControl.isEnabled}
         onToggleEnabled={enabled => handleToggleEnabled('textAnnouncementControl', enabled)}
@@ -54,7 +55,7 @@ const AdminToolkitView = withSdk<Props>(({ sdk, entity, initialOpen = true }) =>
       </Accordion>
 
       <Accordion
-        label="SMART ITEM ACTIONS"
+        label={t('SMART ITEM ACTIONS')}
         className="PanelSection"
         enabled={!!adminComponent.smartItemsControl.isEnabled}
         onToggleEnabled={enabled => handleToggleEnabled('smartItemsControl', enabled)}

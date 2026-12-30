@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType, Colliders } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown, InfoTooltip } from '../../../ui';
@@ -50,9 +51,9 @@ const SetVisibilityAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   const renderPhysicsCollidersMoreInfo = useMemo(
     () => (
       <InfoTooltip
-        text={
-          'Use the Collider property to turn on or off physical or clickable interaction with this item.'
-        }
+        text={t(
+          'Use the Collider property to turn on or off physical or clickable interaction with this item.',
+        )}
       />
     ),
     [],
@@ -61,18 +62,22 @@ const SetVisibilityAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
   return (
     <Block className="SetVisibilityActionContainer">
       <Dropdown
-        label="Select Visibility"
+        label={t('Select Visibility')}
         options={[
-          { value: 'true', label: 'Visible' },
-          { value: 'false', label: 'Invisible' },
+          { value: 'true', label: t('Visible') },
+          { value: 'false', label: t('Invisible') },
         ]}
         value={(payload.visible ?? true).toString()}
         onChange={handleSetVisible}
       />
 
       <Dropdown
-        label={<>Collider {renderPhysicsCollidersMoreInfo}</>}
-        placeholder="Select Collider"
+        label={
+          <>
+            {t('Collider')} {renderPhysicsCollidersMoreInfo}
+          </>
+        }
+        placeholder={t('Select Collider')}
         options={COLLISION_LAYERS}
         value={payload.collider}
         onChange={handleChangeCollider}

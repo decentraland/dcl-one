@@ -701,8 +701,7 @@
       },
       "fields": {
         "language": {
-          "label": "Langue",
-          "help": "L’éditeur de scènes est disponible uniquement en anglais."
+          "label": "Langue"
         },
         "scenes_folder": {
           "label": "Dossier des scènes",

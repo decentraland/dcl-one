@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
 
+import { t } from '../../../../lib/i18n';
 import { Button } from '../../../Button';
 import { analytics, Event } from '../../../../lib/logic/analytics';
 import { TextField } from '../../../ui/TextField';
@@ -64,16 +65,16 @@ const CreateEditTagModal = withSdk<Props>(({ open, onClose, sdk, editingTag, onT
       overlayClassName="CreateEditTagModalOverlay"
     >
       <div className="content">
-        <h2 className="title">{editingTag ? 'Edit tag' : 'Create tag'}</h2>
+        <h2 className="title">{editingTag ? t('Edit tag') : t('Create tag')}</h2>
         <div>
           <TextField
             size="large"
-            label="Tag name"
+            label={t('Tag name')}
             autoSelect
             value={editingTag || ''}
             onChange={handleNameChange}
           />
-          <div className="warning">{isDuplicatedTag && 'This tag already exists'}</div>
+          <div className="warning">{isDuplicatedTag && t('This tag already exists')}</div>
         </div>
       </div>
 
@@ -84,14 +85,14 @@ const CreateEditTagModal = withSdk<Props>(({ open, onClose, sdk, editingTag, onT
           onClick={editingTag ? handleSaveTag : handleCreateTag}
           disabled={isDuplicatedTag}
         >
-          {editingTag ? 'Save tag' : 'Create tag'}
+          {editingTag ? t('Save tag') : t('Create tag')}
         </Button>
         <Button
           variant="secondary"
           size="lg"
           onClick={onClose}
         >
-          Cancel
+          {t('Cancel')}
         </Button>
       </div>
     </Modal>

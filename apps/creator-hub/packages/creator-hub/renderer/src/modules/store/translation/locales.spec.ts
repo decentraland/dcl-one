@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { changedKeys, toTexts, translationProblem } from '/shared/translation-catalog';
+import {
+  TRADITIONAL_CHINESE,
+  changedKeys,
+  toTexts,
+  translationProblem,
+} from '/shared/translation-catalog';
 import { LOCALES } from '/shared/types/translation';
 
 import * as languages from './locales';
@@ -15,10 +20,6 @@ import translatedEnglish from './locales/translated-english.json';
 const FIX = 'Run `pnpm run translate` in packages/creator-hub (see docs/translations.md)';
 
 const EN = toTexts(languages.en);
-
-/* Characters that Simplified Chinese writes in another way. */
-const TRADITIONAL =
-  /[個們來這時會對學國開關閉發現點選擇設為與資訊檔載儲權審構頁屬標籤語應無錯誤請輸從還經將產頭貼圖場動態長實際擁幫創專數據連網鏈結視覽編輯變啟項構單後邊幣錢號獲過運錄區塊級類稱組織處總體費賣買賺贊確認證讀寫聽說話給]/;
 
 describe('translation locales', () => {
   it('should have translations of the current English texts', () => {
@@ -51,7 +52,7 @@ describe('translation locales', () => {
 
   it('should write Chinese in Simplified characters', () => {
     const traditional = Object.entries(toTexts(languages.zh)).filter(([, text]) =>
-      TRADITIONAL.test(text),
+      TRADITIONAL_CHINESE.test(text),
     );
 
     expect(traditional).toEqual([]);

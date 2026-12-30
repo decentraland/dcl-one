@@ -3,6 +3,7 @@ import React from 'react';
 import ImportAsset from '../../ImportAsset';
 
 import { type Props } from './types';
+import { t } from '../../../lib/i18n';
 
 /**
  * FileUploadField is now a thin wrapper around ImportAsset in field mode.
@@ -27,7 +28,7 @@ const FileUploadField: React.FC<Props> = ({
   options = [],
 }) => {
   const normalizedValue = Array.isArray(value) ? value[0] : value;
-  const normalizedError = typeof error === 'boolean' ? (error ? 'Invalid' : undefined) : error;
+  const normalizedError = typeof error === 'boolean' ? (error ? t('Invalid') : undefined) : error;
 
   return (
     <ImportAsset

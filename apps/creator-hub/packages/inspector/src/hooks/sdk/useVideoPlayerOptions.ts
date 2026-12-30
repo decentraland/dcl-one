@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 
+import { t } from '../../lib/i18n';
 import { useEntitiesWith } from './useEntitiesWith';
 import { useSdk } from './useSdk';
 
@@ -14,7 +15,7 @@ export const useVideoPlayerOptions = (): VideoPlayerOption[] => {
     const Name = sdk?.components.Name;
     return entitiesWithVideoPlayer.map(entity => ({
       value: String(entity),
-      label: (Name?.getOrNull(entity)?.value ?? `Entity ${entity}`) as string,
+      label: (Name?.getOrNull(entity)?.value ?? t('Entity {entity}', { entity })) as string,
     }));
   }, [sdk, entitiesWithVideoPlayer]);
 };

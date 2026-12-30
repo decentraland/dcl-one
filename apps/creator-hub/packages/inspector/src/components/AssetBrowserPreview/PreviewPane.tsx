@@ -6,6 +6,7 @@ import { FaFile } from 'react-icons/fa';
 import { SiTypescript } from 'react-icons/si';
 import { BsFillLightningChargeFill } from 'react-icons/bs';
 import { MdKeyboardArrowDown, MdKeyboardArrowUp, MdOutlineEmojiPeople } from 'react-icons/md';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 
 import { isSmart, type CustomAsset } from '../../lib/logic/catalog';
@@ -29,13 +30,13 @@ import './PreviewPane.css';
 
 const KIND_LABEL: Record<PreviewKind, string> = {
   model: '3D model',
-  image: 'Image',
-  audio: 'Audio',
-  video: 'Video',
-  script: 'Script',
-  emote: 'Avatar animation',
-  custom: 'Custom item',
-  other: 'File',
+  image: t('Image'),
+  audio: t('Audio'),
+  video: t('Video'),
+  script: t('Script'),
+  emote: t('Avatar animation'),
+  custom: t('Custom item'),
+  other: t('File'),
 };
 
 function KindIcon({ kind }: { kind: PreviewKind }) {
@@ -74,7 +75,7 @@ function ImageViewer({
     return (
       <ViewerUnavailable
         kind="image"
-        reason="The browser could not decode this image"
+        reason={t('The browser could not decode this image')}
       />
     );
   }
@@ -98,7 +99,7 @@ function ImageViewer({
             `${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`,
           )
         }
-        title={actualSize ? 'Click to fit' : 'Click for actual size'}
+        title={actualSize ? t('Click to fit') : t('Click for actual size')}
       />
     </div>
   );
@@ -109,7 +110,7 @@ function ViewerUnavailable({ kind, reason }: { kind: PreviewKind; reason?: strin
   return (
     <div className="PreviewPane-placeholder">
       <KindIcon kind={kind} />
-      <span>Preview unavailable</span>
+      <span>{t('Preview unavailable')}</span>
       {reason && <span className="PreviewPane-reason">{reason}</span>}
     </div>
   );
@@ -134,7 +135,7 @@ function MediaViewer({
     return (
       <ViewerUnavailable
         kind={kind}
-        reason="The browser cannot play this file"
+        reason={t('The browser cannot play this file')}
       />
     );
   }
@@ -223,8 +224,8 @@ function Viewer({
         <ImageViewer source={{ ...source, url: source.thumbnail }} />
         <span className="PreviewPane-note">
           {source.kind === 'custom'
-            ? 'Custom item · showing its thumbnail'
-            : '3D preview unavailable, showing thumbnail'}
+            ? t('Custom item · showing its thumbnail')
+            : t('3D preview unavailable, showing thumbnail')}
         </span>
       </>
     ) : (
@@ -253,7 +254,7 @@ function Viewer({
       return source.url ? (
         <>
           <ImageViewer source={source} />
-          <span className="PreviewPane-note">Built-in animation · animated preview</span>
+          <span className="PreviewPane-note">{t('Built-in animation · animated preview')}</span>
         </>
       ) : (
         <ViewerUnavailable kind="emote" />
@@ -271,7 +272,7 @@ function Viewer({
       return (
         <div className="PreviewPane-placeholder">
           <KindIcon kind={source.kind} />
-          <span>No preview for this file type</span>
+          <span>{t('No preview for this file type')}</span>
         </div>
       );
   }
@@ -339,8 +340,8 @@ function PreviewPane() {
     return (
       <aside className="PreviewPane PreviewPane-empty">
         <IoCubeOutline />
-        <p>Select an asset to preview it here</p>
-        <small>Drag it into the scene to use it</small>
+        <p>{t('Select an asset to preview it here')}</p>
+        <small>{t('Drag it into the scene to use it')}</small>
       </aside>
     );
   }
@@ -357,7 +358,7 @@ function PreviewPane() {
   const typeLabel = !source
     ? undefined
     : source.builtInEmote
-      ? 'Avatar animation (built-in)'
+      ? t('Avatar animation (built-in)')
       : isEmote
         ? KIND_LABEL.emote
         : KIND_LABEL[source.kind];
@@ -369,7 +370,7 @@ function PreviewPane() {
         {state.status === 'error' && (
           <div className="PreviewPane-placeholder">
             <FaFile />
-            <span>Could not load this asset</span>
+            <span>{t('Could not load this asset')}</span>
           </div>
         )}
         {source && (
@@ -393,14 +394,14 @@ function PreviewPane() {
           {catalogAsset && isSmart(catalogAsset) && (
             <BsFillLightningChargeFill
               className="PreviewPane-smart"
-              title="Smart item"
+              title={t('Smart item')}
             />
           )}
           <button
             className="PreviewPane-infoToggle"
             onClick={toggleInfo}
-            title={infoOpen ? 'Hide details' : 'Show details'}
-            aria-label={infoOpen ? 'Hide details' : 'Show details'}
+            title={infoOpen ? t('Hide details') : t('Show details')}
+            aria-label={infoOpen ? t('Hide details') : t('Show details')}
             aria-expanded={infoOpen}
             data-test-id="preview-info-toggle"
           >
@@ -408,38 +409,38 @@ function PreviewPane() {
           </button>
         </h3>
         {description && (
-          <Block label="Description">
+          <Block label={t('Description')}>
             <p>{description}</p>
           </Block>
         )}
         <Row
-          label="Type"
+          label={t('Type')}
           value={typeLabel}
         />
         <Row
-          label="Category"
+          label={t('Category')}
           value={assetData?.category}
         />
         <Row
-          label="Size"
+          label={t('Size')}
           value={source?.size !== undefined ? formatBytes(source.size) : undefined}
         />
         <Row
-          label="Dimensions"
+          label={t('Dimensions')}
           value={dimensions}
         />
         <Row
-          label="Duration"
+          label={t('Duration')}
           value={duration !== undefined ? formatDuration(duration) : undefined}
         />
         {customAsset && (
           <>
             <Row
-              label="Entities"
+              label={t('Entities')}
               value={countEntities(customAsset)}
             />
             <Row
-              label="Files"
+              label={t('Files')}
               value={customAsset.resources.length}
             />
           </>
@@ -447,29 +448,29 @@ function PreviewPane() {
         {!isEmote && (
           <>
             <Row
-              label="Triangles"
+              label={t('Triangles')}
               value={stats?.triangles.toLocaleString()}
             />
             <Row
-              label="Meshes"
+              label={t('Meshes')}
               value={stats?.meshes}
             />
             <Row
-              label="Materials"
+              label={t('Materials')}
               value={stats?.materials}
             />
             <Row
-              label="Textures"
+              label={t('Textures')}
               value={stats?.textures}
             />
             <Row
-              label="Animations"
+              label={t('Animations')}
               value={stats && stats.animations > 0 ? stats.animations : undefined}
             />
           </>
         )}
         {tags.length > 0 && (
-          <Block label="Tags">
+          <Block label={t('Tags')}>
             <div className="PreviewPane-tags">
               {tags.map(tag => (
                 <span key={tag}>{tag}</span>
@@ -496,7 +497,7 @@ function GuardedPreviewPane() {
       fallback={
         <aside className="PreviewPane PreviewPane-empty">
           <FaFile />
-          <p>Preview unavailable</p>
+          <p>{t('Preview unavailable')}</p>
         </aside>
       }
     >

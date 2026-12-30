@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import { InputAction, PointerEventType } from '@dcl/ecs';
 
+import { t } from '../../i18n';
 import { getConfig } from '../../logic/config';
 import { isOwnWrite } from '../../logic/own-writes';
 import { onSceneBuildEvent } from '../../logic/scene-build-events';
@@ -67,11 +68,11 @@ export interface BevyInternals {
 function inputActionKeyLabel(action: InputAction): string {
   switch (action) {
     case InputAction.IA_POINTER:
-      return 'Click';
+      return t('Click');
     case InputAction.IA_SECONDARY:
       return 'F';
     case InputAction.IA_JUMP:
-      return 'Space';
+      return t('Space');
     case InputAction.IA_ACTION_3:
       return '1';
     case InputAction.IA_ACTION_4:
@@ -162,7 +163,7 @@ export function registerBevyRenderer(): void {
             lastUnauthoredToast = now;
             void getSceneClient()?.pushNotification({
               severity: 'info',
-              message: "This item was created by the scene's code and can't be edited here.",
+              message: t("This item was created by the scene's code and can't be edited here."),
             });
           },
         },
@@ -405,7 +406,7 @@ export function registerBevyRenderer(): void {
           if (!entry) return null;
           return {
             key: inputActionKeyLabel(entry.eventInfo?.button ?? InputAction.IA_PRIMARY),
-            text: entry.eventInfo?.hoverText?.trim() || 'Interact',
+            text: entry.eventInfo?.hoverText?.trim() || t('Interact'),
           };
         },
       });
@@ -600,8 +601,8 @@ export function registerBevyRenderer(): void {
             // agent sends '' in that case and we show a generic hint instead.
             void getSceneClient()?.pushNotification({
               severity: 'error',
-              message: "The scene has a runtime error and can't run",
-              description: message || 'Check your scene code for the error that stopped it.',
+              message: t("The scene has a runtime error and can't run"),
+              description: message || t('Check your scene code for the error that stopped it.'),
               duration: 0,
             });
           }

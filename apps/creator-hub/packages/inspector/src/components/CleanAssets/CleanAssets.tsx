@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import { FiAlertTriangle, FiCheckCircle } from 'react-icons/fi';
 import Spinner from '@atoms/Spinner';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { getStorage } from '../../lib/data-layer/client/storage';
@@ -22,15 +23,17 @@ import './CleanAssets.css';
 /** The side note about files used by code, for the current selection and scan. */
 export function getCodeNote(usedFileSelected: boolean, codeScanned: boolean): string {
   const selection = usedFileSelected
-    ? 'At least one of the files you marked for deletion is used by your scene or its code.'
+    ? t('At least one of the files you marked for deletion is used by your scene or its code.')
     : codeScanned
-      ? 'Files that your code names are kept.'
+      ? t('Files that your code names are kept.')
       : '';
   const limits = codeScanned
-    ? 'A file whose name the code builds while running (like "monster" + i + ".glb") or gets ' +
-      'from a server still shows as unused, so check the list before removing.'
-    : 'No scene code was read, so a file that only code uses may show as unused. Check the ' +
-      'list before removing.';
+    ? t(
+        'A file whose name the code builds while running (like "monster" + i + ".glb") or gets from a server still shows as unused, so check the list before removing.',
+      )
+    : t(
+        'No scene code was read, so a file that only code uses may show as unused. Check the list before removing.',
+      );
   return [selection, limits].filter(Boolean).join(' ');
 }
 
@@ -128,10 +131,14 @@ const CleanAssets: React.FC<Props> = ({
           .filter(asset => removed.includes(asset.path))
           .reduce((total, asset) => total + asset.size, 0);
         const undoHint =
-          batched && removedBytes < DEFAULT_UNDO_MAX_SIZE ? ' Press Ctrl+Z (Cmd+Z) to undo.' : '';
+          batched && removedBytes < DEFAULT_UNDO_MAX_SIZE
+            ? ` ${t('Press Ctrl+Z (Cmd+Z) to undo.')}`
+            : '';
         pushNotification(
           'success',
-          `${removed.length} ${removed.length === 1 ? 'file has' : 'files have'} been removed.${undoHint}`,
+          t('{count, plural, one {# file has} other {# files have}} been removed.', {
+            count: removed.length,
+          }) + undoHint,
         );
         setShowConfirmation(false);
       } else if (removed.length) {
@@ -139,15 +146,18 @@ const CleanAssets: React.FC<Props> = ({
         const failed = filePaths.length - removed.length;
         pushNotification(
           'error',
-          `${removed.length} ${removed.length === 1 ? 'file has' : 'files have'} been removed. ${failed} ${failed === 1 ? 'file' : 'files'} could not be removed.`,
+          t(
+            '{removed, plural, one {# file has} other {# files have}} been removed. {failed, plural, one {# file} other {# files}} could not be removed.',
+            { removed: removed.length, failed },
+          ),
         );
       } else {
         console.error('Failed to remove files:', error);
-        pushNotification('error', 'Failed to remove files. Please try again.');
+        pushNotification('error', t('Failed to remove files. Please try again.'));
       }
     } catch (error) {
       console.error('Failed to read the files to remove:', error);
-      pushNotification('error', 'Failed to remove files. Please try again.');
+      pushNotification('error', t('Failed to remove files. Please try again.'));
     } finally {
       dispatch(getAssetCatalog());
       onClose();
@@ -174,21 +184,24 @@ const CleanAssets: React.FC<Props> = ({
       className="CleanAssetsModal Modal--glow"
     >
       <ModalTitleBar
-        title="Remove Unused Assets"
+        title={t('Remove Unused Assets')}
         onClose={onClose}
       />
 
       <div className="CleanAssets">
         <div className="LeftPanel">
           <p className="Intro">
-            This tool helps you clean up leftover files that are no longer in use by your scene.
+            {t(
+              'This tool helps you clean up leftover files that are no longer in use by your scene.',
+            )}
           </p>
           <Alert
             severity="warning"
             role="note"
           >
-            All unused files will be permanently deleted. Please back up your scene before removing
-            any files.
+            {t(
+              'All unused files will be permanently deleted. Please back up your scene before removing any files.',
+            )}
           </Alert>
           <Alert
             severity="warning"
@@ -208,7 +221,7 @@ const CleanAssets: React.FC<Props> = ({
             <div className="Status">
               <Spinner size={34} />
               <p className="StatusTitle">
-                {isScanning ? 'Scanning scene assets…' : 'Removing selected assets…'}
+                {isScanning ? t('Scanning scene assets…') : t('Removing selected assets…')}
               </p>
             </div>
           ) : hasFailed ? (
@@ -222,9 +235,11 @@ const CleanAssets: React.FC<Props> = ({
               >
                 <FiAlertTriangle />
               </span>
-              <p className="StatusTitle">Scan failed</p>
+              <p className="StatusTitle">{t('Scan failed')}</p>
               <p className="StatusText">
-                The scene's files could not be read, so nothing is listed. Scan again to retry.
+                {t(
+                  "The scene's files could not be read, so nothing is listed. Scan again to retry.",
+                )}
               </p>
             </div>
           ) : isEmpty ? (
@@ -235,9 +250,9 @@ const CleanAssets: React.FC<Props> = ({
               >
                 <FiCheckCircle />
               </span>
-              <p className="StatusTitle">No unused assets</p>
+              <p className="StatusTitle">{t('No unused assets')}</p>
               <p className="StatusText">
-                Every file in your scene is in use, so there is nothing to remove.
+                {t('Every file in your scene is in use, so there is nothing to remove.')}
               </p>
             </div>
           ) : (
@@ -245,15 +260,19 @@ const CleanAssets: React.FC<Props> = ({
               <div className="stats">
                 <CheckboxField
                   type="checkbox"
-                  aria-label="Select all files"
+                  aria-label={t('Select all files')}
                   checked={allSelected}
                   value={isIndeterminate ? MIXED_VALUE : undefined}
                   onChange={handleSelectAll}
                   className="checkbox"
                 />
-                <p className="FilesCounter">{assets.length} files</p>
-                <p className="TotalSize">Total size: {normalizeBytes(totalSize)}</p>
-                <p className="ReducedSize">Reduced size: {normalizeBytes(reducedSize)}</p>
+                <p className="FilesCounter">{t('{count} files', { count: assets.length })}</p>
+                <p className="TotalSize">
+                  {t('Total size: {totalSize}', { totalSize: normalizeBytes(totalSize) })}
+                </p>
+                <p className="ReducedSize">
+                  {t('Reduced size: {reducedSize}', { reducedSize: normalizeBytes(reducedSize) })}
+                </p>
               </div>
 
               <div className="FileList">
@@ -282,8 +301,8 @@ const CleanAssets: React.FC<Props> = ({
                         className="InUse"
                         title={
                           asset.usedByCode
-                            ? 'Your code uses this file'
-                            : 'Your scene uses this file'
+                            ? t('Your code uses this file')
+                            : t('Your scene uses this file')
                         }
                       >
                         <FiAlertTriangle />
@@ -304,7 +323,7 @@ const CleanAssets: React.FC<Props> = ({
               disabled={isBusy}
               className="ScanButton"
             >
-              Scan again
+              {t('Scan again')}
             </Button>
             {isEmpty ? (
               <Button
@@ -313,7 +332,7 @@ const CleanAssets: React.FC<Props> = ({
                 onClick={onClose}
                 className="OkButton"
               >
-                OK
+                {t('OK')}
               </Button>
             ) : (
               <Button
@@ -324,7 +343,7 @@ const CleanAssets: React.FC<Props> = ({
                 className="RemoveButton"
                 startIcon={<CleanupIcon />}
               >
-                Remove selected
+                {t('Remove selected')}
               </Button>
             )}
           </div>
@@ -332,15 +351,16 @@ const CleanAssets: React.FC<Props> = ({
       </div>
       <ConfirmModal
         isOpen={showConfirmation}
-        title="Remove selected?"
-        confirmLabel="Remove"
-        cancelLabel="Back"
+        title={t('Remove selected?')}
+        confirmLabel={t('Remove')}
+        cancelLabel={t('Back')}
         onConfirm={handleRemoveSelected}
         onCancel={() => setShowConfirmation(false)}
         overlayClassName="CleanAssetsConfirmOverlay"
       >
-        Some selected files might be in use. Removing them from the scene could cause the scene to
-        stop working.
+        {t(
+          'Some selected files might be in use. Removing them from the scene could cause the scene to stop working.',
+        )}
       </ConfirmModal>
     </Modal>
   );

@@ -1,4 +1,5 @@
 import React, { useCallback } from 'react';
+import { t, tRich } from '../../../../lib/i18n';
 import { TextArea } from '../../../ui';
 import { useAppDispatch, useAppSelector } from '../../../../redux/hooks';
 import {
@@ -33,7 +34,9 @@ const SceneInfoInput: React.FC = () => {
       className="SceneInfoInput"
       label={
         <span className="SceneInfoLabel">
-          Scene Info Panel (supports <span className="MarkdownLink">markdown</span>)
+          {tRich('Scene Info Panel (supports <link>markdown</link>)', {
+            link: text => <span className="MarkdownLink">{text}</span>,
+          })}
           {sceneInfo.isLoading && (
             <span className="LoadingContainer">
               <Loading
@@ -48,7 +51,9 @@ const SceneInfoInput: React.FC = () => {
       onFocus={handleSceneInfoRefresh}
       onChange={handleSceneInfoChange}
       onBlur={handleSceneInfoSave}
-      placeholder="Add markdown content to display in the Scene Info panel. Supports headings, lists, links, images, videos and more."
+      placeholder={t(
+        'Add markdown content to display in the Scene Info panel. Supports headings, lists, links, images, videos and more.',
+      )}
       rows={6}
       error={sceneInfo.error || undefined}
     />

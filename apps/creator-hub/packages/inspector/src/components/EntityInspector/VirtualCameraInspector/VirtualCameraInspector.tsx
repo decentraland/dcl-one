@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { engine as CoreEngine } from '@dcl/ecs';
@@ -21,8 +22,8 @@ type Props = {
 };
 
 const MODE_OPTIONS = [
-  { label: 'Time', value: 'time' },
-  { label: 'Speed', value: 'speed' },
+  { label: t('Time'), value: 'time' },
+  { label: t('Speed'), value: 'speed' },
 ] as const;
 
 type ModeOptionValue = (typeof MODE_OPTIONS)[number]['value'];
@@ -46,8 +47,8 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const allEntityOptions = useMemo(() => {
     const { Name, Nodes } = sdk.components;
     const result: { label: string; value: string }[] = [
-      { label: 'None', value: '' },
-      { label: 'Player', value: String(CoreEngine.PlayerEntity) },
+      { label: t('None'), value: '' },
+      { label: t('Player'), value: String(CoreEngine.PlayerEntity) },
     ];
     const nodes = Nodes.getOrNull(sdk.engine.RootEntity)?.value || [];
     const seen = new Set<Entity>();
@@ -93,12 +94,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Virtual Camera"
+      label={t('Virtual Camera')}
       className={cx('VirtualCamera')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="You can switch to this camera via code or via the Change Camera Action. See docs for details."
+          text={t(
+            'You can switch to this camera via code or via the Select Camera action. See docs for details.',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/camera"
           type="help"
         />
@@ -107,7 +110,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       entity={entity}
       onRemoveContainer={handleRemove}
     >
-      <Block label="Default Transition Mode">
+      <Block label={t('Default Transition Mode')}>
         <Dropdown
           options={dropdownOptions}
           {...transitionModeProps}
@@ -116,12 +119,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <Block>
         <TextField
           type="number"
-          label={currentMode === 'speed' ? 'Speed' : 'Time'}
+          label={currentMode === 'speed' ? t('Speed') : t('Time')}
           {...transitionValueProps}
           autoSelect
         />
       </Block>
-      <Block label="Look At Entity">
+      <Block label={t('Look At Entity')}>
         <Dropdown
           options={allEntityOptions}
           value={lookAtValue}

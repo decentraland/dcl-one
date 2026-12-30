@@ -1,9 +1,10 @@
 import React from 'react';
 
+import { t } from '../../lib/i18n';
 import { countCopies } from '../../lib/sdk/levels';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
-import { countCopiesLabel } from './labels';
+
 import { LevelPicture } from './LevelPicture';
 import { useSceneOverview } from './useOverview';
 
@@ -19,7 +20,7 @@ type Props = {
 /** Asks before a level is deleted, and says what happens to its copies. */
 export function DeleteLevelModal({ id, name, onDelete, onCancel }: Props) {
   const count = countCopies(useSceneOverview(), id);
-  const title = `Delete ${name}?`;
+  const title = t('Delete {name}?', { name });
   return (
     <Modal
       isOpen
@@ -36,10 +37,13 @@ export function DeleteLevelModal({ id, name, onDelete, onCancel }: Props) {
           />
           <p className={styles.text}>
             {count === 0
-              ? 'It has no copies in the scene.'
+              ? t('It has no copies in the scene.')
               : count === 1
-                ? 'Its copy stays in the scene as ordinary entities.'
-                : `Its ${countCopiesLabel(count)} stay in the scene as ordinary entities. They stop following each other.`}
+                ? t('Its copy stays in the scene as ordinary entities.')
+                : t(
+                    'Its {count, plural, one {# copy stays} other {# copies stay}} in the scene as ordinary entities. They stop following each other.',
+                    { count },
+                  )}
           </p>
         </div>
         <div className="ModalActions">
@@ -48,7 +52,7 @@ export function DeleteLevelModal({ id, name, onDelete, onCancel }: Props) {
             size="lg"
             onClick={onCancel}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             variant="primary"
@@ -56,7 +60,7 @@ export function DeleteLevelModal({ id, name, onDelete, onCancel }: Props) {
             autoFocus
             onClick={onDelete}
           >
-            Delete
+            {t('Delete')}
           </Button>
         </div>
       </div>

@@ -2,6 +2,7 @@ import React, { useCallback, useMemo } from 'react';
 import type { Entity } from '@dcl/ecs';
 import type { ActionRef } from '@dcl/asset-packs';
 
+import { t } from '../../../../lib/i18n';
 import { withSdk, type WithSdkProps } from '../../../../hoc/withSdk';
 import { useComponentsWith } from '../../../../hooks/sdk/useComponentsWith';
 import type { Component } from '../../../../lib/sdk/components';
@@ -63,7 +64,7 @@ const ActionField: React.FC<WithSdkProps & Props> = ({ sdk, label, value, disabl
           onChange={handleEntityChange}
         />
         <Dropdown
-          placeholder="Select an Action"
+          placeholder={t('Select an Action')}
           disabled={disabled || !value.entity || availableActions.length === 0}
           options={availableActions}
           value={value.action}

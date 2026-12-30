@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Block } from '../../../Block';
 import { Dropdown, RangeField, InfoTooltip } from '../../../ui';
@@ -75,7 +76,9 @@ const LoopAction = <T extends ActionPayload<ActionType.START_LOOP | ActionType.S
   const renderActionsInfo = useMemo(
     () => (
       <InfoTooltip
-        text="Lists all the actions that will be triggered repeatedly in a loop. You may select as many actions as you want."
+        text={t(
+          'Lists all the actions that will be triggered repeatedly in a loop. You may select as many actions as you want.',
+        )}
         position="top center"
       />
     ),
@@ -88,7 +91,11 @@ const LoopAction = <T extends ActionPayload<ActionType.START_LOOP | ActionType.S
         <>
           <Block>
             <Dropdown
-              label={<>Action(s) {renderActionsInfo}</>}
+              label={
+                <>
+                  {t('Action(s)')} {renderActionsInfo}
+                </>
+              }
               options={actions}
               value={payload.actions}
               multiple
@@ -98,7 +105,7 @@ const LoopAction = <T extends ActionPayload<ActionType.START_LOOP | ActionType.S
           <Block>
             <RangeField
               step={0.1}
-              label="Interval in Seconds"
+              label={t('Interval in Seconds')}
               value={payload.interval}
               onChange={handleChangeInterval}
             />
@@ -107,7 +114,7 @@ const LoopAction = <T extends ActionPayload<ActionType.START_LOOP | ActionType.S
       ) : (
         <Block>
           <Dropdown
-            label="Action"
+            label={t('Action')}
             options={actions}
             value={payload.action}
             onChange={handleChangeAction}

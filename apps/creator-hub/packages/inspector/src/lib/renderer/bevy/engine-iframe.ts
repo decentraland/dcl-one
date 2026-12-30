@@ -121,6 +121,7 @@ export function mountBevyEngine(options: MountEngineOptions): Promise<BevyEngine
   const iframe = createIframe();
   const src = buildEngineUrl(url, realm, position, systemScene, preview);
   iframe.src = src;
+  // untranslated: a product name
   iframe.title = 'Bevy engine';
   iframe.style.border = 'none';
   iframe.style.width = '100%';

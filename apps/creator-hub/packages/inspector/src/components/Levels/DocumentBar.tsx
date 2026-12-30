@@ -2,6 +2,7 @@ import React, { useCallback, useEffect } from 'react';
 import { EditorNodeTypePrefab } from '@dcl/one-ui';
 import { VscArrowLeft as BackIcon } from 'react-icons/vsc';
 
+import { t } from '../../lib/i18n';
 import { ENTER, useHotkey } from '../../hooks/useHotkey';
 import { useSdk } from '../../hooks/sdk/useSdk';
 import { countCopies, getSelectedCopy } from '../../lib/sdk/levels';
@@ -12,7 +13,7 @@ import { getHiddenPanels, isAssetExplorerActive } from '../../redux/ui';
 import { PanelName } from '../../redux/ui/types';
 import type { LevelTabs } from './context';
 import { useLevelTabs } from './context';
-import { countCopiesLabel } from './labels';
+
 import { SmallButton } from './SmallButton';
 import { useOpenCopies } from './useOpenCopies';
 import { useSceneOverview } from './useOverview';
@@ -101,17 +102,17 @@ export function DocumentBar() {
     <div
       className={styles.bar}
       role="toolbar"
-      aria-label="Open level"
+      aria-label={t('Open level')}
     >
       <nav
         className={styles.path}
-        aria-label="Where this level was opened from"
+        aria-label={t('Where this level was opened from')}
       >
         <button
           type="button"
           className={styles.step}
-          aria-label={`Back to ${origin?.name ?? sceneName}`}
-          title={`Back to ${origin?.name ?? sceneName}`}
+          aria-label={t('Back to {name}', { name: origin?.name ?? sceneName })}
+          title={t('Back to {name}', { name: origin?.name ?? sceneName })}
           onClick={closeActive}
         >
           <BackIcon aria-hidden />
@@ -149,26 +150,32 @@ export function DocumentBar() {
         role="status"
       >
         {active.isDirty
-          ? `Not saved. ${count ? `Saving updates ${countCopiesLabel(count)}` : 'It has no copies yet'}`
+          ? count
+            ? t('Not saved. Saving updates {count, plural, one {# copy} other {# copies}}', {
+                count,
+              })
+            : t('Not saved. It has no copies yet')
           : count
-            ? `You’re editing the original of ${countCopiesLabel(count)}`
-            : 'You’re editing the original. It has no copies yet'}
+            ? t('You’re editing the original of {count, plural, one {# copy} other {# copies}}', {
+                count,
+              })
+            : t('You’re editing the original. It has no copies yet')}
       </span>
       {active.isDirty && (
         <SmallButton
-          title="Go back to what was last saved"
+          title={t('Go back to what was last saved')}
           onClick={tabs.discard}
         >
-          Discard
+          {t('Discard')}
         </SmallButton>
       )}
       <SmallButton
         variant="primary"
         disabled={!active.isDirty}
-        title="Updates every copy in the scene"
+        title={t('Updates every copy in the scene')}
         onClick={tabs.save}
       >
-        Save
+        {t('Save')}
         <kbd
           className={styles.key}
           aria-hidden

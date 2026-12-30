@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../../lib/i18n';
 import { usePopoverPosition } from '../../../ui/usePopoverPosition';
 import Search from '../../../Search';
 import { spliceAddChild } from '../../code/store';
@@ -59,11 +60,11 @@ export const WidgetPicker: React.FC<WidgetPickerProps> = ({
         <Search
           value={query}
           onChange={setQuery}
-          placeholder="Search widgets…"
+          placeholder={t('Search widgets…')}
         />
       </div>
       {categories.length === 0 ? (
-        <div className="ui-designer-widget-picker-empty">No widgets match.</div>
+        <div className="ui-designer-widget-picker-empty">{t('No widgets match.')}</div>
       ) : null}
       {categories.map(c => (
         <div

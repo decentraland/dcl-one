@@ -1,13 +1,14 @@
 import React, { useCallback } from 'react';
 import type { ActionPayload, ActionType } from '@dcl/asset-packs';
 import { TextureMovementType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { Dropdown, TextField, InfoTooltip } from '../../../ui';
 import { Block } from '../../../Block';
 import type { Props } from './types';
 
 const MOVEMENT_TYPE_OPTIONS = [
-  { value: TextureMovementType.TMT_OFFSET, label: 'Offset' },
-  { value: TextureMovementType.TMT_TILING, label: 'Tiling' },
+  { value: TextureMovementType.TMT_OFFSET, label: t('Offset') },
+  { value: TextureMovementType.TMT_TILING, label: t('Tiling') },
 ];
 
 const SlideTextureAction: React.FC<Props> = ({ value, onUpdate }) => {
@@ -84,13 +85,13 @@ const SlideTextureAction: React.FC<Props> = ({ value, onUpdate }) => {
     <Block className="SlideTextureActionContainer">
       <div className="row">
         <TextField
-          label="Direction X"
+          label={t('Direction X')}
           type="number"
           value={value.direction?.x ?? 0}
           onChange={handleChangeDirectionX}
         />
         <TextField
-          label="Direction Y"
+          label={t('Direction Y')}
           type="number"
           value={value.direction?.y ?? 0}
           onChange={handleChangeDirectionY}
@@ -100,9 +101,11 @@ const SlideTextureAction: React.FC<Props> = ({ value, onUpdate }) => {
         <TextField
           label={
             <>
-              Speed{' '}
+              {t('Speed')}{' '}
               <InfoTooltip
-                text="The speed at which the texture slides, in units per second. Higher values move faster."
+                text={t(
+                  'The speed at which the texture slides, in units per second. Higher values move faster.',
+                )}
                 position="top center"
               />
             </>
@@ -116,9 +119,11 @@ const SlideTextureAction: React.FC<Props> = ({ value, onUpdate }) => {
         <Dropdown
           label={
             <>
-              Movement Type{' '}
+              {t('Movement Type')}{' '}
               <InfoTooltip
-                text="Offset: Moves the texture position. Tiling: Repeats the texture pattern. Use Offset for scrolling effects, Tiling for animated patterns."
+                text={t(
+                  'Offset: Moves the texture position. Tiling: Repeats the texture pattern. Use Offset for scrolling effects, Tiling for animated patterns.',
+                )}
                 position="top center"
               />
             </>
@@ -132,9 +137,11 @@ const SlideTextureAction: React.FC<Props> = ({ value, onUpdate }) => {
         <TextField
           label={
             <>
-              Duration{' '}
+              {t('Duration')}{' '}
               <InfoTooltip
-                text="How long the texture sliding animation lasts, in seconds. Enter -1 for infinite duration."
+                text={t(
+                  'How long the texture sliding animation lasts, in seconds. Enter -1 for infinite duration.',
+                )}
                 position="top center"
               />
             </>

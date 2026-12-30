@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 import { findCopy, findCreateProblem, getPartNames } from '../../lib/sdk/levels';
 import { Button } from '../Button';
 import { Modal, ModalTitleBar } from '../Modal';
 import { Alert, TextField } from '../ui';
 import { useLevels } from './context';
-import { countOf } from './labels';
+import { countParts } from './labels';
 import { LevelPicture } from './LevelPicture';
 
 import styles from './Dialogs.module.css';
@@ -27,7 +28,7 @@ export const CreateLevelModal = withSdk<Props>(props => {
   const tabs = levels?.tabs;
   const [name, setName] = useState(() => {
     const own = entities.length === 1 && sdk.components.Name.getOrNull(entities[0])?.value;
-    return own || 'Level';
+    return own || 'Level'; // untranslated: it is saved in the scene
   });
   const [error, setError] = useState<string | null>(null);
   /** Waiting for the picture, which can take a while, and then writing the file. */
@@ -81,7 +82,7 @@ export const CreateLevelModal = withSdk<Props>(props => {
         onCreate(id, name.trim());
       } catch (error) {
         console.error('Failed to create the level:', error);
-        setError(error instanceof Error ? error.message : 'The level was not created');
+        setError(error instanceof Error ? error.message : t('The level was not created'));
         setIsCreating(false);
         setIsWriting(false);
       }
@@ -95,10 +96,10 @@ export const CreateLevelModal = withSdk<Props>(props => {
       isOpen
       onRequestClose={isWriting ? undefined : onClose}
       className={`Modal--glow ${styles.dialog}`}
-      contentLabel="Create level"
+      contentLabel={t('Create level')}
     >
       <ModalTitleBar
-        title="Create level"
+        title={t('Create level')}
         onClose={onClose}
         closeDisabled={isWriting}
       />
@@ -114,7 +115,7 @@ export const CreateLevelModal = withSdk<Props>(props => {
           />
           <div className={styles.details}>
             <TextField
-              label="Name"
+              label={t('Name')}
               value={name}
               onChange={event => setName(event.target.value)}
               autoFocus
@@ -122,13 +123,13 @@ export const CreateLevelModal = withSdk<Props>(props => {
             />
             {parts.length > 0 && (
               <span className={styles.parts}>
-                {countOf(parts.length, 'part')}: {parts.join(', ')}
+                {countParts(parts.length)}: {parts.join(', ')}
               </span>
             )}
           </div>
         </div>
         <p className={styles.text}>
-          Place it as many times as you want. Change the level and every copy follows.
+          {t('Place it as many times as you want. Change the level and every copy follows.')}
         </p>
         {error && <Alert severity="error">{error}</Alert>}
         <div className="ModalActions">
@@ -139,7 +140,7 @@ export const CreateLevelModal = withSdk<Props>(props => {
             onClick={onClose}
             disabled={isWriting}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             type="submit"
@@ -147,7 +148,7 @@ export const CreateLevelModal = withSdk<Props>(props => {
             size="lg"
             disabled={!canCreate}
           >
-            {isCreating ? 'Creating…' : 'Create'}
+            {isCreating ? t('Creating…') : t('Create')}
           </Button>
         </div>
       </form>

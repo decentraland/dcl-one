@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { EditorAudioOff, EditorAudioOn, EditorEdit, EditorRedo, EditorUndo } from '@dcl/one-ui';
 
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import { withSdk } from '../../../hoc/withSdk';
 import {
@@ -158,7 +159,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const menuOptions: ViewportMenuOption[] = [];
   if (showSceneInfoButton) {
     menuOptions.push({
-      label: 'Scene info',
+      label: t('Scene info'),
       checked: isSceneInfoPanelOpen,
       onToggle: handleToggleSceneInfo,
     });
@@ -168,19 +169,19 @@ const BevyToolbar = withSdk(({ sdk }) => {
     <div
       className={cx('Toolbar', styles.root)}
       role="toolbar"
-      aria-label="Viewport"
+      aria-label={t('Viewport')}
     >
       <div className={styles.left}>
         <ToolGroup>
           <ToolButton
-            label="Undo"
+            label={t('Undo')}
             disabled={!canUndo}
             onClick={handleUndoClick}
           >
             <EditorUndo size={24} />
           </ToolButton>
           <ToolButton
-            label="Redo"
+            label={t('Redo')}
             disabled={!canRedo}
             onClick={handleRedoClick}
           >
@@ -192,7 +193,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
         {audio && (
           <ToolFrame>
             <ToolButton
-              label={muted ? 'Turn scene sound on' : 'Turn scene sound off'}
+              label={muted ? t('Turn scene sound on') : t('Turn scene sound off')}
               onClick={handleToggleMute}
             >
               {muted ? <EditorAudioOff size={24} /> : <EditorAudioOn size={24} />}
@@ -214,7 +215,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
           <>
             <ToolGroup>
               <ToolButton
-                label="Edit scene settings"
+                label={t('Edit scene settings')}
                 onClick={handleEditScene}
               >
                 <EditorEdit size={24} />

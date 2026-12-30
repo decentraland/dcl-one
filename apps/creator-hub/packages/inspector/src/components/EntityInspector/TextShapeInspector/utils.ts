@@ -2,6 +2,7 @@ import * as GUI from '@babylonjs/gui';
 import type { PBTextShape } from '@dcl/ecs';
 import { Font, TextAlignMode } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { toColor3, toColor4, toHex } from '../../ui/ColorField/utils';
 import { toString } from '../utils';
 import type { TextShapeInput } from './types';
@@ -143,53 +144,53 @@ export function isValidInput(): boolean {
 export const FONTS = [
   {
     value: Font.F_SANS_SERIF,
-    label: 'Sans Serif',
+    label: t('Sans Serif'),
   },
   {
     value: Font.F_SERIF,
-    label: 'Serif',
+    label: t('Serif'),
   },
   {
     value: Font.F_MONOSPACE,
-    label: 'Monospace',
+    label: t('Monospace'),
   },
 ];
 
 export const TEXT_ALIGN_MODES = [
   {
     value: TextAlignMode.TAM_TOP_LEFT,
-    label: 'Top left',
+    label: t('Top left'),
   },
   {
     value: TextAlignMode.TAM_TOP_CENTER,
-    label: 'Top center',
+    label: t('Top center'),
   },
   {
     value: TextAlignMode.TAM_TOP_RIGHT,
-    label: 'Top right',
+    label: t('Top right'),
   },
   {
     value: TextAlignMode.TAM_MIDDLE_LEFT,
-    label: 'Middle left',
+    label: t('Middle left'),
   },
   {
     value: TextAlignMode.TAM_MIDDLE_CENTER,
-    label: 'Middle center',
+    label: t('Middle center'),
   },
   {
     value: TextAlignMode.TAM_MIDDLE_RIGHT,
-    label: 'Middle right',
+    label: t('Middle right'),
   },
   {
     value: TextAlignMode.TAM_BOTTOM_LEFT,
-    label: 'Bottom left',
+    label: t('Bottom left'),
   },
   {
     value: TextAlignMode.TAM_BOTTOM_CENTER,
-    label: 'Bottom center',
+    label: t('Bottom center'),
   },
   {
     value: TextAlignMode.TAM_BOTTOM_RIGHT,
-    label: 'Bottom Right',
+    label: t('Bottom Right'),
   },
 ];

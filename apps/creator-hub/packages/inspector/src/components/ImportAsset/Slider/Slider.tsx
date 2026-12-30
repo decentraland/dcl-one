@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { Error } from '../Error';
 import { Button } from '../../Button';
 import Spinner from '@atoms/Spinner';
@@ -20,8 +21,6 @@ const MAX_LIVE_PREVIEWS = 6;
 
 const isModel = (asset: Asset) => determineAssetType(asset.extension) === 'Models';
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-
 /**
  * What the import will do to the textures that break the size constraints, or nothing to say.
  * Shown beside the import button: importing is how the user agrees to it.
@@ -33,14 +32,19 @@ export function textureResizeNotice(assets: Asset[], downloadMb?: number): strin
     (count, $) => count + (isModelAsset($) ? ($.textureIssues?.length ?? 0) : 0),
     0,
   );
-  const where = assets.length === 1 ? 'this model' : plural(models.length, 'model');
-  const download = downloadMb
-    ? ` The import first downloads the optimizer tools (about ${downloadMb} MB).`
-    : '';
-  return (
-    `${plural(textures, 'texture')} of ${where} will be resized on import: each side of a ` +
-    `texture must be a power of two, ${MAX_TEXTURE_SIZE} px at most.${download}`
-  );
+  const values = { textures, models: models.length, max: MAX_TEXTURE_SIZE };
+  const notice =
+    assets.length === 1
+      ? t(
+          '{textures, plural, one {# texture} other {# textures}} of this model will be resized on import: each side of a texture must be a power of two, {max} px at most.',
+          values,
+        )
+      : t(
+          '{textures, plural, one {# texture} other {# textures}} of {models, plural, one {# model} other {# models}} will be resized on import: each side of a texture must be a power of two, {max} px at most.',
+          values,
+        );
+  if (!downloadMb) return notice;
+  return `${notice} ${t('The import first downloads the optimizer tools (about {downloadMb} MB).', { downloadMb })}`;
 }
 
 enum ImportStep {
@@ -184,15 +188,15 @@ export function Slider({
 
   const invalidAssetsErrorMessage =
     invalidAssets.length > 1
-      ? 'These assets already exist in your Assets folder'
-      : 'This asset already exists in your Assets folder';
+      ? t('These assets already exist in your Assets folder')
+      : t('This asset already exists in your Assets folder');
 
   // The files are being checked for avatar animations, one model at a time. The dialog is already
   // open, so it says so: with many models this takes a while, and Cancel ends the checks.
   if (isChecking) {
     return (
       <Waiting
-        text="Checking files…"
+        text={t('Checking files…')}
         onCancel={onCancel}
       />
     );
@@ -204,7 +208,7 @@ export function Slider({
     <>
       {isWaiting && (
         <Waiting
-          text="Importing…"
+          text={t('Importing…')}
           onCancel={isImporting ? undefined : onCancel}
         />
       )}
@@ -216,7 +220,7 @@ export function Slider({
         hidden={isWaiting || step !== ImportStep.UPLOAD}
       >
         <ModalTitleBar
-          title="Import Assets"
+          title={t('Import Assets')}
           onClose={onCancel}
         />
         <div className="Slider ModalBody">
@@ -243,7 +247,7 @@ export function Slider({
               size="lg"
               onClick={onCancel}
             >
-              Cancel
+              {t('Cancel')}
             </Button>
             <Button
               variant="primary"
@@ -258,10 +262,10 @@ export function Slider({
       {step === ImportStep.CONFIRM && !isWaiting && (
         <Error
           assets={invalidAssets}
-          errorMessage="Replace assets?"
+          errorMessage={t('Replace assets?')}
           description={invalidAssetsErrorMessage}
-          primaryAction={{ name: 'Replace', onClick: handleSubmit }}
-          secondaryAction={{ name: 'Back', onClick: () => setStep(ImportStep.UPLOAD) }}
+          primaryAction={{ name: t('Replace'), onClick: handleSubmit }}
+          secondaryAction={{ name: t('Back'), onClick: () => setStep(ImportStep.UPLOAD) }}
         />
       )}
     </>
@@ -284,7 +288,7 @@ function Waiting({ text, onCancel }: { text: string; onCancel?: () => void }) {
             size="lg"
             onClick={onCancel}
           >
-            Cancel
+            {t('Cancel')}
           </Button>
         )}
       </div>

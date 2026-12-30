@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AvatarShapeType } from '@dcl/ecs';
 import { useDrop } from 'react-dnd';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
@@ -79,9 +80,9 @@ const COLOR_DEFAULTS = {
 type ColorKey = keyof typeof COLOR_DEFAULTS;
 
 const COLOR_LABELS: Record<ColorKey, string> = {
-  skinColor: 'Skin colour',
-  hairColor: 'Hair colour',
-  eyeColor: 'Eye colour',
+  skinColor: t('Skin colour'),
+  hairColor: t('Hair colour'),
+  eyeColor: t('Eye colour'),
 };
 
 type OpenFlyout =
@@ -329,7 +330,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       onChange: (hex: string) => setColor(field, hex),
       // on the Player an unset colour is each visitor's own
       onReset: isPlayer ? () => setColor(field, undefined) : undefined,
-      unsetText: isPlayer ? 'Profile' : undefined,
+      unsetText: isPlayer ? t('Profile') : undefined,
       variant,
     };
   };
@@ -348,15 +349,19 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   return (
     <Container
-      label="Avatar Shape"
+      label={t('Avatar Shape')}
       className="AvatarShape"
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
           text={
             isPlayer
-              ? "Changes how each visitor's avatar looks while they are in this scene. Only they see the change."
-              : 'Draws an avatar on this entity, for example an NPC. Dress it with wearables from the scene, the base avatars or the catalog.'
+              ? t(
+                  "Changes how each visitor's avatar looks while they are in this scene. Only they see the change.",
+                )
+              : t(
+                  'Draws an avatar on this entity, for example an NPC. Dress it with wearables from the scene, the base avatars or the catalog.',
+                )
           }
           link={
             isPlayer
@@ -373,9 +378,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
       <div className={styles.panel}>
         {isPlayer ? (
           <p className={styles.callout}>
-            Each visitor keeps their own look in every field you leave unset. Only they see the
-            change, and only while they are in this scene. To dress the other players too, write
-            Avatar Shape on their entities from code.
+            {t(
+              'Each visitor keeps their own look in every field you leave unset. Only they see the change, and only while they are in this scene. To dress the other players too, write Avatar Shape on their entities from code.',
+            )}
           </p>
         ) : (
           <>
@@ -393,22 +398,24 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             </div>
             {hasSceneWearables && (
               <p className={styles.hint}>
-                Scene wearables are not in this preview; the viewport shows them.
+                {t('Scene wearables are not in this preview; the viewport shows them.')}
               </p>
             )}
             <TextField
               className={styles.nameTag}
               label={
                 <span className={styles.fieldLabel}>
-                  Name Tag
+                  {t('Name Tag')}
                   <InfoTooltip
-                    text="The name shown over the avatar. Explorers add # and the last four characters of the avatar's ID after it."
+                    text={t(
+                      "The name shown over the avatar. Explorers add # and the last four characters of the avatar's ID after it.",
+                    )}
                     type="help"
                   />
                 </span>
               }
               value={value.name ?? ''}
-              placeholder="No name tag"
+              placeholder={t('No name tag')}
               rightLabel={<span className={styles.suffix}>{getNametagSuffix(value.id)}</span>}
               // one change, and one undo step, per edit rather than per keystroke
               onBlur={event => {
@@ -421,13 +428,13 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
         <div className={styles.pair}>
           <div className={styles.pairCell}>
-            <span className={styles.fieldLabel}>Body Shape</span>
+            <span className={styles.fieldLabel}>{t('Body Shape')}</span>
             <BodyShapeToggle
               value={bodyShape}
               options={
                 isPlayer
                   ? [
-                      { urn: '', label: 'Profile', title: "Each visitor's own" },
+                      { urn: '', label: t('Profile'), title: t("Each visitor's own") },
                       ...BODY_SHAPE_OPTIONS,
                     ]
                   : BODY_SHAPE_OPTIONS
@@ -442,7 +449,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             />
           </div>
           <div className={styles.pairCell}>
-            <span className={styles.fieldLabel}>Skin Colour</span>
+            <span className={styles.fieldLabel}>{t('Skin Colour')}</span>
             <ColorSwatch {...colorProps('skinColor', 'field')} />
           </div>
         </div>
@@ -456,12 +463,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           data-drop={canDrop ? (isOver ? 'over' : 'ready') : undefined}
         >
           <div className={styles.sectionHead}>
-            <span className={styles.sectionTitle}>Wearables</span>
+            <span className={styles.sectionTitle}>{t('Wearables')}</span>
           </div>
           <p className={styles.hint}>
             {isPlayer
-              ? "Drop a wearable from Local Assets here to apply it. Leave the list empty to keep each visitor's own wearables; a list replaces all of them."
-              : 'Drop a wearable or emote from Local Assets here to apply them.'}
+              ? t(
+                  "Drop a wearable from Local Assets here to apply it. Leave the list empty to keep each visitor's own wearables; a list replaces all of them.",
+                )
+              : t('Drop a wearable or emote from Local Assets here to apply them.')}
           </p>
 
           {groups.map(group => (
@@ -487,7 +496,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                     key={slot.category}
                     category={slot.category}
                     label={slot.label}
-                    name={worn?.name ?? base?.name ?? (slot.mandatory ? 'Default' : 'Choose one')}
+                    name={
+                      worn?.name ?? base?.name ?? (slot.mandatory ? t('Default') : t('Choose one'))
+                    }
                     thumbnail={worn?.thumbnail ?? base?.thumbnail}
                     warning={
                       worn && isOtherCreatorsWearable(worn.value)
@@ -502,7 +513,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                     }
                     onOpen={openWearable(slot.category)}
                     onRemove={slot.mandatory ? undefined : () => clearSlot(slot.category)}
-                    removeLabel={`Remove the ${slot.label.toLowerCase()}`}
+                    removeLabel={t('Remove the {label}', { label: slot.label.toLowerCase() })}
                   />
                 );
               })}
@@ -512,10 +523,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           {other.length > 0 && (
             <section
               className={styles.group}
-              aria-label="Not worn"
+              aria-label={t('Not worn')}
             >
               <div className={styles.groupHead}>
-                <span className={styles.groupTitle}>Not worn</span>
+                <span className={styles.groupTitle}>{t('Not worn')}</span>
               </div>
               {other.map(row => (
                 <WearableSlotRow
@@ -523,7 +534,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                   category={row.category}
                   label={
                     row.replacedBy
-                      ? `${row.categoryLabel} · replaced by ${row.replacedBy}`
+                      ? t('{categoryLabel} · replaced by {replacedBy}', {
+                          categoryLabel: row.categoryLabel,
+                          replacedBy: row.replacedBy,
+                        })
                       : row.categoryLabel
                   }
                   name={row.name}
@@ -553,17 +567,21 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               className={styles.warning}
               role="status"
             >
-              Explorers use up to {MAX_WEARABLES} wearables on a player. Remove the ones the avatar
-              doesn't wear.
+              {t(
+                "Explorers use up to {MAX_WEARABLES} wearables on a player. Remove the ones the avatar doesn't wear.",
+                { MAX_WEARABLES },
+              )}
             </p>
           )}
 
           <CheckboxField
             label={
               <>
-                Show only wearables
+                {t('Show only wearables')}
                 <InfoTooltip
-                  text="Hides the skin, hair and face, so only the wearables show: for costumes, mascots and robots."
+                  text={t(
+                    'Hides the skin, hair and face, so only the wearables show: for costumes, mascots and robots.',
+                  )}
                   type="help"
                 />
               </>
@@ -577,17 +595,19 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               <hr className={styles.divider} />
               <div className={styles.sectionHead}>
                 <span className={styles.sectionTitle}>
-                  Animation
+                  {t('Animation')}
                   <InfoTooltip
-                    text="The animation the avatar plays when the scene starts: a built-in one, an animation file from the scene (drop one here from Local Assets) or a published emote. Play again replays it."
+                    text={t(
+                      'The animation the avatar plays when the scene starts: a built-in one, an animation file from the scene (drop one here from Local Assets) or a published emote. Play again replays it.',
+                    )}
                     type="help"
                   />
                 </span>
                 <button
                   type="button"
                   className={styles.addButton}
-                  aria-label="Choose an animation"
-                  title="Choose an animation"
+                  aria-label={t('Choose an animation')}
+                  title={t('Choose an animation')}
                   data-flyout-anchor
                   onClick={event => setFlyout({ kind: 'animation', anchor: event.currentTarget })}
                 >
@@ -596,7 +616,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               </div>
               {value.expressionTriggerId && (
                 <WearableSlotRow
-                  label="Plays"
+                  label={t('Plays')}
                   name={animation?.name ?? value.expressionTriggerId}
                   thumbnail={animation?.thumbnail}
                   icon={<Emotes />}
@@ -610,8 +630,8 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                     <button
                       type="button"
                       className={styles.slotAction}
-                      aria-label="Play again"
-                      title="Play again"
+                      aria-label={t('Play again')}
+                      title={t('Play again')}
                       onClick={() =>
                         update({
                           expressionTriggerTimestamp: nextExpressionTimestamp(
@@ -625,7 +645,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                   }
                   onOpen={event => setFlyout({ kind: 'animation', anchor: event.currentTarget })}
                   onRemove={() => playAnimation(undefined)}
-                  removeLabel="Remove the animation"
+                  removeLabel={t('Remove the animation')}
                 />
               )}
             </>

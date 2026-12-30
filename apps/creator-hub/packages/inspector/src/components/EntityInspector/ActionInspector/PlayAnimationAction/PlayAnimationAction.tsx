@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { type ActionPayload, type ActionType } from '@dcl/asset-packs';
+import { t } from '../../../../lib/i18n';
 import { recursiveCheck } from '../../../../lib/utils/deep-equal';
 import { Dropdown } from '../../../ui/Dropdown';
 import { CheckboxField } from '../../../ui';
@@ -48,8 +49,8 @@ const PlayAnimationAction: React.FC<Props> = ({ value, animations, onUpdate }: P
       <div className="row">
         <div className="field">
           <Dropdown
-            label="Select Animation"
-            placeholder="Select an Animation"
+            label={t('Select Animation')}
+            placeholder={t('Select an Animation')}
             options={[...animations.map(name => ({ label: name, value: name }))]}
             value={payload.animation}
             onChange={handleChangeAnimation}
@@ -57,7 +58,7 @@ const PlayAnimationAction: React.FC<Props> = ({ value, animations, onUpdate }: P
         </div>
         <div className="field">
           <Dropdown
-            label="Play Mode"
+            label={t('Play Mode')}
             value={payload.loop ? PLAY_MODE.LOOP : PLAY_MODE.PLAY_ONCE}
             options={PLAY_MODE_OPTIONS}
             onChange={handleChangePlayMode}
@@ -67,7 +68,7 @@ const PlayAnimationAction: React.FC<Props> = ({ value, animations, onUpdate }: P
       <div className="row">
         <div className="field inline">
           <CheckboxField
-            label="Reset to first frame"
+            label={t('Reset to first frame')}
             checked={payload.shouldReset ?? false}
             onChange={handleChangeShouldReset}
           />

@@ -12,6 +12,8 @@ import {
 
 import type { UINodeType, WidgetKind, WidgetPreset } from './tree-model';
 
+import { t } from '../../../lib/i18n';
+
 /** The design's editor/node-type-* glyphs, sized to the surrounding text. */
 const NODE_ICON = { size: '1em', 'aria-hidden': true } as const;
 
@@ -32,12 +34,12 @@ export interface WidgetCategory {
 /** Single source of truth for the widget set (palette, tree icons, add menu). */
 export const WIDGET_CATALOG: WidgetCategory[] = [
   {
-    category: 'Containers',
+    category: t('Containers'),
     items: [
       {
         id: 'fullscreen',
         type: 'UiEntity',
-        label: 'Full Screen',
+        label: t('Full Screen'),
         icon: <EditorNodeTypeFullScreen {...NODE_ICON} />,
         preset: 'fullscreen',
         keywords: ['root', 'wrapper', 'stretch', 'fill', 'screen', 'full'],
@@ -45,14 +47,14 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
       {
         id: 'UiEntity',
         type: 'UiEntity',
-        label: 'Container',
+        label: t('Container'),
         icon: <EditorNodeTypeContainer {...NODE_ICON} />,
         keywords: ['box', 'panel', 'div', 'group', 'layout', 'flex'],
       },
       {
         id: 'image',
         type: 'UiEntity',
-        label: 'Image',
+        label: t('Image'),
         icon: <EditorNodeTypeImage {...NODE_ICON} />,
         preset: 'image',
         keywords: ['picture', 'texture', 'sprite', 'photo'],
@@ -60,38 +62,38 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
     ],
   },
   {
-    category: 'Text',
+    category: t('Text'),
     items: [
       {
         id: 'Label',
         type: 'Label',
-        label: 'Label',
+        label: t('Label'),
         icon: <EditorNodeTypeLabel {...NODE_ICON} />,
         keywords: ['text', 'caption', 'title'],
       },
       {
         id: 'Button',
         type: 'Button',
-        label: 'Button',
+        label: t('Button'),
         icon: <EditorNodeTypeButton {...NODE_ICON} />,
         keywords: ['click', 'action', 'cta'],
       },
     ],
   },
   {
-    category: 'Input',
+    category: t('Input'),
     items: [
       {
         id: 'Input',
         type: 'Input',
-        label: 'Input',
+        label: t('Input'),
         icon: <EditorNodeTypeInput {...NODE_ICON} />,
         keywords: ['text field', 'form', 'entry'],
       },
       {
         id: 'Dropdown',
         type: 'Dropdown',
-        label: 'Dropdown',
+        label: t('Dropdown'),
         icon: <EditorNodeTypeDropdown {...NODE_ICON} />,
         keywords: ['select', 'combo', 'options'],
       },

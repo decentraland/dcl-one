@@ -7,6 +7,7 @@ import { MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
 import { SiTypescript as ScriptIcon } from 'react-icons/si';
 import { useDrag, useDrop } from 'react-dnd';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { LoadingSpinner } from '../../Loading';
@@ -270,7 +271,7 @@ export const Tile = withContextMenu<Props>(
             onClick={handleAction(() => copyBuiltInEmoteName(builtInEmote.name))}
           >
             <CopyNameIcon />
-            Copy name
+            {t('Copy name')}
           </MenuItem>
         );
       }
@@ -282,7 +283,7 @@ export const Tile = withContextMenu<Props>(
               onClick={handleAction(handleStartRename)}
             >
               <RenameIcon />
-              Rename
+              {t('Rename')}
             </MenuItem>
           )}
           {!readOnly && (
@@ -291,7 +292,7 @@ export const Tile = withContextMenu<Props>(
               onClick={handleAction(handleDuplicate)}
             >
               <DuplicateIcon />
-              {isMultiple ? `Duplicate ${actionCount} items` : 'Duplicate'}
+              {isMultiple ? t('Duplicate {actionCount} items', { actionCount }) : t('Duplicate')}
             </MenuItem>
           )}
           {publishAction && (
@@ -308,14 +309,14 @@ export const Tile = withContextMenu<Props>(
             onClick={handleAction(handleCopyPath)}
           >
             <CopyPathIcon />
-            {isMultiple ? 'Copy Paths' : 'Copy Path'}
+            {isMultiple ? t('Copy Paths') : t('Copy Path')}
           </MenuItem>
           <MenuItem
             id="copy-file-name"
             onClick={handleAction(handleCopyName)}
           >
             <CopyNameIcon />
-            {isMultiple ? 'Copy file names' : 'Copy file name'}
+            {isMultiple ? t('Copy file names') : t('Copy file name')}
           </MenuItem>
           {!readOnly && (
             <MenuItem
@@ -323,7 +324,7 @@ export const Tile = withContextMenu<Props>(
               onClick={handleAction(handleRemove)}
             >
               <DeleteIcon />
-              {isMultiple ? `Delete ${actionCount} items` : 'Delete'}
+              {isMultiple ? t('Delete {actionCount} items', { actionCount }) : t('Delete')}
             </MenuItem>
           )}
         </>
@@ -342,7 +343,11 @@ export const Tile = withContextMenu<Props>(
           onDragStart={builtInEmote ? () => notifyBuiltInEmoteNotDraggable(value.name) : undefined}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
-          title={unpublished ? `${value.name} (left out of the published scene)` : value.name}
+          title={
+            unpublished
+              ? t('{name} (left out of the published scene)', { name: value.name })
+              : value.name
+          }
           data-test-id={valueId}
           data-test-label={value.name}
         >

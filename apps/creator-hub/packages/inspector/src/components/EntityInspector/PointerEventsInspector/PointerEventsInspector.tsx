@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect } from 'react';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { PBPointerEvents_Entry, PBPointerEvents, PBPointerEvents_Info } from '@dcl/ecs';
 
@@ -82,12 +83,14 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
   return (
     <Container
-      label="Pointer Events"
+      label={t('Pointer Events')}
       className={cx('PointerEvents')}
       initialOpen={initialOpen}
       rightContent={
         <InfoTooltip
-          text="Configure the hints shown to players when they hover the cursor over the item. Change the text, the button, the max distance, etc"
+          text={t(
+            'Configure the hints shown to players when they hover the cursor over the item. Change the text, the button, the max distance, etc',
+          )}
           link="https://docs.decentraland.org/creator/scenes-sdk7/interactivity/button-events/click-events"
           type="help"
         />
@@ -98,7 +101,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     >
       {pointerEvents.map(($, idx) => (
         <React.Fragment key={idx}>
-          <Block label="Type">
+          <Block label={t('Type')}>
             <Dropdown
               options={POINTER_EVENTS_TYPES}
               value={$.eventType ?? DEFAULTS.eventType}
@@ -107,7 +110,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               }
             />
           </Block>
-          <Block label="Button">
+          <Block label={t('Button##a key or mouse button')}>
             <Dropdown
               options={INPUT_ACTIONS}
               value={$.eventInfo?.button ?? DEFAULTS.eventInfo.button}
@@ -116,7 +119,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               }
             />
           </Block>
-          <Block label="Hover text">
+          <Block label={t('Hover text')}>
             <TextField
               type="text"
               value={$.eventInfo?.hoverText ?? DEFAULTS.eventInfo.hoverText}
@@ -124,7 +127,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               autoSelect
             />
           </Block>
-          <Block label="Max distance">
+          <Block label={t('Max distance')}>
             <RangeField
               onChange={(e: ChangeEvt) =>
                 handleEventInfoChange({ maxDistance: Number(e.target.value) }, idx)
@@ -133,22 +136,22 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
               step={0.01}
             />
           </Block>
-          <Block label="Show feedback">
+          <Block label={t('Show feedback')}>
             <CheckboxField
               checked={$.eventInfo?.showFeedback ?? DEFAULTS.eventInfo.showFeedback}
               onChange={e => handleEventInfoChange({ showFeedback: !!e.target.checked }, idx)}
             />
           </Block>
-          <Block label="Show highlight">
+          <Block label={t('Show highlight')}>
             <CheckboxField
               checked={$.eventInfo?.showHighlight ?? DEFAULTS.eventInfo.showHighlight}
               onChange={e => handleEventInfoChange({ showHighlight: !!e.target.checked }, idx)}
             />
           </Block>
-          <AddButton onClick={() => handleRemove(idx)}>Remove Pointer Event</AddButton>
+          <AddButton onClick={() => handleRemove(idx)}>{t('Remove Pointer Event')}</AddButton>
         </React.Fragment>
       ))}
-      <AddButton onClick={handleAdd}>Add Pointer Event</AddButton>
+      <AddButton onClick={handleAdd}>{t('Add Pointer Event')}</AddButton>
     </Container>
   );
 });

@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import { useDrop } from 'react-dnd';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
+import { t } from '../../../../../lib/i18n';
 import { cx } from '../../../../../lib/utils/cx';
 import { MediaSource, LIVEKIT_STREAM_SRC } from '@dcl/asset-packs';
 import { withSdk } from '../../../../../hoc/withSdk';
@@ -145,10 +146,14 @@ const VideoScreenBasicView = withSdk<Props>(({ sdk, entity }) => {
     <div className="VideoScreenBasicViewInspector">
       <div className="Info">
         <InfoIcon size={16} />
-        <Label text="Add the 'Admin Tools' Smart Item to your scene to modify the content and settings of this screen in-world." />
+        <Label
+          text={t(
+            "Add the 'Admin Tools' Smart Item to your scene to modify the content and settings of this screen in-world.",
+          )}
+        />
       </div>
       <Container
-        label="Volume"
+        label={t('Volume')}
         border
         initialOpen={false}
       >
@@ -164,29 +169,29 @@ const VideoScreenBasicView = withSdk<Props>(({ sdk, entity }) => {
         />
       </Container>
       <Container
-        label="Media sources"
+        label={t('Media sources')}
         border
         initialOpen={false}
       >
         <Dropdown
           className="DefaultMediaSourcesDropdown"
-          label="Default Media Sources"
+          label={t('Default Media Sources')}
           value={videoScreenComponent.defaultMediaSource ?? MediaSource.VideoURL}
           onChange={handleVideoMediaSourceChange}
           options={[
-            { value: MediaSource.VideoURL, label: 'Video URL' },
-            { value: MediaSource.LiveStream, label: 'Live Stream' },
+            { value: MediaSource.VideoURL, label: t('Video URL') },
+            { value: MediaSource.LiveStream, label: t('Live Stream') },
           ]}
         />
       </Container>
       <Container
-        label="Video"
+        label={t('Video')}
         border
         initialOpen={false}
         className={cx({ hover: isHover, droppeable: canDrop })}
       >
         <Block
-          label="Video Path or .m3u8 URL"
+          label={t('Video Path or .m3u8 URL')}
           ref={drop}
         >
           <TextField
@@ -201,29 +206,33 @@ const VideoScreenBasicView = withSdk<Props>(({ sdk, entity }) => {
         </Block>
         <CheckboxGroup
           className="PlayBack"
-          label="Playback"
+          label={t('Playback')}
         >
           <CheckboxField
-            label="Auto play"
+            label={t('Auto play')}
             checked={!!videoPlayerComponent?.playing}
             onChange={handleCheckboxChange('playing')}
           />
           <CheckboxField
-            label="Loop"
+            label={t('Loop')}
             checked={!!videoPlayerComponent?.loop}
             onChange={handleCheckboxChange('loop')}
           />
         </CheckboxGroup>
       </Container>
       <Container
-        label="Live Stream"
+        label={t('Live Stream')}
         border
         initialOpen={false}
         className="LiveStreamSection"
       >
         <div className="Info">
           <InfoIcon size={16} />
-          <Label text="Stream keys are generated from the Admin Tools panel in your scene in-world. Make sure to add the 'Admin Tools' Smart Item to your scene." />
+          <Label
+            text={t(
+              "Stream keys are generated from the Admin Tools panel in your scene in-world. Make sure to add the 'Admin Tools' Smart Item to your scene.",
+            )}
+          />
         </div>
       </Container>
     </div>

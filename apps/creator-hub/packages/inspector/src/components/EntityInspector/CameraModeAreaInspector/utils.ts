@@ -1,11 +1,13 @@
 import { CameraType } from '@dcl/ecs';
 import type { PBCameraModeArea } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
+
 // Cinematic mode is intentionally not offered: it is scene-controlled via
 // VirtualCamera and not applicable to a camera mode area.
 export const MODE_OPTIONS = [
-  { label: 'First Person', value: String(CameraType.CT_FIRST_PERSON) },
-  { label: 'Third Person', value: String(CameraType.CT_THIRD_PERSON) },
+  { label: t('First Person'), value: String(CameraType.CT_FIRST_PERSON) },
+  { label: t('Third Person'), value: String(CameraType.CT_THIRD_PERSON) },
 ];
 
 export type CameraModeAreaInput = {

@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import { useDrop } from 'react-dnd';
 import { useStore } from 'react-redux';
 import { IoAddOutline, IoCopyOutline } from 'react-icons/io5';
+import { t, tRich } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { Entity, PBUiTransform } from '@dcl/ecs';
 
@@ -202,8 +203,8 @@ const CanvasNodeActions: React.FC<{ entity: Entity }> = ({ entity }) => {
         ref={addBtnRef}
         type="button"
         className="ui-designer-node-action ui-designer-icon-btn"
-        aria-label="Add child"
-        title="Add child"
+        aria-label={t('Add child')}
+        title={t('Add child')}
         onClick={() => setAddOpen(true)}
       >
         <IoAddOutline aria-hidden="true" />
@@ -211,8 +212,8 @@ const CanvasNodeActions: React.FC<{ entity: Entity }> = ({ entity }) => {
       <button
         type="button"
         className="ui-designer-node-action ui-designer-icon-btn"
-        aria-label="Duplicate node"
-        title="Duplicate"
+        aria-label={t('Duplicate node')}
+        title={t('Duplicate')}
         onClick={() => void duplicate(entity)}
       >
         <IoCopyOutline aria-hidden="true" />
@@ -220,8 +221,8 @@ const CanvasNodeActions: React.FC<{ entity: Entity }> = ({ entity }) => {
       <button
         type="button"
         className="ui-designer-node-action ui-designer-icon-btn"
-        aria-label="Delete node"
-        title="Delete"
+        aria-label={t('Delete node')}
+        title={t('Delete')}
         onClick={() => remove(entity)}
       >
         <TrashIcon />
@@ -297,7 +298,7 @@ const CanvasNode: React.FC<CanvasNodeProps> = ({ node, hidden }) => {
       input.placeholder ?? '',
       resolveVar,
     ) ||
-    'Input';
+    'Input'; // untranslated: as the scene shows it
 
   const background = (previewNode.uiBackground ?? {}) as {
     texture?: { tex?: { $case: string; texture?: { src?: string } } };
@@ -889,7 +890,10 @@ const CanvasNode: React.FC<CanvasNodeProps> = ({ node, hidden }) => {
       {node.type === 'Dropdown' ? (
         <span className="ui-designer-canvas-dropdown">
           <span className="ui-designer-canvas-dropdown-label">
-            {dropdown.options?.[dropdown.selectedIndex ?? 0] ?? dropdown.emptyLabel ?? 'Select…'}
+            {dropdown.options?.[dropdown.selectedIndex ?? 0] ??
+              dropdown.emptyLabel ??
+              // untranslated: what the scene itself shows
+              'Select…'}
           </span>
           <span className="ui-designer-canvas-dropdown-chevron">▼</span>
         </span>
@@ -972,9 +976,9 @@ const CanvasOpaqueNode: React.FC<{ node: CodeUINode; hidden?: boolean }> = ({ no
       }}
       data-type={node.type}
       data-entity={String(node.entity)}
-      title={`Doesn't follow the UI Designer convention (${reason}) — edit in code`}
+      title={t("Doesn't follow the UI Designer convention ({reason}) — edit in code", { reason })}
     >
-      <span className="ui-designer-canvas-opaque-badge">⚠ non-standard · edit in code</span>
+      <span className="ui-designer-canvas-opaque-badge">{t('⚠ non-standard · edit in code')}</span>
     </div>
   );
 };
@@ -1022,7 +1026,7 @@ const CanvasReadonlyNode: React.FC<{
           input.placeholder ?? '',
           resolve,
         ) ||
-        'Input'
+        'Input' // untranslated: as the scene shows it
       : '';
   return (
     <div
@@ -1037,7 +1041,10 @@ const CanvasReadonlyNode: React.FC<{
       {node.type === 'Dropdown' ? (
         <span className="ui-designer-canvas-dropdown">
           <span className="ui-designer-canvas-dropdown-label">
-            {dropdown.options?.[dropdown.selectedIndex ?? 0] ?? dropdown.emptyLabel ?? 'Select…'}
+            {dropdown.options?.[dropdown.selectedIndex ?? 0] ??
+              dropdown.emptyLabel ??
+              // untranslated: what the scene itself shows
+              'Select…'}
           </span>
           <span className="ui-designer-canvas-dropdown-chevron">▼</span>
         </span>
@@ -1087,7 +1094,7 @@ const CanvasComponentRefNode: React.FC<{ node: CodeUINode; hidden?: boolean }> =
       )}
       data-type="component-ref"
       data-entity={String(node.entity)}
-      title={`<${name} /> — a nested UI component. Edit it by opening "${name}".`}
+      title={t("'<'{name} /'>' — a nested UI component. Edit it by opening \"{name}\".", { name })}
     >
       {resolved?.parsed ? (
         <CanvasReadonlyNode
@@ -1154,9 +1161,9 @@ const EmptyRootDropZone: React.FC = () => {
       className={cx('ui-designer-canvas-empty', { over: isOver })}
     >
       <div className="ui-designer-canvas-emptyroot">
-        <p className="ui-designer-canvas-emptyroot-title">This GUI is empty</p>
+        <p className="ui-designer-canvas-emptyroot-title">{t('This GUI is empty')}</p>
         <p className="ui-designer-canvas-emptyroot-hint">
-          Drag a widget from the palette here to add your first element.
+          {t('Drag a widget from the palette here to add your first element.')}
         </p>
         <button
           ref={btnRef}
@@ -1164,7 +1171,7 @@ const EmptyRootDropZone: React.FC = () => {
           className="ui-designer-canvas-emptyroot-add"
           onClick={() => setPickerOpen(true)}
         >
-          + Add element
+          {t('+ Add element')}
         </button>
         {pickerOpen ? (
           <WidgetPicker
@@ -1438,16 +1445,14 @@ const CanvasComponent: React.FC = () => {
             <div className="ui-designer-canvas-empty">
               <EmptyState
                 icon={<GuiIcon />}
-                title="Start building your UI"
-                message={
-                  <>
-                    Click the <EmptyStateChip>GUIs +</EmptyStateChip> button in the left panel to
-                    add UI elements. Then, select elements such as{' '}
-                    <strong>text, buttons, and images</strong> from the{' '}
-                    <EmptyStateChip>Nodes</EmptyStateChip> section to design what players will see
-                    in your scene.
-                  </>
-                }
+                title={t('Start building your UI')}
+                message={tRich(
+                  'Click the <chip>GUIs +</chip> button in the left panel to add UI elements. Then, select elements such as <strong>text, buttons, and images</strong> from the <chip>Nodes</chip> section to design what players will see in your scene.',
+                  {
+                    chip: text => <EmptyStateChip>{text}</EmptyStateChip>,
+                    strong: text => <strong>{text}</strong>,
+                  },
+                )}
                 action={
                   <Button
                     variant="secondary"
@@ -1455,7 +1460,7 @@ const CanvasComponent: React.FC = () => {
                     onClick={createRoot}
                   >
                     <IoAddOutline aria-hidden="true" />
-                    New GUI
+                    {t('New GUI')}
                   </Button>
                 }
               />
@@ -1474,10 +1479,10 @@ const CanvasComponent: React.FC = () => {
                     disabled={device === 'desktop'}
                     title={
                       device === 'desktop'
-                        ? 'The HUD only shows in the mobile preview'
-                        : 'Toggle mobile HUD guides'
+                        ? t('The HUD only shows in the mobile preview')
+                        : t('Toggle mobile HUD guides')
                     }
-                    aria-label="Toggle mobile HUD guides"
+                    aria-label={t('Toggle mobile HUD guides')}
                     aria-pressed={hudVisible}
                   >
                     <HudGuidesIcon />
@@ -1494,10 +1499,10 @@ const CanvasComponent: React.FC = () => {
                     disabled={insetLocked}
                     title={
                       insetLocked
-                        ? 'Safe-area guides follow the Scene Inset — change it to unlock'
-                        : 'Toggle safe-area guides'
+                        ? t('Safe-area guides follow the Scene Inset — change it to unlock')
+                        : t('Toggle safe-area guides')
                     }
-                    aria-label="Toggle safe-area guides"
+                    aria-label={t('Toggle safe-area guides')}
                     aria-pressed={safeAreasVisible}
                   >
                     <SafeAreaFrameIcon />
@@ -1506,14 +1511,14 @@ const CanvasComponent: React.FC = () => {
                 <div
                   className="ui-designer-device-toggle ui-designer-segmented"
                   role="group"
-                  aria-label="Preview device"
+                  aria-label={t('Preview device')}
                 >
                   <button
                     type="button"
                     className="ui-designer-device-toggle-btn ui-designer-toggle"
                     onClick={() => dispatch(setPlatform({ platform: 'desktop' }))}
-                    title="Desktop preview"
-                    aria-label="Desktop preview"
+                    title={t('Desktop preview')}
+                    aria-label={t('Desktop preview')}
                     aria-pressed={device === 'desktop'}
                   >
                     <DesktopIcon />
@@ -1522,8 +1527,8 @@ const CanvasComponent: React.FC = () => {
                     type="button"
                     className="ui-designer-device-toggle-btn ui-designer-toggle"
                     onClick={() => dispatch(setPlatform({ platform: 'mobile' }))}
-                    title="Mobile preview"
-                    aria-label="Mobile preview"
+                    title={t('Mobile preview')}
+                    aria-label={t('Mobile preview')}
                     aria-pressed={device === 'mobile'}
                   >
                     <MobileIcon />
@@ -1536,7 +1541,7 @@ const CanvasComponent: React.FC = () => {
                 type="button"
                 className="ui-designer-canvas-zoom-btn ui-designer-icon-btn"
                 onClick={() => setScale(s => clampZoom(s - ZOOM_STEP))}
-                aria-label="Zoom out"
+                aria-label={t('Zoom out')}
               >
                 −
               </button>
@@ -1563,7 +1568,7 @@ const CanvasComponent: React.FC = () => {
                       setZoomInputValue(null);
                     }
                   }}
-                  aria-label="Set zoom percentage"
+                  aria-label={t('Set zoom percentage')}
                 />
               ) : (
                 <input
@@ -1578,8 +1583,8 @@ const CanvasComponent: React.FC = () => {
                       activateZoomEdit();
                     }
                   }}
-                  title="Click to type a zoom percentage"
-                  aria-label="Zoom level, click to edit"
+                  title={t('Click to type a zoom percentage')}
+                  aria-label={t('Zoom level, click to edit')}
                   aria-live="polite"
                 />
               )}
@@ -1588,8 +1593,8 @@ const CanvasComponent: React.FC = () => {
                 className="ui-designer-canvas-zoom-btn ui-designer-icon-btn"
                 onClick={() => setScale(s => clampZoom(s + ZOOM_STEP))}
                 disabled={scale >= ZOOM_MAX}
-                title={scale >= ZOOM_MAX ? 'Maximum zoom reached' : undefined}
-                aria-label="Zoom in"
+                title={scale >= ZOOM_MAX ? t('Maximum zoom reached') : undefined}
+                aria-label={t('Zoom in')}
               >
                 +
               </button>

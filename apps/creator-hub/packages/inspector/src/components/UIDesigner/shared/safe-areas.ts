@@ -1,3 +1,5 @@
+import { t } from '../../../lib/i18n';
+
 /** Editor-only safe-area guides: where the explorer HUD covers the player's screen. */
 export type DeviceKind = 'desktop' | 'mobile';
 
@@ -47,7 +49,7 @@ export interface SafeAreaSpec {
 }
 
 const MOBILE_SAFE_AREA: SafeAreaSpec = {
-  label: 'Mobile safe area',
+  label: t('Mobile safe area'),
   screenInsetArea: { x: [0.069, 0.931], y: [0.06, 0.94] },
   interactableArea: { x: [0.28, 0.931], y: [0.06, 0.94] },
   hud: [
@@ -65,7 +67,7 @@ const MOBILE_SAFE_AREA: SafeAreaSpec = {
 };
 
 const DESKTOP_SAFE_AREA: SafeAreaSpec = {
-  label: 'Desktop safe area',
+  label: t('Desktop safe area'),
   screenInsetArea: { x: [0, 1], y: [0, 1] },
   interactableArea: { x: [0.25, 1], y: [0, 1] },
   hud: [],
@@ -95,7 +97,7 @@ export const SCREEN_PRESETS: Record<DeviceKind, ScreenPreset[]> = {
     { id: 'desktop-laptop', label: '1440 × 900 · 16:10', width: 1440, height: 900 },
   ],
   mobile: [
-    { id: 'mobile-reference', label: '1600 × 720 · DCL reference', width: 1600, height: 720 },
+    { id: 'mobile-reference', label: t('1600 × 720 · DCL reference'), width: 1600, height: 720 },
     { id: 'mobile-phone', label: '2340 × 1080 · 19.5:9', width: 2340, height: 1080 },
     { id: 'mobile-tablet', label: '2048 × 1536 · 4:3', width: 2048, height: 1536 },
   ],

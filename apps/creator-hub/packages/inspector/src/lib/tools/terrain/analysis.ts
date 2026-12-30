@@ -2,6 +2,7 @@ import type { Coords, TerrainField } from './field';
 import { CELL_HOLE, PARCEL_SIZE } from './field';
 import type { ChunkMesh } from './mesh';
 import { DETAIL_TOLERANCE, VISIBLE_LIFT, chunkOrigin } from './mesh';
+import { msg } from '../../i18n/msg';
 
 /**
  * Editor-only views of the ground's shape: each vertex coloured by its slope, and contour
@@ -19,9 +20,9 @@ export type AnalysisView = {
 export const NO_ANALYSIS: AnalysisView = { slope: false, contours: null };
 export const CONTOUR_STEPS = [0.5, 1, 2, 5];
 export const SLOPE_BANDS = [
-  { below: 20, name: 'Walkable', color: [0.18, 0.55, 0.16] as const },
-  { below: 35, name: 'Steep', color: [0.85, 0.7, 0.08] as const },
-  { below: 90, name: 'Cliff', color: [0.78, 0.12, 0.08] as const },
+  { below: 20, name: msg('Walkable'), color: [0.18, 0.55, 0.16] as const },
+  { below: 35, name: msg('Steep'), color: [0.85, 0.7, 0.08] as const },
+  { below: 90, name: msg('Cliff'), color: [0.78, 0.12, 0.08] as const },
 ];
 
 export const isAnalysisOn = (view: AnalysisView) => view.slope || view.contours !== null;

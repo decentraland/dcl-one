@@ -1,5 +1,6 @@
 import React from 'react';
 import { Item } from 'react-contexify';
+import { t } from '../../../lib/i18n';
 import { ContextMenu } from '../../ContexMenu/ContextMenu';
 import { CUSTOM_ASSETS_CONTEXT_MENU_ID, type CustomAssetContextMenuProps } from './ContextMenu';
 
@@ -12,7 +13,7 @@ export function CustomAssetContextMenu() {
           onAddToFilesystem(assetId);
         }}
       >
-        Add to filesystem
+        {t('Add to filesystem')}
       </Item>
       <Item
         onClick={({ props }) => {
@@ -20,7 +21,7 @@ export function CustomAssetContextMenu() {
           onRename(assetId);
         }}
       >
-        Rename
+        {t('Rename')}
       </Item>
       <Item
         onClick={({ props }) => {
@@ -28,7 +29,7 @@ export function CustomAssetContextMenu() {
           onDelete(assetId);
         }}
       >
-        Delete
+        {t('Delete')}
       </Item>
     </ContextMenu>
   );

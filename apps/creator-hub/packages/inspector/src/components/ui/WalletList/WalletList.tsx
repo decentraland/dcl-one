@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 
+import { t } from '../../../lib/i18n';
 import { Block } from '../../Block';
 import { Button } from '../../Button';
 import { AddButton } from '../../EntityInspector/AddButton';
@@ -49,7 +50,7 @@ const WalletList: React.FC<Props> = ({ label, info, addLabel, removeLabel, value
           key={`${index}-${address}`}
         >
           <WalletField
-            aria-label={`Wallet address ${index + 1}`}
+            aria-label={t('Wallet address {number}', { number: index + 1 })}
             value={address}
             onChange={handleUpdate(index)}
           />

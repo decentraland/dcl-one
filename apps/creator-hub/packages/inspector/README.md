@@ -221,6 +221,9 @@ type InspectorConfig = {
   binIndexJsUrl: string | null // ?binIndexJsUrl=https://...
   disableSmartItems: boolean // ?disableSmartItems=true
 
+  // Language of the editor: a file name of src/lib/i18n/locales, or 'en' (the default)
+  locale: string // ?locale=es
+
   // Content Configuration
   contentUrl: string // ?contentUrl=https://...
 

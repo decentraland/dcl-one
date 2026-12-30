@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import { t } from '../../../lib/i18n';
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { Container } from '../../Container';
@@ -23,13 +24,13 @@ export const RewardInspector = withSdk<Props>(({ sdk, entity, initialOpen = true
 
   return (
     <Container
-      label="Rewards"
+      label={t('Rewards')}
       initialOpen={initialOpen}
       component={Rewards}
       entity={entity}
       rightContent={
         <InfoTooltip
-          text="Rewards enables the campaign configuration for giveaways."
+          text={t('Rewards enables the campaign configuration for giveaways.')}
           link="https://docs.decentraland.org/creator/scene-editor/interactivity/smart-items-advanced"
           type="help"
         />

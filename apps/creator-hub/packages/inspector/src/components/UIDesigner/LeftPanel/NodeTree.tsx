@@ -6,6 +6,7 @@ import {
   IoWarningOutline,
   IoCubeOutline,
 } from 'react-icons/io5';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 import type { Entity } from '@dcl/ecs';
 
@@ -55,7 +56,7 @@ const PLATFORM_ICONS = {
   mobile: <IoPhoneLandscapeOutline />,
 };
 
-const PLATFORM_LABELS = { desktop: 'Desktop', mobile: 'Mobile' };
+const PLATFORM_LABELS = { desktop: t('Desktop'), mobile: t('Mobile') };
 
 function collectAncestors(root: UINode, target: Entity): Entity[] {
   const path: Entity[] = [];
@@ -226,8 +227,8 @@ const NodeTreeImpl: React.FC<{ filter?: string }> = ({ filter = '' }) => {
                 key={p}
                 type="button"
                 className="action-button ui-designer-icon-btn"
-                aria-label={`Add ${PLATFORM_LABELS[p]} variant`}
-                title={`Add a ${PLATFORM_LABELS[p]} variant`}
+                aria-label={t('Add {platform} variant', { platform: PLATFORM_LABELS[p] })}
+                title={t('Add a {platform} variant', { platform: PLATFORM_LABELS[p] })}
                 onClick={e => {
                   e.stopPropagation();
                   void addPlatformBranch(id, p);
@@ -247,7 +248,7 @@ const NodeTreeImpl: React.FC<{ filter?: string }> = ({ filter = '' }) => {
           <button
             type="button"
             className="action-button ui-designer-toggle ui-designer-compact"
-            aria-label={isLocked ? 'Unlock node' : 'Lock node'}
+            aria-label={isLocked ? t('Unlock node') : t('Lock node')}
             aria-pressed={isLocked}
             onClick={e => {
               e.stopPropagation();
@@ -259,7 +260,7 @@ const NodeTreeImpl: React.FC<{ filter?: string }> = ({ filter = '' }) => {
           <button
             type="button"
             className="action-button ui-designer-toggle ui-designer-compact"
-            aria-label={isNodeHidden ? 'Show node' : 'Hide node'}
+            aria-label={isNodeHidden ? t('Show node') : t('Hide node')}
             aria-pressed={isNodeHidden}
             onClick={e => {
               e.stopPropagation();
@@ -271,7 +272,7 @@ const NodeTreeImpl: React.FC<{ filter?: string }> = ({ filter = '' }) => {
           <button
             type="button"
             className="action-button ui-designer-icon-btn ui-designer-compact"
-            aria-label={`Delete ${nodeLabelText(n)}`}
+            aria-label={t('Delete {n}', { n: nodeLabelText(n) })}
             onClick={e => {
               e.stopPropagation();
               handleRemove(n);

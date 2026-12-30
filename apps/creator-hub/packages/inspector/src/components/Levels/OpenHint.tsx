@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import { t } from '../../lib/i18n';
 import { withSdk } from '../../hoc/withSdk';
 import { findCopy } from '../../lib/sdk/levels';
 import { cx } from '../../lib/utils/cx';
@@ -48,7 +49,7 @@ export const OpenHint = withSdk(({ sdk }) => {
       className={cx(styles.hint, { [styles.shown]: isShown })}
       aria-hidden
     >
-      Double-click to open
+      {t('Double-click to open')}
     </div>
   );
 });

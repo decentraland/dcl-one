@@ -319,6 +319,7 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       const isBuilding = deferredReload && triggers.length > 0;
       if (edit !== 'new' && !isPlayWaiting && !isBuilding) return false;
       isPlayWaiting = true;
+      // untranslated: a log
       requestReload('Play waited for the last edit');
       return true;
     },

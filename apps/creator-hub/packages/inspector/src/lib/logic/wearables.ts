@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 /**
  * Wearable body slots and the scene wearables an AvatarShape can list.
  *
@@ -35,29 +37,29 @@ export type WearableCategoryInfo = {
 
 /** Every slot, grouped and in the order the AvatarShape panel lists them. */
 export const WEARABLE_CATEGORIES: readonly WearableCategoryInfo[] = [
-  { id: 'hair', label: 'Hair', group: 'head' },
-  { id: 'eyebrows', label: 'Eyebrows', group: 'head' },
-  { id: 'eyes', label: 'Eyes', group: 'head' },
-  { id: 'mouth', label: 'Mouth', group: 'head' },
-  { id: 'facial_hair', label: 'Facial Hair', group: 'head' },
-  { id: 'upper_body', label: 'Upper Body', group: 'body' },
-  { id: 'lower_body', label: 'Lower Body', group: 'body' },
-  { id: 'feet', label: 'Feet', group: 'body' },
-  { id: 'hands_wear', label: 'Hands', group: 'body' },
-  { id: 'skin', label: 'Skin', group: 'body' },
-  { id: 'hat', label: 'Hat', group: 'accessories' },
-  { id: 'eyewear', label: 'Eyewear', group: 'accessories' },
-  { id: 'earring', label: 'Earring', group: 'accessories' },
-  { id: 'mask', label: 'Mask', group: 'accessories' },
-  { id: 'tiara', label: 'Tiara', group: 'accessories' },
-  { id: 'helmet', label: 'Helmet', group: 'accessories' },
-  { id: 'top_head', label: 'Top Head', group: 'accessories' },
+  { id: 'hair', label: t('Hair'), group: 'head' },
+  { id: 'eyebrows', label: t('Eyebrows'), group: 'head' },
+  { id: 'eyes', label: t('Eyes'), group: 'head' },
+  { id: 'mouth', label: t('Mouth'), group: 'head' },
+  { id: 'facial_hair', label: t('Facial Hair'), group: 'head' },
+  { id: 'upper_body', label: t('Upper Body'), group: 'body' },
+  { id: 'lower_body', label: t('Lower Body'), group: 'body' },
+  { id: 'feet', label: t('Feet'), group: 'body' },
+  { id: 'hands_wear', label: t('Hands'), group: 'body' },
+  { id: 'skin', label: t('Skin'), group: 'body' },
+  { id: 'hat', label: t('Hat'), group: 'accessories' },
+  { id: 'eyewear', label: t('Eyewear'), group: 'accessories' },
+  { id: 'earring', label: t('Earring'), group: 'accessories' },
+  { id: 'mask', label: t('Mask'), group: 'accessories' },
+  { id: 'tiara', label: t('Tiara'), group: 'accessories' },
+  { id: 'helmet', label: t('Helmet'), group: 'accessories' },
+  { id: 'top_head', label: t('Top Head'), group: 'accessories' },
 ];
 
 export const WEARABLE_CATEGORY_GROUPS: readonly { id: WearableCategoryGroup; label: string }[] = [
-  { id: 'head', label: 'Head' },
-  { id: 'body', label: 'Body' },
-  { id: 'accessories', label: 'Accessories' },
+  { id: 'head', label: t('Head') },
+  { id: 'body', label: t('Body') },
+  { id: 'accessories', label: t('Accessories') },
 ];
 
 const CATEGORY_IDS = new Set<string>(WEARABLE_CATEGORIES.map($ => $.id));

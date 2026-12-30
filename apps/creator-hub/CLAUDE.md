@@ -173,7 +173,7 @@ Read the relevant standards doc when the task touches its domain:
 - [`docs/DESIGN.md`](docs/DESIGN.md) — the design system for both UIs (Figma source, inspector `vars.css`, renderer `theme.css` and `ui3-bridge.css`). Read when writing or reviewing inspector or Creator Hub CSS/`.tsx` styling.
 - [`docs/UIDesigner.md`](docs/UIDesigner.md) — the UI Designer (2D) mode: SDK gate and iframe params, testing it, UI files outside `src/ui/`, toolbar and tool modes, scene-run sync, multi-node move, mode persistence, screen inset and mobile preview, MobileHUD, canvas framing, codegen gotchas. Read when touching any of these or the 2D/3D switch.
 - [`docs/session-recorder.md`](docs/session-recorder.md) — the AI assistant's session recorder (event contract, untrusted scene text and secrets, retention). Read when touching `lib/recorder/`, `main/src/modules/recording/`, or the recording controller.
-- [`docs/translations.md`](docs/translations.md) — the Creator Hub's languages. Read when adding or changing a text in `en.json`: run `pnpm run translate` in `packages/creator-hub` (or its `--export`/`--import`) in the same change, or `locales.spec.ts` fails.
+- [`docs/translations.md`](docs/translations.md) — the languages of the Creator Hub and the scene editor. Read when adding or changing a text of either UI (a key in `en.json`; `t('…')` from `lib/i18n` in the inspector): run `pnpm run translate` in `packages/creator-hub` (or its `--export`/`--import`) in the same change, or a `locales.spec.ts` fails.
 - [`docs/ci.md`](docs/ci.md), [`docs/gotchas.md`](docs/gotchas.md), [`docs/inspector-gotchas.md`](docs/inspector-gotchas.md), [`docs/smart-items.md`](docs/smart-items.md) — see the pointers in their sections above.
 
 ## Agents

@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { BsCaretDown } from 'react-icons/bs';
 import { BiCheckbox, BiCheckboxChecked } from 'react-icons/bi';
+import { t } from '../../../lib/i18n';
 import { cx } from '../../../lib/utils/cx';
 
 import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
@@ -45,30 +46,30 @@ export const Tools = () => {
           className="gizmo free ui-designer-toggle"
           aria-pressed={tool === UIDesignerTool.FREE}
           onClick={() => select(UIDesignerTool.FREE)}
-          title="Free — move and resize"
+          title={t('Free — move and resize')}
         />
         <ToolbarButton
           className="gizmo position ui-designer-toggle"
           aria-pressed={tool === UIDesignerTool.MOVE}
           onClick={() => select(UIDesignerTool.MOVE)}
-          title="Move"
+          title={t('Move')}
         />
         <ToolbarButton
           className="gizmo rotation ui-designer-toggle"
           disabled
-          title="Rotation is not available for UI layouts"
+          title={t('Rotation is not available for UI layouts')}
         />
         <ToolbarButton
           className="gizmo scale ui-designer-toggle"
           aria-pressed={tool === UIDesignerTool.RESIZE}
           onClick={() => select(UIDesignerTool.RESIZE)}
-          title="Resize"
+          title={t('Resize')}
         />
       </div>
       <button
         type="button"
         className="open-panel ui-designer-icon-btn"
-        aria-label="Snap options"
+        aria-label={t('Snap options')}
         aria-expanded={showPanel}
         onClick={handleTogglePanel}
       >
@@ -76,7 +77,7 @@ export const Tools = () => {
       </button>
       <div className={cx('panel', { visible: showPanel })}>
         <div className="title">
-          <label>Snap</label>
+          <label>{t('Snap')}</label>
           <SnapIcon
             className="icon"
             onClick={handleToggleSnap}

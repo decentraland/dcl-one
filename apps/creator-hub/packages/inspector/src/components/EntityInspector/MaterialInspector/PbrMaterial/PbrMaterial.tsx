@@ -1,3 +1,4 @@
+import { t } from '../../../../lib/i18n';
 import { selectAssetCatalog } from '../../../../redux/app';
 import { useAppSelector } from '../../../../redux/hooks';
 import { Block } from '../../../Block';
@@ -30,14 +31,14 @@ function PbrMaterial({
     <>
       <Block>
         <CheckboxField
-          label="Cast shadows"
+          label={t('Cast shadows')}
           checked={!!castShadows.value}
           {...castShadows}
         />
       </Block>
       <Block>
         <RangeField
-          label="Metallic"
+          label={t('Metallic')}
           max={1}
           step={0.1}
           {...metallic}
@@ -45,7 +46,7 @@ function PbrMaterial({
       </Block>
       <Block>
         <RangeField
-          label="Roughness"
+          label={t('Roughness')}
           max={1}
           step={0.1}
           {...roughness}
@@ -53,7 +54,7 @@ function PbrMaterial({
       </Block>
       <Block>
         <ColorField
-          label="Color"
+          label={t('Color')}
           clearable
           {...albedoColor}
         />
@@ -63,9 +64,11 @@ function PbrMaterial({
           <RangeField
             label={
               <>
-                Color Alpha{' '}
+                {t('Color Alpha')}{' '}
                 <InfoTooltip
-                  text="Opacity of the Color: 1 is fully opaque, 0 is fully transparent. Has no effect when Transparency Mode is Opaque."
+                  text={t(
+                    'Opacity of the Color: 1 is fully opaque, 0 is fully transparent. Has no effect when Transparency Mode is Opaque.',
+                  )}
                   type="help"
                 />
               </>
@@ -78,43 +81,43 @@ function PbrMaterial({
       )}
       <Block>
         <ColorField
-          label="Reflectivity color"
+          label={t('Reflectivity color')}
           clearable
           {...reflectivityColor}
         />
       </Block>
       <Texture
-        label="Texture"
+        label={t('Texture')}
         texture={TextureType.TT_TEXTURE}
         files={files}
         getInputProps={getTextureProps}
       />
       <Container
-        label="Intensity"
+        label={t('Intensity')}
         border
         initialOpen={false}
       >
         <RangeField
-          label="Specular"
+          label={t('Specular')}
           max={1}
           step={0.1}
           {...specularIntensity}
         />
         <RangeField
-          label="Direct"
+          label={t('Direct')}
           max={1}
           step={0.1}
           {...directIntensity}
         />
       </Container>
       <Container
-        label="Transparency"
+        label={t('Transparency')}
         border
         initialOpen={false}
       >
         <Block>
           <Dropdown
-            label="Transparency Mode"
+            label={t('Transparency Mode')}
             options={TRANSPARENCY_MODES}
             {...transparencyMode}
           />
@@ -124,9 +127,11 @@ function PbrMaterial({
             <RangeField
               label={
                 <>
-                  Alpha test{' '}
+                  {t('Alpha test')}{' '}
                   <InfoTooltip
-                    text="Pixels with alpha below this threshold are cut out; the rest are fully opaque."
+                    text={t(
+                      'Pixels with alpha below this threshold are cut out; the rest are fully opaque.',
+                    )}
                     type="help"
                   />
                 </>
@@ -139,13 +144,13 @@ function PbrMaterial({
         )}
       </Container>
       <Container
-        label="Emissive"
+        label={t('Emissive')}
         border
         initialOpen={false}
       >
         <Block>
           <RangeField
-            label="Emissive Intensity"
+            label={t('Emissive Intensity')}
             max={1}
             step={0.1}
             {...emissiveIntensity}
@@ -153,20 +158,20 @@ function PbrMaterial({
         </Block>
         <Block>
           <ColorField
-            label="Emissive color"
+            label={t('Emissive color')}
             clearable
             {...emissiveColor}
           />
         </Block>
         <Texture
-          label="Emissive texture"
+          label={t('Emissive texture')}
           texture={TextureType.TT_EMISSIVE_TEXTURE}
           files={files}
           getInputProps={getTextureProps}
         />
       </Container>
       <Texture
-        label="Bump texture"
+        label={t('Bump texture')}
         texture={TextureType.TT_BUMP_TEXTURE}
         files={files}
         getInputProps={getTextureProps}

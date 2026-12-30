@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
+import { t } from '../../lib/i18n';
 import { cx } from '../../lib/utils/cx';
 
 import { analytics, Event } from '../../lib/logic/analytics';
@@ -40,7 +41,7 @@ const ModeSwitcherComponent: React.FC = () => {
     <div
       className="ModeSwitcher"
       role="tablist"
-      aria-label="Editor mode"
+      aria-label={t('Editor mode')}
     >
       <button
         type="button"
@@ -48,7 +49,7 @@ const ModeSwitcherComponent: React.FC = () => {
         aria-selected={is2D}
         className={cx('ModeSwitcher-tab', { active: is2D })}
         onClick={handleSelect2D}
-        title="Edit UI"
+        title={t('Edit UI')}
       >
         2D
       </button>
@@ -58,7 +59,7 @@ const ModeSwitcherComponent: React.FC = () => {
         aria-selected={is3D}
         className={cx('ModeSwitcher-tab', { active: is3D })}
         onClick={handleSelect3D}
-        title="Edit scene"
+        title={t('Edit scene')}
       >
         3D
       </button>
