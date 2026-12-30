@@ -667,8 +667,9 @@ pub enum Visuals {
     Loading,
     Shown,
     /// No drawable mesh, including completed containers without a scene material.
-    /// A far LOD can retry in place after a service outage. Otherwise the
-    /// stand-in must leave its band and return before it tries again.
+    /// After a service outage a far LOD retries in place unless the server
+    /// is known to lack its mesh. A near LOD retries when it spawns again
+    /// after leaving the keep ring.
     Nothing,
 }
 
