@@ -10,7 +10,7 @@ use bevy::{
 use common::{
     dynamics::{landed, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS, PLAYER_GROUND_THRESHOLD},
     inputs::MOVE_SET,
-    sets::{PostUpdateSets, SceneSets},
+    sets::{MovementSceneSets, PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, names_local_file_paths, AppConfig, AvatarDynamicState,
         EngineMovementControl, GroundCarry, LocalFilePathsClip, LocomotionSpeeds, PermissionState,
@@ -39,6 +39,7 @@ use ipfs::{
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
+    movement_scene::{take_late_reply, take_missed_reply},
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
@@ -50,6 +51,11 @@ use scene_runner::{
 };
 
 pub struct AvatarMovementPlugin;
+
+/// Outside `SceneSets::PostLoop`, picks the player's movement from a reply that the scene loop did
+/// not receive.
+#[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
+pub struct PickMovement;
 
 impl Plugin for AvatarMovementPlugin {
     fn build(&self, app: &mut App) {
@@ -80,8 +86,32 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<CentralCollisions>();
         app.init_resource::<PenetrationBounds>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
+        app.init_resource::<UnplayedAnimation>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
+
+        let pick = || {
+            (
+                ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                keep_unplayed_animation,
+            )
+                .chain()
+                .in_set(PickMovement)
+        };
+        app.add_systems(PreUpdate, pick());
+        app.add_systems(PostUpdate, pick());
+        app.configure_sets(
+            PreUpdate,
+            PickMovement
+                .in_set(MovementSceneSets::TakeReply)
+                .after(take_missed_reply),
+        );
+        app.configure_sets(
+            PostUpdate,
+            PickMovement
+                .after(take_late_reply)
+                .before(PostUpdateSets::PlayerUpdate),
+        );
 
         app.add_systems(
             Update,
@@ -94,6 +124,11 @@ impl Plugin for AvatarMovementPlugin {
                 update_priority_scene.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
+                play_unplayed_animation
+                    .after(
+                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                    )
+                    .before(update_scene_driven_animation),
                 update_scene_driven_animation
                     .after(
                         ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
@@ -158,15 +193,19 @@ fn update_priority_scene(
     player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut updates: ResMut<SceneUpdates>,
 ) {
-    let scene = player
+    let active = player
         .single()
         .ok()
-        .map(|active| active.scene())
-        .filter(|&e| e != Entity::PLACEHOLDER);
+        .filter(|active| active.scene() != Entity::PLACEHOLDER);
+    updates.movement_scene.entity = active
+        .filter(|active| active.scene_is_portable)
+        .map(|active| active.scene());
 
-    match scene {
-        Some(scene) => {
-            updates.priority_scenes.insert("movement_controller", scene);
+    match active {
+        Some(active) => {
+            updates
+                .priority_scenes
+                .insert("movement_controller", active.scene());
         }
         None => {
             updates.priority_scenes.remove("movement_controller");
@@ -199,6 +238,56 @@ fn find_movement_scene_clips(
         if let Some(clips) = clips {
             commands.entity(entity).try_insert(clips);
         }
+    }
+}
+
+/// The animation of a reply picked after `SceneSets::PostLoop` ([`PickMovement`]). That set plays it
+/// a frame later, when a newer reply can have replaced it, and a clip's seek and sounds come in one
+/// reply only.
+#[derive(Resource, Default)]
+struct UnplayedAnimation {
+    waiting: Option<(ReplyId, MovementAnimation)>,
+    /// The last reply whose animation was played.
+    played: Option<ReplyId>,
+}
+
+fn keep_unplayed_animation(
+    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut unplayed: ResMut<UnplayedAnimation>,
+) {
+    let Ok(movement) = player.single() else {
+        return;
+    };
+    let reply = movement.reply();
+    if unplayed.played != Some(reply) {
+        let animation = movement.component.animation.clone();
+        unplayed.waiting = animation.map(|animation| (reply, animation));
+    }
+}
+
+/// Adds to the frame's animation what the reply before it from the same scene left unplayed: its
+/// sounds and, for the same clip, its seek.
+fn play_unplayed_animation(
+    mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut unplayed: ResMut<UnplayedAnimation>,
+) {
+    let Ok(mut movement) = player.single_mut() else {
+        return;
+    };
+    let reply = movement.reply();
+    unplayed.played = Some(reply);
+    let Some((earlier_reply, mut earlier)) = unplayed.waiting.take() else {
+        return;
+    };
+    if earlier_reply == reply || earlier_reply.0 != reply.0 {
+        return;
+    }
+    if let Some(animation) = movement.component.animation.as_mut() {
+        if animation.src == earlier.src {
+            animation.playback_time = animation.playback_time.or(earlier.playback_time);
+        }
+        earlier.sounds.append(&mut animation.sounds);
+        animation.sounds = earlier.sounds;
     }
 }
 
@@ -466,9 +555,17 @@ pub struct ActivePlayerComponent<C: Component> {
     pub component: C,
 }
 
+/// A scene and the frame its reply counts to, which tell one reply from another.
+type ReplyId = (Entity, u32);
+
 impl<C: Component> ActivePlayerComponent<C> {
     pub fn scene(&self) -> Entity {
         self.scene
+    }
+
+    /// The reply `component` came in.
+    fn reply(&self) -> ReplyId {
+        (self.scene, self.scene_last_update)
     }
 }
 
@@ -481,11 +578,14 @@ pub struct LastMovementStep {
     pub actual_velocity: Option<Vector3>,
     /// From SDK forces and impulses.
     pub external_velocity: Option<Vector3>,
+    /// The reply the requested velocity came in.
+    pub(crate) reply: Option<ReplyId>,
 }
 
-/// On each frame a scene's reply moves the player: 1 when no reply from the scene arrived this frame, so the engine
-/// applies the one it last received again, else 0. A reply that arrives a frame late counts on the frame it arrives
-/// on, as received then; the frame it missed counts 1. For the Locomotion debug section.
+/// On each frame a scene's reply moves the player: 1 when no reply to the frame's tick arrived in the frame, so the
+/// engine applies an earlier one, else 0. A reply first seen in the next frame's scene loop counts on that frame, as
+/// received then; one taken as that frame starts ([`take_missed_reply`]) counts to the frame it missed, so it is an
+/// earlier one there too. For the Locomotion debug section.
 pub(crate) const REUSED_MOVEMENT_REPLY: DiagnosticPath =
     DiagnosticPath::const_new("locomotion/reused_movement_reply");
 /// The frames a scene moved the player that `REUSED_MOVEMENT_REPLY` keeps: about 10 s at 60 frames a second.
@@ -860,6 +960,7 @@ pub(crate) fn apply_movement(
                 .actual_velocity
                 .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
+            reply: Some(movement.reply()),
         };
         return;
     };
@@ -925,6 +1026,7 @@ pub(crate) fn apply_movement(
         requested_velocity: info.0.requested_velocity,
         actual_velocity: info.0.actual_velocity,
         external_velocity: info.0.external_velocity,
+        reply: Some(movement.reply()),
     };
 
     let position = position.as_vec3();
@@ -1338,6 +1440,7 @@ fn broadcast_movement_info(
     >,
     feedback: Res<SceneDrivenAnimationFeedback>,
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    last_step: Res<LastMovementStep>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
     mut movement_control: ResMut<EngineMovementControl>,
@@ -1372,7 +1475,18 @@ fn broadcast_movement_info(
 
     debug!("broadcast {:?}", info.0);
 
-    let controller = movement.single().ok().map(|movement| movement.scene());
+    let movement = movement.single().ok();
+    let controller = movement.map(|movement| movement.scene());
+    // The velocity of the scene's reply that has not moved the player yet, taken as the frame
+    // started. The scene reads any other requested velocity as the engine moving the player itself
+    // and goes on from the actual one, which drops a jump it has just launched.
+    let next_velocity = movement
+        .filter(|movement| {
+            let applied = last_step.reply;
+            applied.is_some_and(|last| last.0 == movement.scene && last != movement.reply())
+        })
+        .filter(|movement| !movement_suppressed(&movement_control, movement))
+        .map(|movement| movement.component.requested_velocity());
 
     for (scene, mut context, period) in scenes.iter_mut() {
         let mut scene_info = info.0.clone();
@@ -1399,6 +1513,12 @@ fn broadcast_movement_info(
         scene_info.legacy_force = mean(period.legacy_force_time);
         scene_info.physics_force = mean(period.physics_force_time);
         scene_info.controlled = controller == Some(scene);
+        if let Some(velocity) = next_velocity.filter(|_| scene_info.controlled) {
+            // as after a step: a reply that stops the player leaves neither velocity
+            let moves = velocity != Vec3::ZERO;
+            scene_info.requested_velocity = moves.then(|| Vector3::world_vec_from_vec3(&velocity));
+            scene_info.actual_velocity = scene_info.actual_velocity.filter(|_| moves);
+        }
         // walk_target is a world-space position, scenes read it relative to their origin
         if let Some(target) = scene_info.walk_target.as_mut() {
             target.x -= context.base.x as f32 * PARCEL_SIZE;
@@ -1716,6 +1836,7 @@ mod tests {
             .init_resource::<AvatarMovementInfo>()
             .init_resource::<SceneDrivenAnimationFeedback>()
             .init_resource::<EngineMovementControl>()
+            .init_resource::<LastMovementStep>()
             .add_systems(Update, broadcast_movement_info);
         let scene = app.world_mut().spawn_empty().id();
         let context = RendererSceneContext::new(
@@ -1746,6 +1867,14 @@ mod tests {
         (app, scene)
     }
 
+    /// What the last broadcast told the scene.
+    fn told(app: &App, scene: Entity) -> PbAvatarMovementInfo {
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        let entry = &context.crdt_store.lww[&SceneComponentId::AVATAR_MOVEMENT_INFO].last_write
+            [&SceneEntityId::PLAYER];
+        DclReader::new(&entry.data).read().unwrap()
+    }
+
     /// Whether the scene is sent the input modifier by a broadcast with or without a walk target,
     /// when a walk has or has not asked to ignore it.
     fn modifier_is_sent(app: &mut App, scene: Entity, target: bool, ignore: bool) -> bool {
@@ -1763,12 +1892,7 @@ mod tests {
                 .ignore_input_modifier,
             "the broadcast clears what the walk asked for"
         );
-        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
-        let entry = &context.crdt_store.lww[&SceneComponentId::AVATAR_MOVEMENT_INFO].last_write
-            [&SceneEntityId::PLAYER];
-        let info = DclReader::new(&entry.data)
-            .read::<PbAvatarMovementInfo>()
-            .unwrap();
+        let info = told(app, scene);
         assert_eq!(info.walk_target.is_some(), target);
         info.active_input_modifier.is_some()
     }
@@ -1785,6 +1909,101 @@ mod tests {
         // the frame it ends: it asked before it ended and cleared its target
         assert!(modifier_is_sent(&mut app, scene, false, true));
         assert!(modifier_is_sent(&mut app, scene, false, false));
+    }
+
+    /// A jump's launch taken after the movement step it missed: the scene would drop it if the
+    /// velocity before it came back as the requested one.
+    #[test]
+    fn a_scene_is_told_the_velocity_of_its_reply_that_has_not_moved_the_player_yet() {
+        let (mut app, scene) = broadcast_app();
+        let applied = Some(Vector3::world_vec_from_vec3(&Vec3::X));
+        app.world_mut().entity_mut(scene).insert(MovementPeriod {
+            requested_velocity: applied,
+            actual_velocity: applied,
+            ..default()
+        });
+        let mut movement = ActivePlayerComponent::<AvatarMovement>::from_config(&default());
+        movement.scene = scene;
+        movement.scene_last_update = 7;
+        movement.initiated_at = 1.0;
+        let mut players = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryUser>>();
+        let player = players.single(app.world()).unwrap();
+        app.world_mut().entity_mut(player).insert(movement);
+
+        let mut velocities = |last_step: u32, velocity: Vec3, held: bool| {
+            app.world_mut().resource_mut::<LastMovementStep>().reply = Some((scene, last_step));
+            hold_physics(&mut app, held);
+            set_velocity(&mut app, player, velocity);
+            app.update();
+            let info = told(&app, scene);
+            (info.requested_velocity, info.actual_velocity)
+        };
+        let jump = Vec3::new(1.0, 10.0, 0.0);
+        let launch = Some(Vector3::world_vec_from_vec3(&jump));
+        assert_eq!(velocities(6, jump, false), (launch, applied));
+        assert_eq!(velocities(6, Vec3::ZERO, false), (None, None));
+        // the last step applied it, or the engine moves the player itself
+        assert_eq!(velocities(7, jump, false), (applied, applied));
+        assert_eq!(velocities(6, jump, true), (applied, applied));
+    }
+
+    #[test]
+    fn a_reply_replaced_before_its_animation_plays_leaves_its_sounds_and_seek() {
+        let mut app = App::new();
+        app.init_resource::<UnplayedAnimation>()
+            .add_systems(PreUpdate, keep_unplayed_animation)
+            .add_systems(Update, play_unplayed_animation);
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
+            ))
+            .id();
+        let pick = |app: &mut App, reply: u32, src: &str, seek: Option<f32>, sound: &str| {
+            let mut movement = app
+                .world_mut()
+                .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap();
+            movement.scene_last_update = reply;
+            movement.component.animation = Some(MovementAnimation {
+                src: src.to_owned(),
+                playback_time: seek,
+                sounds: vec![sound.to_owned()],
+                ..default()
+            });
+        };
+        let played = |app: &mut App| {
+            app.world_mut().run_schedule(Update);
+            let movement = app
+                .world()
+                .get::<ActivePlayerComponent<AvatarMovement>>(player);
+            let animation = movement.unwrap().component.animation.clone().unwrap();
+            (animation.playback_time, animation.sounds.join(" "))
+        };
+
+        pick(&mut app, 1, "Walk.glb", Some(0.5), "step");
+        app.world_mut().run_schedule(PreUpdate);
+        pick(&mut app, 2, "Walk.glb", None, "land");
+        assert_eq!(played(&mut app), (Some(0.5), "step land".to_owned()));
+
+        // one that was played leaves nothing
+        app.world_mut().run_schedule(PreUpdate);
+        pick(&mut app, 3, "Jump.glb", Some(0.1), "jump");
+        assert_eq!(played(&mut app), (Some(0.1), "jump".to_owned()));
+
+        // another clip takes no seek
+        pick(&mut app, 4, "Walk.glb", Some(0.5), "step");
+        app.world_mut().run_schedule(PreUpdate);
+        pick(&mut app, 5, "Jump.glb", None, "jump");
+        assert_eq!(played(&mut app), (None, "step jump".to_owned()));
+
+        // with no newer reply it plays once
+        pick(&mut app, 6, "Walk.glb", None, "step");
+        app.world_mut().run_schedule(PreUpdate);
+        assert_eq!(played(&mut app), (None, "step".to_owned()));
     }
 
     fn velocity_of(app: &App, player: Entity) -> Vec3 {

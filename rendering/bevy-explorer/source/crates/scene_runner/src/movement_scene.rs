@@ -1,0 +1,115 @@
+//! The replies of the portable experience that moves the player ([`SceneUpdates::movement_scene`]).
+//! The scene loop can end before the reply to the frame's tick is there. Received in the next
+//! frame's loop, it would move the player a frame late and cost the scene that frame's tick, as
+//! the loop's queue is built by then. So the engine looks for it again right before the movement
+//! step ([`take_late_reply`]) and as the next frame starts ([`take_missed_reply`]). It never waits,
+//! and leaves the other scenes' replies to the next loop.
+//!
+//! A parcel scene that moves the player keeps to the loop: its platforms move with its reply, and
+//! their colliders are placed before the movement step.
+
+use std::collections::VecDeque;
+
+use bevy::{diagnostic::FrameCount, prelude::*};
+use common::sets::{MovementSceneSets, PostUpdateSets};
+use dcl_types::{SceneId, SceneResponse, TryRecvError};
+
+use crate::{update_scene::raycast_result::place_moved_raycasts, SceneLoopSchedule, SceneUpdates};
+
+/// Part of [`SceneUpdates`].
+#[derive(Default)]
+pub struct MovementScene {
+    /// The portable experience that moves the player, when one does.
+    pub entity: Option<Entity>,
+    /// Taken from the channel while looking for that scene's reply; the next loop has them first.
+    held: VecDeque<(SceneId, SceneResponse)>,
+    /// Set while a pass of the loop's schedule receives from that scene alone and sends nothing:
+    /// the frame its reply counts to (`RendererSceneContext::last_update_frame`).
+    pub(crate) reply_frame: Option<u32>,
+}
+
+impl SceneUpdates {
+    /// The next reply for a pass of the scene loop's schedule to process.
+    pub(crate) fn next_reply(&mut self) -> Option<(SceneId, SceneResponse)> {
+        if self.movement_scene.reply_frame.is_some() {
+            let scene = self.movement_scene.entity?;
+            let held = &mut self.movement_scene.held;
+            let index = held.iter().position(|(id, _)| id.0 == scene)?;
+            return held.remove(index);
+        }
+        let held = self.movement_scene.held.pop_front();
+        held.or_else(|| self.receive_reply())
+    }
+
+    fn receive_reply(&mut self) -> Option<(SceneId, SceneResponse)> {
+        match self.receiver().try_recv() {
+            Ok(reply) => Some(reply),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => panic!("render thread receiver exploded"),
+        }
+    }
+
+    /// Whether `scene` has ended its tick.
+    fn has_answered(&mut self, scene: Entity) -> bool {
+        while let Some(reply) = self.receive_reply() {
+            self.movement_scene.held.push_back(reply);
+        }
+        self.movement_scene.held.iter().any(|(id, response)| {
+            id.0 == scene && matches!(response, SceneResponse::Ok(..) | SceneResponse::Error(_))
+        })
+    }
+}
+
+/// Receives the movement scene's reply, if it has arrived, as one to `frame`.
+fn take_reply(world: &mut World, frame: u32) {
+    let mut updates = world.resource_mut::<SceneUpdates>();
+    let Some(scene) = updates.movement_scene.entity else {
+        return;
+    };
+    if !updates.jobs_in_flight.contains(&scene) || !updates.has_answered(scene) {
+        return;
+    }
+    updates.movement_scene.reply_frame = Some(frame);
+    let mut schedule = std::mem::take(&mut world.resource_mut::<SceneLoopSchedule>().schedule);
+    schedule.run(world);
+    world.resource_mut::<SceneLoopSchedule>().schedule = schedule;
+    world
+        .resource_mut::<SceneUpdates>()
+        .movement_scene
+        .reply_frame = None;
+}
+
+/// Receives a reply that came after the scene loop.
+pub fn take_late_reply(world: &mut World) {
+    let frame = world.resource::<FrameCount>().0;
+    take_reply(world, frame);
+}
+
+/// Receives a reply that came after the last frame's movement step. It counts to that frame, which
+/// tells it from the reply to this frame's tick.
+pub fn take_missed_reply(world: &mut World) {
+    let frame = world.resource::<FrameCount>().0;
+    take_reply(world, frame.wrapping_sub(1));
+}
+
+pub(crate) struct MovementScenePlugin;
+
+impl Plugin for MovementScenePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PreUpdate,
+            (take_missed_reply, place_moved_raycasts)
+                .chain()
+                .in_set(MovementSceneSets::TakeReply),
+        );
+        app.add_systems(
+            PostUpdate,
+            take_late_reply
+                .after(PostUpdateSets::ColliderUpdate)
+                .before(PostUpdateSets::PlayerUpdate),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

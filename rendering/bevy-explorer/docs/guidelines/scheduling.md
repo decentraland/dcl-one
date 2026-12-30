@@ -205,6 +205,33 @@ leave in the order they were queued.
 Everything downstream of the loop reads bevy components. A system that needs scene data never
 reads the CRDT store directly; it queries the component the `UpdateWorld` system wrote.
 
+### The movement scene
+
+The portable experience that moves the player (`SceneUpdates::movement_scene`, set in `PostLoop`)
+often answers after the loop has ended. Left to the next loop, such a reply would move the player
+a frame late, and the scene would get no tick in that frame, whose queue is built before the loop
+receives. So the engine looks for its reply twice more, and never waits for it
+(`scene_runner/src/movement_scene.rs`):
+
+- `take_late_reply`, in `PostUpdate` right before `PlayerUpdate`: the reply moves the player in
+  the frame of its tick. Its animation plays from the next frame's `PostLoop`.
+- `take_missed_reply`, in `PreUpdate`: a reply that missed the movement step too is received
+  before the frame's raycasts and queue, so the scene is sent this frame's tick. It counts to the
+  frame before (`last_update_frame`), and moves the player if this frame's own reply misses its
+  step.
+
+Each runs one pass of the loop's schedule that receives from that scene alone and sends nothing;
+what other scenes have sent waits for the next loop. After each, `PickMovement` picks the player's
+movement again. A reply can then be replaced before `PostLoop` sees it, so what comes in one reply
+only is handled apart: a clip's sounds and seek are kept for the next `PostLoop`
+(`UnplayedAnimation`), and a walk ends at once (`end_reported_walk`). The scene is also told the
+velocity of a reply that has not moved the player yet as the requested one
+(`broadcast_movement_info`): it takes any other for the engine moving the player itself, and would
+drop a jump it has just launched.
+
+A parcel scene that moves the player keeps to the loop, since the colliders of its platforms are
+placed in `ColliderUpdate`, before the late reply is taken.
+
 ## PostUpdate
 
 `PostUpdateSets` is the single index of every ordering point around the avatar, camera and
@@ -270,7 +297,8 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
   the scene loop's frame start (`web_frame_start`, `loop_pacing/web.rs`), unordered: a system
   there that runs before it moves the frame's start, and the deadline mode's deadline, later.
 - **`PreUpdate`**: `UiActionSet` (system-UI actions; interact sounds before it, text links
-  after), the web livekit page-event dispatch, media source serving, the headless supervisor.
+  after), the web livekit page-event dispatch, media source serving, the headless supervisor,
+  the movement scene's missed reply (`MovementSceneSets`, [above](#the-movement-scene)).
   The input manager's readers (bindings, the system-action stream, native input) run after
   bevy's `InputSystem`, so each reads the frame's input once. Analytics runs `mark_local_scene`
   here so producers in `Update` see the realm and preview mode set in the previous

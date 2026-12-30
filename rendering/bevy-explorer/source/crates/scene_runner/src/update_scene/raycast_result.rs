@@ -685,6 +685,25 @@ fn write_result(
     );
 }
 
+/// Places the movement scene's raycasts where a reply taken as the frame starts moved them: the
+/// frame casts them before transforms propagate again.
+pub(crate) fn place_moved_raycasts(
+    mut raycasts: Query<
+        (Entity, &SceneEntity, &mut GlobalTransform),
+        (With<Raycast>, Changed<Transform>),
+    >,
+    transforms: TransformHelper,
+    updates: Res<SceneUpdates>,
+) {
+    for (raycast, scene_ent, mut placed) in &mut raycasts {
+        if updates.movement_scene.entity == Some(scene_ent.root) {
+            if let Ok(transform) = transforms.compute_global_transform(raycast) {
+                *placed = transform;
+            }
+        }
+    }
+}
+
 fn run_raycasts(
     mut raycast_requests: RaycastRequests,
     target_positions: Query<&GlobalTransform>,
@@ -835,6 +854,45 @@ fn run_raycasts(
             }
         };
         stats.capped = run_within_budget(capped, stats.budget, &mut Instant::now, &mut cast_one);
+    }
+}
+
+#[cfg(test)]
+mod moved_raycast_tests {
+    use super::*;
+    use crate::scene_spawn_slice::tests::scene_updates;
+    use bevy::ecs::system::RunSystemOnce;
+    use dcl_types::SceneId;
+
+    #[test]
+    fn a_movement_scenes_moved_raycast_is_cast_from_where_it_is() {
+        let mut world = World::new();
+        world.insert_resource(scene_updates(None));
+        let mut raycast_of_a_new_scene = |player: Vec3| {
+            let root = world.spawn_empty().id();
+            let player = world.spawn(Transform::from_translation(player)).id();
+            // written by the scene since transforms last propagated
+            let raycast = world.spawn((
+                Raycast::from(PbRaycast::default()),
+                SceneEntity {
+                    root,
+                    scene_id: SceneId(root),
+                    id: SceneEntityId::ROOT,
+                },
+                Transform::from_xyz(0.0, 0.5, -1.0),
+                GlobalTransform::default(),
+                ChildOf(player),
+            ));
+            (root, raycast.id())
+        };
+        let (movement_scene, moved) = raycast_of_a_new_scene(Vec3::X);
+        let (_, other) = raycast_of_a_new_scene(Vec3::X);
+        world.resource_mut::<SceneUpdates>().movement_scene.entity = Some(movement_scene);
+
+        world.run_system_once(place_moved_raycasts).unwrap();
+        let placed = |raycast| world.get::<GlobalTransform>(raycast).unwrap().translation();
+        assert_eq!(placed(moved), Vec3::new(1.0, 0.5, -1.0));
+        assert_eq!(placed(other), Vec3::ZERO);
     }
 }
 

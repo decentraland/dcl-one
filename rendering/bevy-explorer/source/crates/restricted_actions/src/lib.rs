@@ -40,7 +40,7 @@ use common::{
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
     runtime_analytics::LoadingEvent,
-    sets::SceneSets,
+    sets::{MovementSceneSets, SceneSets},
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing,
         PermissionType, PlayerAddress, PlayerBounds, PlayerTeleported, PreviewCommand, PreviewMode,
@@ -89,7 +89,8 @@ use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
 use user_input::avatar_movement::{
-    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlacedByScene, MAX_SCENE_SPEED,
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PickMovement, PlacedByScene,
+    MAX_SCENE_SPEED,
 };
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
@@ -150,6 +151,13 @@ impl Plugin for RestrictedActionsPlugin {
             )
                 .in_set(SceneSets::RestrictedActions),
         );
+        app.add_systems(
+            PreUpdate,
+            end_reported_walk
+                .in_set(MovementSceneSets::TakeReply)
+                .after(PickMovement),
+        );
+        app.add_systems(PostUpdate, end_reported_walk.after(PickMovement));
         app.add_plugins(bounds::BoundsPlugin);
         app.add_plugins(SceneCreditsPlugin);
         app.add_plugins(scene_storage::SceneStoragePlugin);
@@ -831,6 +839,35 @@ pub fn update_player_move(
                 commands.entity(entity).remove::<ActivePlayerMove>();
             }
         }
+    }
+}
+
+/// Ends a walk by a reply the scene loop did not receive ([`PickMovement`]), before the scenes are
+/// told of its target again: the movement scene would start it anew. `update_player_move` ends it
+/// by the replies the loop receives.
+fn end_reported_walk(
+    mut commands: Commands,
+    player: Query<
+        (
+            Entity,
+            &ActivePlayerMove,
+            Ref<ActivePlayerComponent<AvatarMovement>>,
+        ),
+        With<PrimaryUser>,
+    >,
+    mut movement_info: ResMut<AvatarMovementInfo>,
+) {
+    let Ok((entity, active, movement)) = player.single() else {
+        return;
+    };
+    let Some(success) = movement.component.walk_success else {
+        return;
+    };
+    if movement.is_changed() && matches!(active.kind, PlayerMoveKind::Walk { .. }) {
+        active.response.send(success);
+        movement_info.0.walk_target = None;
+        movement_info.0.walk_threshold = None;
+        commands.entity(entity).remove::<ActivePlayerMove>();
     }
 }
 
@@ -4021,6 +4058,31 @@ mod player_move_tests {
                     .ignore_input_modifier = false;
             }
         }
+    }
+
+    #[test]
+    fn a_walk_ends_by_a_reply_the_scene_loop_did_not_receive() {
+        let (mut app, player, _) = app();
+        app.add_systems(PostUpdate, end_reported_walk);
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(walk(false)));
+        app.update();
+        let walking = |app: &App| app.world().get::<ActivePlayerMove>(player).is_some();
+        let told = |app: &App| {
+            let info = &app.world().resource::<AvatarMovementInfo>().0;
+            info.walk_target.is_some()
+        };
+        assert!(walking(&app) && told(&app));
+
+        // the reply is picked after `update_player_move` has run in the frame
+        app.world_mut()
+            .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+            .unwrap()
+            .component
+            .walk_success = Some(false);
+        app.world_mut().run_schedule(PostUpdate);
+        assert!(!walking(&app));
+        assert!(!told(&app), "no scene is told of the target again");
     }
 
     #[test]

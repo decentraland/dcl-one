@@ -19,6 +19,13 @@ pub enum SceneSets {
     RestrictedActions, // can do crazy stuff like modify player position, oow etc
 }
 
+/// The portable experience that moves the player, ahead of the frame's other scene work, in
+/// `PreUpdate`.
+#[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
+pub enum MovementSceneSets {
+    TakeReply, // receive the reply that missed the last frame, and act on it
+}
+
 // sets within the scene processing loop (SceneSets::RunLoop)
 #[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
 pub enum SceneLoopSets {

@@ -2,7 +2,6 @@
 
 use std::{collections::VecDeque, marker::PhantomData, time::Duration};
 
-use dcl_types::TryRecvError;
 use system_bridge::SystemApi;
 use web_time::SystemTime;
 
@@ -89,6 +88,7 @@ pub use common::bounds_calc;
 pub mod gltf_resolver;
 pub mod initialize_scene;
 pub mod load_timing;
+pub mod movement_scene;
 pub mod permissions;
 pub mod portables;
 pub mod primary_entities;
@@ -130,6 +130,7 @@ pub struct SceneUpdates {
     /// movement controller). These scenes bypass the `scene_threads` limit
     /// but still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
+    pub movement_scene: movement_scene::MovementScene,
 }
 
 impl SceneUpdates {
@@ -141,6 +142,9 @@ impl SceneUpdates {
     /// thread limit (but still occupy slots, preventing non-priority scenes from
     /// running). Non-priority scenes respect the limit.
     fn next_scene_to_start(&self, scene_threads: usize) -> Option<Entity> {
+        if self.movement_scene.reply_frame.is_some() {
+            return None;
+        }
         let &(ent, _) = self.scene_queue.front()?;
         (self.jobs_in_flight.len() < scene_threads
             || self.priority_scenes.values().any(|&e| e == ent))
@@ -445,6 +449,7 @@ impl Plugin for SceneRunnerPlugin {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
+            movement_scene: Default::default(),
         });
 
         app.add_event::<LoadSceneEvent>();
@@ -482,6 +487,7 @@ impl Plugin for SceneRunnerPlugin {
                 .in_set(SceneSets::RunLoop),
         );
         app.add_plugins(loop_pacing::LoopPacingPlugin);
+        app.add_plugins(movement_scene::MovementScenePlugin);
 
         let mut scene_loop = SceneLoopSchedule::default();
         let scene_schedule = &mut scene_loop.schedule;
@@ -1329,6 +1335,7 @@ mod player_scenes_tests {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
+            movement_scene: Default::default(),
         });
         world.init_resource::<Time>();
 
@@ -2264,8 +2271,8 @@ fn receive_scene_updates(
     mut told: Local<HashSet<std::sync::Arc<str>>>,
 ) {
     loop {
-        let maybe_completed_job = match updates.receiver().try_recv() {
-            Ok((scene_id, response)) => match response {
+        let maybe_completed_job = match updates.next_reply() {
+            Some((scene_id, response)) => match response {
                 SceneResponse::CrdtSnapshot(crdt) => {
                     // scene ids are the scene root entity
                     snapshot_events.write(CrdtSnapshotEvent {
@@ -2394,7 +2401,8 @@ fn receive_scene_updates(
                                 history.record_received(&crdt, context.last_update_dt);
                             }
                             context.total_runtime = runtime.0;
-                            context.last_update_frame = frame.0;
+                            context.last_update_frame =
+                                updates.movement_scene.reply_frame.unwrap_or(frame.0);
                             // extend (not assign) so renderer-side births (the inspector's /new_entity
                             // adds the freshly-allocated ids straight to `nascent`) aren't clobbered by
                             // the scene's reported births. `nascent` is drained every lifecycle pass, so
@@ -2461,17 +2469,15 @@ fn receive_scene_updates(
                     None
                 }
             },
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                panic!("render thread receiver exploded");
-            }
+            None => return,
         };
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
         }
 
-        if Instant::now() > updates.loop_end_time {
+        // outside the loop only one scene's replies are left to take
+        if updates.movement_scene.reply_frame.is_none() && Instant::now() > updates.loop_end_time {
             return;
         }
     }
