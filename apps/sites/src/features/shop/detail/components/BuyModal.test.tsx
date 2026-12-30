@@ -21,7 +21,7 @@ import { evmAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { usdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
-import { BOOK, cheapResale, storeMint, wearableResale } from "@shop/payment/fixtures";
+import { BOOK, cheapResale, creatorOrder, storeMint, wearableResale } from "@shop/payment/fixtures";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import { subscribeShopQueries } from "@shop/discovery/queryCache";
 import BuyModal, { resetBuyNowCarts, splitReason } from "./BuyModal";
@@ -2072,5 +2072,51 @@ describe("the record of a split still confirming", () => {
     expect(readSplitHold(BOOK.buyer, "line-7", 1_000 + SPLIT_HOLD_MS)).toBeNull();
     // A clock set back after the split was sent does not stretch the hold.
     expect(readSplitHold(BOOK.buyer, "line-7", 999)).toBeNull();
+  });
+});
+
+describe("after a try the wallet may have sent", () => {
+  const GONE = "This item is no longer available. Your earlier try may have gone through, so check My Items before you try again.";
+  const sends = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
+  /** The first try, sent by the wallet itself, its answer lost. */
+  const lost = async (item: DemoLine, wei: bigint) => {
+    onTestFinished(marketplaceOn());
+    const view = renderBuy({ session: "web3" }, { item, tweak: (d) => {
+      holdMana(wei)(d);
+      d.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 21n);
+      d.relay.state.mode = "refuse";
+    } });
+    const { demo } = view;
+    const dialog = await settledDialog();
+    demo.wallet.next = "lost";
+    await pressBuy(dialog);
+    const error = await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 });
+    expect(error).toHaveTextContent("Your wallet didn't say whether it sent this purchase, so it may have gone through. Check My Items before you try again.");
+    expect(demo.wallet.sent).toHaveLength(1);
+    return { ...view, dialog, sent: sends(demo), again: () => act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }))) };
+  };
+  const TOKEN_LINE: DemoLine = { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" };
+
+  it.each([
+    ["the buyer holds it by now: bought", BOOK.buyer, "Your purchase was successful!"],
+    ["somebody else does: to be checked", `0x${"e".repeat(40)}`, GONE],
+  ] as const)("a token no longer its seller's, %s", async (_what, owner, text) => {
+    const { demo, dialog, sent, again } = await lost(TOKEN_LINE, 10n ** 21n);
+    vi.spyOn(demo.chain.owners, "get").mockReturnValue(owner);
+    await again();
+    await waitFor(() => expect(dialog).toHaveTextContent(text), { timeout: 5000 });
+    expect(dialog).not.toHaveTextContent(/nothing was bought/i);
+    expect(sends(demo)).toBe(sent);
+  });
+
+  it("a creator's item that ended: to be checked, and no more Credits are asked for", async () => {
+    const { demo, dialog, sent, again } = await lost({ offer: (x) => creatorOrder(x), listing: { tradeId: "trade-creator-1" }, name: "Rainbow Hat", rarity: "epic", category: "wearable" }, 0n);
+    const asked = authorizations(demo).length;
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: BOOK.marketplace.contract, result: true });
+    await again();
+    await pressBuy(dialog);
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(GONE);
+    expect(authorizations(demo)).toHaveLength(asked);
+    expect(sends(demo)).toBe(sent);
   });
 });

@@ -96,7 +96,7 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { authorizeFailure, createManaFlow, GONE_PART, GONE_PART_HELD, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { authorizeFailure, createManaFlow, GONE_PART_START, gonePart, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, manaPart, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
 import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { listingCheck, SellerStoppedError, type ListingCheck } from '@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
@@ -1092,6 +1092,17 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       const login = deps.login()
       return login && loginKey(login) === key ? loginSigner(login) : null
     })
+
+  /** Whether an earlier try of one of `lineIds` by `op`'s buyer may have been sent, nothing having said since that it was bought. */
+  const maybeSentBefore = (op: Operation, lineIds: readonly string[]): boolean => {
+    let maybe = false
+    for (const o of operations.values()) {
+      if (o === op || o.buyer !== op.buyer || !o.progress?.lineIds.some((id) => lineIds.includes(id))) continue
+      if (o.state === 'succeeded') maybe = false
+      else if (o.progress.failure?.maybeSent) maybe = true
+    }
+    return maybe
+  }
 
   const canRestart = (op: Operation): boolean => !starting && !isTerminal(op.state) && slot.holds(op)
 
@@ -3053,7 +3064,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
 
   /** A checkout's failure after part of it went out: what went stands, the rest didn't. */
-  const partly = (why: string, cart: boolean): string => `${why.startsWith(GONE_PART) ? 'Part of your purchase went through. ' : 'Part of this purchase went through, but not all of it: '}${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
+  const partly = (why: string, cart: boolean): string => `${why.startsWith(GONE_PART_START) ? 'Part of your purchase went through. ' : 'Part of this purchase went through, but not all of it: '}${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
 
   /**
    * Credits and MANA together, before anything is reserved: the item's sale read again, its MANA price `P` (a mint's, or a
@@ -3101,7 +3112,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     let check: ListingCheck | undefined
     try {
       const target = purchaseTargetFor(unit)
-      if (target.kind === 'trade') check = listingCheck({ reader: svc.reader(), buyer: quote.buyer }, chainId as ChainId, [target.trade], target.coupon ? [target.coupon] : [])
+      if (target.kind === 'trade') check = listingCheck({ reader: svc.reader(), buyer: quote.buyer }, chainId as ChainId, [target.trade], target.coupon ? [target.coupon] : [], () => maybeSentBefore(op, part.group.lineIds))
       call =
         target.kind === 'store'
           ? buildStoreBuyCalldata([target.mint.item], quote.buyer)
@@ -3454,6 +3465,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, intentProvider(wallet, confirmed, current), quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },
           store,
           guard: createSpendGuard(),
+          maybeSentBefore: maybeSentBefore(op, group.lineIds),
           // A part of a cart paid by both: its credit asked for under the plan's id for it, each request and the credit kept
           // by the plan before anything more happens.
           ...(mixed ? { operationId: mixed.operationId, onAuthorizeDispatch: mixed.onAuthorizeDispatch, onAuthorized: mixed.onAuthorized } : {}),
@@ -3610,7 +3622,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           return refused(feeFree ? (note != null ? `${note} Nothing was bought.` : FEE_FREE_UNAVAILABLE) : NOT_SENT_LATER, NEVER_WENT, 'failed')
         }
         // A failed group handed nothing off, or its transaction reverted: either way this attempt is over.
-        const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.gone ? (result.failure.creditsHeld ? GONE_PART_HELD : GONE_PART) : result.failure.message
+        const why = result.failure.kind === 'reverted' ? REVERTED_PART : result.failure.gone ? gonePart(result.failure) : result.failure.message
         return refused(result.failure.message, why, result.failure.kind !== 'refused' ? 'failed' : null)
       }
       case 'skipped':

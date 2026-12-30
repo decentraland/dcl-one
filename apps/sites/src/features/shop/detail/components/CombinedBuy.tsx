@@ -50,7 +50,7 @@ import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps
 import { buyMintWithCreditsAndMana, buyWithCreditsAndMana, manaSpenderFor, SaleCancelledError, splitTerms, type PurchaseTarget, type SplitDispatch } from "@dcl/one-ui/apps/shop/checkout/purchase/mana";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
-import { listingCheck, SellerStoppedError } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
+import { listingCheck, SellerStoppedError, type EarlierTry } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { confirmIntent, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import {
   claimSplitHold,
@@ -263,12 +263,15 @@ export function useCombinedBuy({
   offer,
   mixed,
   changed = false,
+  earlierTry,
 }: {
   line: CartAddInput;
   offer: PurchaseOffer | null;
   mixed: MixedPayment | null;
   /** The page has moved to another asset or listing since the buyer reviewed this one. */
   changed?: boolean;
+  /** Whether a try of this item with Credits alone or MANA alone may have been sent, its result unknown. */
+  earlierTry?: EarlierTry;
 }): CombinedBuyRun {
   const wallet = useShopWallet();
   const services = useShopServices();
@@ -466,7 +469,7 @@ export function useCombinedBuy({
   }
 
   /** Whether the listing `target` buys still stands, read right before each request; none for a mint from the store. */
-  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : []) : undefined);
+  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : [], earlierTry) : undefined);
 
   async function start() {
     if (busy) return;

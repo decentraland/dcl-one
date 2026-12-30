@@ -2258,6 +2258,89 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
   });
 });
 
+describe("a listing that ended after an earlier try the wallet may have sent", () => {
+  const CHECK = "Your earlier try may have gone through, so check My Items before you try again.";
+  const GONE = `This item is no longer available. ${CHECK}`;
+  const LOST = "Your wallet didn't say whether it sent this purchase, so it may have gone through. Check My Items before you try again.";
+  const OWNER = `137:${BOOK.collection}:${TOKEN}`.toLowerCase();
+  const cover = (h: Harness) => h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+  const end = (h: Harness) => h.chain.signatures.push({ functionName: "cancelledSignatures", contract: BOOK.marketplace.contract, result: true });
+  const requests = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
+  const fromTheWallet = (h: Harness) => ({ ...h.deps, ctx: { ...h.deps.ctx, gasless: false } });
+  /** A first try the wallet answers as `next` says, and the checkout started again after it, as Try again does. */
+  const tried = async (opts: Parameters<typeof harness>[0], next: Harness["wallet"]["next"]) => {
+    const h = await harness(opts);
+    cover(h);
+    h.wallet.next = next;
+    const first = await runGroup(fromTheWallet(h), h.group, h.resolved);
+    h.store.replaceCheckout(null);
+    h.store.startCheckout([h.group]);
+    h.wallet.next = "ok";
+    return { h, first, asked: requests(h) };
+  };
+
+  it("says of the lost try itself that it may have gone through", async () => {
+    for (const opts of [{ method: "mana" }, { lineMethod: "mana" }] as const) {
+      expect((await tried(opts, "lost")).first).toMatchObject({ status: "failed", failure: { kind: "rejected", message: LOST, maybeSent: true } });
+    }
+    expect((await tried({}, "lost")).first).toMatchObject({ status: "failed", failure: { message: `${LOST} Any Credits it held come back on their own.`, maybeSent: true } });
+  });
+
+  it("a creator's item: doesn't say that nothing was bought, and asks the wallet for nothing", async () => {
+    for (const opts of [{ lineMethod: "mana" }, {}] as const) {
+      const { h, asked } = await tried(opts, "lost");
+      end(h);
+      expect(await runGroup(fromTheWallet(h), h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE, final: true, gone: true, maybeSent: true } });
+      expect(requests(h)).toBe(asked);
+    }
+  });
+
+  it("a token: bought when its buyer holds it by now, else to be checked", async () => {
+    const { h, asked } = await tried({ method: "mana" }, "lost");
+    h.chain.owners.set(OWNER, BOOK.buyer);
+    end(h);
+    expect(await runGroup(fromTheWallet(h), h.group, h.resolved)).toEqual({ status: "confirmed", txHash: null });
+    expect(statusOf(h)).toMatchObject({ status: "confirmed", txHash: null, failure: null });
+    expect(requests(h)).toBe(asked);
+
+    const other = await tried({ method: "mana" }, "lost");
+    other.h.chain.owners.set(OWNER, BOOK.creator);
+    expect(await runGroup(fromTheWallet(other.h), other.h.group, other.h.resolved)).toMatchObject({ status: "failed", failure: { message: GONE } });
+    expect(requests(other.h)).toBe(other.asked);
+  });
+
+  it("still says so after a try in between that the buyer declined, and after a reload", async () => {
+    const { h } = await tried({ lineMethod: "mana" }, "lost");
+    h.wallet.next = "reject";
+    expect(await runGroup(fromTheWallet(h), h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "rejected" } });
+    const store = createCartStore({ storage: () => h.storage });
+    store.scopeTo(BOOK.buyer);
+    store.startCheckout([h.group]);
+    end(h);
+    expect(await runGroup({ ...fromTheWallet(h), store }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: GONE } });
+  });
+
+  it("says that nothing was bought when the earlier try wasn't sent, was bought since, or was another account's", async () => {
+    const NOTHING = "This item is no longer available, so nothing was bought.";
+    const declined = await tried({ lineMethod: "mana" }, "reject");
+    end(declined.h);
+    expect(await runGroup(fromTheWallet(declined.h), declined.h.group, declined.h.resolved)).toMatchObject({ failure: { message: NOTHING } });
+
+    const { h: bought } = await tried({ lineMethod: "mana" }, "lost");
+    bought.chain.receipts.set(`0x${"2".padStart(64, "0")}`, "success");
+    expect(await runGroup(fromTheWallet(bought), bought.group, bought.resolved)).toMatchObject({ status: "confirmed" });
+    bought.store.startCheckout([bought.group]);
+    end(bought);
+    expect(await runGroup(fromTheWallet(bought), bought.group, bought.resolved)).toMatchObject({ failure: { message: NOTHING } });
+
+    const { h: left } = await tried({ lineMethod: "mana" }, "lost");
+    left.store.scopeTo(BOOK.reseller);
+    left.store.startCheckout([left.group]);
+    end(left);
+    expect(await runGroup(fromTheWallet(left), left.group, left.resolved)).toMatchObject({ failure: { message: NOTHING } });
+  });
+});
+
 describe("a listing that ended while its purchase was open", () => {
   const COVERED = `137:${BOOK.buyer}:${BOOK.marketplace.contract}`;
   const GONE = "This item is no longer available, so nothing was bought.";
