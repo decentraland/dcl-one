@@ -160,6 +160,10 @@
         {
           "name": "startupWatch.ts",
           "kind": "regular"
+        },
+        {
+          "name": "wornItem.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -1117,6 +1121,10 @@
         },
         {
           "name": "walletLogin.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "wornItem.test.ts",
           "kind": "regular"
         }
       ]
@@ -14251,7 +14259,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/collections.ts",
-      "sha256": "abcfcebd8ce31356e0c64c2546b516aeb44b2285430ae716fb5a1c5156556f6a"
+      "sha256": "ecec5b8a62f599b58d647c794c2d1f3a78d16afaa4a39171db38d40fc4e8af4c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
@@ -14407,7 +14415,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "098624497af24b16ad2d3feecdf8c562f24d82b9cce9575de0753be8914a6858"
+      "sha256": "63a064597f5c0a0b6244048ea9e4ab73ce622424b377df8b479c2c5050414110"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14647,7 +14655,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
-      "sha256": "5338501b0e39d575d0cd5ef9af5710b75ff88a128e6c29c890acc6d4bba8323b"
+      "sha256": "0fc2361695cd4d38df16d46b72b6e91c793141c593c374613d3665d23f74bf9e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLobbyStage.test.ts",
@@ -15207,6 +15215,10 @@
     {
       "path": "library/explorer-core/engine/startupWatch.ts",
       "sha256": "3800999dc1bc9466ba8925d167f9b5c853ecf217e8dcb7d76a0e2243e7f8ea66"
+    },
+    {
+      "path": "library/explorer-core/engine/wornItem.ts",
+      "sha256": "917738a8282d30ac2e12f31e3be780f450191556d118da0e2cb1fda484a34fd4"
     },
     {
       "path": "library/explorer-core/features/auth/authReturn.ts",
@@ -15951,6 +15963,10 @@
     {
       "path": "library/explorer-core/test/walletLogin.test.ts",
       "sha256": "5400c9b626d5b316241c3f1e3d09bdaa22845e334733b2d8c9e3fbc74bca41d1"
+    },
+    {
+      "path": "library/explorer-core/test/wornItem.test.ts",
+      "sha256": "0872dd401c1d5b963112867ac34f81c0fef6cdbad206f897a31ecba934f4ee55"
     },
     {
       "path": "library/shop/checkout/lib/cart-rail.ts",
@@ -17826,7 +17842,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "f931990d2d5eee72a67548782a847bc03b75769dc0b2f799694ea9f10c9790bf"
+      "sha256": "7f16d0f18bed2d30f2d43d28ea5628005a3cd68177d4e330bafa839df07074b7"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -19014,7 +19030,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "42c1f5fb6ca5c511f68c1a238a04758f11179f78b583e0f8d1a9a17db9863fa7"
+      "sha256": "d9f690deafd0c64f502abbf3b90f899ac762d82359a6bb947dc029b6b59dbe92"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19234,7 +19250,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/presets.ts",
-      "sha256": "ec8f90b27788189f49f523556bb9011b357d21233d841f473a832e7d3a42f336"
+      "sha256": "92ee57e0b1a4d133f62dcd718ec1ca4d8b474029d4b1f873f2ad6e94fb58a1d7"
     },
     {
       "path": "library/ui/apps/hud/features/startup/startupScreen.ts",
@@ -20150,7 +20166,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "3bf5d7d5e7cfcf20381104172720595877104c3e54e88f7ba42600d7a7a15e0b"
+      "sha256": "2d83f4150323ddccbb77372060130faec621e0fd8040e2c18193ddcad10ffe07"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
@@ -27741,6 +27757,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/wornItem.test.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/wornItem.test.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/wornItem.test.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/shop/checkout/lib/currency.ts",
       "to": "library/shop/model/money.ts",
       "kind": "native:runtime"
@@ -31882,6 +31913,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/explorer-core/features/backpack/avatarColors.ts",
       "kind": "native:runtime"
     },
@@ -51948,6 +51994,21 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/engine/startupWatch.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
       "kind": "test:runtime"
     },
     {
@@ -98586,6 +98647,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
       "to": "library/explorer-core/engine/realmKind.ts",
       "kind": "test:runtime"
@@ -99692,6 +99758,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/engine/wornItem.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/auth/authReturn.ts",
       "kind": "type"
     },
@@ -100618,6 +100689,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/walletLogin.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/wornItem.test.ts",
       "kind": "type"
     },
     {
