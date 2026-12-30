@@ -20541,7 +20541,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "c5e5043c82381e351318577d730906792b3270e1edbef01eed8831311eed5178"
+      "sha256": "60b7ac180bb918393c8bfaa7fd6baa45645129b381d1f9142a4b736be5f3d529"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
