@@ -81,6 +81,8 @@ export type LegacyOrderBuyProps = {
   reader?: ChainReader;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
+  /** The page read that it isn't on sale any more. */
+  gone?: boolean;
   /** The token was reported as stolen: nothing more is asked for either. */
   reported?: boolean;
   /** Who opened it (`useReviewer`): anyone else who signs in meanwhile never sees it. */
@@ -100,7 +102,7 @@ type Phase =
 /** How many reviews this page has opened: each one's number tells its check from the others'. */
 let openings = 0;
 
-export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, openedBy, watchMs }: LegacyOrderBuyProps) {
+export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, gone = false, reported = false, openedBy, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -110,7 +112,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
   const kept = useKeptFromReviewer(openedBy, phase.kind === "working" || phase.kind === "pending" || phase.kind === "approval-pending", onClose);
-  const changed = listingChanged || reported || kept;
+  const changed = listingChanged || gone || reported || kept;
   const reportedNow = useRef(reported);
   reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
@@ -135,7 +137,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const seller = useSellerPermission([...listing, opening], () =>
     orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id, found }),
   );
-  const stopped = changed || blocked ? null : seller.stop;
+  const ended = gone && !reported;
+  const stopped = ended ? "moved" : changed || blocked ? null : seller.stop;
   const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
@@ -303,12 +306,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
           {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
           {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
-          {changed ? (
+          {changed && !ended ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
+          {blocked && !ended ? <DialogWarning>{blocked}</DialogWarning> : null}
           {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
           {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">

@@ -81,13 +81,17 @@ type Listing = "trade" | "legacy order";
 let listing: Listing = "trade";
 /** The seller replaced the listing (another trade or order, another price) since the page was read. */
 let replaced = false;
+/** It was sold, or taken down. */
+let ended = false;
+/** What a read of a LAND waits for. */
+let reading: Promise<void> | null = null;
 /** Holds the node's answer that the parcel was reported as stolen; null when nothing was reported. */
 let report: Promise<void> | null = null;
 
 /** A parcel listed by RESELLER, through a signed trade or a legacy on-chain order. */
 const parcel = (tokenId: string) => ({
   nft: { id: `${BOOK.land}-${tokenId}`, activeOrderId: `order-${tokenId}`, category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: tokenId, y: "-4", description: null, estate: null } }, image: "", issuedId: null, itemId: null, name: `Parcel ${tokenId},-4`, network: "ETHEREUM", openRentalId: null, owner: RESELLER, tokenId, soldAt: 0, updatedAt: 0, url: "" },
-  order: { id: `order-${tokenId}${replaced ? "-b" : ""}`, marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId, owner: RESELLER, buyer: null, price: replaced ? `${PRICE}0` : PRICE, status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: listing === "trade" ? `trade-${tokenId}${replaced ? "-b" : ""}` : null },
+  order: ended ? null : { id: `order-${tokenId}${replaced ? "-b" : ""}`, marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId, owner: RESELLER, buyer: null, price: replaced ? `${PRICE}0` : PRICE, status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: listing === "trade" ? `trade-${tokenId}${replaced ? "-b" : ""}` : null },
   rental: null,
 });
 
@@ -102,6 +106,8 @@ beforeEach(() => {
   invalidateShopQueries();
   reads = {};
   replaced = false;
+  ended = false;
+  reading = null;
   report = null;
   SOLD.contract = null;
   // The buyer's wallet holds enough MANA for the price, on Ethereum.
@@ -134,10 +140,11 @@ const buyReady = (button: HTMLElement) =>
 let signInAs: (account: EvmAddress, kind: "web2" | "web3" | "signedOut") => void = () => {};
 async function openBuy(opts: { press?: boolean; /** Only the pages, with nothing pressed. */ visit?: boolean; onSignIn?: () => void } = {}) {
   const wallet = fakeWallet({ chainId: 1 });
-  const nfts = (url: URL) => {
+  const nfts = async (url: URL) => {
     const tokenId = url.searchParams.get("tokenId");
     if (!tokenId) return { data: [], total: 0 };
     reads[tokenId] = (reads[tokenId] ?? 0) + 1;
+    await reading;
     return { data: [parcel(tokenId)], total: 1 };
   };
   const reported = async () => (await report, { ok: true, data: { reported: report !== null } });
@@ -524,6 +531,26 @@ describe("a LAND's page its person comes back to", () => {
     await back();
     await waitFor(() => expect(screen.getByTestId("bought").textContent).not.toBe(before));
     expect(reads[BOUGHT]).toBe(asked + 1);
+  });
+
+  it.each<Listing>(["trade", "legacy order"])("says it is gone in the dialog of a %s opened while it was read", async (kind) => {
+    listing = kind;
+    await openBuy({ visit: true });
+    const buy = await within(screen.getByTestId("bought")).findByTestId("land-buy");
+    await wait();
+    let answer!: () => void;
+    reading = new Promise((resolve) => (answer = resolve));
+    await back();
+    fireEvent.click(buy);
+    await buyReady(await screen.findByTestId("order-buy"));
+    ended = true;
+    await act(async () => answer());
+    expect(await screen.findByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(screen.queryByTestId("purchase-changed")).toBeNull();
+    close();
+    await waitFor(() => expect(screen.queryByTestId("seller-permission")).toBeNull());
+    expect(within(screen.getByTestId("bought")).queryByTestId("land-buy")).toBeNull();
   });
 
   it("waits while a purchase is open on it", async () => {

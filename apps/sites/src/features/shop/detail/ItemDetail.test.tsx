@@ -1605,6 +1605,28 @@ describe("the token route (one existing copy)", () => {
       expect((await screen.findAllByRole("link", { name: /transfer|sell/i })).length).toBeGreaterThan(0);
     });
 
+    it("should offer to try again for one made a while ago that nobody can say is still theirs", async () => {
+      const me = fixtureHost("web3").identity!.signer;
+      let owner: string | null = null;
+      onTestFinished(
+        setRpcTransport(async (_chain, method) => {
+          if (method === "eth_call" && owner) return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
+          throw new Error("down");
+        }),
+      );
+      setShopClient(catalogClient("ok", { "/v1/nfts": { data: [], total: 0 } }));
+      onTestFinished(() => setShopClient(null));
+      const item = { name: "Fresh Hat", image: "", category: "wearable", rarity: "epic" };
+      resetConfirmedForTests();
+      sessionStorage.setItem("dcl-shop-bought:v1", JSON.stringify([{ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null, item, account: me.toLowerCase(), chainId: 137, at: Date.now() - 20 * 60_000 }]));
+      tokenPage({ session: "web3", overrides: { "/v1/nfts": { data: [], total: 0 } } });
+      const failed = await screen.findByTestId("item-error");
+      expect(screen.queryByTestId("item-not-found")).toBeNull();
+      owner = me;
+      fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("heading", { name: /Fresh Hat/ })).toBeInTheDocument();
+    });
+
     it("should not take the token of another chain at its address for it", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       onTestFinished(() => void vi.useRealTimers());
