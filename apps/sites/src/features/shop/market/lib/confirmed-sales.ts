@@ -25,13 +25,15 @@ let version = 0;
 type Goal =
   /** `hash`: the transaction seen confirmed. Without one the purchase is only waited for: no page shows it as the buyer's. */
   | { kind: "token"; contractAddress: string; tokenId: string; hash: string | null; tradeId: string | null }
-  | { kind: "copies"; contractAddress: string; itemId: string; copies: number }
+  /** `since`: when the first of them was bought, for copies of several purchases waited for together. */
+  | { kind: "copies"; contractAddress: string; itemId: string; copies: number; since?: number }
   | { kind: "name"; name: string };
 /**
- * `unchecked`: kept from before a reload, and shown nowhere until the chain says the token is still the account's. `undone`:
+ * `sent`: still confirming when its dialog stopped waiting, and shown nowhere until the chain says the token is the account's.
+ * It goes with the page. `unchecked`: kept from before a reload, and shown nowhere until the chain says the token is still the account's. `undone`:
  * the network dropped the block it was in, and may still take it again. `failed`: it says it didn't go through.
  */
-type Standing = "unchecked" | "done" | "undone" | "failed";
+type Standing = "sent" | "unchecked" | "done" | "undone" | "failed";
 export type Purchase = Goal & { id: string; account: string; chainId: number; at: number; until: number; standing: Standing; late: boolean };
 
 /** How long a purchase that never shows in the reads is kept, in this tab. */
@@ -77,12 +79,14 @@ const goalId = (goal: Goal, chainId: number) =>
       ? `${chainId}|copies|${goal.contractAddress.toLowerCase()}|${goal.itemId}`
       : `${chainId}|name|${goal.name.toLowerCase()}`;
 
+const tokenId = (token: Token & { chainId: number }) => goalId({ kind: "token", ...token, hash: null, tradeId: null }, token.chainId);
+
 const text = (value: unknown): value is string => typeof value === "string" && value !== "";
 const isGoal = (v: Record<string, unknown>) =>
   v.kind === "token"
     ? text(v.contractAddress) && text(v.tokenId) && (v.hash === null || text(v.hash)) && (v.tradeId === null || text(v.tradeId))
     : v.kind === "copies"
-      ? text(v.contractAddress) && text(v.itemId) && typeof v.copies === "number"
+      ? text(v.contractAddress) && text(v.itemId) && typeof v.copies === "number" && (v.since === undefined || typeof v.since === "number")
       : v.kind === "name" && text(v.name);
 
 function readPurchases(): readonly Purchase[] {
@@ -106,7 +110,7 @@ function readPurchases(): readonly Purchase[] {
 function writePurchases(next: readonly Purchase[]): void {
   purchases = next;
   try {
-    const kept = next.filter((p) => p.standing !== "failed").map(({ id: _id, until: _until, standing: _standing, late: _late, ...facts }) => facts);
+    const kept = next.filter((p) => p.standing !== "failed" && p.standing !== "sent").map(({ id: _id, until: _until, standing: _standing, late: _late, ...facts }) => facts);
     if (kept.length > 0) sessionStorage.setItem(BOUGHT_KEY, JSON.stringify(kept));
     else sessionStorage.removeItem(BOUGHT_KEY);
   } catch {
@@ -121,7 +125,21 @@ const buyKey = (token: Token & { chainId: number }, account: string) => `${accou
 export const startBuying = (token: Token & { chainId: number }, account: string): void => void buying.add(buyKey(token, account));
 
 /** The purchase failed, or it isn't known how it ended: what is found of it later isn't. */
-export const stopBuying = (token: Token & { chainId: number }, account: string): void => void buying.delete(buyKey(token, account));
+export function stopBuying(token: Token & { chainId: number }, account: string): void {
+  buying.delete(buyKey(token, account));
+  forgetPurchases(readPurchases().filter((p) => p.standing === "sent" && p.account === account.toLowerCase() && p.id === tokenId(token)).map((p) => p.id));
+}
+
+/**
+ * The purchase this page sent is still confirming, and its buyer may close the dialog that follows it: its pages look for its
+ * end too. `hash`: a transaction of it, whose failure ends it. Only the token's owner says it went through.
+ */
+export function followSent(token: Token & { chainId: number }, hash: string, account: string): void {
+  const [id, owner, now] = [tokenId(token), account.toLowerCase(), Date.now()];
+  if (!buying.has(buyKey(token, account)) || readPurchases().some((p) => p.account === owner && p.id === id)) return;
+  const { chainId, contractAddress, tokenId: its } = token;
+  writePurchases([...readPurchases(), { kind: "token", contractAddress, tokenId: its, hash, tradeId: null, id, account: owner, chainId, at: now, until: now + CONFIRMED_FOR_MS, standing: "sent", late: false }]);
+}
 
 /**
  * `account` bought `goal`: My items asks for it until its reads have it. A token is taken once per press on this page
@@ -135,7 +153,7 @@ export function confirmBought(goal: Goal, account: string, chainId: number): boo
   const mine = readPurchases().filter((p) => p.account === owner);
   const before = mine.find((p) => p.id === id);
   // Two purchases of one item are waited for together.
-  const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies } : {};
+  const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies, since: before.since ?? before.at } : {};
   if (goal.kind === "token") changes.delete(keyOf(goal));
   arrived.delete(`${owner}|${id}`);
   writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at: now, until: now + CONFIRMED_FOR_MS, standing: "done", late: false }]);
@@ -154,7 +172,7 @@ export function purchasesArrived(those: readonly Purchase[]): void {
   forgetPurchases(those.map((p) => p.id));
 }
 
-export function updatePurchase(id: string, patch: Partial<Pick<Purchase, "standing" | "late" | "until">>): void {
+export function updatePurchase(id: string, patch: Partial<Pick<Purchase, "standing" | "late" | "at" | "until">>): void {
   const now = readPurchases();
   if (!now.some((p) => p.id === id && Object.entries(patch).some(([key, value]) => p[key as keyof Purchase] !== value))) return;
   writePurchases(now.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -180,7 +198,7 @@ export const boughtHere = (all: readonly Purchase[], token: Token & { chainId: n
 
 /** Whether My items has the token `account` bought here: from the purchase that stands, or because its reads got it. */
 export const inMyItems = (all: readonly Purchase[], token: Token & { chainId: number }, account: string): boolean =>
-  !!boughtHere(all, token, account) || arrived.has(`${account.toLowerCase()}|${goalId({ kind: "token", ...token, hash: null, tradeId: null }, token.chainId)}`);
+  !!boughtHere(all, token, account) || arrived.has(`${account.toLowerCase()}|${tokenId(token)}`);
 
 /** What was confirmed of the token no longer tells how it is: another change of it was. */
 export function forgetConfirmed(token: Token): void {

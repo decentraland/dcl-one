@@ -43,7 +43,7 @@ async function arrival(p: Purchase): Promise<{ category?: string } | null> {
     return data.find(({ nft }) => tokenKey(nft) === tokenKey(p) && sameAddress(nft.owner, p.account))?.nft ?? null;
   }
   const { data } = await nfts({ ...its, itemId: p.itemId, sortBy: "newest", first: p.copies });
-  return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= p.at - MINTED_BEFORE_MS).length >= p.copies ? {} : null;
+  return data.filter(({ nft }) => nft.chainId === p.chainId && sameAddress(nft.contractAddress, p.contractAddress) && epochMs(nft.createdAt) >= (p.since ?? p.at) - MINTED_BEFORE_MS).length >= p.copies ? {} : null;
 }
 
 const ownerNow = (p: Purchase & Token) =>
@@ -119,6 +119,12 @@ export function useArrivals(account: string | null, only: Token | null = null, o
       ]);
       if (!live) return null;
       const theirs = owner !== null && sameAddress(owner, p.account);
+      if (p.standing === "sent") {
+        // Until it goes through the token is its seller's.
+        if (theirs) updatePurchase(p.id, { standing: "done", at: Date.now(), until: Date.now() + CONFIRMED_FOR_MS });
+        else if (receipt === "reverted") forgetPurchases([p.id]);
+        return null;
+      }
       const { seen, without } = receipts.get(p.id) ?? { seen: false, without: 0 };
       // Its receipt was there and isn't: the network is taking its block back, and until then names the seller again.
       const takenBack = receipt === "waiting" && (seen || p.standing === "undone");
@@ -174,7 +180,7 @@ export function useArrivals(account: string | null, only: Token | null = null, o
           // Those left are asked for again from the start.
           if (over.length > 0) return purchasesArrived(over);
         }
-        for (const p of open.filter((one) => Date.now() >= one.until)) {
+        for (const p of open.filter((one) => one.standing !== "sent" && Date.now() >= one.until)) {
           // The server has it, and no list on screen lacks it.
           if (unseen.has(p)) purchasesArrived([p]);
           else updatePurchase(p.id, { late: true });
@@ -182,7 +188,7 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         if (open.some((p) => Date.now() < p.until)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
       }, wait);
     };
-    next(latest.current.purchases.some((p) => p.standing === "unchecked" || Date.now() >= p.until) ? 0 : FIRST_READ_MS);
+    next(latest.current.purchases.some((p) => p.standing === "unchecked" || p.standing === "sent" || Date.now() >= p.until) ? 0 : FIRST_READ_MS);
     return () => {
       live = false;
       clearTimeout(timer);

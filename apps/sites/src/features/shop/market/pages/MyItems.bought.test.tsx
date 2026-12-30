@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters } from "viem";
 
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
-import { confirmBought, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { confirmBought, followSent, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
 import MyItems from "./MyItems";
 
@@ -572,6 +572,71 @@ describe("when a token's purchase is told", () => {
   });
 });
 
+describe("when a purchase was still confirming as its dialog closed", () => {
+  const token = { contractAddress: HAT, tokenId: "7", chainId: 137 };
+  beforeEach(() => {
+    receipt = null;
+    holder = SELLER;
+  });
+
+  it("should show it once the chain says the token is the buyer's, however long that takes", async () => {
+    startBuying(token, me);
+    followSent(token, HASH, me);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+    open();
+    await names();
+    await after(4 * 60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-undone")).toBeNull();
+    receipt = { status: "0x1" };
+    holder = me;
+    await after(30_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", owner: me }), old];
+    await after(6_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should not take a confirmed transaction for the purchase while the token is its seller's", async () => {
+    receipt = { status: "0x1" };
+    startBuying(token, me);
+    followSent(token, HASH, me);
+    open();
+    await names();
+    await after(60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+
+  it.each([
+    ["it didn't go through", () => void (receipt = { status: "0x0" })],
+    ["its dialog saw it fail", () => stopBuying(token, me)],
+    ["its buyer signed out", () => (purchasesChangeHands(null, me), purchasesChangeHands(me, null))],
+  ])("should ask for nothing more once %s", async (_when, how) => {
+    startBuying(token, me);
+    followSent(token, HASH, me);
+    open();
+    await names();
+    act(() => void how());
+    await after(3_100);
+    holder = me;
+    receipt = { status: "0x1" };
+    await after(60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-failed")).toBeNull();
+  });
+
+  it("should not follow one this page didn't send", async () => {
+    followSent(token, HASH, me);
+    holder = me;
+    open();
+    await names();
+    await after(10_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+});
+
 describe("when what was bought is only told by the server", () => {
   it.each([
     ["new copies of an item", () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
@@ -589,6 +654,23 @@ describe("when what was bought is only told by the server", () => {
     server.list = [arrived, old];
     await after(6_100);
     expect(await names()).toEqual([token.name, "Old Hat"]);
+  });
+
+  it("should wait for the copies of two purchases together, however far apart", async () => {
+    const copy = (tokenId: string, createdAt: number) => nft({ contractAddress: HAT, tokenId, owner: me, name: `New Hat ${tokenId}`, createdAt });
+    const buy = () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137);
+    buy();
+    const first = copy("9", Date.now());
+    await after(15 * 60_000);
+    buy();
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    const both = [copy("10", Date.now()), first];
+    server.arrived = both;
+    server.list = [...both, old];
+    await after(3_100);
+    expect(await names()).toEqual(["New Hat 10", "New Hat 9", "Old Hat"]);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
   });
 
   it("should not take a copy the buyer already had for the new one", async () => {

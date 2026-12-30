@@ -50,7 +50,7 @@ import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
+import { confirmBought, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
@@ -396,6 +396,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   useEffect(() => {
     if (phase === "error" && buyer && tokenId !== null) stopBuying({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, buyer);
   }, [phase, buyer, tokenChain, tokenContract, tokenId]);
+  const pendingIn = phase === "pending" && result?.status === "pending" ? result.txHash : null;
+  useEffect(() => {
+    if (pendingIn && buyer && tokenId !== null) followSent({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, pendingIn, buyer);
+  }, [pendingIn, buyer, tokenChain, tokenContract, tokenId]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
