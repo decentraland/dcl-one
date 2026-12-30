@@ -50,7 +50,7 @@ import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps
 import { buyMintWithCreditsAndMana, buyWithCreditsAndMana, manaSpenderFor, SaleCancelledError, splitTerms, type PurchaseTarget, type SplitDispatch } from "@dcl/one-ui/apps/shop/checkout/purchase/mana";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
-import { listingCheck, SellerStoppedError } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
+import { listingCheck, SellerStoppedError, type EarlierTry } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { confirmIntent, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import {
   claimSplitHold,
@@ -94,7 +94,8 @@ type CombinedPhase =
   | { kind: "working"; sent?: boolean }
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
-  | { kind: "error"; message: string; held?: HeldItem };
+  /** `final`: trying again now meets the same (the listing ended), so only closing is offered. */
+  | { kind: "error"; message: string; held?: HeldItem; final?: boolean };
 
 /** Another item whose purchase holds this one back, as its record names it, and its page, where it can be checked again. */
 export type HeldItem = { name: string; href: string };
@@ -189,6 +190,9 @@ function nothingBought(message: string): string {
   return retry ? `${retry[1]} Nothing was bought. ${retry[2]}` : `${message} Nothing was bought.`;
 }
 
+/** Whether what stopped it can't change by trying again now: not a listing that only couldn't be read. */
+const overFor = (e: unknown): boolean => e instanceof SellerStoppedError && e.stop !== "unread";
+
 /** The split could not be recorded before leaving, so it was not sent. */
 class SplitNotRecorded extends Error {}
 
@@ -263,12 +267,15 @@ export function useCombinedBuy({
   offer,
   mixed,
   changed = false,
+  earlierTry,
 }: {
   line: CartAddInput;
   offer: PurchaseOffer | null;
   mixed: MixedPayment | null;
   /** The page has moved to another asset or listing since the buyer reviewed this one. */
   changed?: boolean;
+  /** Whether a try of this item with Credits alone or MANA alone may have been sent, its result unknown. */
+  earlierTry?: EarlierTry;
 }): CombinedBuyRun {
   const wallet = useShopWallet();
   const services = useShopServices();
@@ -466,7 +473,7 @@ export function useCombinedBuy({
   }
 
   /** Whether the listing `target` buys still stands, read right before each request; none for a mint from the store. */
-  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : []) : undefined);
+  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : [], earlierTry) : undefined);
 
   async function start() {
     if (busy) return;
@@ -534,7 +541,7 @@ export function useCombinedBuy({
       }
       await pay(ctx, agreedTerms, target);
     } catch (e) {
-      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? e.message : friendlyError(e, FALLBACK, { sale: true }) });
+      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? e.message : friendlyError(e, FALLBACK, { sale: true }), final: overFor(e) });
     }
   }
 
@@ -803,7 +810,7 @@ export function useCombinedBuy({
         setPhase({ kind: "pending" });
         return;
       }
-      setPhase({ kind: "error", message });
+      setPhase({ kind: "error", message, final: overFor(e) });
     }
   }
 
@@ -928,7 +935,7 @@ export function useCombinedBuy({
       } catch (e) {
         release?.();
         // There is nothing left to approve for: the purchase ends with that reason.
-        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: e.message });
+        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: e.message, final: overFor(e) });
         throw e instanceof ReviewEndedError && heldBack ? new GrantCancelledError(heldBack) : e;
       }
       if (release) handedGrant.current = heldGrant(release, grantName, agreedTerms);
