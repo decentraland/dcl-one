@@ -1,2 +1,3 @@
 import { AppSettings, SettingsTab } from './component';
-export { AppSettings, SettingsTab };
+import { AppSettingsHost } from './AppSettingsHost';
+export { AppSettings, AppSettingsHost, SettingsTab };

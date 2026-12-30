@@ -30,14 +30,31 @@ export function toTree(english: TextTree, texts: Texts, prefix = ''): TextTree {
   return tree;
 }
 
-/** A short fingerprint of an English text, stored when every language has its translation. */
+/**
+ * `translated-english.json`: the fingerprint of the English text each translation was made from. A
+ * key has one for every language, or one per language while some still wait for the new text.
+ */
+export type TranslatedEnglish = Record<string, string | { [locale: string]: string }>;
+
+export function recordedFor(
+  recorded: TranslatedEnglish,
+  key: string,
+  locale: string,
+): string | undefined {
+  const entry = recorded[key];
+  return typeof entry === 'object' ? entry[locale] : entry;
+}
+
+/** A short fingerprint of an English text. */
 export function fingerprint(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 8);
 }
 
-/** The keys whose English text is new or changed since the translations were last recorded. */
-export function changedKeys(english: Texts, recorded: Texts): string[] {
-  return Object.keys(english).filter(key => recorded[key] !== fingerprint(english[key]));
+/** The keys whose English text is new or changed since `locale` was last translated. */
+export function changedKeys(english: Texts, recorded: TranslatedEnglish, locale: string): string[] {
+  return Object.keys(english).filter(
+    key => recordedFor(recorded, key, locale) !== fingerprint(english[key]),
+  );
 }
 
 /**

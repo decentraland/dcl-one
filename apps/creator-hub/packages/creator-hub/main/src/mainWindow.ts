@@ -4,10 +4,9 @@ import log from 'electron-log/main';
 
 import type { Locale } from '/shared/types/translation';
 
+import { MAIN_WINDOW_ID } from './main-window-id';
 import { getConfig } from './modules/config';
 import { createWindow, focusWindow, getWindow } from './modules/window';
-
-export const MAIN_WINDOW_ID = 'main';
 
 /** The narrowest the main window may get; the navbar fits from here up. */
 export const MAIN_WINDOW_MIN_WIDTH = 1080;

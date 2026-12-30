@@ -2,7 +2,7 @@ import type { LineChartHover } from '/@/atoms/LineChart';
 
 import { t } from '/@/modules/store/translation/utils';
 
-import { FINAL_SERIES_ID, SETTLING_SERIES_ID, tooltipDateFormat } from './theme';
+import { FINAL_SERIES_ID, SETTLING_SERIES_ID, formatTooltipDate } from './theme';
 
 type Props = LineChartHover & {
   formatValue: (value: number | null) => string;
@@ -23,7 +23,7 @@ export function ChartTooltipContent({ date, index, series, formatValue }: Props)
 
   return (
     <div className="ChartTooltip">
-      <span className="ChartTooltipDate">{tooltipDateFormat.format(date)}</span>
+      <span className="ChartTooltipDate">{formatTooltipDate(date)}</span>
       {visible.map(({ entry, value }) => (
         <div
           className="ChartTooltipRow"

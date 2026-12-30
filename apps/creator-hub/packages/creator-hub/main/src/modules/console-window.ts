@@ -19,7 +19,7 @@ import {
   type ConsoleWindowState,
 } from '/shared/types/ipc';
 
-import { MAIN_WINDOW_ID } from '../mainWindow';
+import { MAIN_WINDOW_ID } from '../main-window-id';
 import { createWindow, focusWindow, getWindow } from './window';
 
 const CONSOLE_WINDOW_ID = 'debug-console';

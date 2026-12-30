@@ -14,7 +14,7 @@ import {
   type TextureResizeRequest,
 } from '/shared/types/optimizer';
 
-import { MAIN_WINDOW_ID } from '../../mainWindow';
+import { MAIN_WINDOW_ID } from '../../main-window-id';
 import { StreamError, run as runBin } from '../bin';
 import { ensureWorkerPackage } from '../downloaded-tools';
 import { resolveNodeRuntime } from '../node-runtime';

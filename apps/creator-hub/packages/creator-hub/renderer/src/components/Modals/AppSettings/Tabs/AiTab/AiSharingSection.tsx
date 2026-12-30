@@ -18,7 +18,7 @@ import {
   selectSharingConsent,
 } from '/@/modules/store/aiSharing';
 import type { TranslationPath } from '/@/modules/store/translation/types';
-import { getCurrentLocale, t } from '/@/modules/store/translation/utils';
+import { getCurrentLocale, getFormatLocale, t } from '/@/modules/store/translation/utils';
 
 import { ToggleRow } from '../../ToggleRow';
 
@@ -26,7 +26,8 @@ import styles from './AiSharingSection.module.css';
 
 const PREVIEW_ROWS = 5;
 
-const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString(getFormatLocale(), { dateStyle: 'medium' });
 
 // The service may add kinds and outcomes before this app knows them: show those as they come.
 const translated = (key: string, fallback: string) =>
@@ -35,7 +36,7 @@ const translated = (key: string, fallback: string) =>
     : fallback.replace(/_/g, ' ');
 
 const when = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  new Date(iso).toLocaleString(getFormatLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 
 /**
  * Settings → AI: the sharing switch, what is waiting to upload, what has been shared, and

@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react';
 import Alert from '/@/atoms/Alert';
 import Text from '/@/atoms/Text';
 
-import { t } from '/@/modules/store/translation/utils';
+import { getFormatLocale, t } from '/@/modules/store/translation/utils';
 import { useDeploy } from '/@/hooks/useDeploy';
 import type { Deployment as DeploymentType } from '/@/modules/store/deployment/slice';
 import type { Status } from '/@/lib/deploy';
@@ -55,7 +55,7 @@ export function DeploymentHistory({ open, projectPath, onClose }: Props) {
 
 const formatDate = (timestamp: number) => {
   const date = new Date(timestamp);
-  return date.toLocaleString('en-US', {
+  return date.toLocaleString(getFormatLocale(), {
     month: '2-digit',
     day: '2-digit',
     year: 'numeric',

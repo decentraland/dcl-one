@@ -19,7 +19,7 @@ import {
   fortnightlyTicks,
   percentTicks,
   seriesPaint,
-  tickDateFormat,
+  formatTickDate,
 } from './theme';
 
 import './styles.css';
@@ -77,7 +77,7 @@ export function TimeSeriesChart({ points, seriesName, formatValue, maxValue, ref
         yTicks={percentTicks(maxValue)}
         yTickCount={5}
         xTicks={fortnightlyTicks(dates)}
-        formatX={date => tickDateFormat.format(date)}
+        formatX={formatTickDate}
         formatY={formatValue}
         reference={reference}
         series={[

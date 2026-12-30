@@ -37,6 +37,7 @@ import { TemplatesPage } from '/@/components/TemplatesPage';
 import { MorePage } from '/@/components/MorePage';
 import { VideosPage } from '/@/components/VideosPage';
 import { DocsPage } from '/@/components/DocsPage';
+import { AppSettingsHost } from '/@/components/Modals/AppSettings';
 import { Snackbar } from '/@/components/Snackbar';
 import { ScrollToTop } from '/@/components/ScrollToTop';
 import { AppErrorBoundary, RouteErrorBoundary } from '/@/components/ErrorBoundary';
@@ -200,6 +201,7 @@ if (isAiChatWindow || isConsoleWindow) {
                       </Routes>
                     </RemountOnLocaleChange>
                   </RouteErrorBoundary>
+                  <AppSettingsHost />
                   <Snackbar />
                 </AuthProvider>
               </Router>

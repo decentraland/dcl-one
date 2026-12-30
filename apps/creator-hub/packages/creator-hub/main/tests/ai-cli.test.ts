@@ -19,7 +19,6 @@ vi.mock('../src/modules/electron', () => ({ getUserDataPath: () => mocks.userDat
 vi.mock('../src/modules/window', () => ({
   getWindow: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }),
 }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/path', () => ({ APP_UNPACKED_PATH: '/nonexistent' }));
 vi.mock('../src/modules/node-runtime', () => ({
   resolveNodeRuntime: () => ({ node: '/bundle/node' }),

@@ -22,12 +22,12 @@ const FIX = 'Run `pnpm run translate` in packages/creator-hub (see docs/translat
 const EN = toTexts(languages.en);
 
 describe('translation locales', () => {
-  it('should have translations of the current English texts', () => {
-    expect(changedKeys(EN, translatedEnglish), FIX).toEqual([]);
-  });
-
   describe.each(LOCALES.filter(locale => locale !== 'en'))('%s', locale => {
     const texts = toTexts(languages[locale]);
+
+    it('should have translations of the current English texts', () => {
+      expect(changedKeys(EN, translatedEnglish, locale), FIX).toEqual([]);
+    });
 
     /*
      * A renamed placeholder is silently dropped at format time, so its value never reaches the

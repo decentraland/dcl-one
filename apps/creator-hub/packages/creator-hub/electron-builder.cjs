@@ -54,7 +54,7 @@ const config = {
   // first use into userData (main/src/modules/optimizer/tools.ts).
   asarUnpack: ['node_modules/npm/**/*', 'node_modules/node-pty/**/*'],
   // The languages the renderer has translations for (renderer/src/modules/store/translation/locales).
-  electronLanguages: ['en', 'es', 'zh'],
+  electronLanguages: ['de', 'en', 'es', 'fr', 'it', 'pt', 'zh', 'ja', 'ko'],
   extraResources: [
     {
       from: 'devtools-frontend',

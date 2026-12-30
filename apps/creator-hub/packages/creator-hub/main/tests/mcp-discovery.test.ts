@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getVersion: () => '9.9.9-test' } }));
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/modules/electron', () => ({ getUserDataPath: () => mocks.userData }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/window', () => ({
   getWindow: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } }),
 }));

@@ -285,17 +285,19 @@ export function initializeWorkspace(services: Services) {
     const [projects, missing] = await getProjects(cfg.workspace.paths, {
       omitOutdatedPackages: true,
     });
+    // Read again: the settings may have been changed while the projects were scanned.
+    const { settings } = await config.getConfig();
 
     return {
       sortBy: SortBy.NEWEST, // TODO: read from editor config file...
       projects,
       missing,
       settings: {
-        ...cfg.settings,
+        ...settings,
         // TODO: implement migrations for config file...
         dependencyUpdateStrategy:
-          cfg.settings?.dependencyUpdateStrategy ?? DEFAULT_DEPENDENCY_UPDATE_STRATEGY,
-        scenesPath: cfg.settings?.scenesPath || (await getDefaultScenesPath()),
+          settings?.dependencyUpdateStrategy ?? DEFAULT_DEPENDENCY_UPDATE_STRATEGY,
+        scenesPath: settings?.scenesPath || (await getDefaultScenesPath()),
       },
     };
   }

@@ -22,13 +22,16 @@ import { misc, optimizer as optimizerPreload } from '#preload';
 import { useDispatch, useSelector } from '#store';
 import { useSettings } from '/@/hooks/useSettings';
 import { actions } from '/@/modules/store/optimizer';
-import { t } from '/@/modules/store/translation/utils';
+import { getFormatLocale, t } from '/@/modules/store/translation/utils';
 
 import { Modal, type ModalCloseReason } from '../Modals';
 import './styles.css';
 
 function formatDate(epochMs: number): string {
-  return new Date(epochMs).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(epochMs).toLocaleString(getFormatLocale(), {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
 }
 
 const TEXTURE_CATEGORIES: TextureCategory[] = ['baseColor', 'normal', 'orm', 'emissive', 'other'];

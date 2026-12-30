@@ -116,3 +116,17 @@ describe('when a screen sets a one-time marker', () => {
     expect(disk.config.settings).toMatchObject({ optimizerConsentAcknowledged: true });
   });
 });
+
+describe('when a screen saves one setting', () => {
+  it('should keep the others on disk, the language included', async () => {
+    disk.config = { settings: { language: 'es', renderer: 'bevy', aiAssistant: true } };
+
+    await updateAppSettings({ aiAssistant: false });
+
+    expect(disk.config.settings).toMatchObject({
+      language: 'es',
+      renderer: 'bevy',
+      aiAssistant: false,
+    });
+  });
+});

@@ -187,7 +187,7 @@ export const slice = createSlice({
       .addCase(thunks.updateSettings.fulfilled, (state, { meta }) => {
         // The sharing keys are not written by this action (see `updateAppSettings`).
         const { aiDataSharing, aiSharingPending } = state.settings;
-        state.settings = { ...meta.arg, aiDataSharing, aiSharingPending };
+        state.settings = { ...state.settings, ...meta.arg, aiDataSharing, aiSharingPending };
       })
       .addCase(thunks.updateAiSharingSettings.fulfilled, (state, { meta }) => {
         state.settings = { ...state.settings, ...meta.arg };

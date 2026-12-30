@@ -4,12 +4,16 @@ import Text from '/@/atoms/Text';
 import { CheckIcon, KeyboardArrowDownIcon } from '/@/atoms/icons-material';
 
 import { LANGUAGES, LOCALES, toLocale, type Locale } from '/shared/types/translation';
+import { useSelector } from '#store';
+import { selectors } from '/@/modules/store/translation';
 import { t } from '/@/modules/store/translation/utils';
 import type { BaseTabProps } from '../../types';
 
 const GeneralTab: React.FC<BaseTabProps> = ({ settings, updateSettings }) => {
   const labelId = useId();
-  const language = toLocale(settings.language);
+  // The stored settings may still be loading; the app is already in their language.
+  const current = useSelector(selectors.getLocale);
+  const language = toLocale(settings.language ?? current);
 
   const handleLanguageChange = useCallback(
     (value: Locale) => updateSettings({ ...settings, language: value }),

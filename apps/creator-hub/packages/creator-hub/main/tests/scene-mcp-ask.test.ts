@@ -8,7 +8,6 @@ vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), e
 vi.mock('../src/modules/window', () => ({
   getWindow: () => ({ isDestroyed: () => false, webContents: { send: windowMock.send } }),
 }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/explorer-gateway', () => ({
   callExplorerTool: vi.fn(),
   explorerTools: () => [],

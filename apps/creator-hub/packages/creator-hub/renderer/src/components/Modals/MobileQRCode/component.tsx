@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { analytics, editor } from '#preload';
 import type { MobileDebugSessionInfo } from '/shared/types/ipc';
 
-import { t } from '/@/modules/store/translation/utils';
+import { getFormatLocale, t } from '/@/modules/store/translation/utils';
 import { Modal } from '..';
 import type { Props } from './types';
 
@@ -60,7 +60,9 @@ export function MobileQRCode({ open, onClose, url, qr }: Props) {
                 className="SessionItem"
               >
                 <span className="SessionBadge connected">Session #{s.id}</span>
-                <span className="SessionMessages">{s.messageCount.toLocaleString()} entries</span>
+                <span className="SessionMessages">
+                  {s.messageCount.toLocaleString(getFormatLocale())} entries
+                </span>
               </div>
             ))
           )}

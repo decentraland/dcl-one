@@ -26,7 +26,6 @@ vi.mock('../src/modules/window', () => ({
     },
   }),
 }));
-vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
 vi.mock('../src/modules/explorer-gateway', () => ({
   callExplorerTool: vi.fn(),
   explorerTools: () => [],
