@@ -85,6 +85,14 @@ source and network. Check which consumers are enabled before inferring impact.
   rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
   head without a publication. Check lag and source alerts during catch-up.
 
+`CatalystIndexPassesFailing` warns when a Shop projection's passes have failed
+for about ten minutes and none has published, paused at its budget or ended
+without an error. The cursor can keep advancing meanwhile, for example while
+every fold times out, so the lag alerts stay quiet. The index process's log
+carries the error. The Sepolia rentals history can wait half an hour between
+retries, too rarely for this alert. LAND reports its passes through
+`dcl_job_runs_total`.
+
 Mirror age measures seconds since the last complete pass, using the freshness budget
 of the mirror's readers.
 

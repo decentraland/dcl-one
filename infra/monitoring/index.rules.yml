@@ -61,6 +61,22 @@ groups:
         labels: {team: operators, severity: critical}
         annotations:
           summary: '{{ $labels.source }} on {{ $labels.network }} has stopped advancing while behind'
+      # A failing fold leaves the cursor advancing, so lag alone hides it.
+      # A pass ends within a minute and is retried within 30 seconds, except
+      # the Sepolia rentals history, whose retries can be too rare to fire.
+      - alert: CatalystIndexPassesFailing
+        expr: |
+          (sum by (cluster, job, indexer, network) (
+            increase(catalyst_index_passes_total{job="catalyst-index",result="failed"}[5m])
+          ) > 0)
+          unless (sum by (cluster, job, indexer, network) (
+            increase(catalyst_index_passes_total{job="catalyst-index",result=~"published|paused|unpublished"}[5m])
+          ) > 0)
+        for: 5m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'Every completed pass of {{ $labels.indexer }} on {{ $labels.network }} has failed for ten minutes'
+          description: 'Read the index process log for the error. Readers keep the last publication until it is 30 minutes old.'
       - alert: CatalystIndexQuarantined
         expr: catalyst_index_quarantined{job="catalyst-index"} == 1
         labels: {team: operators, severity: critical}

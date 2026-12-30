@@ -188,27 +188,11 @@ pub struct NetworkConfig {
     pub member_deadline: Duration,
     /// Maximum wait across all idle closes of a shared walk.
     pub post_fold_wait: Duration,
-    /// What the shared walks cost, summed.
-    pub stats: Arc<SharedStats>,
     /// Where accepted windows are compared (`CHAIN_LOGS_SOURCE=shadow`).
     pub shadow: Option<Arc<Shadow>>,
     /// The portal windows are read from where it admits them
     /// (`CHAIN_LOGS_SOURCE=portal`).
     pub portal: Option<Arc<Admission>>,
-}
-
-/// The shared walks of a supervisor, summed: how many ran, the requests they
-/// attempted (counted as each is sent, whatever its outcome; the members'
-/// closes are counted in their own outcomes), how many ended in a fallback
-/// or were cut short, and the members that left a walk on their deadline or
-/// a panic.
-#[derive(Debug, Default)]
-pub struct SharedStats {
-    pub walks: std::sync::atomic::AtomicUsize,
-    pub requests: std::sync::atomic::AtomicUsize,
-    pub fallbacks: std::sync::atomic::AtomicUsize,
-    pub interrupted: std::sync::atomic::AtomicUsize,
-    pub cut_short: std::sync::atomic::AtomicUsize,
 }
 
 /// The job name of `net`'s supervisor.
@@ -941,21 +925,12 @@ async fn settle(
             }
         }
         Done::GroupInterrupted => {
-            let stats = &network_config.stats;
-            stats
-                .walks
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            stats
-                .requests
-                .fetch_add(requests, std::sync::atomic::Ordering::SeqCst);
-            stats
-                .interrupted
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tracing::warn!(members = ?names(network_config, &members), requests, "marketplace chain index: a shared walk was cut short");
             for &j in &members {
                 let projection = &network_config.projections[j];
                 let slot = &mut slots[j];
                 slot.phase = Phase::Idle;
+                count_pass(slot, "interrupted");
                 restart(slot, projection);
                 slot.due = now;
                 slot.line = "a shared walk was cut short".into();
@@ -974,16 +949,6 @@ async fn settle(
             }
         }
         Done::Crashed(msg) if sent.is_some() => {
-            let stats = &network_config.stats;
-            stats
-                .walks
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            stats
-                .requests
-                .fetch_add(requests, std::sync::atomic::Ordering::SeqCst);
-            stats
-                .interrupted
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tracing::error!(members = ?names(network_config, &members), requests, panic = %msg, "marketplace chain index: a shared walk panicked");
             for &j in &members {
                 slots[j].phase = Phase::Idle;
@@ -1036,16 +1001,6 @@ fn summarize(
     ends: &[(usize, MemberEnd)],
     requests: usize,
 ) {
-    use std::sync::atomic::Ordering::SeqCst;
-    let stats = &network_config.stats;
-    stats.walks.fetch_add(1, SeqCst);
-    stats.requests.fetch_add(requests, SeqCst);
-    let fell_back = ends
-        .iter()
-        .any(|(_, end)| matches!(end, MemberEnd::Fallback { .. }));
-    if fell_back {
-        stats.fallbacks.fetch_add(1, SeqCst);
-    }
     let outcomes: Vec<String> = ends
         .iter()
         .map(|(j, end)| {
@@ -1062,6 +1017,27 @@ fn summarize(
         })
         .collect();
     tracing::info!(members = ?names(network_config, members), requests, outcomes = ?outcomes, "marketplace chain index: a shared walk");
+}
+
+/// Counts the end of a projection's pass under its `result`. A member of a
+/// shared walk that goes on to its close or its hint ends there.
+fn count_pass(slot: &Slot, result: &'static str) {
+    if let Some(a) = &slot.acquisition {
+        chain_walk::PASSES
+            .handle([a.index.indexer(), a.index.net().db_name(), result])
+            .increment(1);
+    }
+}
+
+/// The result of a pass that ended without an error.
+fn pass_result(o: &PassOutcome) -> &'static str {
+    if o.published {
+        "published"
+    } else if o.paused {
+        "paused"
+    } else {
+        "unpublished"
+    }
 }
 
 fn idle_publication(o: &PassOutcome) -> bool {
@@ -1140,6 +1116,16 @@ async fn settle_one(
         Done::Grouped(_) | Done::GroupInterrupted => return,
     };
     slot.after_alone(alone);
+    count_pass(
+        slot,
+        match &outcome {
+            Attempt::Ran(Ok(o)) => pass_result(o),
+            Attempt::Waiting(_) => "waiting",
+            Attempt::Ran(Err(err)) if chain_walk::admission_fence_held(err) => "waiting",
+            Attempt::Ran(Err(_)) | Attempt::Panicked(_) => "failed",
+            Attempt::Interrupted => "interrupted",
+        },
+    );
     let Some(acquisition) = slot.acquisition.as_mut() else {
         return;
     };
@@ -1285,6 +1271,7 @@ fn settle_member(
         MemberEnd::Walked {
             out, checkpoint, ..
         } => {
+            count_pass(slot, "interrupted");
             ctx.pass_done();
             if let Some(a) = slot.acquisition.as_mut() {
                 a.failures = 0;
@@ -1295,6 +1282,7 @@ fn settle_member(
             slot.line = out.summary();
         }
         MemberEnd::Waiting(why) => {
+            count_pass(slot, "waiting");
             ctx.pass_done();
             if let Some(a) = slot.acquisition.as_mut() {
                 a.failures = 0;
@@ -1304,6 +1292,7 @@ fn settle_member(
             slot.line = why;
         }
         MemberEnd::Ended(out) => {
+            count_pass(slot, pass_result(&out));
             ctx.pass_done();
             if let Some(a) = slot.acquisition.as_mut() {
                 a.failures = 0;
@@ -1313,12 +1302,9 @@ fn settle_member(
             slot.line = out.summary();
         }
         MemberEnd::Failed { error, tainted } if chain_walk::admission_fence_held(&error) => {
+            count_pass(slot, "waiting");
             ctx.pass_done();
             if tainted {
-                network_config
-                    .stats
-                    .cut_short
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 restart(slot, projection);
             }
             slot.due = now + cfg.interval;
@@ -1328,6 +1314,7 @@ fn settle_member(
             tracing::info!(lease = %projection.lease, error = %format!("{error:#}"), tainted, "marketplace chain index: a shared walk's member met a held sales admission fence; the next pass retries");
         }
         MemberEnd::Failed { error, tainted } => {
+            count_pass(slot, "failed");
             ctx.pass_done();
             let failures = slot.acquisition.as_mut().map_or(1, |a| {
                 a.failures += 1;
@@ -1336,10 +1323,6 @@ fn settle_member(
             let wait = cfg.wait_after_failure(failures);
             slot.due = now + wait;
             if tainted {
-                network_config
-                    .stats
-                    .cut_short
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 restart(slot, projection);
             }
             slot.forget_checkpoint();
@@ -1347,8 +1330,14 @@ fn settle_member(
             tracing::warn!(lease = %projection.lease, error = %format!("{error:#}"), tainted, "marketplace chain index: a shared walk's member failed");
             ctx.error(format!("{}: {error:#}", projection.lease));
         }
-        MemberEnd::Regroup { checkpoint, solo } => regroup(slot, checkpoint, solo, now),
-        MemberEnd::Fallback { budget } => fall_back(slot, budget, now),
+        MemberEnd::Regroup { checkpoint, solo } => {
+            count_pass(slot, "regrouped");
+            regroup(slot, checkpoint, solo, now);
+        }
+        MemberEnd::Fallback { budget } => {
+            count_pass(slot, "fell_back");
+            fall_back(slot, budget, now);
+        }
     }
     if slot
         .acquisition
@@ -1892,7 +1881,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 projections,
                 member_deadline: Duration::from_secs(60),
                 post_fold_wait: Duration::from_millis(1),
-                stats: Arc::default(),
                 shadow,
                 portal: portal_source,
             },
@@ -2418,7 +2406,6 @@ mod tests {
             projections,
             member_deadline: Duration::from_secs(60),
             post_fold_wait: Duration::from_millis(1),
-            stats: Arc::default(),
             shadow: None,
             portal: None,
         }

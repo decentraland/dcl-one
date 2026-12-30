@@ -12924,9 +12924,58 @@ mod supervisor {
             projections,
             member_deadline: Duration::from_secs(60),
             post_fold_wait: Duration::from_millis(1),
-            stats: Arc::default(),
             shadow: None,
             portal: test_portal(),
+        }
+    }
+
+    /// The market's counters on this thread, for as long as the guard lives.
+    fn counting() -> (dcl_metrics::LocalRecorderGuard<'static>, Counts) {
+        let recorder: &'static dcl_metrics::PrometheusRecorder = Box::leak(Box::new(
+            dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+                .unwrap()
+                .builder(dcl_metrics::PrometheusBuilder::new())
+                .unwrap()
+                .build_recorder(),
+        ));
+        (
+            dcl_metrics::set_default_local_recorder(recorder),
+            Counts(recorder.handle()),
+        )
+    }
+
+    struct Counts(dcl_metrics::PrometheusHandle);
+
+    impl Counts {
+        /// The sum of the series of `family` that carry each of `labels`.
+        fn total(&self, family: &str, labels: &[(&str, &str)]) -> usize {
+            self.0
+                .render()
+                .lines()
+                .filter(|l| l.strip_prefix(family).is_some_and(|l| l.starts_with('{')))
+                .filter(|l| {
+                    labels
+                        .iter()
+                        .all(|(k, v)| l.contains(&format!("{k}=\"{v}\"")))
+                })
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
+                .sum()
+        }
+
+        /// The shared walks `indexer` started in. A walk is over once the
+        /// next one of the same projection starts.
+        fn shared(&self, indexer: &str) -> usize {
+            self.total(
+                "catalyst_index_walks_total",
+                &[("indexer", indexer), ("outcome", "shared")],
+            )
+        }
+
+        fn passes(&self, indexer: &str, result: &str) -> usize {
+            self.total(
+                "catalyst_index_passes_total",
+                &[("indexer", indexer), ("result", result)],
+            )
         }
     }
 
@@ -13122,7 +13171,6 @@ mod supervisor {
             // The benchmark keeps the production one-millisecond window.
             sup.post_fold_wait = Duration::from_secs(5);
         }
-        let stats = sup.stats.clone();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         let await_admission = || async {
@@ -13154,14 +13202,13 @@ mod supervisor {
         let mut shared = 0;
         for _ in 0..passes {
             chain.calls.lock().clear();
-            let before = stats.walks.load(Ordering::SeqCst);
             admit.add_permits(2);
             await_admission().await;
             let calls = std::mem::take(&mut *chain.calls.lock());
             let count = |tag: &str| calls.iter().filter(|call| call.as_str() == tag).count();
             let openings = count("chain id");
-            let grouped = stats.walks.load(Ordering::SeqCst) > before;
-            assert_eq!(openings, if grouped { 1 } else { 2 }, "{calls:?}");
+            assert!((1..=2).contains(&openings), "{calls:?}");
+            let grouped = openings == 1;
             shared += usize::from(grouped);
             assert!(
                 !calls.iter().any(|tag| tag.starts_with("logs")),
@@ -14361,72 +14408,57 @@ mod supervisor {
         })
     }
 
-    /// The supervisor counts each walk once per projection: alone while
-    /// neither has a recorded position, then shared as often as walks ran.
-    #[test]
-    fn walks_are_counted_by_whether_they_had_a_companion() {
-        let registry = dcl_metrics::Registry::new(&[chain_walk::FAMILIES]).unwrap();
-        let recorder = registry
-            .builder(dcl_metrics::PrometheusBuilder::new())
-            .unwrap()
-            .build_recorder();
-        let handle = recorder.handle();
-        let counted = |indexer: &str, outcome: &str| {
-            let series = format!(
-                "catalyst_index_walks_total{{indexer=\"{indexer}\",network=\"matic\",outcome=\"{outcome}\"}} "
-            );
-            handle
-                .render()
-                .lines()
-                .find_map(|l| l.strip_prefix(&series).map(|n| n.parse::<usize>().unwrap()))
+    /// The supervisor counts each walk once per projection as it starts
+    /// (alone while neither has a recorded position, then shared as often as
+    /// walks ran) and its pass once as it ends, whatever its result.
+    #[tokio::test]
+    async fn each_walk_is_counted_by_its_companions_and_its_pass_by_its_result() {
+        let (_recording, counts) = counting();
+        let Some(db) = ScratchDb::create().await else {
+            return;
         };
-        dcl_metrics::with_local_recorder(&recorder, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let Some(db) = ScratchDb::create().await else {
-                        return;
-                    };
-                    let s = Deployments::mainnet(ChainNet::Matic).start;
-                    let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
-                    chain.finalized_lag.store(2, Ordering::SeqCst);
-                    let url = serve(chain.clone()).await;
-                    let st =
-                        state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
-                    let jobs = Jobs::new().with_first_pass_now(true);
-                    let sup = network_config(&st, ChainNet::Matic, nft_and_sales(&url));
-                    let stats = sup.stats.clone();
-                    chain_jobs::spawn_with(&jobs, sup, None);
-                    eventually("nft and sales walk together", || async {
-                        stats.walks.load(Ordering::SeqCst) > 1
-                    })
-                    .await;
-                    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
-                    let walks = stats.walks.load(Ordering::SeqCst);
-                    for indexer in [INDEXER_NFT, INDEXER_SALES] {
-                        let shared = counted(indexer, "shared").unwrap_or_default();
-                        assert_eq!(shared, walks, "{}", handle.render());
-                        assert_eq!(counted(indexer, "unplaced"), Some(1), "{}", handle.render());
-                    }
-                    let total = |family: &str, skip: &str| -> usize {
-                        handle
-                            .render()
-                            .lines()
-                            .filter(|l| l.starts_with(family) && !l.contains(skip))
-                            .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
-                            .sum()
-                    };
-                    assert_eq!(
-                        total("catalyst_index_walk_dispatches_total{", "none"),
-                        walks + total("catalyst_index_walks_total{", "outcome=\"shared\""),
-                        "{}",
-                        handle.render()
-                    );
-                    db.drop().await;
-                });
-        });
+        let s = Deployments::mainnet(ChainNet::Matic).start;
+        let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let sup = network_config(&st, ChainNet::Matic, nft_and_sales(&url));
+        chain_jobs::spawn_with(&jobs, sup, None);
+        eventually("nft and sales walk together", || async {
+            counts.shared(INDEXER_NFT) > 2
+        })
+        .await;
+        chain.fail_chain_id.store(true, Ordering::SeqCst);
+        eventually("both fail and back off", || async {
+            [INDEXER_NFT, INDEXER_SALES]
+                .iter()
+                .all(|i| counts.passes(i, "failed") > 1)
+        })
+        .await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let walks = counts.shared(INDEXER_NFT);
+        assert_eq!(counts.shared(INDEXER_SALES), walks, "{}", counts.0.render());
+        let all = |family: &str, indexer: &str| counts.total(family, &[("indexer", indexer)]);
+        let mut alone = 0;
+        for indexer in [INDEXER_NFT, INDEXER_SALES] {
+            assert!(counts.passes(indexer, "published") > 1);
+            let started = all("catalyst_index_walks_total", indexer);
+            alone += started - walks;
+            assert_eq!(
+                all("catalyst_index_passes_total", indexer),
+                started,
+                "every walk ended once: {}",
+                counts.0.render()
+            );
+        }
+        assert_eq!(
+            counts.total("catalyst_index_walk_dispatches_total", &[]),
+            walks + alone,
+            "{}",
+            counts.0.render()
+        );
+        db.drop().await;
     }
 
     /// A shared walk loses sales' lease alone while sales waits in its
@@ -14490,8 +14522,8 @@ mod supervisor {
             p.cfg = PeriodicCfg::every(Duration::from_secs(1))
                 .with_error_backoff(Duration::from_millis(400));
         }
+        let (_recording, counts) = counting();
         let sup = network_config(&st, ChainNet::Matic, projections);
-        let stats = sup.stats.clone();
         chain_jobs::spawn_with(&first, sup, Some(leases));
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
@@ -14499,9 +14531,9 @@ mod supervisor {
             })
             .await;
         }
-        let walks = stats.walks.load(Ordering::SeqCst);
-        eventually("nft and sales walk together", || async {
-            stats.walks.load(Ordering::SeqCst) > walks
+        let walks = counts.shared(INDEXER_SALES);
+        eventually("nft and sales walked together", || async {
+            counts.shared(INDEXER_SALES) > walks + 1
         })
         .await;
         let before = cursor(&db.pool, INDEXER_SALES, ChainNet::Matic)
@@ -14702,7 +14734,7 @@ mod supervisor {
         }
         let mut sup = network_config(&st, ChainNet::Matic, projections);
         sup.member_deadline = Duration::from_millis(300);
-        let stats = sup.stats.clone();
+        let (_recording, counts) = counting();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
@@ -14712,15 +14744,15 @@ mod supervisor {
             .await;
         }
         for (round, landed) in [(1u64, false), (2, true)] {
-            let walks = stats.walks.load(Ordering::SeqCst);
-            eventually("nft and sales walk together again", || async {
-                stats.walks.load(Ordering::SeqCst) > walks
+            let walks = counts.shared(INDEXER_SALES);
+            eventually("nft and sales walked together again", || async {
+                counts.shared(INDEXER_SALES) > walks + 1
             })
             .await;
             let start = last_block(&db.pool, INDEXER_SALES).await;
             let sales = sale_events(&db.pool).await;
             let entered = hooks.write_entered.load(Ordering::SeqCst);
-            let cut_short = stats.cut_short.load(Ordering::SeqCst);
+            let failed = counts.passes(INDEXER_SALES, "failed");
             let flag = if landed {
                 &hooks.commit_armed
             } else {
@@ -14741,7 +14773,7 @@ mod supervisor {
             })
             .await;
             eventually("the supervisor took sales' commit as cut short", || async {
-                stats.cut_short.load(Ordering::SeqCst) > cut_short
+                counts.passes(INDEXER_SALES, "failed") > failed
             })
             .await;
             if landed {
@@ -16197,7 +16229,7 @@ mod supervisor {
                 paced("mana-transfers-index", a),
             ],
         );
-        let stats = sup.stats.clone();
+        let (_recording, counts) = counting();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         let (mana, committee) = (chain_walk::INDEXER_MANA, chain_walk::INDEXER_COMMITTEE);
@@ -16252,10 +16284,8 @@ mod supervisor {
         // 90, wait: until then, no shared walk starts.
         from.store(90, Ordering::SeqCst);
         a_answer.store(true, Ordering::SeqCst);
-        let (walks, mixed) = (
-            stats.walks.load(Ordering::SeqCst),
-            chain.watched.load(Ordering::SeqCst),
-        );
+        let shared = || counts.shared(mana) + counts.shared(committee);
+        let (walks, mixed) = (shared(), chain.watched.load(Ordering::SeqCst));
         gate.add_permits(2);
         eventually(
             "A's and C's hints after their pause at 90 are held",
@@ -16270,7 +16300,7 @@ mod supervisor {
             );
         }
         assert_eq!(
-            stats.walks.load(Ordering::SeqCst),
+            shared(),
             walks,
             "A walked alone and C had no companion: no shared walk started"
         );
@@ -16982,7 +17012,6 @@ mod supervisor {
     struct Paired {
         chain: Arc<FakeChain>,
         jobs: Jobs,
-        stats: Arc<chain_jobs::SharedStats>,
         fold_gate: Arc<tokio::sync::Semaphore>,
         fold_armed: Arc<std::sync::atomic::AtomicBool>,
         folding: Arc<AtomicUsize>,
@@ -17045,7 +17074,6 @@ mod supervisor {
             ],
         );
         sup.member_deadline = deadline;
-        let stats = sup.stats.clone();
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(&jobs, sup);
         for indexer in [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA] {
@@ -17058,7 +17086,6 @@ mod supervisor {
         Paired {
             chain,
             jobs,
-            stats,
             fold_gate,
             fold_armed,
             folding,
@@ -17121,6 +17148,7 @@ mod supervisor {
         let Some(db) = ScratchDb::create().await else {
             return;
         };
+        let (_recording, counts) = counting();
         let p = paired(&db, vec![mana_at(960, 1)], Duration::from_secs(60)).await;
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         p.between_turns(|chain| {
@@ -17155,7 +17183,8 @@ mod supervisor {
                 "{indexer} not moved"
             );
         }
-        assert_eq!(p.stats.fallbacks.load(Ordering::SeqCst), 0, "no fallback");
+        let fell_back = [("result", "fell_back")];
+        assert_eq!(counts.total("catalyst_index_passes_total", &fell_back), 0);
         gate.add_permits(100);
         for indexer in [INDEXER_TRADE_EVENTS, chain_walk::INDEXER_MANA] {
             eventually("each rewound once and published again", || async {

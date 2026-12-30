@@ -218,11 +218,33 @@ sum by (network, outcome) (increase(catalyst_index_walks_total[1d]))
 sum by (network) (increase(catalyst_index_walks_total[1d]))
 ```
 
+`catalyst_index_passes_total{indexer,network,result}` counts how each of those
+passes ended, once it has:
+
+| Result | How the pass ended |
+| --- | --- |
+| `published` | Published its fold |
+| `paused` | Stopped at its request budget, still behind |
+| `unpublished` | Without an error or a publication, such as a rewind, a held fold, a stop block or a quarantine |
+| `waiting` | At its gate, or on a held sales admission fence |
+| `regrouped` | Left a shared walk before its end, to walk next from its own position |
+| `fell_back` | A shared read failed, and it goes on alone |
+| `interrupted` | Its lease was lost or the process stopped |
+| `failed` | An error, a deadline or a panic, which the log names |
+
+A repair that fails after the publication leaves its pass `published`. The
+`CatalystIndexPassesFailing` alert uses `failed`.
+
 `catalyst_index_walk_dispatches_total{network}` counts the same dispatches, but
-a shared walk once. The average number of projections a walk serves is
+a shared walk once. The average number of projections a walk serves leaves out
+the members that left it:
 
 ```promql
-sum by (network) (increase(catalyst_index_walks_total[1d]))
+(
+  sum by (network) (increase(catalyst_index_walks_total[1d]))
+  - (sum by (network) (increase(catalyst_index_passes_total{result=~"regrouped|fell_back"}[1d]))
+     or sum by (network) (increase(catalyst_index_walks_total[1d])) * 0)
+)
 / sum by (network) (increase(catalyst_index_walk_dispatches_total[1d]))
 ```
 

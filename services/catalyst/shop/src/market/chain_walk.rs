@@ -1218,6 +1218,13 @@ pub(crate) const WALK_DISPATCHES: dcl_metrics::CounterFamily<1> = dcl_metrics::C
     Some(dcl_metrics::Unit::Count),
     &["network"],
 );
+/// Passes ended, once per projection and pass (`chain_jobs::count_pass`).
+pub(crate) const PASSES: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_passes_total",
+    "Projection passes ended by indexer, network and result.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "result"],
+);
 const COMMITTED_BLOCKS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     "catalyst_index_committed_blocks_total",
     "Forward blocks committed by a projection, including replayed ranges.",
@@ -1272,6 +1279,7 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     BACKFILL_WITHDRAWALS.descriptor,
     WALKS.descriptor,
     WALK_DISPATCHES.descriptor,
+    PASSES.descriptor,
     COMMITTED_BLOCKS.descriptor,
     COMMITTED_LOGS.descriptor,
     COMMITTED_ROWS.descriptor,
