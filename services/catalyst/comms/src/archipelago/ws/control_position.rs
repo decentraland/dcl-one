@@ -75,18 +75,14 @@ impl LegacyProducer {
         let mut candidates = state.registry.legacy_candidates();
         candidates.sort_by(|a, b| a.address.cmp(&b.address));
         self.published.retain(|address, old| {
-            // The registry forgets an epoch whose sample expired while a tick
-            // awaited an allocation; a later heartbeat then needs a new one.
-            if candidates
-                .binary_search_by(|c| c.address.as_str().cmp(address.as_str()))
-                .is_ok_and(|i| candidates[i].link.id == old.link.id)
-                && state.registry.legacy_candidate_is_current(
-                    address,
-                    &old.link.session,
-                    old.link.id,
-                    old.epoch,
-                )
-            {
+            // The read above dropped the epoch of every wallet it left out, and
+            // so did an earlier one if the sample expired during an allocation.
+            if state.registry.legacy_candidate_is_current(
+                address,
+                &old.link.session,
+                old.link.id,
+                old.epoch,
+            ) {
                 return true;
             }
             if let Some(sequence) = old.sequence.checked_add(1) {
@@ -282,7 +278,7 @@ mod tests {
     }
 
     /// The sample expires between the two reads of one tick, and the wallet
-    /// sends again before the next one: that tick must ask for a new epoch.
+    /// sends again before the next one: that tick must let the old epoch go.
     #[tokio::test(start_paused = true)]
     async fn a_wallet_whose_epoch_was_forgotten_is_not_kept_as_published() {
         const WALLET: &str = "0x000000000000000000000000000000000000000a";
