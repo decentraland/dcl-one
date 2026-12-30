@@ -54,8 +54,9 @@ use dcl_scene_authoring::prebuilt::{
     ChunkCheckError, RegistryManifest, SMART_REGISTRY_KEYS, verify_chunk_bytes,
 };
 use dcl_scene_authoring::{
-    COMPOSITE_FILE_MAX_BYTES, ContainmentError, SDK_BOOT, SceneFiles, entity_names,
-    entrypoint_code, find_composites, is_pruned_dir, write_loader_then_cleanup,
+    COMPOSITE_FILE_MAX_BYTES, ContainmentError, LEVELS_SDK_KEY, LEVELS_SMART_KEY, Levels, SDK_BOOT,
+    SceneFiles, entity_names, entrypoint_code, find_composites, is_pruned_dir,
+    write_loader_then_cleanup,
 };
 use rolldown::Bundler;
 use rolldown::plugin::Plugin;
@@ -241,14 +242,18 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         all_composites(&scene, opts.ignore_composite)?,
     )?;
     write(&work.join("sdk-boot.js"), SDK_BOOT)?;
+    let levels = match opts.ignore_composite {
+        true => None,
+        false => loadable_levels(root, &scene, &mut warnings),
+    };
     // entrypoint::scripts, and its part of prebuilt::scene_needs_smart_chunk.
     let mut scripts = if opts.ignore_composite {
         Default::default()
     } else {
-        dcl_scene_authoring::scripts(&scene, &root.display().to_string())
+        dcl_scene_authoring::scripts(&scene, &root.display().to_string(), levels.as_ref())
     };
     let editor_scene = is_editor_scene(root);
-    let has_scripts = !scripts.is_empty();
+    let has_scripts = !scripts.is_empty() || levels.is_some();
     warnings.append(&mut scripts.skipped);
     let entrypoint = work.join("entrypoint.ts");
     write(
@@ -385,6 +390,25 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         unresolved,
         warnings,
     })
+}
+
+/// The scene's levels, unless its SDK can't load them (dcl-scene-cli `split::can_load_levels`).
+fn loadable_levels(root: &Path, scene: &SceneDir, warnings: &mut Vec<String>) -> Option<Levels> {
+    let mut levels = dcl_scene_authoring::levels(scene);
+    warnings.append(&mut levels.skipped);
+    if levels.is_empty() {
+        return None;
+    }
+    let registry = std::fs::read_to_string(root.join(SDK_REGISTRY)).ok();
+    let manifest = registry.and_then(|raw| RegistryManifest::parse(&raw).ok());
+    let supported = manifest.is_some_and(|manifest| {
+        manifest.core.iter().any(|key| key == LEVELS_SDK_KEY)
+            && manifest.smart.iter().any(|key| key == LEVELS_SMART_KEY)
+    });
+    if !supported {
+        warnings.push("the scene has levels, but can't load them while it plays: its @dcl/sdk or @dcl/asset-packs is too old for that".to_string());
+    }
+    supported.then_some(levels)
 }
 
 fn load_scene_json(root: &Path) -> Result<Value> {

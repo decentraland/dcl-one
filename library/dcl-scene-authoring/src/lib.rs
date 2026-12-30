@@ -15,10 +15,13 @@ pub use containment::{ContainmentError, check_within_root, is_within_root, norma
 pub mod crdt_gen;
 pub mod entity_names;
 pub mod jsjson;
+pub mod levels;
+pub use levels::{LEVELS_SDK_KEY, LEVELS_SMART_KEY, Levels, is_level_path, levels};
 pub mod prebuilt;
 pub use prebuilt::SMART_REGISTRY_KEYS;
 pub mod schema_crdt;
 
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// A composite larger than this is refused rather than parsed; the native
@@ -120,8 +123,11 @@ pub struct Scripts {
     /// The second argument of `_initializeScripts`, with its comma: the
     /// instances to start. Empty when the scene has no script.
     pub argument: String,
+    /// The code that starts the scene's levels, which it can load while it plays. Empty when it
+    /// has none.
+    pub levels_boot: String,
     /// Normalized scene-relative paths of every valid script entry referenced
-    /// across composites (including any skipped by filesystem containment),
+    /// across composites and levels (including any skipped by filesystem containment),
     /// sorted and deduplicated.
     pub script_paths: Vec<String>,
     /// Warnings for composites or script entries that could not be instanced.
@@ -205,8 +211,9 @@ fn write_script_instance(script: &jsjson::JsValue, entity: u64, out: &mut String
 /// `@dcl/sdk-commands` `getAllComposites` and `collectScriptData`: each entry
 /// of an `asset-packs::Script` value is one instance of that file's module on
 /// its entity, and the instances of one file stay together. `root` is the
-/// scene folder as the bundler sees it.
-pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
+/// scene folder as the bundler sees it. The scripts of `levels` are bundled too,
+/// and start when their level loads.
+pub fn scripts(files: &dyn SceneFiles, root: &str, levels: Option<&Levels>) -> Scripts {
     use crate::jsjson::JsValue;
     use std::collections::HashMap;
 
@@ -323,10 +330,33 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
             }
         }
     }
+    // The path of each script as the levels have it, and the module it is in
+    let mut level_modules: Vec<(&str, usize)> = Vec::new();
+    for path in levels.iter().flat_map(|levels| &levels.scripts) {
+        let checked = normalize_script_path(path).and_then(|safe_path| {
+            out.script_paths.push(safe_path.clone());
+            files.check_contained(&safe_path).map(|()| safe_path)
+        });
+        match checked {
+            Ok(safe_path) => {
+                let index = *module_index
+                    .entry(safe_path)
+                    .or_insert_with_key(|safe_path| {
+                        modules.push((safe_path.clone(), Vec::new()));
+                        modules.len() - 1
+                    });
+                level_modules.push((path, index));
+            }
+            Err(err) => out
+                .skipped
+                .push(script_rejection_message(path, "the levels", &err)),
+        }
+    }
     out.script_paths.sort();
     out.script_paths.dedup();
     let root = root.trim_end_matches(['/', '\\']);
     let mut lines = Vec::new();
+    let mut idents = Vec::new();
     let mut inst_buf = String::new();
     for (index, (path, instances)) in modules.iter().enumerate() {
         let stem = path.strip_suffix(".tsx").or(path.strip_suffix(".ts"));
@@ -341,9 +371,21 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
             write_script_instance(instance, *entity, &mut inst_buf);
             lines.push(format!("  {{ ...{inst_buf}, module: {ident} }}"));
         }
+        idents.push(ident);
     }
     if !lines.is_empty() {
         out.argument = format!(", [\n{}\n]", lines.join(",\n"));
+    }
+    if let Some(levels) = levels {
+        let modules: Vec<String> = level_modules
+            .iter()
+            .map(|(path, index)| format!("  {}: {}", Value::from(*path), idents[*index]))
+            .collect();
+        out.levels_boot = format!(
+            "startLevels({}, {{ scripts: {{\n{}\n}}, runScripts: _initializeScripts, parts: levelParts }}, (levels) =>\n  initAssetPacks(engine, {{ syncEntity, levels }}, players)\n)\n",
+            levels.index,
+            modules.join(",\n"),
+        );
     }
     out
 }
@@ -423,7 +465,12 @@ pub fn entrypoint_code(entry: &str, editor_scene: bool, scripts: &Scripts) -> St
         scripts.imports
     );
     let startup_block = startup_block(scripts);
-    let editor_block = if editor_scene {
+    let editor_block = if !scripts.levels_boot.is_empty() {
+        format!(
+            "\nimport {{ syncEntity }} from '@dcl/sdk/network'\nimport players from '@dcl/sdk/players'\nimport {{ setCompositeProvider }} from '@dcl/sdk/ecs'\nimport {{ startLevels }} from '{LEVELS_SDK_KEY}'\nimport {{ levelParts }} from '{LEVELS_SMART_KEY}'\nimport {{ initAssetPacks }} from '@dcl/asset-packs/dist/scene-entrypoint'\nsetCompositeProvider(engine, compositeProvider)\n{}",
+            scripts.levels_boot
+        )
+    } else if editor_scene {
         "\nimport { syncEntity } from '@dcl/sdk/network'\nimport players from '@dcl/sdk/players'\nimport { setCompositeProvider } from '@dcl/sdk/ecs'\nimport { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'\nsetCompositeProvider(engine, compositeProvider)\ninitAssetPacks(engine, { syncEntity }, players)\n"
             .to_string()
     } else {
@@ -746,7 +793,7 @@ mod tests {
     #[test]
     fn scripts_keep_one_file_together_and_skip_a_bad_composite() {
         use serde_json::json;
-        let none = scripts(&scene(&[]), "/scene");
+        let none = scripts(&scene(&[]), "/scene", None);
         assert!(none.imports.is_empty() && none.argument.is_empty() && none.skipped.is_empty());
 
         let composite = |first: &str, data| {
@@ -769,7 +816,7 @@ mod tests {
             ),
         ]
         .into();
-        let found = scripts(&files, "/scene");
+        let found = scripts(&files, "/scene", None);
         assert_eq!(
             found.imports,
             "import * as script_0_s_A from \"/scene/s/A.tsx\"\nimport * as script_1_s_B from \"/scene/s/B.ts\"\n"
@@ -815,7 +862,7 @@ mod tests {
         })
         .to_string();
         let files: BTreeMap<String, Vec<u8>> = [("main.composite".to_string(), comp.into())].into();
-        let found = scripts(&files, "/scene");
+        let found = scripts(&files, "/scene", None);
         assert_eq!(found.skipped.len(), 9, "{:?}", found.skipped);
         assert_eq!(
             found
@@ -909,7 +956,7 @@ mod tests {
             inner: [("main.composite".to_string(), comp.into())].into(),
             checks: AtomicUsize::new(0),
         };
-        let found = scripts(&files, "/scene");
+        let found = scripts(&files, "/scene", None);
         assert_eq!(
             files.checks.load(Ordering::Relaxed),
             2,
@@ -948,7 +995,7 @@ mod tests {
         })
         .to_string();
         let files: BTreeMap<String, Vec<u8>> = [("main.composite".to_string(), comp.into())].into();
-        let found = scripts(&files, "/scene");
+        let found = scripts(&files, "/scene", None);
         assert!(found.is_empty());
         assert_eq!(found.skipped.len(), 1);
         assert!(found.skipped[0].contains("binary asset-packs::Script entry"));
@@ -1130,15 +1177,15 @@ mod tests {
         .to_string();
         let files: BTreeMap<String, Vec<u8>> = [("main.composite".to_string(), comp.into())].into();
         assert_eq!(
-            scripts(&files, "/scene/").imports,
+            scripts(&files, "/scene/", None).imports,
             "import * as script_0_s_A from \"/scene/s/A.ts\"\n"
         );
         assert_eq!(
-            scripts(&files, "/").imports,
+            scripts(&files, "/", None).imports,
             "import * as script_0_s_A from \"/s/A.ts\"\n"
         );
         assert_eq!(
-            scripts(&files, r"C:\scene\").imports,
+            scripts(&files, r"C:\scene\", None).imports,
             "import * as script_0_s_A from \"C:/scene/s/A.ts\"\n"
         );
     }
