@@ -1,15 +1,18 @@
 // A listing or an offer that only the run's own windows see. An earlier step would have left it on the site, and taking it
-// down there costs gas. Its owner's key signs it here, for an hour, and it is only ever put in the site's answers to one page.
+// down there costs gas. Its owner's key signs it, for an hour, and it is only ever put in the site's answers to one page.
 import type { Page } from "playwright-core";
 import { parseAbi, parseEther, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { guarded } from "./browser.mts";
-import { untraced } from "./evidence.mts";
+import { signedBySite } from "./email.mts";
+import { untraced, type Stops } from "./evidence.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
-import { placeOf, SEPOLIA, type Place } from "./places.mts";
+import { isUnique, placeOf, SEPOLIA, type Place } from "./places.mts";
 import { lower, type Context, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
-import { stage } from "./stage.mts";
+import { isToken, nftsAsHeld, stage } from "./stage.mts";
+import { onlyThe } from "./stops.mts";
+import type { SignedTrade } from "./wallet.mts";
 
 const HOUR = 3_600_000;
 const INDEXES = parseAbi(["function contractSignatureIndex() view returns (uint256)", "function signerSignatureIndex(address) view returns (uint256)"]);
@@ -30,6 +33,19 @@ type Json = Record<string, unknown>;
 /** `at`: the testnet it is on. `shown`: how many of the site's answers have named it. */
 export type Staged = { at: Place; shown: number; kind: "listing" | "offer"; id: string; token: Token; by: string; owner: string; price: string; expiresAt: number; trade: Json };
 
+/** The trades that were staged as signed by each person of a run, who may have no window, and so no wallet. */
+const staged = new WeakMap<Person, SignedTrade[]>();
+/** The last listing or offer about `token` that `x` signed in this run, or that was staged as its own. */
+export const lastOf = (x: Person, token: Token): { signer: Hex; trade: SignedTrade } | undefined => {
+  const about = ({ message }: SignedTrade) => [message.sent, message.received].flat().some((a) => {
+    const { assetType, contractAddress, value } = a as { assetType: unknown; contractAddress: string; value: unknown };
+    return Number(assetType) === 3 && lower(contractAddress) === lower(token.contract) && String(value) === token.tokenId;
+  });
+  const trade = [...(staged.get(x) ?? []), ...(x.wallet?.signed ?? [])].findLast(about);
+  return trade && { signer: x.address as Hex, trade };
+};
+/** What `stops` takes, and only about the last trade of `token` that is `x`'s own. */
+export const onlyOf = (x: Person, token: Token, stops: Stops): Stops => onlyThe(() => lastOf(x, token), stops);
 /** `x`'s listing of `token` for `price` MANA, or its offer for it. `owner`: whose token it is. `ended`: its hour is over. */
 export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, token: Token, price: string, { owner = x.address, ended = false }: { owner?: string; ended?: boolean } = {}): Promise<Staged> {
   // Its signature is real, so a wallet that sends could settle it.
@@ -49,7 +65,7 @@ export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, t
   const mana = { assetType: 1, contractAddress: at.mana };
   const mine = lower(x.address) as Hex;
   const [gives, gets] = kind === "listing" ? [{ ...nft, value: BigInt(token.tokenId) }, { ...mana, value: wei }] : [{ ...mana, value: wei }, { ...nft, value: BigInt(token.tokenId) }];
-  const signature = await privateKeyToAccount(x.key).signTypedData({
+  const data = {
     domain: { name: at.signsAs, version: "1.0.0", verifyingContract: marketplace, salt: `0x${chainId.toString(16).padStart(64, "0")}` },
     types: TYPES,
     primaryType: "Trade",
@@ -58,7 +74,9 @@ export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, t
       sent: [{ ...gives, assetType: BigInt(gives.assetType), extra: "0x" }],
       received: [{ ...gets, assetType: BigInt(gets.assetType), extra: "0x", beneficiary: mine }],
     },
-  });
+  } as const;
+  const signature = x.mail ? await signedBySite(x.page, x.address, data, chainId) : await privateKeyToAccount(x.key).signTypedData(data);
+  staged.set(x, [...(staged.get(x) ?? []), { what: `to sign a staged ${kind}`, contract: marketplace, signature, message: data.message }]);
   const asset = (a: typeof gives) => ({ assetType: a.assetType, contractAddress: a.contractAddress, extra: "", ...(a.assetType === 1 ? { amount: String(a.value) } : { tokenId: String(a.value) }) });
   const id = crypto.randomUUID();
   return {
@@ -75,7 +93,7 @@ export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, t
 
 /** The item that a token is a copy of, and its number. A LAND, an Estate or a NAME is of none, and the site numbers it by its id. */
 const copyOf = ({ at, token }: Staged) =>
-  at.collections.some((c) => c === lower(token.contract)) ? { itemId: null, issuedId: token.tokenId } : { itemId: String(BigInt(token.tokenId) >> 216n), issuedId: String(BigInt(token.tokenId) & ((1n << 216n) - 1n)) };
+  isUnique(token.contract) ? { itemId: null, issuedId: token.tokenId } : { itemId: String(BigInt(token.tokenId) >> 216n), issuedId: String(BigInt(token.tokenId) & ((1n << 216n) - 1n)) };
 const common = (s: Staged) => ({ id: s.id, tradeId: s.id, contractAddress: s.token.contract, tokenId: s.token.tokenId, price: s.price, status: "open", network: s.at.network, chainId: s.at.chain.id, expiresAt: s.expiresAt, createdAt: s.trade.createdAt, updatedAt: s.trade.createdAt });
 const orderOf = (s: Staged) => ({ ...common(s), marketplaceAddress: s.at.marketplace, owner: s.by, buyer: "", issuedId: copyOf(s).issuedId });
 const bidOf = (s: Staged) => ({ ...common(s), bidder: s.by, seller: s.owner, fingerprint: "", itemId: copyOf(s).itemId, tradeContractAddress: s.at.marketplace });
@@ -91,16 +109,19 @@ const saleOf = (s: Staged) => ({
 
 /**
  * Adds `s` to what the site answers this page, wherever the site itself would name it. The function it returns takes it
- * away again, as if it had been taken down. A page can have several.
+ * away again, as if it had been taken down: the site then lists it nowhere, and still answers for it by its id, as one that
+ * was cancelled. A page can have several.
  */
 export async function showStaged(page: Page, s: Staged): Promise<() => Promise<void>> {
   untraced.add(page);
   const wants = (q: URLSearchParams, name: string, value: string) => !q.has(name) || lower(q.get(name)!) === value;
   const about = (q: URLSearchParams) => wants(q, "contractAddress", lower(s.token.contract)) && wants(q, "tokenId", s.token.tokenId);
   const matches = (url: URL) => /\/v1\/(nfts|orders|bids|purchase-offers)$/.test(url.pathname) || url.pathname.endsWith(`/v1/trades/${s.id}`);
-  type Rows = { nft: { contractAddress: string; tokenId: string; activeOrderId?: string }; order: unknown }[];
+  let up = true;
   const handler = guarded(async (route) => {
     const url = new URL(route.request().url());
+    if (route.request().method() === "GET" && url.pathname.endsWith(`/v1/trades/${s.id}`)) return route.fulfill({ json: { ok: true, data: { ...s.trade, status: up ? "open" : "cancelled" } } });
+    if (!up) return route.fallback();
     if (route.request().method() === "POST" && url.pathname.endsWith("/purchase-offers")) {
       const lines = (route.request().postDataJSON() as { lines: { listing?: { tradeId?: string } }[] }).lines;
       const at = lines.findIndex((l) => l.listing?.tradeId === s.id);
@@ -112,23 +133,24 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
       return route.fulfill({ status: 200, json: real }).catch(() => {});
     }
     if (route.request().method() !== "GET") return route.fallback();
-    if (url.pathname.endsWith(`/v1/trades/${s.id}`)) return route.fulfill({ json: { ok: true, data: s.trade } });
     const q = url.searchParams;
     const path = url.pathname.split("/").at(-1)!;
     const here = path === "bids" ? s.kind === "offer" && about(q) && wants(q, "bidder", s.by) && wants(q, "seller", s.owner) && wants(q, "status", "open")
       : path === "orders" ? s.kind === "listing" && about(q) && wants(q, "owner", s.by) && wants(q, "status", "open") : s.kind === "listing";
     if (!here) return route.fallback();
+    if (path === "nfts") {
+      const seen = await nftsAsHeld(route, s.token, s.owner).catch(() => null);
+      if (!seen) return route.abort().catch(() => {});
+      for (const row of seen.data.filter((r) => isToken(r, s.token))) {
+        [row.order, row.nft.activeOrderId] = [orderOf(s), s.id];
+        s.shown++;
+      }
+      return route.fulfill({ status: 200, json: seen }).catch(() => {});
+    }
     const real = await route.fetch().catch(() => null);
     const body = (await real?.json().catch(() => null)) as { data: unknown; total?: unknown } | null;
     if (!real?.ok() || !body) return route.abort().catch(() => {});
-    if (path === "nfts") {
-      for (const row of (body.data as Rows) ?? []) {
-        if (lower(row.nft.contractAddress) === lower(s.token.contract) && row.nft.tokenId === s.token.tokenId) {
-          [row.order, row.nft.activeOrderId] = [orderOf(s), s.id];
-          s.shown++;
-        }
-      }
-    } else if (path === "orders") {
+    if (path === "orders") {
       const rows = body.data as unknown[];
       rows.unshift(orderOf(s));
       s.shown++;
@@ -142,7 +164,7 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
     await route.fulfill({ status: 200, json: body }).catch(() => {});
   });
   await page.route(matches, handler);
-  return () => page.unroute(matches, handler);
+  return async () => void (up = false);
 }
 
 /** A rental listing as the site keeps it. */

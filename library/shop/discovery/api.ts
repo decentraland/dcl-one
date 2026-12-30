@@ -474,16 +474,22 @@ export async function fetchCatalogItems({ minPriceCredits, maxPriceCredits, ...f
 /** A `/v2/catalog` row: the one catalogue route that says what an item's owners resell it for. */
 type RawResoldItem = RawCollectionItem & { minListingPrice?: string | null; minListingPriceCurrency?: string | null };
 
-/** The cheapest copy's price; null with no copy on sale, or with the cheapest priced in anything but MANA. */
-const resaleFromWei = (r: RawResoldItem): string | null => (r.minListingPriceCurrency === "MANA" && r.minListingPrice && r.minListingPrice !== "0" ? r.minListingPrice : null);
+/** In place of a price: the cheapest copy on sale is priced in something else than MANA. */
+export const RESOLD_OTHERWISE = "other";
 
-/** The sorts `/v2/catalog` has: another one would answer in an order nobody picked. */
+/** The cheapest copy's price; null with no copy on sale. */
+const resaleFromWei = (r: RawResoldItem): string | null => (!r.minListingPrice || r.minListingPrice === "0" ? null : r.minListingPriceCurrency === "MANA" ? r.minListingPrice : RESOLD_OTHERWISE);
+
+/** The sorts of the catalogue's grid that `/v2/catalog` has too: another one would answer in an order nobody picked. */
 export type ResaleSort = Extract<ShopSort, "newest" | "cheapest" | "most_expensive">;
-export type EthereumItemsFilters = Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "sortBy"> & { minPriceMana?: number; maxPriceMana?: number; sortBy: ResaleSort };
+/** The sorts of a creator's or a collection's items; an account's has the last two, which that route has as well. */
+export type SaleSort = ResaleSort | "name" | "recently_listed" | "recently_sold";
+export type EthereumItemsFilters = Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "sortBy"> & { minPriceMana?: number; maxPriceMana?: number; sortBy: Exclude<SaleSort, "name"> };
 
 /**
  * The items on Ethereum with what their owners resell them for, in MANA: the only sales there. "On sale" is having a copy
- * on sale, and the price range and sorts are of those copies. With a range, an item's price is its cheapest copy inside it.
+ * on sale, and the price range and sorts are of those copies. With a range, an item's price is its cheapest copy inside it. A row
+ * says what it is resold for only where the route has every listing at hand or fails, as it does when they decide what it answers.
  */
 export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filters }: EthereumItemsFilters, opts: Opts): Promise<ItemsPage> {
   // The route applies the smart filter to wearables only, so it goes with their category.
@@ -494,20 +500,52 @@ export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filter
   if (minPriceMana != null) q.minPrice = minPriceMana;
   if (maxPriceMana != null) q.maxPrice = maxPriceMana;
   const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>(q, o(opts));
-  const items = (json.data ?? []).map((r) => ({ ...toCatalogItem(r), resaleFromWei: resaleFromWei(r) }));
+  const everyListing = filters.isOnSale !== undefined || minPriceMana != null || maxPriceMana != null || ["cheapest", "most_expensive", "recently_listed"].includes(filters.sortBy);
+  const items = (json.data ?? []).map((r) => (everyListing ? { ...toCatalogItem(r), resaleFromWei: resaleFromWei(r) } : toCatalogItem(r)));
   return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
 }
 
-/**
- * What nothing sells on either network, the newest first: Polygon's items, then Ethereum's with no copy on sale either, as every
- * item on Ethereum is older than Polygon's first one.
- */
-export async function fetchItemsNotForSale({ first = 24, skip = 0, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale" | "sortBy">, opts: Opts): Promise<ItemsPage> {
-  const onEthereum = (first: number, skip: number) => fetchEthereumItems({ ...filters, first, skip, isOnSale: false, sortBy: "newest" }, opts);
-  const [polygon, ethereum] = await Promise.all([fetchCatalogItems({ ...filters, first, skip, network: "MATIC", isOnSale: false, sortBy: "newest" }, opts), onEthereum(1, 0)]);
+type Paged = (first: number, skip: number) => Promise<ItemsPage>;
+
+/** One list out of each network's: all of Polygon's, then Ethereum's. It is as far behind as the one further behind. */
+async function onBothNetworks({ first = 24, skip = 0 }: { first?: number; skip?: number }, onPolygon: Paged, onEthereum: Paged): Promise<ItemsPage> {
+  const [polygon, ethereum] = await Promise.all([onPolygon(first, skip), onEthereum(1, 0)]);
   const room = Math.min(first, skip + first - polygon.total);
   const rest = room > 0 && ethereum.total > 0 ? (await onEthereum(room, Math.max(0, skip - polygon.total))).items : [];
-  return { items: [...polygon.items, ...rest], total: polygon.total + ethereum.total, meta: needsNotice(ethereum.meta?.freshness) ? ethereum.meta : polygon.meta };
+  return { items: [...polygon.items, ...rest], total: polygon.total + ethereum.total, meta: behind(ethereum) > behind(polygon) ? ethereum.meta : polygon.meta };
+}
+
+/** How far behind a list is, for the one notice of two: nothing when it needs none, and the most when it isn't whole. */
+const behind = ({ meta }: ItemsPage): number => (!needsNotice(meta?.freshness) ? -1 : meta?.freshness?.complete ? (meta.freshness.lagSeconds ?? 0) : Infinity);
+
+/** What nothing sells on either network, the newest first: every item on Ethereum is older than Polygon's first one. */
+export async function fetchItemsNotForSale({ first, skip, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale" | "sortBy">, opts: Opts): Promise<ItemsPage> {
+  const asked = { ...filters, isOnSale: false, sortBy: "newest" as const };
+  return onBothNetworks(
+    { first, skip },
+    (first, skip) => fetchCatalogItems({ ...asked, first, skip, network: "MATIC" }, opts),
+    (first, skip) => fetchEthereumItems({ ...asked, first, skip }, opts),
+  );
+}
+
+/** The most rows the catalogue answers at once: more than there are items on Ethereum, where no new one is made. */
+const EVERY_ITEM = 1000;
+
+/**
+ * What is on sale on either network: Polygon's items, then Ethereum's with a copy on sale, each network's in the order asked for, since
+ * Credits and MANA don't compare. Nor does a price range, which is in Credits: with one, no copy on Ethereum is in it.
+ */
+export async function fetchItemsOnSale({ first, skip, minPriceCredits, maxPriceCredits, sortBy, ...filters }: Omit<CatalogItemsFilters, "network" | "isOnSale" | "sortBy"> & { sortBy: SaleSort }, opts: Opts): Promise<ItemsPage> {
+  const onPolygon: Paged = (first, skip) => fetchCatalogItems({ ...filters, first, skip, minPriceCredits, maxPriceCredits, sortBy, network: "MATIC", isOnSale: true }, opts);
+  if (minPriceCredits != null || maxPriceCredits != null) return onPolygon(first ?? 24, skip ?? 0);
+  if (sortBy !== "name") return onBothNetworks({ first, skip }, onPolygon, (first, skip) => fetchEthereumItems({ ...filters, first, skip, isOnSale: true, sortBy }, opts));
+  // The route sorts by no name: the whole list is read, and put in order here.
+  let named: Promise<ItemsPage> | undefined;
+  const byName = () => (named ??= fetchEthereumItems({ ...filters, first: EVERY_ITEM, isOnSale: true, sortBy: "newest" }, opts).then((page) => ({ ...page, items: [...page.items].sort((a, b) => a.name.localeCompare(b.name)) })));
+  return onBothNetworks({ first, skip }, onPolygon, async (first, skip) => {
+    const page = await byName();
+    return { ...page, items: page.items.slice(skip, skip + first) };
+  });
 }
 
 /** What the cheapest copy on sale of each of these items on Ethereum (`<contract>-<itemId>`) costs, by lowercased ID. */

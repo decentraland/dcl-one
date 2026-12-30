@@ -64,7 +64,7 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the Shop's API refused it", new ShopApiError("Bad Request", 400, "/v1/trades"), "api_error"],
     ["a request that never reached the node", new ShopApiError("Shop request failed: Failed to fetch", 0, "/v1/lists", null, "network"), "network"],
     ["a decline the page put in its own words, by its cause", new Error("You declined the offer in your wallet.", { cause: walletDecline() }), "user_rejected"],
-    ["an outage the page put in its own words, by its cause", new Error("Discounts are not available on this node yet.", { cause: new ShopApiError("Service Unavailable", 503, "/v1/coupons") }), "service_unavailable"],
+    ["an outage the page put in its own words, by its cause", new Error("Discounts are not available right now.", { cause: new ShopApiError("Service Unavailable", 503, "/v1/coupons") }), "service_unavailable"],
     ["the browser could not reach the network", new TypeError("Failed to fetch"), "network"],
     ["Safari could not reach the network", new TypeError("Load failed"), "network"],
     ["anything else", new Error("boom"), "unknown"],

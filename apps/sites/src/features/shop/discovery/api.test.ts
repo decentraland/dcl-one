@@ -5,10 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
 import {
-  fetchClassicItemOrders,
+  fetchItemListings,
   fetchItemMeta,
-  fetchItemResales,
-  fetchUnlistedTokenResale,
+  fetchTokenResale,
   fetchOwnedItemCount,
   fetchTokenById,
   fetchUnifiedListingForItem,
@@ -22,6 +21,8 @@ import {
   fetchEthereumItems,
   fetchEthereumResalePrices,
   fetchItemsNotForSale,
+  fetchItemsOnSale,
+  RESOLD_OTHERWISE,
   fetchRelatedItems,
   fetchShopItems,
   fetchSuggestions,
@@ -333,11 +334,26 @@ describe("the items resold on Ethereum", () => {
     expect(page.items.map((i) => [i.name, i.resaleFromWei])).toEqual([["Pumpkin Mouth", "60000000000000000000"], ["Nobody's Hat", null]]);
   });
 
+  it.each([
+    ["on sale", { isOnSale: true }, true],
+    ["not for sale", { isOnSale: false }, true],
+    ["from a price", { minPriceMana: 1 }, true],
+    ["up to a price", { maxPriceMana: 100 }, true],
+    ["by price", { sortBy: "cheapest" }, true],
+    ["all, the newest first", {}, false],
+    ["all, the last sold first", { sortBy: "recently_sold" }, false],
+  ] as const)("says what a row is resold for only when the route can't leave a listing out: %s", async (_, asked, says) => {
+    const client = v2([ethereumRow("15", "Pumpkin Mouth", 60), ethereumRow("16", "Nobody's Hat", null)]);
+    const { items } = await fetchEthereumItems({ sortBy: "newest", ...asked }, { client, creatorSales: OFF });
+    expect(items.map((i) => i.resaleFromWei)).toEqual(says ? ["60000000000000000000", null] : [undefined, undefined]);
+  });
+
   it("gives no MANA figure to a copy priced in anything else", async () => {
     const client = v2([{ ...ethereumRow("15", "Dollar Hat", 60), minListingPriceCurrency: "USD" }]);
-    const page = await fetchEthereumItems({ sortBy: "newest" }, { client, creatorSales: OFF });
-    expect(page.items[0]!.resaleFromWei).toBeNull();
-    expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map());
+    const page = await fetchEthereumItems({ sortBy: "newest", isOnSale: true }, { client, creatorSales: OFF });
+    // It is on sale all the same: not null, which says that no copy is.
+    expect(page.items[0]!.resaleFromWei).toBe(RESOLD_OTHERWISE);
+    expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map([[`${COLLECTION}-15`.toLowerCase(), RESOLD_OTHERWISE]]));
   });
 
   it.each([
@@ -410,6 +426,8 @@ describe("the items not for sale on either network", () => {
   it.each([
     ["Polygon's index is", 4_000, 5, 4_000],
     ["Ethereum's index is", 5, 4_000, 4_000],
+    ["Ethereum's is the further behind", 4_000, 9_000, 9_000],
+    ["Polygon's is the further behind", 9_000, 4_000, 9_000],
     ["neither is", 5, 6, 5],
   ])("says how far behind its answers are when %s", async (_, polygon, ethereum, shown) => {
     const age = (seconds: number) => ({ freshness: { asOf: "2026-01-01T00:00:00Z", lagSeconds: seconds, complete: true } });
@@ -418,6 +436,41 @@ describe("the items not for sale on either network", () => {
       "/v2/catalog": { data: [], total: 0, ...age(ethereum) },
     });
     expect((await fetchItemsNotForSale({}, { client, creatorSales: OFF })).meta?.freshness?.lagSeconds).toBe(shown);
+  });
+
+  it("says so when one isn't whole, however little the other is behind", async () => {
+    const age = (seconds: number, complete: boolean) => ({ freshness: { asOf: "2026-01-01T00:00:00Z", lagSeconds: seconds, complete } });
+    const client = catalogClient("ok", { "/v3/catalog/items": { data: [], total: 0, ...age(4_000, true) }, "/v2/catalog": { data: [], total: 0, ...age(5, false) } });
+    expect((await fetchItemsNotForSale({}, { client, creatorSales: OFF })).meta?.freshness?.complete).toBe(false);
+  });
+
+  describe("on sale", () => {
+    const onSale = async (client: ReturnType<typeof catalogClient>, skip: number, more: Partial<Parameters<typeof fetchItemsOnSale>[0]> = {}) => {
+      const page = await fetchItemsOnSale({ first: 3, skip, creator: CREATOR, sortBy: "newest", ...more }, { client, creatorSales: OFF });
+      return { names: page.items.map((i) => i.name), total: page.total };
+    };
+    const asked = (client: ReturnType<typeof catalogClient>) => client.calls.map((c) => new URL(c.url)).map((u) => [u.searchParams.get("network"), u.searchParams.get("isOnSale"), u.searchParams.get("sortBy"), u.searchParams.get("creator")]);
+
+    it("lists Polygon's, then Ethereum's with a copy on sale, each in the order asked for", async () => {
+      const client = both();
+      expect(await onSale(client, 3, { sortBy: "cheapest" })).toEqual({ names: ["p4", "p5", "e1"], total: 8 });
+      expect(asked(client)).toEqual([["MATIC", "true", "cheapest", CREATOR], ["ETHEREUM", "true", "cheapest", CREATOR], ["ETHEREUM", "true", "cheapest", CREATOR]]);
+    });
+
+    it("puts Ethereum's in order by name itself, whatever the page, as its route can't", async () => {
+      const client = both(["Zebra", "apple", "Mango", "Banana"]);
+      expect(await onSale(client, 3, { sortBy: "name" })).toEqual({ names: ["p4", "p5", "apple"], total: 9 });
+      expect(await onSale(client, 6, { sortBy: "name" })).toEqual({ names: ["Banana", "Mango", "Zebra"], total: 9 });
+      expect(new Set(asked(client).map(([network, , sort]) => `${network} ${sort}`))).toEqual(new Set(["MATIC name", "ETHEREUM newest"]));
+      // One read a page of all of Ethereum's.
+      expect(client.calls.filter((c) => c.url.includes("/v2/catalog"))).toHaveLength(2);
+    });
+
+    it.each([{ minPriceCredits: 5 }, { maxPriceCredits: 0 }])("leaves Ethereum's out of a range, which is in Credits: %o", async (range) => {
+      const client = both();
+      expect(await onSale(client, 3, range)).toEqual({ names: ["p4", "p5"], total: 5 });
+      expect(asked(client)).toEqual([["MATIC", "true", "newest", CREATOR]]);
+    });
   });
 
   it("fails when either couldn't be read, rather than leave items out", async () => {
@@ -448,68 +501,26 @@ describe("the detail reads", () => {
     expect(pickItemListing([resale])).toBe(resale);
   });
 
-  it("lists only an item's resales (a token and a trade each)", async () => {
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client: catalogClient(), creatorSales: OFF });
-    expect(resales.map((r) => r.tokenId)).toEqual([TOKEN_ID]);
-  });
-
-  it("asks for an item's resales in MANA, which the feed leaves out otherwise, and keeps its order", async () => {
-    // As the feed answers them: no Credits price.
-    const inMana = (tokenId: string, manaWei: string) => ({ ...RESALE_WEARABLE, source: "legacy", tokenId, tradeId: `trade-${tokenId}`, priceCredits: null, manaWei });
-    const rows = [inMana("9", "12000000000000000000"), inMana("5", "30000000000000000000")];
-    const client = catalogClient("ok", { "/v3/catalog/unified": (url: URL) => ({ data: url.searchParams.get("includeLegacySecondary") === "true" ? rows : [], total: 2 }) });
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client, creatorSales: OFF });
-    expect(resales.map((r) => [r.tokenId, r.manaWei])).toEqual([["9", "12000000000000000000"], ["5", "30000000000000000000"]]);
-  });
-
-  it("reads every page of an item's resales and classic orders, on the network asked for, each row once", async () => {
-    const page = (rows: unknown[]) => (url: URL) => {
-      expect(url.searchParams.get("network")).toBe("ETHEREUM");
-      const skip = Number(url.searchParams.get("skip") ?? 0);
-      // A listing made since the first page moves its last row onto the second one too.
-      const total = url.pathname.endsWith("/v1/orders") ? String(rows.length) : rows.length;
-      return { data: rows.slice(skip && skip - 1, skip + 100), total };
-    };
-    const many = Array.from({ length: 150 }, (_, i) => i + 1);
-    const client = catalogClient("ok", {
-      "/v3/catalog/unified": page(many.map((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }))),
-      "/v1/orders": page(many.map((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }))),
+  it("requests only the selected five-row page and preserves the price and order from the server", async () => {
+    const data = ["94", "2", "901", "18", "13"].map((tokenId) => ({
+      listingId: "order-" + tokenId, tokenId, source: "classic", manaWei: "3000000000000000001", issuedId: tokenId, seller: RESELLER, expiresAt: null,
+    }));
+    const answer = vi.fn((_url: URL) => ({ data, total: 1040, singleCopy: false, soleSeller: RESELLER }));
+    const client = catalogClient("ok", { "/v3/catalog/item-listings": answer });
+    const page = { sortBy: "mostExpensive" as const, first: 5, skip: 1035, excludeTradeTokenId: TOKEN_ID };
+    const result = await fetchItemListings(COLLECTION, ITEM_ID, "MATIC", page, { client, creatorSales: OFF });
+    expect(result).toEqual({ data, total: 1040, singleCopy: false, soleSeller: RESELLER });
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(Object.fromEntries(answer.mock.calls[0]![0].searchParams)).toMatchObject({
+      contractAddress: COLLECTION, itemId: ITEM_ID, network: "MATIC", ...page, first: "5", skip: "1035",
     });
-    const opts = { client, creatorSales: OFF };
-    const tokens = many.map(String);
-    expect((await fetchItemResales(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
-    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
   });
 
-  it("reads a thousand of an item's listings at most, the cheapest ones", async () => {
-    let total = 5000;
-    const page = (row: (n: number) => unknown) =>
-      vi.fn((url: URL) => {
-        const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
-        return { data: Array.from({ length: first! }, (_, i) => row(skip! + i)), total: String(total) };
-      });
-    const unified = page((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }));
-    const orders = page((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }));
-    const opts = { client: catalogClient("ok", { "/v3/catalog/unified": unified, "/v1/orders": orders }), creatorSales: OFF };
-    const cheapest = Array.from({ length: 1000 }, (_, i) => String(i));
-    expect((await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
-    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
-    expect([unified.mock.calls.length, orders.mock.calls.length]).toEqual([1, 10]);
-    // A token past them is still found, looked for alone among the next thousand.
-    unified.mockClear();
-    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "1999", opts)).toMatchObject({ tokenId: "1999", tradeId: "trade-1999" });
-    expect(unified).toHaveBeenCalledTimes(1);
-    await expect(fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2000", opts)).rejects.toThrow("too many listings");
-    expect(unified).toHaveBeenCalledTimes(2);
-    total = 2000;
-    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2000", opts)).toBeNull();
-  });
-
-  it("keeps classic orders without a signed trade, with their exact MANA", async () => {
-    const client = catalogClient("ok", {
-      "/v1/orders": { data: [{ tokenId: "5", issuedId: "5", owner: RESELLER, contractAddress: COLLECTION, price: "3000000000000000000", tradeId: null, expiresAt: 0 }, { tokenId: "6", owner: RESELLER, contractAddress: COLLECTION, price: "1", tradeId: "t" }] },
-    });
-    expect(await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", { client, creatorSales: OFF })).toEqual([{ tokenId: "5", issuedId: "5", seller: RESELLER, contractAddress: COLLECTION, priceWei: "3000000000000000000", expiresAt: null }]);
+  it("rejects a token resale belonging to a different copy, item, collection or network", async () => {
+    for (const mismatch of [{ tokenId: "2" }, { itemId: "382" }, { contractAddress: RESELLER }, { chainId: 1 }, { listingType: "primary" }]) {
+      const client = catalogClient("ok", { "/v3/catalog/token-resale": { ...RESALE_WEARABLE, ...mismatch } });
+      await expect(fetchTokenResale(COLLECTION, ITEM_ID, "MATIC", TOKEN_ID, { client, creatorSales: OFF })).rejects.toThrow("Unexpected token resale");
+    }
   });
 
   it("maps item metadata: utility trimmed, supply from a string, gender from body shapes", async () => {

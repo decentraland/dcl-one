@@ -15,6 +15,7 @@ const GAS = {
   "relayed: buy new": [380_600, 416_500, true], "relayed: buy two new": [597_000, 640_000, false], "relayed: buy a listed new item": [480_000, 560_000, false],
   "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 113_200, true], "relayed: transfer": [115_000, 160_000, false],
   "buy new": [349_700, 420_000, true], "buy two new": [565_000, 620_000, false], "take a listing or an offer": [424_400, 434_200, true],
+  "relayed: pay with Credits": [520_000, 620_000, false], "relayed: pay for two with Credits": [740_000, 860_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [80_000, 120_000, false],
   "take a LAND's listing or offer": [350_000, 500_000, false], "transfer a LAND": [130_000, 220_000, false],
   "rent": [350_000, 500_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
@@ -31,21 +32,24 @@ export type Price = { gwei: number; how: "usual" | "high" };
 
 /** What each contract can be allowed: the Collection Store and Marketplace V3 to take MANA, the marketplace to move the
  * collection's items or the LANDs, and Rentals to take MANA and to hold LANDs. */
-type Allowed = "store" | "market" | "items" | "rentals" | "holds";
+type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates";
+/** Those that are for tokens, and not for MANA. */
+const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates"];
 const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
+  holdsEstates: "the Rentals contract hold its Estates",
 };
 /** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
- * `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
-export type Wallet = { gas: number; mana: number; tokens: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
+ * `estates`: how many Estates it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
+export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
 export type Allows = boolean | "partly";
 /** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
 const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { does: string; gas: Gas }[] => {
   const stop = { does: `Stops letting ${CALLED[what]}`, gas: "disallow" } as const;
   if (was === is) return [];
   if (!is) return [stop];
-  return [...(was && on === "Sepolia" ? [stop] : []), { does: `Lets ${CALLED[what]}`, gas: what === "items" || what === "holds" ? "allow items" : "allow MANA" }];
+  return [...(was && on === "Sepolia" ? [stop] : []), { does: `Lets ${CALLED[what]}`, gas: FOR_TOKENS.includes(what) ? "allow items" : "allow MANA" }];
 };
 export type Start = Record<Place["name"], Record<Who, Wallet>>;
 
@@ -60,6 +64,8 @@ const ONCE = "It works once.";
 
 /** What keeps a use case from running, found as it is followed. */
 class Cant extends Error {}
+/** The same for one that a run wouldn't even start, as it waits for something. */
+class Waits extends Cant {}
 
 class Pages {
   readonly entry: Entry;
@@ -96,7 +102,7 @@ class Pages {
   }
   allows(x: Who, what: Allowed, { relay = true, exactly = "" } = {}) {
     const does = `Lets ${CALLED[what]}`;
-    const items = what === "items" || what === "holds";
+    const items = FOR_TOKENS.includes(what);
     const lets = `${items ? "Only with what this wallet signs, for any token of the collection" : exactly ? `Up to ${exactly} test MANA` : "Any amount of test MANA"}, until it is turned off. The run puts it back at the end.`;
     if (relay) this.relayed(x, does, items ? "relayed: allow items" : "relayed: allow MANA", lets);
     else this.send("use case", x, exactly ? `${does}, ${exactly} at most` : does, items ? "allow items" : "allow MANA");
@@ -121,15 +127,16 @@ class Pages {
     else this.relayed(x, does, "relayed: disallow", "Nothing: it turns a permission off.");
     this.#at[x].allows[what] = false;
   }
-  has(x: Who) {
-    if (this.#at[x].tokens > 0) return;
-    if (this.#at[other(x)].tokens < 1) throw new Cant(`${x} needs a token, and neither wallet has one left`);
-    this.send("setup", other(x), `Gives ${x} a token, since it has none left`, this.entry.on === "Amoy" ? "transfer" : "transfer a LAND");
-    this.gives(other(x));
+  has(x: Who, what: "tokens" | "estates" = "tokens") {
+    const called = what === "tokens" ? "a token" : "an Estate";
+    if ((this.#at[x][what] ?? 0) > 0) return;
+    if ((this.#at[other(x)][what] ?? 0) < 1) throw new Cant(`${x} needs ${called}, and neither wallet has one left`);
+    this.send("setup", other(x), `Gives ${x} ${called}, since it has none left`, this.entry.on === "Amoy" ? "transfer" : "transfer a LAND");
+    this.gives(other(x), what);
   }
   /** A has a LAND whose rental is over. */
   wasRented() {
-    if (!this.#at.A.ended) throw new Cant("it waits for a LAND of A whose rental is over, and there is none left");
+    if (!this.#at.A.ended) throw new Waits("it waits for a LAND of A whose rental is over, and there is none left");
   }
   claims() {
     this.wasRented();
@@ -137,9 +144,9 @@ class Pages {
     this.#at.A.ended!--;
     this.#at.A.tokens++;
   }
-  gives(x: Who) {
-    this.#at[x].tokens--;
-    this.#at[other(x)].tokens++;
+  gives(x: Who, what: "tokens" | "estates" = "tokens") {
+    this.#at[x][what] = (this.#at[x][what] ?? 0) - 1;
+    this.#at[other(x)][what] = (this.#at[other(x)][what] ?? 0) + 1;
   }
   pays(from: Who, to: string, mana: number) {
     this.entry.moves.push({ from, to, mana });
@@ -199,6 +206,13 @@ class Pages {
     // Only those of the run's collection can be sold in a later one.
     if (!elsewhere && !listed) this.#at[x].tokens += count;
   }
+  /** The Credits come from the site's mock card, at no charge. */
+  buysWithCredits(x: Who, { count = 1, relay = true, sure = true } = {}) {
+    const [does, lets] = [`Buys ${count === 1 ? "a new item" : `${count} new items`} with Credits`, `Takes Credits that cost nothing. ${ONCE}`];
+    if (relay) this.relayed(x, does, count === 1 ? "relayed: pay with Credits" : "relayed: pay for two with Credits", lets);
+    else this.refused(x, does, "pay with Credits", lets);
+    if (sure) this.#at[x].tokens += count;
+  }
   buysToken(x: Who, { or = false } = {}) {
     this.relayed(x, `Buys ${other(x)}'s token for 1 MANA`, "relayed: buy a token", `Takes 1 test MANA. ${ONCE}`, or ? "take a listing or an offer" : undefined);
     this.sold(other(x));
@@ -209,8 +223,8 @@ class Pages {
     this.send("use case", x, `Buys ${other(x)}'s LAND for 1 MANA`, "take a LAND's listing or offer");
     this.sold(other(x));
   }
-  rental(terms = "1 day at 1 MANA, or 7 days at 1 MANA a day") {
-    this.sign("A", `A rental listing: ${terms}`, "Anyone may rent that LAND on those terms, for 30 days or until it is taken down.");
+  rental(terms = "1 day at 1 MANA, or 7 days at 1 MANA a day", of = "LAND") {
+    this.sign("A", `A rental listing of its ${of}: ${terms}`, `Anyone may rent that ${of} on those terms, for 30 days or until it is taken down.`);
     this.opened("A", "its rental listing");
   }
   forRent() {
@@ -280,6 +294,10 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-01e": newFor("A", (p) => p.buysNew("A")),
   "UC-01f": newFor("A", (p) => p.buysNew("A")),
   "UC-01l": newFor("A", (p) => p.buysNew("A", { elsewhere: true })),
+  "UC-02a": (p) => p.buysWithCredits("A"),
+  // It leaves before the end, and may get nothing.
+  "UC-02d": (p) => p.buysWithCredits("A", { sure: false }),
+  "UC-02e": (p) => p.buysWithCredits("A", { relay: false }),
   "UC-07a": firstNew(2, true),
   "UC-07b": newFor("A", (p) => p.buysNew("A", { count: 2 })),
   "UC-07c": newFor("A", (p) => p.buysNew("A", { count: 2 })),
@@ -289,6 +307,7 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.allows("A", "market");
     p.buysNew("A", { listed: true, or: true });
   }),
+  "UC-07e": (p) => p.buysWithCredits("A", { count: 2 }),
   "UC-07g": newFor("A", (p) => p.buysNew("A", { count: 2 })),
   "UC-08a": newFor("A", (p) => p.buysNew("A")),
   "UC-08c": newFor("A", (p) => {
@@ -392,6 +411,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.buysLand("B");
   }),
   "UC-25b": (p) => {
+    p.has("A", "estates");
+    p.gives("A", "estates");
     p.entry.notCounted = "B buys an Estate for 1 MANA, and this plan doesn't know yet what that takes";
   },
   "UC-21g": (p) => {
@@ -449,7 +470,22 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "A", "Transfers a LAND to B", "transfer a LAND");
     p.gives("A");
   },
+  "UC-44d": (p) => {
+    p.has("A", "estates");
+    p.given("A", "holdsEstates", false);
+    p.allows("A", "holdsEstates", { relay: false });
+    p.rental(undefined, "Estate");
+    p.endsRental();
+  },
+  "UC-44e": (p) => {
+    p.has("A", "estates");
+    p.send("use case", "A", "Transfers its Estate to B", "transfer a LAND");
+    p.send("use case", "B", "Sends the Estate back to A", "transfer a LAND");
+  },
 };
+
+/** Those that start from an Estate: only for them does a plan read who has one. */
+export const WITH_ESTATES: readonly string[] = ["UC-25b", "UC-44d", "UC-44e"];
 
 /** What a kind of call costs, in POL or ETH. */
 export const costOf = (gas: Gas, { gwei, how }: Price) => (GAS[gas][how === "usual" ? 0 : 1] * gwei) / 1e9;
@@ -468,6 +504,7 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     const on = networkOf(s) === "amoy" ? "Amoy" : "Sepolia";
     const at = now[on];
     const p = new Pages({ id: s.id, title: s.title, on, sends: [], signs: [], moves: [], cancels: [], stays: [] }, at, prices[on]);
+    const before = structuredClone(at);
     const needs = (s.needs ?? TWO_OF_EACH)(price);
     const funds = (x: Who) => ({ to: "0x" as const, name: x, funds: { gas: parseEther(Math.max(at[x].gas, 0).toFixed(6)), mana: parseEther(at[x].mana.toFixed(6)) }, needs: needs[x === "A" ? "a" : "b"] });
     for (const t of planTopUps([funds("A"), funds("B")], target[on])) {
@@ -486,6 +523,13 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     } catch (e) {
       if (!(e instanceof Cant)) throw e;
       p.entry.cant = e.message;
+      // Not started, so neither wallet gets anything for it.
+      if (e instanceof Waits || (s.mayBeFreed && p.entry.sends.every((t) => t.part === "top-up"))) {
+        Object.assign(at.A, before.A);
+        Object.assign(at.B, before.B);
+        p.entry.sends = [];
+        p.entry.moves = [];
+      }
     }
     p.tidies();
     return p.entry;

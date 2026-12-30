@@ -1,17 +1,21 @@
 // Detached console window (#1272). A second BrowserWindow that renders only the debug
 // console (the SPA booted with `?view=console`), so it can be sized and placed anywhere and
-// kept visible while the scene runs. Unlike the AI window, the log LINES are not mirrored:
+// kept visible while the scene runs. Unlike the AI window, the preview's LINES are not mirrored:
 // this window subscribes to the main-process preview debugger directly (editor.attachSceneDebugger),
 // so it gets the backlog + live output on its own. The main window only relays whether the
 // preview is running (CONSOLE_MIRROR_STATE), which this window can't observe by itself, and is
 // told when the window opens/closes (CONSOLE_WINDOW_STATE) so it can swap the inline tab for a
-// placeholder. Both are relayed through main, since two renderer processes can't talk directly.
+// placeholder. The lines of a scene played inside the editor only exist in the main window's
+// inspector, so those are relayed too (CONSOLE_SCENE_LOGS). All of it goes through main, since
+// two renderer processes can't talk directly.
 import { fileURLToPath } from 'node:url';
 
 import {
   CONSOLE_MIRROR_STATE,
+  CONSOLE_SCENE_LOGS,
   CONSOLE_WINDOW_STATE,
   type ConsoleMirrorState,
+  type ConsoleSceneLogs,
   type ConsoleWindowState,
 } from '/shared/types/ipc';
 
@@ -19,6 +23,10 @@ import { MAIN_WINDOW_ID } from '../mainWindow';
 import { createWindow, focusWindow, getWindow } from './window';
 
 const CONSOLE_WINDOW_ID = 'debug-console';
+
+// As many lines as the consoles show.
+const MAX_SCENE_LOGS = 1000;
+let sceneLogs: string[] = [];
 
 function isOpen(): boolean {
   const win = getWindow(CONSOLE_WINDOW_ID);
@@ -89,4 +97,16 @@ export function isConsoleWindowOpen(): boolean {
 export function pushMirrorState(state: ConsoleMirrorState): void {
   const win = getWindow(CONSOLE_WINDOW_ID);
   if (win !== undefined && !win.isDestroyed()) win.webContents.send(CONSOLE_MIRROR_STATE, state);
+}
+
+// main window → detached: relay what the scene played inside the editor logs, keeping the
+// current run's lines for a window that opens later.
+export function pushSceneLogs(output: ConsoleSceneLogs): void {
+  sceneLogs = (output.newRun ? output.logs : sceneLogs.concat(output.logs)).slice(-MAX_SCENE_LOGS);
+  const win = getWindow(CONSOLE_WINDOW_ID);
+  if (win !== undefined && !win.isDestroyed()) win.webContents.send(CONSOLE_SCENE_LOGS, output);
+}
+
+export function getSceneLogs(): string[] {
+  return sceneLogs;
 }

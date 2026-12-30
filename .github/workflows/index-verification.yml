@@ -111,6 +111,19 @@ jobs:
           python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/pages.py
           python3 tooling/index-proof/mutations.py
+      - name: Restore Rust dependencies for index replay
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # This runner uses rustup and system libraries, separate from the Nix test jobs.
+          workspaces: services/catalyst
+          shared-key: index-replay-${{ hashFiles('services/catalyst/rust-toolchain.toml', '.cargo/config.toml') }}
+          cache-bin: false
+          cache-workspace-crates: false
+          # A draft can seed its own merge ref for the next push or ready run.
+          save-if: >-
+            ${{ github.run_attempt == '1' && (github.ref == 'refs/heads/main' ||
+                (github.event_name == 'pull_request' && github.event.pull_request.draft &&
+                 github.event.pull_request.head.repo.full_name == github.repository)) }}
       - name: Exercise production readers, writers and PostgreSQL triggers
         working-directory: services/catalyst
         shell: bash
@@ -124,7 +137,7 @@ jobs:
           done
           cargo test --locked -p catalyst-config --lib -- shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off | tee "$RUNNER_TEMP/config-tests.log"
           grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/config-tests.log" || { echo "::error::No config tests ran"; exit 1; }
-          for suite in event_index::tests chain_jobs chain_walk::tests index_tests collections_index::tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
+          for suite in event_index::tests chain_jobs chain_walk::tests index_tests collections_index curation_attestation::tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
             log="$RUNNER_TEMP/shop-tests.log"
             cargo test --locked -p catalyst-shop --lib -- --test-threads 3 "market::${suite}::" | tee "$log"
             grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$log" || { echo "::error::No passing tests in $suite"; exit 1; }

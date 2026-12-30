@@ -1,10 +1,49 @@
 import type { Entity, IEngine, TransformComponentExtended } from '@dcl/ecs';
 import { getComponentEntityTree } from '@dcl/ecs';
-import { createIdMap, createEntityMap, remapTriggerActionRefs, requiresId } from './mapping';
+import {
+  createIdMap,
+  createEntityMap,
+  remapTriggerActionRefs,
+  requiresId,
+  type EntityMap,
+  type IdMap,
+} from './mapping';
 import { isLastWriteWinComponent } from './lww';
 import type { ISDKHelpers, TriggersComponent } from './definitions';
 import { getExplorerComponents } from './components';
 import { getNextId } from './mapping';
+import { mapEntityReferences, readMethodInputs } from './references';
+
+/**
+ * Points everything the clones refer to at the clone of it: other entities, and the actions and
+ * states that triggers name by id. A reference to something that wasn't cloned stays.
+ */
+export function remapClonedReferences(
+  engine: IEngine,
+  clones: Iterable<Entity>,
+  Triggers: TriggersComponent,
+  entityMap: Pick<EntityMap, 'get'>,
+  idMap: Pick<IdMap, 'resolve'>,
+) {
+  const methods = readMethodInputs(engine);
+  for (const cloned of clones) {
+    for (const component of engine.componentsIter()) {
+      if (!component.has(cloned) || !isLastWriteWinComponent(component)) continue;
+      const value = component.get(cloned);
+      const mapped = mapEntityReferences(
+        component,
+        value,
+        entity => entityMap.get(entity),
+        methods,
+      );
+      if (mapped !== value) component.createOrReplace(cloned, mapped);
+    }
+
+    if (Triggers.has(cloned)) {
+      remapTriggerActionRefs(Triggers.getMutable(cloned).value, idMap);
+    }
+  }
+}
 
 export function clone(
   entity: Entity,
@@ -42,14 +81,9 @@ export function clone(
   }
 
   const clones = Array.from(entityMap.entries(), ([, dst]) => dst).reverse();
+  remapClonedReferences(engine, clones, Triggers, entityMap, idMap);
 
   for (const cloned of clones) {
-    // if the entity has triggers, remap the old ids in the actions and conditions to the new ones
-    if (Triggers.has(cloned)) {
-      const triggers = Triggers.getMutable(cloned);
-      remapTriggerActionRefs(triggers.value, idMap);
-    }
-
     // Fix the NetworkEntity component for the new entity.
     if (NetworkEntity.has(cloned)) {
       const syncComponent = SyncComponents.getOrNull(cloned);
@@ -58,15 +92,7 @@ export function clone(
         sdkHelpers?.syncEntity(cloned, [...syncComponent.componentIds]);
       }
     }
-
     // TODO: should we fix the parent network entity also ?
-    const transform = Transform.getMutableOrNull(cloned);
-    if (transform && transform.parent) {
-      const newParent = entityMap.get(transform.parent);
-      if (newParent) {
-        transform.parent = newParent;
-      }
-    }
   }
 
   const cloned = clones[0];

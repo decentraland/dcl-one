@@ -178,6 +178,11 @@ if [ "$planned" = true ]; then
   mv "$logs/executables" "$logs/shard"
 fi
 if [ -n "$inventory" ]; then exit 0; fi
+# Keep the planner and its coverage independent of the storage available on each runner.
+if [ "${CATALYST_TEST_BATCHES:-}" = 1 ]; then
+  python3 "$root/tooling/catalyst-test-targets.py" batches < "$logs/shard" > "$logs/batches"
+  mv "$logs/batches" "$logs/shard"
+fi
 cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
 jobs="${CATALYST_TEST_JOBS:-$(( cores < 16 ? cores : 16 ))}"
 [ "$jobs" -ge 1 ] || { echo "catalyst-test: CATALYST_TEST_JOBS must be at least 1" >&2; exit 1; }

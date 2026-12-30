@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // What the settings page sends, and when: a permission turned off once, whichever tab, row or node answers.
 import "../test-setup";
-import { focusManager, onlineManager, useQueryClient } from "@tanstack/react-query";
+import { focusManager, onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
+import { deployedOffChainMarketplaces } from "@shop/market/lib/contracts";
+import { permissionKeys } from "@/data/lib/shop/checkout/permissions";
 import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
@@ -20,11 +22,14 @@ const BIDS = requireContracts(CHAIN.ETHEREUM).bids!.address;
 const RENTALS = requireContracts(CHAIN.ETHEREUM).rentals!.address;
 const MARKET = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
 const STORE = requireContracts(CHAIN.POLYGON).collectionStore!.address;
+const OLDER_MARKET = deployedOffChainMarketplaces(CHAIN.POLYGON).find(({ address }) => address.toLowerCase() !== MARKET)!.address;
 const OFFERS = /Decentraland Offers on Ethereum/;
 const V3 = /Marketplace V3 on Polygon/i;
 const UNKNOWN = "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.";
+const ANOTHER = "Another permission is still being turned off. Wait a few minutes, then try again.";
 const RETRY = "That didn't go through. Try again.";
 const NOTHING = "Nothing is on for your MANA or the items you have.";
+const HASH = `0x${"ab".repeat(32)}`;
 const id = (chain: number, spender: string) => `mana:${chain}:${spender.toLowerCase()}`;
 
 const allow = (demo: Demo, chain: number, spender: string, amount = 10n ** 30n) => demo.chain.allowances.set(`${chain}:${BOOK.buyer}:${spender.toLowerCase()}`, amount);
@@ -201,7 +206,7 @@ describe("a node that is behind", () => {
     const demo = await mined(Number.POSITIVE_INFINITY);
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
     expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(lastSent(demo)));
-    expect(await button(OFFERS)).toBeDisabled();
+    expect(await button(OFFERS)).toHaveAttribute("aria-disabled", "true");
   });
 });
 
@@ -282,7 +287,7 @@ describe("a tab that still shows it on, pressed once another one is done", () =>
 describe("a transaction the network rejected because another one had turned it off", () => {
   /** Off as of the block of the rejected one, and the node that answers "latest" doesn't have that block yet. */
   const offSince = (off: (demo: Demo) => void) => (d: Demo) => {
-    const [call, callAt] = [d.chain.call.bind(d.chain), d.chain.callAt!.bind(d.chain)];
+    const callAt = d.chain.callAt!.bind(d.chain);
     const before = d.chain.allowances.get(`1:${BOOK.buyer}:${BIDS}`);
     d.chain.callAt = async (...args) => {
       off(d);
@@ -291,7 +296,6 @@ describe("a transaction the network rejected because another one had turned it o
       if (before) allow(d, 1, BIDS);
       return answer;
     };
-    d.chain.call = call;
   };
   /** Every alert the page showed, however briefly. */
   function alerts() {
@@ -339,8 +343,91 @@ describe("what the relay sent", () => {
     page(demo);
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
     expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(sentPermission(BOOK.buyer, COLLECTION)!.hash));
-    expect(await button(V3)).toBeDisabled();
+    const off = await button(V3);
+    expect(off).toHaveAttribute("aria-disabled", "true");
+    // Disabled in full, it would lose the focus.
+    expect(off).not.toHaveAttribute("disabled");
+    await press(off);
+    await later();
     expect(demo.relay.posts).toHaveLength(1);
+  });
+
+  it.each(["web3", "web2"] as const)("holds back the token's other permissions after a reload, until the chain says how it ended (%s)", async (session) => {
+    const demo = open({ session }, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH);
+    });
+    await press(await button(V3));
+    // Nothing failed: it waits its turn, and isn't announced as an error.
+    expect((await screen.findByText(ANOTHER)).closest("[role]")).toHaveAttribute("role", "status");
+    expect([prompts(demo), demo.relay.posts, demo.wallet.sent]).toEqual([0, [], []]);
+    allow(demo, 137, STORE, 0n);
+    demo.chain.receipts.set(HASH, "success");
+    await press(await button(V3));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]);
+  });
+
+  it("still can't say how an earlier press ended while another permission holds it back", async () => {
+    const demo = open({ relay: "refuse" }, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      Object.assign(d.relay.state, { refuseEvidence: false, refuseStatus: 429, refuseBody: { code: "rate_limited" } });
+    });
+    await press(await button(V3));
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+    keepSentPermission(BOOK.buyer, id(137, STORE), HASH);
+    await waitFor(async () => expect(await button(V3)).not.toHaveAttribute("aria-disabled"));
+    await press(await button(V3));
+    // Its own row and the other's.
+    await waitFor(() => expect(screen.getAllByText(UNKNOWN)).toHaveLength(2));
+    expect([screen.queryByText(ANOTHER), prompts(demo), demo.relay.posts.length]).toEqual([null, 1, 1]);
+  });
+
+  it("goes on when the other permission's row goes while it is checked, for that one is off", async () => {
+    let client!: QueryClient;
+    const Client = () => ((client = useQueryClient()), null);
+    const demo = open({}, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH);
+      const receipt = d.chain.receipt.bind(d.chain);
+      d.chain.receipt = (chain, hash, ...rest) => (hash === HASH ? new Promise(() => {}) : receipt(chain, hash, ...rest));
+    }, <Client />);
+    await press(await button(V3));
+    expect(await screen.findByText("Turning it off…")).toBeInTheDocument();
+    allow(demo, 137, STORE, 0n);
+    await act(async () => void (await client.invalidateQueries({ queryKey: permissionKeys.state(BOOK.buyer, id(137, STORE)) })));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]);
+  });
+
+  it("isn't held back by another permission's transaction that the wallet sent itself, which takes no place in the relay's order", async () => {
+    const demo = open({}, (d) => {
+      [MARKET, STORE].forEach((spender) => allow(d, 137, spender));
+      keepSentPermission(BOOK.buyer, id(137, STORE), HASH, true);
+    });
+    await press(await button(V3));
+    await waitFor(() => expect(demo.relay.posts.map((post) => relayedApproval(post)?.spender)).toEqual([MARKET]));
+    expect(screen.queryByText(ANOTHER)).toBeNull();
+  });
+
+  it.each([
+    ["the relay refused it", { relay: "refuse" }, true],
+    ["the relay sent it", { confirm: "none" }, undefined],
+    ["the relay didn't answer, and may still send it", { relay: "down", confirm: "none" }, undefined],
+  ] as const)("keeps it as the wallet's own only when nothing signed for the relay may still land (%s)", async (_when, scenario, fromWallet) => {
+    open({ ...scenario, handlers: HOLDS }, approve);
+    await press(await button(V3));
+    await waitFor(() => expect(sentPermission(BOOK.buyer, COLLECTION)).not.toBeNull());
+    expect(sentPermission(BOOK.buyer, COLLECTION)?.fromWallet).toBe(fromWallet);
+  });
+
+  it("holds back no other permission on Ethereum, where the wallet orders its own", async () => {
+    const demo = open({ walletChainId: 1 }, (d) => {
+      [BIDS, RENTALS].forEach((spender) => allow(d, 1, spender));
+      keepSentPermission(BOOK.buyer, id(1, RENTALS), HASH);
+    });
+    await press(await button(OFFERS));
+    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
   });
 
   it("doesn't hold back the wallet's own transaction once the network rejected it", async () => {
@@ -385,6 +472,30 @@ describe("what the relay sent", () => {
     await press(await button(V3));
     await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
   });
+
+  it.each([
+    ["the account's fee-free quota is spent", { error: "quota_reached", quota: 30 }, "You've used all 30 fee-free transactions this account gets in 24 hours. Try again later, or switch your wallet to Polygon to turn this off now and pay the network fee."],
+    ["the relay's shared limit is", { error: "relay_budget_spent" }, "The shared fee-free limit for this operation has been reached. Try again later, or switch your wallet to Polygon to turn this off now and pay the network fee."],
+    ["the account gets no fee-free transactions", { error: "quota_reached", quota: 0 }, "Fee-free transactions are currently unavailable for this account. Switch your wallet to Polygon to turn this off now and pay the network fee."],
+  ])("offers it too when %s, for the wallet can pay the fee there", async (_, refusal, said) => {
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = refusal)));
+    await press(await button(V3));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(said);
+    await press(within(alert).getByRole("button", { name: "Switch to Polygon" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await press(await button(V3));
+    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+  });
+
+  it("only says to wait when the relay asked for that", async () => {
+    const demo = open({ relay: "refuse", walletChainId: 1 }, (d) => (allow(d, 137, MARKET), (d.relay.state.refuseBody = { error: "rate_limited" })));
+    await press(await button(V3));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Too many fee-free requests/);
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(demo.wallet.sent).toEqual([]);
+  });
 });
 
 describe("a transaction the wallet replaced", () => {
@@ -395,13 +506,13 @@ describe("a transaction the wallet replaced", () => {
     cleanup();
     page(demo);
     await waitFor(() => expect(sentPermission(BOOK.buyer, id(1, BIDS))?.by).toEqual({ from: BOOK.buyer, nonce: "7" }));
-    expect(await button(OFFERS)).toBeDisabled();
+    expect(await button(OFFERS)).toHaveAttribute("aria-disabled", "true");
     // Cancelled in the wallet.
     demo.chain.transactionSender = async () => null;
     demo.chain.minedTransactionCount = async () => 8n;
     cleanup();
     page(demo);
-    await waitFor(async () => expect(await button(OFFERS)).toBeEnabled());
+    await waitFor(async () => expect(await button(OFFERS)).not.toHaveAttribute("aria-disabled"));
     expect(sentPermission(BOOK.buyer, id(1, BIDS))).toBeNull();
   });
 
@@ -460,6 +571,21 @@ describe("without a connection, or the page", () => {
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection went and came back during its wait (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    let release = () => {};
+    const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
+    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    await press(await button(V3));
+    await later();
+    await act(async () => onlineManager.setOnline(false));
+    await act(async () => onlineManager.setOnline(true));
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
   it.each([
     ["web3", "right after the press"],
     ["web3", "after a wait"],
@@ -500,13 +626,52 @@ describe("without a connection, or the page", () => {
     expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
   });
 
+  it.each(["web3", "web2"] as const)("asks for nothing by itself when the connection it lost while it checked the token's others is back (%s)", async (session) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => [MARKET, STORE, OLDER_MARKET].forEach((spender) => allow(d, 137, spender)));
+    const target = await button(V3);
+    await checked();
+    // Another tab turned both off meanwhile.
+    [STORE, OLDER_MARKET].forEach((spender, i) => {
+      const hash = `0x${`${i + 1}f`.repeat(32)}`;
+      keepSentPermission(BOOK.buyer, id(137, spender), hash);
+      demo.chain.receipts.set(hash, "success");
+      allow(demo, 137, spender, 0n);
+    });
+    const receipt = demo.chain.receipt.bind(demo.chain);
+    // The connection goes during the first one's check.
+    demo.chain.receipt = async (...args) => (onlineManager.setOnline(false), receipt(...args));
+    await press(target);
+    await later();
+    demo.chain.receipt = receipt;
+    await act(async () => onlineManager.setOnline(true));
+    await later();
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
+  });
+
+  it.each([
+    ["web3", RETRY],
+    ["web2", "We couldn't turn this off right now. Try again later. It's still on."],
+  ] as const)("asks for nothing by itself when the connection goes and comes back while the signature is prepared (%s)", async (session, said) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    const target = await button(V3);
+    await checked();
+    const code = demo.chain.code.bind(demo.chain);
+    demo.chain.code = async (...args) => (onlineManager.setOnline(false), onlineManager.setOnline(true), code(...args));
+    await press(target);
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
   it("doesn't say it didn't go through when pressed offline after one that may have", async () => {
     onTestFinished(() => onlineManager.setOnline(true));
     const demo = open({ walletChainId: 1 }, (d) => allow(d, 1, BIDS));
     demo.wallet.next = "lost";
     await press(await button(OFFERS));
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
-    await waitFor(async () => expect(await button(OFFERS)).toBeEnabled());
+    await waitFor(async () => expect(await button(OFFERS)).not.toHaveAttribute("aria-disabled"));
     onlineManager.setOnline(false);
     await press(await button(OFFERS));
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
@@ -518,7 +683,7 @@ describe("without a connection, or the page", () => {
     await press(await button(OFFERS));
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
     await act(async () => void (await demo.wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x89" }] })));
-    await waitFor(async () => expect(await button(OFFERS)).toBeEnabled());
+    await waitFor(async () => expect(await button(OFFERS)).not.toHaveAttribute("aria-disabled"));
     await press(await button(OFFERS));
     await later();
     expect(screen.getByRole("alert")).toHaveTextContent(UNKNOWN);

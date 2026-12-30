@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
+import { Alert, Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import AssetCard from "../components/AssetCard";
 import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
@@ -20,7 +20,7 @@ import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { pageParams, useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { useEthereumResaleAccess } from "../lib/ethereumResales";
+import { useEthereumResaleAccess, useNameResaleAccess } from "../lib/ethereumResales";
 import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkFor, networkRequestedIn } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
 import { peekShopQuery } from "@shop/discovery/queryCache";
@@ -59,8 +59,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const marketplace = useMarketplace("mana");
   // The grid's resale results follow the `mana` audience: wait for it before fetching them on a cold navigation.
   const marketplaceAccess = useMarketplaceAccess("mana");
-  // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on; signed out, they are there to see.
-  const nameResaleAccess = useMarketplaceAccess("ethereumResales");
+  const nameResaleAccess = useNameResaleAccess();
   // While it is unknown, Ethereum is read as for who sees its resales, once that is known.
   const ethereumResaleAccess = useEthereumResaleAccess();
   const ethereumResales = ethereumResaleAccess !== "off";
@@ -75,9 +74,11 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const { subCategory, rarities } = filterState;
   const { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, priceKeys, priceMin, priceMax, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
   const [minKey, maxKey] = priceKeys;
+  // What the range is in isn't known until it is known who sees them: none is typed until then, and none is dropped.
+  const unitUnknown = ethereumResaleAccess === "pending";
   // A range typed in MANA says nothing of a grid in Credits, nor the other way round.
   const inMana = (grid: { category: string; network: string; deals: boolean }) => ethereumResales && networkFor(grid.category, grid.network, contracts) === "ethereum" && !grid.deals;
-  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? NO_RANGE : {}) });
+  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(!unitUnknown && inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? NO_RANGE : {}) });
   const pickNetwork = (v: string) => setPriced({ network: v });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
@@ -190,7 +191,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             status={status}
             onStatus={pickStatus}
             hideStatus={!!lockStatus}
-            hidePrice={status === "not_for_sale"}
+            hidePrice={status === "not_for_sale" || (resold && unitUnknown)}
             priceUnit={resold ? "mana" : "credits"}
             hideNames={hideNames}
             smart={smart}
@@ -214,12 +215,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
         />
         {unavailable ? <IndexNotice freshness={unavailable} what={t("collection.breadcrumb")} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness ?? listingsFreshness} what={t("collection.breadcrumb")} />}
         {grid.error && !unavailable ? (
-          <div className="shop-page__error" role="alert" data-testid="browse-error">
-            <p>{t("assets.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={grid.refetch}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" className="shop-page__error" data-testid="browse-error" actions={<Button variant="secondary" size="sm" onClick={grid.refetch}>{t("loadMore.retry")}</Button>}>
+            {t("assets.loadError")}
+          </Alert>
         ) : null}
         {!showSkeletons && !grid.error && grid.items.length === 0 ? (
           <div className="shop-items__empty" data-testid="browse-empty">

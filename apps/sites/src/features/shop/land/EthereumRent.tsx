@@ -2,7 +2,7 @@
 // (market/ethereum), from the rent page's period. Its MANA and ETH are checked first, then the rent is confirmed with the
 // days it takes and its fee, then how it goes, on the Ethereum screens the account's purchases use. What was sent is the
 // store's: closing and opening the dialog again, or a reload, comes back to it.
-import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem } from "@dcl/one-ui";
+import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, shopEthereumWaits, type ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -109,20 +109,24 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forRent onRetry={() => void view.refresh()} onClose={onClose} />;
   // A card purchase of ETH or MANA open for the new fee keeps its screen, and its result, over that notice.
   if (funding.dialog) return funding.dialog;
-  if (view.waitsForAnother && nothingWent) return <ShopEthereumNotice reason="waits" forRent txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} onClose={onClose} />;
+  if (view.waitsForAnother && nothingWent) return <ShopEthereumNotice reason="waits" forRent txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} busy={view.busy} onClose={onClose} />;
+  // A failure (a step of it was kept) or a new fee that a new read finds behind another send: the screen says so, links that
+  // send and reads again, as the notice would over nothing sent.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   if (view.send)
     return (
       <ShopEthereumSend
         purpose="rent"
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => void view.confirmFee()}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
         earlier={asked !== null && !confirmed && (view.send.kind === "sending" || view.send.kind === "unconfirmed")}
@@ -158,6 +162,7 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
       onItsWay={funding.onItsWay}
       onContinue={() => setReviewing(true)}
       onRetry={() => void view.refresh()}
+      ethUsd={view.usd.eth}
       onClose={onClose}
     />
   );

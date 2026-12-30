@@ -58,7 +58,7 @@ const show = (over: Partial<EthereumPurchaseView> = {}) => {
   hook.view = {
     funds: FUNDS,
     review: REVIEW,
-    usd: undefined,
+    usd: {},
     send: null,
     done: null,
     tryAgain: null,
@@ -153,7 +153,7 @@ describe("an email account's transfer on Ethereum", () => {
     it("should ask for no wallet, and review the transfer to that address from the account's own", async () => {
       const { contract } = open();
       const review = await toReview(TO.toUpperCase().replace("0X", "0x"));
-      expect(screen.queryByText(/needs a web3 wallet/)).toBeNull();
+      expect(screen.queryByText(/isn't available from this account/)).toBeNull();
       expect(lastPurchase()).toMatchObject({ kind: "transfer", contractAddress: contract, tokenId: "66", to: TO, item: { name: "pepin.dcl.eth", kind: "NAME" } });
       expect(within(review).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
     });
@@ -166,16 +166,16 @@ describe("an email account's transfer on Ethereum", () => {
       expect(lastPurchase() ?? null).toBeNull();
     });
 
-    it("should keep the wallet's way for a collection on Ethereum that the signing guard doesn't send", async () => {
+    it("should say that it isn't available for a collection on Ethereum that the signing guard doesn't send", async () => {
       open({ category: "wearable", chainId: 1 });
-      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(await screen.findByText(/isn't available from this account/)).toBeInTheDocument();
       expect(screen.queryByPlaceholderText("0x...")).toBeNull();
     });
 
-    it("should keep the wallet's way when the capability is off", async () => {
+    it("should say that it isn't available when the capability is off", async () => {
       hook.capable = false;
       open();
-      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(await screen.findByText(/isn't available from this account/)).toBeInTheDocument();
     });
 
     it("should hold a try whose fee moved before anything went once the token is on sale, as it holds the review", async () => {
@@ -246,12 +246,12 @@ describe("an email account's transfer on Ethereum", () => {
   });
 
   describe("at its review", () => {
-    it("should show the fee and a NAME's two steps, then send both from the account with no wallet pop-up", async () => {
+    it("should show the fee and a NAME's two steps, then send both from the account", async () => {
       open();
       const review = await toReview();
       expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent("Network fee for bothabout 0.001 ETH · up to 0.003 ETH");
       expect(within(review).getByTestId("shop-transfer-steps")).toHaveTextContent("A NAME takes two transactions: first the other account gets control of it, then the NAME itself.");
-      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends both from your email account.");
+      expect(review).toHaveTextContent("Confirming here sends both from your email account.");
       fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
       expect(did.confirm).toHaveBeenCalledOnce();
     });
@@ -262,7 +262,7 @@ describe("an email account's transfer on Ethereum", () => {
       const review = await toReview();
       expect(within(review).queryByTestId("shop-transfer-steps")).toBeNull();
       expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent(/^Network feeabout/);
-      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends it from your email account.");
+      expect(review).toHaveTextContent("Confirming here sends it from your email account.");
     });
 
     it.each([
@@ -462,6 +462,178 @@ describe("an email account's transfer on Ethereum", () => {
         expect(screen.getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-busy", "true");
         expect(did.refresh).not.toHaveBeenCalled();
         expect(tryAgain).not.toHaveBeenCalled();
+      });
+
+      it("should say an Estate with no parcels can't be transferred and offer only Done, on a lost transfer and a failed one", async () => {
+        const empty = "This Estate has no parcels, so there is no land to transfer.";
+        // Its parcels were read: none. There is nothing to read again.
+        Object.assign(estateHook, { ready: false, empty, retry: null });
+        const tryAgain = vi.fn();
+        show({ review: null, send: { kind: "unconfirmed" }, tryAgain, lost: true, txUrl: "https://etherscan.io/tx/0x9" });
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        const why = await screen.findByText(empty);
+        expect(why.closest('[data-tone="warning"]')).not.toBeNull();
+        expect(screen.getByTestId("ethereum-send")).toHaveTextContent("Ethereum doesn't have your transfer anymore, so it probably won't go through.");
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] }, txUrl: "https://etherscan.io/tx/0x9" });
+        dialog.rerender();
+        expect((await screen.findByText(empty)).closest('[data-tone="warning"]')).not.toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(tryAgain).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["refused for too many tries", { kind: "failed", reason: "rejected", cause: "too-many-tries", steps: [{ step: "transfer", state: "waiting" }] }],
+        ["refused by a Decentraland contract", { kind: "failed", reason: "rejected", cause: "decentraland-contract", steps: [] }],
+      ] as const)("should not say an Estate with no parcels stops a new try when none could go anyway (%s)", async (_, send) => {
+        const empty = "This Estate has no parcels, so there is no land to transfer.";
+        Object.assign(estateHook, { ready: false, empty, retry: null });
+        show({ review: null, send });
+        open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+        expect(screen.queryByText(empty)).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      });
+
+      it("should keep a lost transfer's Try again, reading the parcels again, when they couldn't be read", async () => {
+        let retried = 0;
+        Object.assign(estateHook, { ready: false, empty: null, retry: () => void retried++ });
+        show({ review: null, send: { kind: "unconfirmed" }, tryAgain: vi.fn(), lost: true });
+        open({ category: "estate" });
+        await toAddress();
+        expect((await screen.findByText("We couldn't read this Estate's parcels. Try again.")).closest('[data-tone="warning"]')).not.toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(retried).toBe(1);
+      });
+
+      it("should offer a lost transfer's Try again at once when its Estate was read, and read the transfer on it", async () => {
+        const tryAgain = vi.fn();
+        show({ review: null, send: { kind: "unconfirmed" }, tryAgain, lost: true });
+        open({ category: "estate" });
+        await toAddress();
+        await waitFor(() => expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT }));
+        const button = await screen.findByRole("button", { name: "Try again" });
+        expect(button).not.toHaveAttribute("aria-busy", "true");
+        did.refresh.mockClear();
+        fireEvent.click(button);
+        expect(did.refresh).toHaveBeenCalledOnce();
+      });
+
+      it("should wait on a failed transfer's Try again while its Estate is read again", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        const button = await screen.findByRole("button", { name: "Try again" });
+        await screen.findByText("We couldn't read this Estate's parcels. Try again.");
+        expect(button).not.toHaveAttribute("aria-busy", "true");
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-busy", "true"));
+        release();
+        await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+      });
+
+      it("should read the transfer again once its fingerprint arrives, after Check again could no longer tie its refusal to another send", async () => {
+        const behind = { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "transfer", state: "waiting" }] } as const;
+        show({ review: null, send: behind });
+        const first = open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByRole("status")).toBeInTheDocument();
+        first.unmount();
+        // Opened again, the Estate is read only when the test lets it.
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        // The other send settled, and Check again ended before the Estate was read: with no fingerprint the read couldn't
+        // tell, so the refusal stays, without that cause.
+        show({ review: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "transfer", state: "waiting" }] } });
+        dialog.rerender();
+        expect(await screen.findByText(/It was stopped before anything was sent/)).toBeInTheDocument();
+        expect(did.refresh).not.toHaveBeenCalled();
+        release();
+        await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
+        expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+      });
+
+      it("should not read over another tab's newer failure once its fingerprint arrives, opened again over a refusal for another send", async () => {
+        show({ review: null, send: { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "transfer", state: "waiting" }] } });
+        const first = open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByRole("status")).toBeInTheDocument();
+        first.unmount();
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        // Another tab tried again and its transfer was turned down: a newer failure, which stays.
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        dialog.rerender();
+        release();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+      });
+
+      it.each([
+        ["with a cause of its own", { kind: "failed", reason: "rejected", cause: "moved", steps: [{ step: "transfer", state: "waiting" }] }],
+        ["with other steps", { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] }],
+      ] as const)("should not read over a refusal %s once its fingerprint arrives, opened again over a refusal for another send", async (_, newer) => {
+        show({ review: null, send: { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "transfer", state: "waiting" }] } });
+        const first = open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findByRole("status")).toBeInTheDocument();
+        first.unmount();
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        // Read again meanwhile: not the same refusal with its cause gone, so it is newer, and stays.
+        show({ review: null, send: newer });
+        dialog.rerender();
+        release();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
+      });
+
+      it("should show why a later transfer stopped, once a review took the place of the refusal it was opened over", async () => {
+        const behind = { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "transfer", state: "waiting" }] } as const;
+        show({ review: null, send: behind, waitsForAnother: { txUrl: null, earlierTransfer: false } });
+        const first = open({ category: "estate" });
+        await toAddress();
+        expect(await screen.findAllByRole("status")).not.toHaveLength(0);
+        first.unmount();
+        let release!: () => void;
+        estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
+        const dialog = open({ category: "estate" });
+        await toAddress();
+        fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+        // The fingerprint arrives while that read is busy; the read lands on a review.
+        show({ review: null, send: behind, waitsForAnother: { txUrl: null, earlierTransfer: false }, funds: "checking", busy: true });
+        dialog.rerender();
+        release();
+        await new Promise((r) => setTimeout(r, 30));
+        show({ review: { ...REVIEW, steps: ["transfer"] }, send: null });
+        dialog.rerender();
+        const reads = did.refresh.mock.calls.length;
+        // Transfer, refused with no cause and the same steps: this opening's failure, which stays on screen.
+        show({ review: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "transfer", state: "waiting" }] } });
+        dialog.rerender();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(did.refresh).toHaveBeenCalledTimes(reads);
+        expect(screen.getByRole("dialog", { name: "The transfer didn't go through" })).toBeInTheDocument();
       });
 
       it("should not read a transfer that went through over its done screen once its fingerprint arrives", async () => {
@@ -704,7 +876,7 @@ describe("an email account's transfer on Ethereum", () => {
       expect(did.refresh).toHaveBeenCalledOnce();
     });
 
-    it("should keep a card purchase of ETH open for the new fee over that notice, with its result", async () => {
+    it("should keep a card purchase of ETH open for the new fee over that notice", async () => {
       const feeMoved = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 0n } as const;
       const dialog = open({ category: "parcel" });
       fireEvent.click(within(await toReview()).getByRole("button", { name: "Transfer" }));
@@ -745,6 +917,27 @@ describe("an email account's transfer on Ethereum", () => {
       expect(did.refresh).toHaveBeenCalledOnce();
     });
 
+    it("should keep saying that another transaction goes first, with its link, while Check again reads over a new fee", async () => {
+      const feeMoved = { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n } as const;
+      const waitText = "Another transaction from your account is on its way, so the rest can't be sent yet. Check again once it ends.";
+      show({ review: null, funds: FUNDS, send: feeMoved, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: false } });
+      const dialog = open();
+      await toAddress();
+      expect(await screen.findByText(waitText)).toBeInTheDocument();
+      // Check again: the store keeps the wait while it reads.
+      show({ review: null, funds: "checking", send: feeMoved, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: false }, busy: true });
+      dialog.rerender();
+      expect(screen.getByText(waitText)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xd");
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      // The other send ended: the new fee can be confirmed.
+      show({ review: null, funds: FUNDS, send: feeMoved, waitsForAnother: null, busy: false });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      expect(screen.queryByText(waitText)).toBeNull();
+    });
+
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {
       show({
         review: null,
@@ -755,9 +948,11 @@ describe("an email account's transfer on Ethereum", () => {
       });
       open();
       await toAddress();
-      const status = await screen.findByRole("status");
+      const [status, wait] = await screen.findAllByRole("status");
       expect(status).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/);
       expect(status).not.toHaveTextContent(/Nothing was sent|Trying again/);
+      // Why there is no new try: another transaction goes first.
+      expect(wait).toHaveTextContent("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.");
       // No new try while it waits: it is read again instead.
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -788,6 +983,154 @@ describe("an email account's transfer on Ethereum", () => {
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it("should keep the link and a busy Check again while Check again reads over a NAME's rest refused for another send", async () => {
+      const refused = { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] } as const;
+      const halfway = { stillHeld: true, stillGiven: true, halfway: true, stillOut: ["0xa1…b2"], txUrl: "https://etherscan.io/tx/0x4ec0" } as const;
+      show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, ...halfway });
+      const dialog = open();
+      await toAddress();
+      expect(await screen.findByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      const [lead] = screen.getAllByRole("status");
+      const before = lead!.textContent;
+      expect(before).toMatch(/The NAME is still yours/);
+      expect(before).toMatch(/What you sent before to 0xa1…b2 can still go through/);
+      // Check again: the store keeps the wait and what the try left while it reads.
+      show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, busy: true, ...halfway });
+      dialog.rerender();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // The lead says the same until the read answers.
+      expect(screen.getAllByRole("status")[0]).toHaveTextContent(before!);
+      expect(screen.queryByText(/We couldn't check who has the NAME/)).toBeNull();
+      // The same send still goes first.
+      show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, busy: false, ...halfway });
+      dialog.rerender();
+      expect(screen.getByRole("button", { name: "Check again" })).not.toHaveAttribute("aria-busy", "true");
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      // A read that can't tell any more: it only stopped, and a new try is offered. The link is this try's own, its record.
+      show({ review: null, send: { kind: "failed", reason: "rejected", steps: refused.steps }, waitsForAnother: null, busy: false, ...halfway });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0x4ec0");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    });
+
+    it("should say that an earlier transfer to someone else may still go through, not that it is on its way, when a failed transfer waits for one", async () => {
+      const reverted = { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } as const;
+      show({ review: null, send: reverted, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: true }, txUrl: "https://etherscan.io/tx/0x4ec0" });
+      open({ category: "parcel" });
+      await toAddress();
+      expect(
+        await screen.findByText("An earlier transfer to someone else may still go through, so a new try can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/on its way, so a new try/)).toBeNull();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
+    });
+
+    it("should link the other send, and keep it with a busy Check again while Check again reads, once Try again over a reverted transfer meets it", async () => {
+      const reverted = { kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "failed", fee: 10n ** 14n }] } as const;
+      // The transfer that reverted: this screen's own link once nothing goes first.
+      const own = { stillHeld: true, stillGiven: true, txUrl: "https://etherscan.io/tx/0x4ec0" } as const;
+      show({ review: null, send: reverted, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, ...own });
+      const dialog = open();
+      await toAddress();
+      expect(await screen.findByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      const lead = screen.getAllByRole("status")[0]!.textContent;
+      expect(lead).toMatch(/The NAME is still yours/);
+      // Check again: the store keeps the wait and what the try left while it reads.
+      show({ review: null, send: reverted, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, busy: true, ...own });
+      dialog.rerender();
+      expect(screen.getAllByRole("status")[0]).toHaveTextContent(lead!);
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByText(/Another transaction from your account is on its way/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // The other send ended: a new try is offered, and the link is the reverted transfer's again.
+      show({ review: null, send: reverted, waitsForAnother: null, busy: false, ...own });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0x4ec0");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      expect(screen.queryByText(/Another transaction from your account is on its way/)).toBeNull();
+    });
+
+    it("should keep saying where its earlier transfer took it when the dialog is closed and opened again while it reads", async () => {
+      const dropped = { kind: "failed", reason: "dropped", steps: [{ step: "transfer", state: "waiting" }] } as const;
+      const lead = `Your earlier transfer already took it to ${OTHER}, so this one didn't go through.`;
+      show({ review: null, send: dropped, wentTo: OTHER, txUrl: "https://etherscan.io/tx/0x4ec0" });
+      const first = open({ category: "parcel" });
+      await toAddress();
+      expect(await screen.findByText(lead)).toBeInTheDocument();
+      first.unmount();
+      // Opened again: the store reads it again, and keeps where the token went until that read answers.
+      show({ review: null, send: dropped, wentTo: OTHER, txUrl: "https://etherscan.io/tx/0x4ec0", funds: "checking", busy: true });
+      open({ category: "parcel" });
+      await toAddress();
+      expect(await screen.findByText(lead)).toBeInTheDocument();
+      expect(screen.queryByText(/took its place/)).toBeNull();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0x4ec0");
+      // The token is gone: no new try, busy or not.
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("should keep the other send, its link and a busy Check again when the dialog is closed and opened again while it reads", async () => {
+      const refused = { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "transfer", state: "waiting" }] } as const;
+      const wait = { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false } as const;
+      show({ review: null, send: refused, waitsForAnother: wait });
+      const first = open({ category: "parcel" });
+      await toAddress();
+      const [lead] = await screen.findAllByRole("status");
+      const said = lead!.textContent;
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+      first.unmount();
+      // Opened again before that read answers: the store keeps the wait while it reads.
+      show({ review: null, send: refused, waitsForAnother: wait, funds: "checking", busy: true });
+      open({ category: "parcel" });
+      await toAddress();
+      const [again] = await screen.findAllByRole("status");
+      expect(again).toHaveTextContent(said!);
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", wait.txUrl);
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("should name the recipient a read finds still out, though as many were out before", async () => {
+      const failed = { kind: "failed", reason: "rejected", steps: [{ step: "transfer", state: "waiting" }] } as const;
+      show({ review: null, send: failed, stillOut: ["0xa1…b2"] });
+      const dialog = open({ category: "parcel" });
+      await toAddress();
+      expect(await screen.findByText(/0xa1…b2/)).toBeInTheDocument();
+      // Check again: the store keeps it while it reads.
+      show({ review: null, send: failed, stillOut: ["0xa1…b2"], funds: "checking", busy: true });
+      dialog.rerender();
+      expect(screen.getByText(/0xa1…b2/)).toBeInTheDocument();
+      // The read answers with another one, one as before.
+      show({ review: null, send: failed, stillOut: ["0xc3…d4"], busy: false });
+      dialog.rerender();
+      expect(await screen.findByText(/0xc3…d4/)).toBeInTheDocument();
+      expect(screen.queryByText(/0xa1…b2/)).toBeNull();
+    });
+
+    it("should keep its notice, with a busy Check again, while Check again reads over a new fee before anything went", async () => {
+      const feeMoved = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n } as const;
+      const wait = { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: true } as const;
+      show({ review: null, funds: FUNDS, send: feeMoved, waitsForAnother: wait });
+      const dialog = open({ category: "parcel" });
+      await toAddress();
+      expect(await screen.findByTestId("ethereum-notice")).toHaveAttribute("data-reason", "earlier-transfer");
+      // Check again: the store keeps the wait while it reads, and the notice stays, in its own words.
+      show({ review: null, funds: "checking", send: feeMoved, waitsForAnother: wait, busy: true });
+      dialog.rerender();
+      expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "earlier-transfer");
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
     });
   });
 

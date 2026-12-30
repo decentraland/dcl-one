@@ -57,6 +57,8 @@ export const ERC20_ABI = parseAbi([
 ]);
 
 export const ERC721_ABI = parseAbi([
+  "function ownerOf(uint256 tokenId) view returns (address)",
+  "function getApproved(uint256 tokenId) view returns (address)",
   "function isApprovedForAll(address owner, address operator) view returns (bool)",
   "function setApprovalForAll(address operator, bool approved)",
   "function transferFrom(address from, address to, uint256 tokenId)",

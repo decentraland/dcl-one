@@ -56,11 +56,13 @@ function allowanceData(auth: ShopAuthorization, owner: string): Hex {
   return encodeFunctionData({ abi: ERC20_ABI, functionName: "allowance", args: [owner as Hex, auth.spenderAddress as Hex] });
 }
 
+/** Whether an allowance is enough for `requiredWei`, or there is any when nothing is required. */
+export const allowanceCovers = (allowance: bigint, requiredWei?: bigint): boolean => (requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei);
+
 export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider(), signal?: AbortSignal): Promise<boolean> {
   switch (auth.kind) {
     case AuthorizationKind.Allowance: {
-      const allowance = await readAllowance(auth, owner, reader, signal);
-      return requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei;
+      return allowanceCovers(await readAllowance(auth, owner, reader, signal), requiredWei);
     }
     case AuthorizationKind.Approval: {
       const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner as Hex, auth.spenderAddress as Hex] });
@@ -152,6 +154,11 @@ export type AuthorizationContext = {
    * (`ReviewEndedError`), and a recorded one is left as it is.
    */
   review: ReviewToken;
+  /**
+   * What the purchase the grant is for needs besides it, awaited before each request to the wallet and again before a signed
+   * approve is sent. A throw stops it there; `"cleared"`: once a short allowance was cleared for the one that isn't sent.
+   */
+  check?: (sent?: "cleared") => Promise<void>;
 };
 
 async function onChain(provider: Eip1193Provider, chainId: number): Promise<boolean> {
@@ -467,6 +474,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
         // Read before the wallet is asked and again once it has signed, before the relay: a purchase gone meanwhile sends
         // no approval for it.
         review: opts.review,
+        check: opts.check && (() => opts.check!()),
       });
       opts.onRelayed?.(txHash);
       const receipt = await waitForReceipt(reader, auth.chainId, txHash);
@@ -499,6 +507,7 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
     what: "The authorization",
     // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for.
     review: opts.review,
+    check: opts.check && (() => opts.check!()),
   });
 }
 

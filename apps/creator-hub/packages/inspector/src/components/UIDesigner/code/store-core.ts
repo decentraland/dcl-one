@@ -27,6 +27,7 @@ import {
   buildResolveMap,
   extractBindingSurface,
 } from './bindings';
+import { renameOwnName } from './identifiers';
 import { collectNamedImports, importsFile, resolveModuleCandidates } from './imports';
 import { readStateVariables } from './state-convention';
 import { canUseProps, type PropVar, readPropsVariables } from './props-convention';
@@ -953,7 +954,7 @@ export async function renameRootUnlocked(filename: string, desiredName: string):
 
   const referrers = await findReferrers(root.name, filename);
 
-  const renamed = source.slice(0, idSpan.start) + newName + source.slice(idSpan.end);
+  const renamed = applyEdits(source, renameOwnName(program as any, root.name, newName));
   const newFilename = `${UI_DIR}/${newName}${TSX}`;
   const storage = getStorage();
   // `Hud` -> `HUD` is one file on a case-insensitive disk: deleting the old name after the write would delete the new file.
@@ -993,7 +994,7 @@ export async function duplicateRootUnlocked(filename: string): Promise<void> {
   );
   if (!idSpan) return;
   const newName = uniqueFileName(toComponentName(root.name), await takenUiNames());
-  const copied = source.slice(0, idSpan.start) + newName + source.slice(idSpan.end);
+  const copied = applyEdits(source, renameOwnName(program as any, root.name, newName));
   const newFilename = `${UI_DIR}/${newName}${TSX}`;
   await writeToDisk(newFilename, copied);
   const roots = await refreshRoots();

@@ -4,6 +4,7 @@ use super::*;
 use crate::market::catalog::is_canonical_item_id;
 use crate::market::moderation::{Asset, Position, shown};
 use crate::market::trending_sales::ItemKey;
+use crate::market::{catalogue, chain_walk::ChainNet};
 
 /// Where a branch's rows come from.
 #[derive(Clone, Copy)]
@@ -11,6 +12,10 @@ pub(super) enum BranchRows<'a> {
     /// `unified_trades` joined to `shop.items`, or `shop.items` for the
     /// store, restricted by the item-key predicate over `i` when given.
     Live(Option<&'a str>),
+    /// Dirty keys in an offers read. Its Ethereum resales already come from the legs.
+    Dirty(&'a str),
+    /// A detail page resolves sequential Ethereum tokens through their Issue.
+    Resale(ChainNet, i64),
     /// The stored item offers ([`StoredRows`]).
     Stored(StoredRows<'a>),
 }
@@ -40,6 +45,8 @@ fn branch_base(
 ) -> String {
     let key_filter = match rows {
         BranchRows::Live(key_filter) => key_filter,
+        BranchRows::Dirty(keys) => Some(keys),
+        BranchRows::Resale(_, _) => None,
         BranchRows::Stored(stored) => {
             return stored_branch_base(source, acquisition, filters, stored);
         }
@@ -58,16 +65,35 @@ fn branch_base(
             } else {
                 ""
             };
+            // Only Polygon NFTs encode the item. The Ethereum branch below
+            // also serves a detail request, which takes secondary trades alone.
+            let scope = match rows {
+                BranchRows::Resale(_, _) => " AND u.type = 'public_nft_order'",
+                _ if primary.is_empty() => {
+                    " AND NOT (lower(u.network) = 'ethereum' AND u.type = 'public_nft_order')"
+                }
+                _ => "",
+            };
             const ITEM_KEY: &str = TRADE_ITEM_KEY;
             // A creator or item-key filter can discard the item within its index scan.
             // Otherwise keep the decoded ID inside the per-trade lookup:
             // OFFSET 0 prevents flattening it into a collection-wide join.
-            let item_join = if filters.base.creator.is_empty() && key_filter.is_none() {
-                format!(
-                    "JOIN LATERAL (SELECT i.* FROM shop.items i WHERE {ITEM_KEY} OFFSET 0) i ON TRUE"
-                )
+            let (item_join, issue) = if let BranchRows::Resale(net, chain) = rows {
+                resale_join(net, chain)
             } else {
-                format!("JOIN shop.items i ON {ITEM_KEY}")
+                let item_join = if filters.base.creator.is_empty() && key_filter.is_none() {
+                    format!(
+                        "JOIN LATERAL (SELECT i.* FROM shop.items i WHERE {ITEM_KEY} OFFSET 0) i ON TRUE"
+                    )
+                } else {
+                    format!("JOIN shop.items i ON {ITEM_KEY}")
+                };
+                (
+                    item_join,
+                    format!(
+                        "CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {ITEM_ID_SHIFT}::numeric)::text END"
+                    ),
+                )
             };
             format!(
                 "SELECT '{source}'::text AS source, 'trade'::text AS acquisition, u.id::text AS trade_id, u.type AS trade_type, u.signer, \
@@ -77,12 +103,11 @@ fn branch_base(
                         u.amount_received::numeric AS amount, i.network, u.created_at, i.search_is_collection_approved AS approved, \
                         u.chain_id, lower(u.trade_contract) AS trade_contract, \
                         CASE WHEN u.type = 'public_nft_order' THEN u.signer END AS seller, \
-                        CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {shift}::numeric)::text END AS issued_id \
+                        {issue} AS issued_id \
                  FROM unified_trades u \
                  {item_join} \
-                 WHERE u.received_asset_type = {asset_type} AND {TRADE_ITEM_AVAILABLE}{primary}{keys}",
+                 WHERE u.received_asset_type = {asset_type} AND {TRADE_ITEM_AVAILABLE}{primary}{scope}{keys}",
                 source = source.as_str(),
-                shift = ITEM_ID_SHIFT,
             )
         }
         UnifiedAcquisition::Store => format!(
@@ -140,6 +165,7 @@ fn stored_branch_base(
                         CASE WHEN t.token_id IS NOT NULL THEN mod(t.token_id::numeric, {shift}::numeric)::text END AS issued_id \
                  FROM (SELECT o.*, false AS land_branch FROM {offers} o) t \
                  WHERE t.acquisition = 'trade' AND t.received_asset_type = {asset_type}{primary}{fresh} \
+                   AND NOT (t.network_key = 'ethereum' AND t.type = 'public_nft_order') \
                    AND {served} \
                    AND (t.type <> 'public_nft_order' OR {backed})",
                 source = source.as_str(),
@@ -518,7 +544,35 @@ fn unified_branch_scoped(
     now_p: &str,
     rows: BranchRows<'_>,
 ) -> String {
-    let base = branch_base(source, acquisition, filters, rows);
+    let mut base = branch_base(source, acquisition, filters, rows);
+    // Expand the two disjoint sets before filtering, ranking or counting.
+    // The leg's item key is not evidence for a sequential Ethereum token.
+    if acquisition == UnifiedAcquisition::Trade
+        && (source == UnifiedSource::Native || !legacy_primaries_only(filters))
+        && filters.base.network != Some(Network::Matic)
+        && filters.base.listing_type != Some(ShopListingType::Primary)
+        && matches!(rows, BranchRows::Live(_) | BranchRows::Stored(_))
+    {
+        let eth = crate::market::catalog::served_chains().0;
+        let mut resale = branch_base(
+            source,
+            acquisition,
+            filters,
+            BranchRows::Resale(ChainNet::Ethereum, eth),
+        );
+        match rows {
+            BranchRows::Live(Some(keys)) => resale.push_str(&format!(" AND {keys}")),
+            BranchRows::Stored(stored) => {
+                let trades = crate::market::catalog::ethereum_offer_resales_sql(
+                    stored.now_p,
+                    stored.since_p,
+                );
+                resale = format!("WITH {trades} {resale}");
+            }
+            _ => {}
+        }
+        base.push_str(&format!(" UNION ALL ({resale})"));
+    }
     // Creator coupons discount native primaries only: the coupon contract
     // mints collection items and settles in USD-pegged MANA.
     let with_coupons = source == UnifiedSource::Native && acquisition == UnifiedAcquisition::Trade;
@@ -748,9 +802,12 @@ fn with_keyed_trades(
     let bound = keys.and_then(|keys| BoundItemKeys::bind(b, keys));
     b.push("WITH ");
     let trades = TradeScope {
+        resolve_ethereum: keys.is_some_and(|keys| keys.iter().any(|(net, _, _)| net == "ethereum"))
+            && listing_type != Some(ShopListingType::Primary),
         contracts: contracts_p.as_deref(),
         items: bound.as_ref().map(BoundItemKeys::sql),
         creators: creators_p.as_deref(),
+        inline_single_source: reads.source.is_some(),
         materialized: matches!(scope, ReadScope::NarrowOnce)
             && (contracts_p.is_none() || listing_type.is_some()),
         ..TradeScope::default()
@@ -1030,6 +1087,62 @@ pub(super) fn build_unified_listings_unscoped_sql(
     unified_listings_sql(f, rate, clock, ReadScope::All)
 }
 
+/// A Polygon token encodes both numbers. An Ethereum token encodes
+/// neither. Match its wearable to the collection's item on the served chain.
+fn resale_join(net: ChainNet, chain: i64) -> (String, String) {
+    let item = catalogue::membership_sql("i", net, chain);
+    match net {
+        ChainNet::Matic => (
+            format!("JOIN shop.items i ON {TRADE_ITEM_KEY} AND {item} AND u.chain_id = {chain}"),
+            format!("mod(u.token_id::numeric, {ITEM_ID_SHIFT}::numeric)::text"),
+        ),
+        ChainNet::Ethereum => (
+            format!(
+                "JOIN shop.nft n ON n.network = 'ethereum' AND lower(u.network) = n.network
+                  AND n.contract_address = u.contract_address_sent AND n.token_id = u.token_id::numeric
+                  AND u.chain_id = {chain}
+                 JOIN shop.collections c ON c.contract_address = n.contract_address AND {collection}
+                 JOIN shop.items i ON i.contract_address = n.contract_address AND {item}
+                  AND i.urn = c.urn || ':' || n.wearable_id",
+                collection = catalogue::collection_membership_sql(net, chain)
+            ),
+            "n.issued_id::text".into(),
+        ),
+    }
+}
+
+/// The unique trades of an item's secondary feed. Resolve a repeated trade
+/// before excluding or selecting one token so both routes agree on its copy.
+pub(super) fn item_resales(
+    b: &mut Builder,
+    state: &MarketplaceState,
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> String {
+    let now_p = with_scoped_trades(
+        b,
+        clock,
+        named_contracts(f),
+        f.base.listing_type,
+        f,
+        ReadScope::Narrow,
+    );
+    let net = match f.base.network.expect("a detail request names its network") {
+        Network::Matic => ChainNet::Matic,
+        Network::Ethereum => ChainNet::Ethereum,
+    };
+    let rows = BranchRows::Resale(net, state.settings.catalogue().chain_id(net));
+    let inner = unified_inner(b, f, rate, &now_p, &[rows]);
+    format!(
+        "SELECT DISTINCT ON (u.trade_id) u.*
+         FROM ({inner}) u
+         WHERE u.trade_id IS NOT NULL AND u.token_id IS NOT NULL
+           AND u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric
+         ORDER BY u.trade_id, u.usd_wei, u.token_id::numeric, u.source"
+    )
+}
+
 fn unified_listings_sql(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
@@ -1157,7 +1270,8 @@ fn push_items_page(b: &mut Builder, f: &UnifiedCatalogFilters, core: &str) {
 /// read-time clauses ([`StoredRows`]), and `live`'s rows read as
 /// [`build_items_by_keys_sql`] reads them, in the listing legs'
 /// composition; then the same winner, count, filters, sort and page. The
-/// two sources are disjoint by key and the winner and `listing_count` are
+/// two sources are disjoint by key except for Ethereum NFTs, which the
+/// read takes only from current legs and journaled trades. The winner and `listing_count` are
 /// per item, so on a snapshot the gate passes the rows are the live read's.
 /// `None` for a read of legacy MANA resales (`includeLegacySecondary`),
 /// which the offers do not store.
@@ -1209,7 +1323,7 @@ pub fn build_unified_items_offers_sql(
         dirty: dirty.as_deref(),
     });
     let rows = match bound {
-        Some(_) => vec![stored, BranchRows::Live(Some(&key_filter))],
+        Some(_) => vec![stored, BranchRows::Dirty(&key_filter)],
         None => vec![stored],
     };
     let core = item_unified_core(&mut b, f, rate, &now_p, &rows);
@@ -1225,7 +1339,8 @@ pub fn build_unified_items_offers_sql(
 /// item orders and listing legs are those of the keys
 /// (`catalog::ItemKeysSql`), and every branch reads `shop.items` by the keys
 /// (`item_keys_predicate`). NFT orders keep the contract scope: a token's
-/// item comes from its ID. No row depends on another item's (the winner and
+/// item comes from its ID on Polygon and its Issue on Ethereum.
+/// No row depends on another item's (the winner and
 /// `listing_count` are per item), so a batch of keys answers each key as a
 /// batch of one would.
 pub fn build_items_by_keys_sql(
@@ -1498,7 +1613,7 @@ mod tests {
         let pk_pred = "(i.network, i.contract_address, i.item_id) IN (SELECT k.network, k.contract_address, k.item_id::numeric FROM unnest($4::text[], $5::text[], $6::text[]) AS k(network, contract_address, item_id))";
         assert_eq!(
             sql.matches(pk_pred).count(),
-            3,
+            4,
             "every branch pushes the PK filter into shop.items: {sql}"
         );
         assert!(
@@ -1525,7 +1640,7 @@ mod tests {
         )
         .sql;
         for q in [&empty, &malformed] {
-            assert_eq!(q.matches(" AND FALSE").count(), 3, "{q}");
+            assert_eq!(q.matches(" AND FALSE").count(), 4, "{q}");
             assert!(!q.contains("k.item_id::numeric"), "{q}");
         }
     }

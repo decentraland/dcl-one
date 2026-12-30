@@ -21,6 +21,8 @@ export const ENDPOINTS = {
   purchaseOffers: e("POST", "/v1/purchase-offers", null, "optional"),
   catalogShop: mk("GET", "/v3/catalog/shop"),
   catalogUnified: mk("GET", "/v3/catalog/unified"),
+  catalogItemListings: mk("GET", "/v3/catalog/item-listings"),
+  catalogTokenResale: mk("GET", "/v3/catalog/token-resale"),
   catalogItems: mk("GET", "/v3/catalog/items"),
   catalogLegacy: mk("GET", "/v3/catalog/legacy"),
   catalogRelated: mk("GET", "/v3/catalog/related"),

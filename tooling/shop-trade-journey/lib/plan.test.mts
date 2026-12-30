@@ -3,12 +3,14 @@ import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { CASES } from "./cases.mts";
 import { capAmoy, MAX_GWEI } from "./fees.mts";
-import { forecastText, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
+import { forecastText, leavesOut, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
 import { whyStop } from "./mode.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { costBy, planOf, relayCalls, SENDS, shortOf, type Price, type Start, type Wallet } from "./plan.mts";
+import { costBy, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, type Price, type Start, type Wallet } from "./plan.mts";
+import type { Scenario } from "./scenarios.mts";
 
-const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, ended: 1, allows: {}, ...more });
+const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, estates: 1, ended: 1, allows: {}, ...more });
 const both = (a: Partial<Wallet> = {}, b: Partial<Wallet> = {}): Start => ({ Amoy: { A: wallet(a), B: wallet(b) }, Sepolia: { A: wallet(a), B: wallet(b) } });
 const TARGET = { Amoy: { gas: parseEther("0.15"), mana: parseEther("3") }, Sepolia: { gas: parseEther("0.05"), mana: parseEther("3") } };
 const casesOf = (ids: string) => ids.split(" ").map((id) => CASES.find((s) => s.id === id)!);
@@ -95,6 +97,47 @@ describe("the plan", () => {
     assert.deepEqual(sent("UC-30a UC-30b"), ["UC-30a use case: A, claim"]);
     // The one that was claimed can be used again.
     assert.deepEqual(sent("UC-30a UC-31a", both({ tokens: 0 }, { tokens: 0 })), ["UC-30a use case: A, claim", "UC-31a use case: A, transfer a LAND"]);
+  });
+  it("counts the Estate that the other wallet has to give, and starts nothing when neither has one", () => {
+    const estates = (a: number, b: number) => both({ estates: a }, { estates: b });
+    for (const id of ["UC-44d", "UC-44e"]) {
+      const own = sent(id, estates(1, 0));
+      assert.deepEqual(sent(id, estates(0, 1)), [`${id} setup: B, transfer a LAND`, ...own], id);
+      assert.deepEqual([sent(id, estates(0, 0)), !!plan(id, estates(0, 0))[0]!.cant], [[], true], id);
+    }
+    // It comes back in UC-44e, and is B's after UC-25b.
+    assert.equal(sent("UC-44e UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 0);
+    assert.equal(sent("UC-25b UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 1);
+  });
+  it("reads who has an Estate for all that starts from one, and for nothing else", () => {
+    const unread = both({ estates: undefined }, { estates: undefined });
+    for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/an Estate/.test(plan(id, unread)[0]!.cant ?? ""), WITH_ESTATES.includes(id), id);
+  });
+  it("turns the Rentals contract off for Estates first, and leaves it as it was, whatever it is for LANDs", () => {
+    const does = (allows: Wallet["allows"]) => plan("UC-44d", both({ allows })).flatMap((e) => e.sends.map((t) => `${e.id.split(",")[0]} ${t.part}: ${t.does}`));
+    const own = ["UC-44d use case: Lets the Rentals contract hold its Estates", "UC-44d use case: Takes its rental listing down"];
+    for (const holds of [true, false]) {
+      assert.deepEqual(does({ holds, holdsEstates: true }), ["UC-44d setup: Stops letting the Rentals contract hold its Estates", ...own]);
+      assert.deepEqual(does({ holds }), [...own, "end cleanup: Stops letting the Rentals contract hold its Estates, as before"]);
+    }
+    assert.ok(sent("UC-28a", both({ allows: { holdsEstates: true } })).every((t) => !t.includes("setup")));
+    assert.match(plan("UC-44d")[0]!.signs[0]!.lets, /that Estate .*30 days/);
+  });
+  it("starts nothing, and tops nobody up, for what waits for a LAND that no other frees", () => {
+    const poor = both({ gas: 0, mana: 0, tokens: 0, ended: 0 }, { gas: 0, mana: 0, tokens: 0 });
+    for (const id of ["UC-31a", "UC-30b"]) assert.deepEqual([sent(id, poor), !!plan(id, poor)[0]!.cant, plan(id, poor)[0]!.moves], [[], true, []], id);
+    // The next one still needs all of it.
+    const rented = both({ gas: 0, mana: 0, tokens: 0 }, { gas: 0, mana: 0, tokens: 0 });
+    const [alone, after] = [plan("UC-30b", rented)[0]!, plan("UC-31a UC-30b", rented)[1]!];
+    assert.deepEqual([after.sends, after.moves], [alone.sends, alone.moves]);
+    assert.deepEqual(["A", "B"].map((x) => alone.sends.some((t) => t.gives?.to === x)), [true, true]);
+  });
+  it("leaves out what waits, but not for what one before it may free", async () => {
+    const none = { origin: "https://shop.example", wallets: { A: "0xa", B: "0xb" } } as unknown as Asked;
+    const [freed] = casesOf("UC-31a") as [Scenario];
+    const asks = (more: Partial<Scenario>) => leavesOut({ ...freed, pending: async (_, { gas }) => (gas ? "a LAND" : null), ...more }, none);
+    assert.deepEqual([await asks({}), await asks({ mayBeFreed: undefined })], [null, "a LAND"]);
+    assert.deepEqual([await asks({ sends: undefined, blocked: "an Estate" }), await asks({ sends: undefined }), await asks({ mayBeFreed: undefined, pending: undefined })], ["it waits for an Estate", "it sends nothing", null]);
   });
   it("counts an emote of another collection as nothing to sell later", () =>
     assert.deepEqual(sent("UC-01l UC-20a", both({ tokens: 0, allows: { store: true } })).at(-2), "UC-20a setup: B, transfer"));
@@ -194,6 +237,24 @@ it("a plan goes by each testnet's own limit", async (t) => {
   const at = (id: number, target: (typeof TARGET)["Amoy"]) => ({ chain: chain(id), target, maxGas: 1, maxBatchGas: 1 });
   const [who, contract] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
   const asked: Asked = { origin: "https://testnet.example.com", item: { contract, itemId: "0" } as Asked["item"], wallets: { A: who, B: who, "the treasury": who, "the relay": null }, at: { Amoy: at(80002, TARGET.Amoy), Sepolia: at(11155111, TARGET.Sepolia) } };
-  assert.deepEqual([(await readNow(asked, AMOY)).read.maxGwei, (await readNow(asked, SEPOLIA)).read.maxGwei], [130, 10]);
-  assert.deepEqual([(await readNow(asked, SEPOLIA)).start.Sepolia.A.ended, (await readNow(asked, AMOY)).start.Amoy.A.ended], [1, 0]);
+  assert.deepEqual([(await readNow(asked, AMOY, [])).read.maxGwei, (await readNow(asked, SEPOLIA, [])).read.maxGwei], [130, 10]);
+  assert.deepEqual([(await readNow(asked, SEPOLIA, [])).start.Sepolia.A.ended, (await readNow(asked, AMOY, [])).start.Amoy.A.ended], [1, 0]);
+});
+
+it("a plan asks the Shop for Estates only when a use case starts from one", async (t) => {
+  let estates = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    if (!String(url).toLowerCase().includes(SEPOLIA_ESTATES)) return Response.json({ data: String(url).includes("rentals-listings") ? { results: [] } : [] });
+    estates++;
+    return new Response(null, { status: 503 });
+  });
+  // The Rentals contract may hold the Estates, and not the LANDs.
+  const readContract = async ({ address, functionName, args }: { address: string; functionName: string; args: string[] }) => (functionName === "isApprovedForAll" ? address === SEPOLIA_ESTATES && args[1] === SEPOLIA_RENTALS : 0n);
+  const chain = { chain: { id: 11155111 }, getBalance: async () => 0n, readContract, getBlock: async () => ({ baseFeePerGas: 0n }), estimateMaxPriorityFeePerGas: async () => 0n } as never;
+  const who = `0x${"aa".repeat(20)}` as const;
+  const asked = { origin: "https://testnet.example.com", item: { contract: who, itemId: "0" }, wallets: { A: who, B: who, "the treasury": who, "the relay": null }, at: { Sepolia: { chain, target: TARGET.Sepolia, maxGas: 1, maxBatchGas: 1 } } } as unknown as Asked;
+  const { A } = (await readNow(asked, SEPOLIA, casesOf("UC-31a"))).start.Sepolia;
+  assert.deepEqual([estates, "estates" in A, A.allows.holds, A.allows.holdsEstates, A.others], [0, false, false, true, 0]);
+  await assert.rejects(readNow(asked, SEPOLIA, casesOf("UC-31a UC-44e")), /the Shop doesn't say/);
+  assert.ok(estates > 0);
 });

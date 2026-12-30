@@ -107,7 +107,7 @@ export function StoreAudienceTiles({
                     {
                       m: chunk => (
                         <>
-                          <ShopManaMark network="ethereum" size={12} />
+                          <ShopManaMark network="ethereum" size={12} tip={false} />
                           {chunk}
                         </>
                       )

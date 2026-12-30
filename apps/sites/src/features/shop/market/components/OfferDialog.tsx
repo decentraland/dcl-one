@@ -30,9 +30,9 @@ import { approvalPending, parseTypedMana, readManaAllowance, readManaBalance, ty
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
 import { approveBid, DEFAULT_BID_DAYS, isBidExpired, isBidTrade, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OffersUnreadError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, type OfferTerms } from "../purchase/offerAllowance";
-import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput, manaNetwork } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../pages/tokenActionUi";
 import { CancelOfferDialog } from "./CancelOfferDialog";
-import { LoadFailure, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
+import { LoadFailure, manaNetworkOf, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
 import { OpenOffer } from "./OpenOffer";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -343,7 +343,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
         // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
         const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
-        if (declined(e) && stays) throw new Error("You declined the offer in your wallet, so it wasn't sent. The authorization stays.", { cause: e });
+        if (declined(e) && stays) throw new Error("You didn't sign the offer, so it wasn't sent. The authorization stays.", { cause: e });
         if (part === "authorize") {
           // Whatever stopped this press, the one sent before is over only when its record is.
           const out = isTxPending(e) ? e : account && approvalPending(chainId, account, marketplace) ? pending : null;
@@ -444,7 +444,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   </Alert>
                 ) : (
                   <Alert tone="info" data-testid="shop-offer-needs-wallet">
-                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetwork(chainId)} /> from a web3 wallet, which also pays the network fee.
+                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetworkOf(chainId)} /> from a web3 wallet, which also pays the network fee.
                   </Alert>
                 ),
               action: session.kind !== "web2" && host?.onConnectWallet ? { label: "Connect a wallet", onClick: () => host.onConnectWallet?.() } : undefined,
@@ -479,7 +479,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
             : at !== null
             ? {
                 kind: "complete",
-                network: manaNetwork(chainId),
+                network: manaNetworkOf(chainId),
                 settingsHref: shopPath("settings"),
                 busy: busy ? sendingLead(sendingNow, asks, chainLabel(chainId)) : rereading ? "Checking your MANA authorization…" : undefined,
                 reading: rereading,
@@ -491,7 +491,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
               }
             : {
                 kind: "form",
-                network: manaNetwork(chainId),
+                network: manaNetworkOf(chainId),
                 price,
                 priceInUsd: manaInUsd(amount, rate),
                 onPrice: (typed) => {
@@ -507,12 +507,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   setExpiresAt(day);
                 },
                 expiresAtError: invalidDate,
+                failed: !!failure,
                 status: (
                   <>
-                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId)) } : failure} /> : null}
+                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId), { cause: (failure.error as { cause: unknown }).cause }) } : failure} /> : null}
                     {balance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void balance.refetch()}>
                             Try again
@@ -523,7 +525,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : terms.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void terms.refetch()}>
                             Try again
@@ -534,7 +537,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : allowance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void allowance.refetch()}>
                             Try again
@@ -545,7 +549,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : estate.retry ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={estate.retry}>
                             Try again

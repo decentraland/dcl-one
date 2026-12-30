@@ -5,7 +5,9 @@ import { encodeFunctionResult, keccak256, parseAbi, toFunctionSelector, type Abi
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { resetHeadsForTests } from "@web-core/shop-rpc";
 import { RpcError, setRpcTransport } from "../lib/rpc";
+import type { ReceiptLog } from "../lib/tx";
 import { TurnTakenError, type Turn } from "./lock";
 import type { RecordStore, SendRecord } from "./records";
 import type { SignableTransaction, TransactionSigner } from "./thirdweb";
@@ -31,7 +33,7 @@ export type FakeChain = {
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
   estimate: (call: ChainCall) => bigint;
   /** `price`: null when the node leaves it out of the receipt. */
-  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint | null; block: bigint }>;
+  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint | null; block: bigint; logs?: ReceiptLog[] }>;
   /** What eth_sendRawTransaction does with a raw transaction: answer its hash, or throw. */
   broadcast: (raw: Hex) => Hex;
   /** Every method asked, in order. */
@@ -69,6 +71,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 
 /** Installs `chain` as the RPC; the returned function restores the previous transport. */
 export function installChain(chain: FakeChain): () => void {
+  resetHeadsForTests({ receipts: true });
   return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
     if (chain.delay) await new Promise((r) => setTimeout(r, chain.delay));
@@ -102,7 +105,7 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_getTransactionReceipt": {
         const receipt = chain.receipts.get((params[0] as string).toLowerCase());
         return receipt
-          ? { transactionHash: params[0], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), ...(receipt.price !== null ? { effectiveGasPrice: hex(receipt.price) } : {}) }
+          ? { transactionHash: params[0], logs: receipt.logs ?? [], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), ...(receipt.price !== null ? { effectiveGasPrice: hex(receipt.price) } : {}) }
           : null;
       }
       case "eth_sendRawTransaction": {
@@ -123,6 +126,15 @@ export function scriptCall<const abi extends Abi>(chain: FakeChain, to: string, 
   const item = (abi as readonly { type: string; name?: string }[]).find((i) => i.type === "function" && i.name === functionName)!;
   const selector = toFunctionSelector(item as never);
   chain.calls.set(`${to.toLowerCase()}:${selector}`, encodeFunctionResult({ abi, functionName, result } as never));
+}
+
+const TOKEN_READS = parseAbi(["function ownerOf(uint256) view returns (address)", "function isApprovedForAll(address, address) view returns (bool)", "function getApproved(uint256) view returns (address)"]);
+
+/** Scripts every token of `collection` as `seller`'s, who lets any marketplace take it, or none with `sells` off. */
+export function scriptSeller(chain: FakeChain, collection: string, seller: string, { sells = true }: { sells?: boolean } = {}): void {
+  scriptCall(chain, collection, TOKEN_READS, "ownerOf", seller);
+  scriptCall(chain, collection, TOKEN_READS, "isApprovedForAll", sells);
+  scriptCall(chain, collection, TOKEN_READS, "getApproved", `0x${"0".repeat(40)}`);
 }
 
 export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);

@@ -11,7 +11,8 @@ import { shopCartDrawer } from "@shop/cart/drawer";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceOn } from "../../market/testing-flags";
-import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type HarnessProps, type SessionKind } from "../fixtures";
+import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type HarnessProps, type SessionKind } from "../fixtures";
+import { RESOLD_OTHERWISE, unifiedListingToItem, type UnifiedListingRaw } from "@shop/discovery/api";
 import { toCatalogItem, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { rarityCardPalette, rarityColor } from "@shop/discovery/lib/rarity";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -124,6 +125,14 @@ describe("an item on Ethereum, which only its owners sell", () => {
     expect(screen.getByTestId("card-nfs")).toHaveTextContent("Not for Sale");
     await settle();
     expect(reads()).toEqual([]);
+  });
+
+  it("says nothing of the price of a copy that isn't on sale in MANA, by its row or by its own read, rather than Not for Sale", async () => {
+    const reads = cards([onEthereum({ resaleFromWei: RESOLD_OTHERWISE }), onEthereum({ itemId: "7" })], { data: [{ ...ethereumRow("7", "Hat", 60), minListingPriceCurrency: "USD" }], total: 1 });
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    await settle();
+    expect(screen.getAllByTestId("card")).toHaveLength(2);
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
   });
 
   it("says Not for Sale once the read answers that no copy is, and nothing of its price when the read fails", async () => {
@@ -298,6 +307,18 @@ describe("the card's creator line", () => {
     );
     expect(screen.getByTestId("creator-display")).toHaveTextContent("Studio Nacho");
     expect(screen.getByTestId("creator-ava-letter")).toHaveTextContent("S");
+  });
+});
+
+describe("the card's badges", () => {
+  it.each<[string, UnifiedListingRaw, string[]]>([
+    ["a wearable", PRIMARY_WEARABLE, []],
+    ["a smart wearable", { ...PRIMARY_WEARABLE, isSmart: true }, ["Smart"]],
+    ["an emote that plays once", { ...STORE_EMOTE, emoteLoop: false }, ["Play once"]],
+    ["an emote that loops", { ...STORE_EMOTE, emoteLoop: true }, ["Play loop"]],
+  ])("%s, from the row the grid reads", (_, row, badges) => {
+    card(unifiedListingToItem(row, false));
+    expect([screen.queryByTestId("chip-smart")?.textContent, screen.queryByTestId("chip-play-mode")?.title].filter(Boolean)).toEqual(badges);
   });
 });
 

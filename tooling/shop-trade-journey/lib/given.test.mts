@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { maxUint256 } from "viem";
-import { polygonAmoy } from "viem/chains";
+import { polygonAmoy, sepolia } from "viem/chains";
 import { startsWith } from "./case.mts";
+import { SEPOLIA_ESTATES } from "./contracts.mts";
 import type { Context, Person } from "./scenarios.mts";
-import { noGas, offered, onSale } from "./given.mts";
+import { holds, noGas, offered, onSale } from "./given.mts";
 
 const person = (name: string) => ({ name, wallet: { sent: [] as string[] } });
 const context = (gas: boolean) => ({ gas, a: person("A"), b: person("B"), item: {} }) as never;
@@ -35,6 +36,31 @@ describe("what a case starts from", () => {
   });
 });
 
+describe("a token that someone holds, in a run that sends nothing", () => {
+  const [A, B] = [`0x${"a".repeat(40)}`, `0x${"b".repeat(40)}`];
+  const collection = `0x${"1".repeat(40)}`;
+  /** `free`: what the Shop shows each to hold. `has`: how many the chain says that A holds. */
+  const given = async (t: TestContext, free: Record<string, string>, has: bigint) => {
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const owner = new URL(url).searchParams.get("owner")!;
+      return Response.json({ data: free[owner] ? [{ nft: { contractAddress: collection, tokenId: free[owner], owner }, order: null }] : [] });
+    });
+    const window = (name: string, address: string) => ({ name, address, wallet: { holds: true, reads: [] }, page: { route: async () => {} } });
+    const chain = { chain: polygonAmoy, readContract: async ({ functionName, args }: { functionName: string; args: [bigint] }) => (functionName === "balanceOf" ? has : free[A] === String(args[0]) ? A : B) };
+    const c = { gas: false, sites: "https://testnet.example.com", item: { contract: collection }, a: window("A", A), b: window("B", B), chain } as unknown as Context;
+    let got: unknown;
+    const said = await holds(c, c.a, (token) => (got = token)).run({} as never);
+    return [said, (got as { tokenId: string }).tokenId];
+  };
+  it("is its own where it holds one", async (t) => assert.match((await given(t, { [A]: "7", [B]: "8" }, 1n)).join(), /^It is .*,7$/));
+  it("is one of the other's where the chain says that it holds none, and the step tells", async (t) => {
+    assert.match((await given(t, { [B]: "8" }, 0n)).join(), /^A holds none, so this run's windows see it hold .* which is B's,8$/);
+  });
+  it("isn't made up where the Shop hides those it holds", async (t) => {
+    await assert.rejects(given(t, { [B]: "8" }, 2n), /the chain says that A holds 2, and the Shop shows none that is free/);
+  });
+});
+
 describe("startsWith, in a run that sends nothing", () => {
   const c = (allowed: bigint) => ({ gas: false, item: {}, chain: { chain: polygonAmoy, readContract: async () => allowed } }) as unknown as Context;
   const starts = (allowed: bigint, on: boolean) => startsWith(c(allowed), person("A") as unknown as Person, { what: "MANA", for: `0x${"1".repeat(40)}` }, on);
@@ -42,5 +68,27 @@ describe("startsWith, in a run that sends nothing", () => {
     assert.deepEqual([await starts(maxUint256, true), await starts(0n, false)], ["The permission is on", "The permission is off"]);
     for (const some of [0n, 5n]) await assert.rejects(starts(some, true), /the permission isn't fully on/);
     for (const some of [maxUint256, 5n]) await assert.rejects(starts(some, false), /the permission isn't fully off/);
+  });
+});
+
+describe("an Estate that A holds, in a run that sends", () => {
+  const [A, B] = [`0x${"a".repeat(40)}`, `0x${"b".repeat(40)}`];
+  /** `has`: each one's Estates, with how many parcels. It gives the one that the use case starts from, and what was sent. */
+  const starts = async (t: TestContext, has: Record<string, [string, number][]>) => {
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url.includes("/bids")) return Response.json({ data: { results: [] } });
+      const owner = new URL(url).searchParams.get("owner")!;
+      return Response.json({ data: (has[owner] ?? []).map(([tokenId, size]) => ({ nft: { tokenId, owner, data: { estate: { size } } }, order: null })) });
+    });
+    const sent: object[] = [];
+    const window = (name: string, address: string) => ({ name, address, wallet: { sent: [], sendOwn: async (tx: object) => void sent.push(tx) } });
+    const c = { gas: true, sites: "https://testnet.example.com", item: { contract: "" }, a: window("A", A), b: window("B", B), chain: { chain: sepolia, readContract: async () => A } } as unknown as Context;
+    let got: { tokenId: string } | undefined;
+    await holds(c, c.a, (token) => (got = token), { contract: SEPOLIA_ESTATES, called: "an Estate" }).run({ note: () => {} } as never);
+    return [got?.tokenId, sent];
+  };
+  it("is its own first one, even with no parcels: nothing is moved before the use case sees that it has none", async (t) => {
+    assert.deepEqual(await starts(t, { [A]: [["1", 0]], [B]: [["2", 3]] }), ["1", []]);
+    assert.deepEqual(await starts(t, { [A]: [["1", 0], ["3", 2]] }), ["1", []]);
   });
 });

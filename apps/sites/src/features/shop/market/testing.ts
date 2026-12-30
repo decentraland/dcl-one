@@ -2,6 +2,7 @@
 // typed-data signatures recover to its address, as a wallet's would), recording every transaction it is
 // asked to send, and an in-memory JSON-RPC answering the reads and receipts those flows make.
 
+import { resetHeadsForTests } from "@web-core/shop-rpc";
 import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, type Abi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -10,7 +11,7 @@ import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import type { Bid } from "@shop/market/lib/api";
-import { LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
@@ -100,12 +101,36 @@ export const STALL = Symbol("stall");
 /** `block`: the one the call is asked as of, or null for the newest. */
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[], block: number | null) => unknown };
 
+/** A collection whose every token `seller` holds, and lets each of `operators` take. */
+export const heldBy = (seller: string, ...operators: string[]): ContractStub => ({
+  abi: [...ERC721_ABI, ...COLLECTION_V2_ABI],
+  answer: (fn, args) => {
+    const [owner, operator] = args.map((a) => String(a).toLowerCase());
+    if (fn === "ownerOf") return seller;
+    if (fn === "getApproved") return `0x${"0".repeat(40)}`;
+    if (fn === "isApprovedForAll") return owner === seller.toLowerCase() && operators.some((o) => o.toLowerCase() === operator);
+    return 0n;
+  },
+});
+
+/** The marketplace of older orders, with `seller`'s order for each token at `price`, which ends in the year 2096. */
+export const orderedBy = (seller: string, price: bigint, id: Hex = `0x${"01".repeat(32)}`): ContractStub => ({
+  abi: LEGACY_MARKETPLACE_ABI,
+  answer: (_, args) => [id, seller, args[0], price, 4_000_000_000n],
+});
+
+/** MANA of which everyone holds `holds` and lets any contract take `allows`: plenty of both by default. */
+export function manaStub(holds: () => bigint = () => 10n ** 24n, allows: () => bigint = holds): ContractStub {
+  return { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "balanceOf" ? holds() : fn === "allowance" ? allows() : 0n) };
+}
+
 /**
  * The Bid contract holding a legacy `bid` as its row says, or as `held` changes it: at index 3 of the token's `count` bids (4 by
- * default). A count of 3 or less holds it no more.
+ * default). A count of 3 or less holds it no more. Its bidder can pay it.
  */
 export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; price?: bigint; expiresAt?: bigint; count?: bigint } = {}): Record<string, ContractStub> {
   return {
+    [manaToken(bid.chainId).address]: manaStub(),
     [LEGACY_BID[bid.chainId]!.address]: {
       abi: LEGACY_BID_ABI,
       answer: (fn, args) => {
@@ -149,14 +174,15 @@ export function fakeChain(opts: {
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
   /** The token's chain, when `code` is only that chain's. */
   chainId?: ChainId;
-  /** The newest block of the node that answers each time (100 by default), and the block its receipts say they mined in; without it they name none. */
-  head?: () => number;
+  /** The newest block of the node that answers each time (100 by default; anything but a number is answered as it is), and the block its receipts say they mined in; without it they name none. */
+  head?: () => unknown;
   minedIn?: number;
   /** What each transaction logged, by its hash; without it, nothing. */
   logs?: (hash: string) => ReceiptLog[];
   /** The newest block's time, in seconds; without it nobody answers what time it is. */
   time?: number;
 }): () => void {
+  resetHeadsForTests();
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
   for (const hash of opts.nonces?.keys() ?? []) noteSent(hash, sender);
@@ -191,7 +217,10 @@ export function fakeChain(opts: {
       const nonce = opts.nonces.get(hash);
       return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
     }
-    if (method === "eth_blockNumber") return `0x${(opts.head?.() ?? 100).toString(16)}`;
+    if (method === "eth_blockNumber") {
+      const head = opts.head ? opts.head() : 100;
+      return typeof head === "number" ? `0x${head.toString(16)}` : head;
+    }
     if (method === "eth_getBlockByNumber" && opts.time !== undefined) return { timestamp: `0x${opts.time.toString(16)}` };
     const tag = (params as [string, string])[1];
     if (method === "eth_getTransactionCount" && opts.counts && (tag === "latest" || tag === "pending")) return `0x${opts.counts[tag].toString(16)}`;
