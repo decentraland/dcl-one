@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters } from "viem";
 
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
-import { confirmBought, forgetBought, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { confirmBought, forgetBought, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
 import MyItems from "./MyItems";
 
@@ -75,7 +75,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const bought = (token = { contractAddress: HAT, tokenId: "7" }, chainId = 137, account = me) => confirmBought({ kind: "token", ...token, hash: HASH, tradeId: "trade-1" }, account, chainId);
+const bought = (token = { contractAddress: HAT, tokenId: "7" }, chainId = 137, account = me) => (startBuying({ ...token, chainId }, account), confirmBought({ kind: "token", ...token, hash: HASH, tradeId: "trade-1" }, account, chainId));
 const open = (search = "?section=wearables") =>
   render(
     <ShopHarness path="/shop/my-items" entry={`/shop/my-items${search}`} session="web3" host={fixtureHost("web3")} remoteFlags={{ "dapps-shop-marketplace-features": true }}>
@@ -114,6 +114,7 @@ describe("when a token was just bought here and the server's list doesn't have i
     ["what is on sale", "&status=on_sale"],
     ["another network", "&network=ethereum"],
     ["another name", "&search=boots"],
+    ["what it is too", "&rarities=epic"],
     ["the next page", "&page=2"],
   ])("should leave it out of a list of %s", async (_which, search) => {
     server.list = Array.from({ length: 60 }, (_, i) => nft({ contractAddress: HAT, tokenId: `${100 + i}`, name: `Hat ${i}`, owner: me }));
@@ -270,21 +271,37 @@ describe("when a token was just bought here and the server's list doesn't have i
     expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
   });
 
-  it("should leave a list that can have it on another page, once three reads in a row leave it out", async () => {
+  it("should leave a first page that has more after it, once the server has it", async () => {
     server.more = 30;
     bought();
     open();
     await screen.findByText("Just bought");
     server.arrived = [mine];
-    await after(3_100 + 6_100);
-    // One that fails starts the count again.
-    server.down = true;
-    await after(12_100);
-    server.down = false;
-    await after(24_100 + 30_100);
-    expect(screen.getByText("Just bought")).toBeInTheDocument();
-    await after(30_100);
+    await after(3_100);
     expect(screen.queryByText("Just bought")).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it("should say it is slow, and not that it's gone, when the list never gets it", async () => {
+    bought();
+    open();
+    await screen.findByText("Just bought");
+    server.arrived = [mine];
+    await after(11 * 60_000);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    expect(screen.getByTestId("bought-late")).toBeInTheDocument();
+  });
+
+  it("should wait under a filter, and show again without it", async () => {
+    bought();
+    const { unmount } = open("?section=wearables&rarities=epic");
+    await names();
+    server.arrived = [mine];
+    await after(60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    unmount();
+    open();
+    expect(await screen.findByText("Just bought")).toBeInTheDocument();
   });
 
   it.each([
@@ -435,52 +452,34 @@ describe("when the page is opened again after a purchase", () => {
   });
 });
 
-describe("when a purchase was only found done", () => {
-  const found = (settledAt: number, hash = HASH) => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "7", hash, tradeId: null }, me, 137, settledAt);
+describe("when a token's purchase is told", () => {
+  const token = { contractAddress: HAT, tokenId: "7", chainId: 137 };
+  const tell = (hash = HASH) => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "7", hash, tradeId: null }, me, 137);
+  const kept = () => JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1") ?? "[]") as { at: number; hash: string }[];
 
-  it("should show it once the chain says the token is the account's", async () => {
-    found(Date.now() - 30 * 60_000);
-    open();
-    await names();
-    expect(screen.queryByText("Just bought")).toBeNull();
-    holder = me;
-    await after(3_100);
-    expect(screen.getByText("Just bought")).toBeInTheDocument();
+  it.each([
+    ["nobody pressed to buy it here", () => {}],
+    ["it failed after the press", () => (startBuying(token, me), stopBuying(token, me))],
+    ["another account pressed", () => startBuying(token, SELLER)],
+    ["another chain's token was pressed", () => startBuying({ ...token, chainId: 1 }, me)],
+    ["its buyer left and came back since the press", () => (startBuying(token, me), purchasesChangeHands(null, me), purchasesChangeHands(me, null))],
+  ])("should not take it when %s", (_when, before) => {
+    before();
+    expect(tell()).toBe(false);
+    expect(kept()).toEqual([]);
   });
 
-  it("should never show one whose token left the account since", async () => {
-    let answer = () => {};
-    onChain = (method) => (method === "eth_call" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve());
-    holder = SELLER;
-    found(Date.now() - 30 * 60_000);
-    open();
-    await names();
-    await after(1_000);
-    expect(screen.queryByText("Just bought")).toBeNull();
-    await act(async () => answer());
-    await after(100);
-    expect(screen.queryByText("Just bought")).toBeNull();
-    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
-    expect(found(Date.now())).toBe(false);
-  });
-
-  it("should keep its first time when it is told again", () => {
-    bought();
-    const { at } = JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)[0] as { at: number };
+  it("should take it once per press, at its first time", () => {
+    startBuying(token, me);
+    expect(tell()).toBe(true);
+    const { at } = kept()[0]!;
     vi.setSystemTime(Date.now() + 60_000);
-    bought();
-    found(Date.now());
-    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ at })]);
-  });
-
-  it("should not take the place of a newer purchase of the token, nor bring back one that ended", () => {
-    const newer = `0x${"e".repeat(64)}`;
-    confirmBought({ kind: "token", contractAddress: HAT, tokenId: "7", hash: newer, tradeId: null }, me, 137);
-    found(Date.now() - 60_000);
-    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ hash: newer })]);
-    forgetBought({ contractAddress: HAT, tokenId: "7", chainId: 137 }, me);
-    expect(found(Date.now(), newer)).toBe(false);
-    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+    expect(tell()).toBe(false);
+    expect(kept()).toEqual([expect.objectContaining({ at })]);
+    // Nor once it has ended.
+    forgetBought(token, me);
+    expect(tell()).toBe(false);
+    expect(kept()).toEqual([]);
   });
 });
 
@@ -488,7 +487,7 @@ describe("when what was bought is only told by the server", () => {
   it.each([
     ["new copies of an item", () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
     ["a NAME", () => confirmBought({ kind: "name", name: "nacho" }, me, 1), { contractAddress: HAT, tokenId: "9", owner: me, name: "nacho" }],
-    ["a token whose transaction isn't known", () => confirmBought({ kind: "token", contractAddress: HAT, tokenId: "9", hash: null, tradeId: null }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
+    ["a token whose transaction isn't known", () => (startBuying({ contractAddress: HAT, tokenId: "9", chainId: 137 }, me), confirmBought({ kind: "token", contractAddress: HAT, tokenId: "9", hash: null, tradeId: null }, me, 137)), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
   ])("should read the lists again until it has %s, with no row meanwhile", async (_what, buy, token) => {
     buy();
     open();

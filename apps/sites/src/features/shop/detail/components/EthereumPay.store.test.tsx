@@ -3,20 +3,27 @@
 // store this page still holds. The token may have left the account since.
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { parseAbi } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import type { ManaWei } from "@shop/model/money";
 import { resetEthereumPurchasesForTests } from "../../market/ethereum/useEthereumPurchase";
-import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptSeller, TEST_CHAIN, type FakeChain } from "../../market/ethereum/testing";
+import { createEthereumSender } from "../../market/ethereum/sender";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "../../market/ethereum/testing";
 import { purchaseKey } from "../../market/ethereum/venue";
 import { useArrivals } from "../../market/lib/arrivals";
-import { boughtHere, usePurchases } from "../../market/lib/confirmed-sales";
+import { boughtHere, resetConfirmedForTests, usePurchases } from "../../market/lib/confirmed-sales";
 
-const ACCOUNT = `0x${"a1".repeat(20)}`;
+const signer = testSigner();
+const ACCOUNT = signer.address.toLowerCase();
+const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
+const shop = vi.hoisted(() => ({ provider: { request: async () => Promise.reject(new Error("plain request")) }, account: "" }));
+shop.account = ACCOUNT;
 const SELLER = `0x${"b2".repeat(20)}`;
 const HASH = `0x${"0b".repeat(32)}` as const;
 const HALF_HOUR = 30 * 60_000;
@@ -28,10 +35,14 @@ const listing = { ...order, tradeId: null, quoted: order.price, orderId: "order-
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => true, ethereumWalletNow: () => null, holdWallet: () => {} }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({
   ...(await original<object>()),
-  useShopWallet: () => ({ account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host: { provider: () => null } }),
+  useShopWallet: () => shopWallet(),
 }));
 vi.mock("@/data/lib/auth/shop-client", async (original) => ({ ...(await original<object>()), sitesShopClient: () => ({ market: { nfts: async () => ({ data: [], total: 0 }) } }) }));
 
+const host = { provider: () => shop.provider };
+function shopWallet() {
+  return { account: ACCOUNT, session: { kind: "web2", account: ACCOUNT }, host };
+}
 const { default: EthereumPay } = await import("./EthereumPay");
 
 describe("when a new listing is opened of a token the account bought before", () => {
@@ -41,8 +52,9 @@ describe("when a new listing is opened of a token the account bought before", ()
   let settledAt: number;
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
   const after = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const dialog = () => <EthereumPay open subject="This LAND" item={item} token={token} listing={listing} onClose={() => {}} onBought={() => {}} onMyItems={() => {}} env={env} />;
   const open = async (state = "complete") => {
-    render(<EthereumPay open subject="This LAND" item={item} token={token} listing={listing} onClose={() => {}} onBought={() => {}} onMyItems={() => {}} env={env} />, { wrapper });
+    render(dialog(), { wrapper });
     await after(1_000);
     expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", state);
   };
@@ -72,69 +84,70 @@ describe("when a new listing is opened of a token the account bought before", ()
     cleanup();
     restore();
     resetEthereumPurchasesForTests();
+    resetConfirmedForTests();
     vi.useRealTimers();
   });
 
-  it("should show nothing of the one its records tell of, before or after the chain names somebody else", async () => {
-    await open();
-    const { result } = page();
-    // Not read yet: whose it is isn't known.
-    expect(result.current).toEqual([expect.objectContaining({ hash: HASH, at: settledAt, standing: "unchecked" })]);
-    expect(boughtHere(result.current, token, ACCOUNT)).toBeUndefined();
-    await after(3_100);
-    expect(boughtHere(result.current, token, ACCOUNT)).toBeUndefined();
-    scriptSeller(chain, token.contractAddress, SELLER);
-    await after(60_000);
-    expect(result.current).toEqual([]);
-  });
+  const nothingKept = () => {
+    expect(page().result.current).toEqual([]);
+    expect(said()).toBe(0);
+  };
 
-  it("should not bring it back from the store the page still holds", async () => {
+  it("should take nothing for new when its records tell of it, nor from the store this page still holds", async () => {
     await open();
-    scriptSeller(chain, token.contractAddress, SELLER);
-    const { result } = page();
-    await after(3_100);
-    expect(result.current).toEqual([]);
+    nothingKept();
     cleanup();
     await open();
-    expect(renderHook(() => usePurchases()).result.current).toEqual([]);
+    nothingKept();
   });
 
-  it("should wait for the chain when another tab learned how it ended, while this one didn't know", async () => {
+  it("should take nothing for new when another tab learned how it ended, while this one didn't know", async () => {
     onItsWay();
     record({});
     await open("unconfirmed");
     cleanup();
     record({ outcome: "success", block: "1", settledAt });
     await open();
-    expect(said()).toBe(0);
-    const { result } = page();
-    expect(result.current).toEqual([expect.objectContaining({ hash: HASH, at: settledAt, standing: "unchecked" })]);
-    await after(3_100);
-    expect(boughtHere(result.current, token, ACCOUNT)).toBeUndefined();
-    scriptSeller(chain, token.contractAddress, SELLER);
-    await after(60_000);
-    expect(result.current).toEqual([]);
-    expect(said()).toBe(0);
+    nothingKept();
   });
 
-  it("should show at once one that goes through while the dialog follows it", async () => {
+  it("should take nothing for new when it was sent before a reload and goes through now", async () => {
     onItsWay();
     record({ sentAt: Date.now() });
     await open("sending");
-    expect(said()).toBe(0);
     chain.receipts.set(HASH, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
     chain.minedNonce = 4n;
     await after(20_000);
     expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "complete");
-    expect(boughtHere(page().result.current, token, ACCOUNT)).toMatchObject({ hash: HASH });
-    expect(said()).toBe(1);
+    nothingKept();
   });
 
-  it("should show it once the chain says it is still the account's", async () => {
-    await open();
-    scriptSeller(chain, token.contractAddress, ACCOUNT);
-    const { result } = page();
-    await after(3_100);
-    expect(boughtHere(result.current, token, ACCOUNT)).toMatchObject({ hash: HASH, at: settledAt });
+  it("should show at once one bought in it", async () => {
+    // Nothing was sent before; the listing is on sale, and the account can pay for it.
+    env!.records.write(ACCOUNT, []);
+    chain.time = BigInt(Math.floor(Date.now() / 1000));
+    scriptCall(chain, order.marketplaceAddress, ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, token.contractAddress, 5n, chain.time + 86_400n]);
+    scriptSeller(chain, token.contractAddress, SELLER);
+    scriptCall(chain, manaToken(TEST_CHAIN).address, ERC20_READS, "balanceOf", 10n ** 21n);
+    scriptCall(chain, manaToken(TEST_CHAIN).address, ERC20_READS, "allowance", 0n);
+    const { records, lock, now, sleep } = env!;
+    const send = createEthereumSender({ now, sleep, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, held: () => true });
+    registerBoundSender(shop.provider, (tx, intent, step, live) => send(ACCOUNT, tx, intent, step, live), () => TEST_CHAIN);
+    const broadcast = chain.broadcast;
+    chain.broadcast = (raw) => {
+      const hash = broadcast(raw) as `0x${string}`;
+      chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce += 1n;
+      chain.pendingNonce += 1;
+      return hash;
+    };
+    render(dialog(), { wrapper });
+    await after(2_000);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
+    await after(20_000);
+    expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "complete");
+    expect(boughtHere(page().result.current, token, ACCOUNT)).toMatchObject({ hash: records.read(ACCOUNT).at(-1)!.hash });
+    expect(said()).toBe(1);
   });
 });

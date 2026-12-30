@@ -38,7 +38,7 @@ import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from
 import { TRADE_ASSET } from "../market/lib/trades";
 import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
-import { confirmBought, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
+import { confirmBought, startBuying, purchasesChangeHands, resetConfirmedForTests } from "../market/lib/confirmed-sales";
 import { markListingCancelled } from "../market/lib/dead-listings";
 import { patchManageCaches } from "../seller/lib/manage-cache";
 import type { EvmAddress } from "@shop/model/address";
@@ -1554,7 +1554,7 @@ describe("the slots the item hides", () => {
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
   describe("when the account bought it here and its reads still say its seller has it", () => {
-    const bought = (account: string, chainId = 137) => confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId);
+    const bought = (account: string, chainId = 137) => (startBuying({ contractAddress: COLLECTION, tokenId: TOKEN_ID, chainId }, account), confirmBought({ kind: "token", contractAddress: COLLECTION, tokenId: TOKEN_ID, hash: `0x${"d".repeat(64)}`, tradeId: null }, account, chainId));
     const visit = () => tokenPage({ session: "web3", offers: { kind: "resale" } });
 
     it("should not take the token of another chain at its address for it", async () => {

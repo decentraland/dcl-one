@@ -39,7 +39,7 @@ import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought } from "../../market/lib/confirmed-sales";
+import { confirmBought, startBuying, stopBuying } from "../../market/lib/confirmed-sales";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -189,7 +189,10 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
     buyer.current = wallet.account;
-    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721) ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
+    const buys = land ?? current.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
+    const token = buys?.tokenId ? { chainId, contractAddress: buys.contractAddress, tokenId: buys.tokenId } : null;
+    if (token) startBuying(token, wallet.account);
+    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: buys ?? null, spender: marketplaceForTrade({ contract: current.contract, chainId })?.address ?? null };
     try {
       const hash = await buyTradeWithMana({
         provider,
@@ -208,7 +211,10 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
       // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
       // and for the dialog opened again alike. One still confirming is read again once it ends.
-      if (failure.kind === "error") fee.reread();
+      if (failure.kind === "error") {
+        fee.reread();
+        if (token) stopBuying(token, asked.buyer);
+      }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.

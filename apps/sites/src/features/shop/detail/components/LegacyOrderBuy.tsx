@@ -46,7 +46,7 @@ import {
 import { useShopServices } from "../../checkout/services";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought } from "../../market/lib/confirmed-sales";
+import { confirmBought, startBuying, stopBuying } from "../../market/lib/confirmed-sales";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -180,6 +180,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress }));
     let sent: string | null = null;
     buyer.current = wallet.account;
+    startBuying({ chainId, contractAddress, tokenId }, wallet.account);
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
       const hash = await executeLegacyOrder({
@@ -201,7 +202,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
       // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
       // and for the dialog opened again alike. One still confirming is read again once it ends.
-      if (failure.kind === "error") fee.reread();
+      if (failure.kind === "error") {
+        fee.reread();
+        stopBuying({ chainId, contractAddress, tokenId }, asked.buyer);
+      }
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.

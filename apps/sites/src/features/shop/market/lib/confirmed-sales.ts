@@ -39,8 +39,8 @@ const KEPT_FOR_MS = 24 * 60 * 60_000;
 /** The public facts it takes to ask again after a reload: no answer, and nothing anyone signed. */
 const BOUGHT_KEY = "dcl-shop-bought:v1";
 let purchases: readonly Purchase[] | null = null;
-/** The transactions of the purchases that ended here, by account: none is ever taken for a new one. */
-const over = new Set<string>();
+/** The tokens a dialog of this page is buying, by account, from the buyer's press until that purchase ends. */
+const buying = new Set<string>();
 /** Who is signed in; undefined while no page has said. */
 let holder: string | null | undefined;
 
@@ -113,33 +113,35 @@ function writePurchases(next: readonly Purchase[]): void {
   notify();
 }
 
-const overKey = (account: string, hash: string) => `${account.toLowerCase()}|${hash.toLowerCase()}`;
+const buyKey = (token: Token & { chainId: number }, account: string) => `${account.toLowerCase()}|${tokenKey(token)}`;
+
+/** The buyer pressed to buy the token: what this page then sees go through is new. */
+export const startBuying = (token: Token & { chainId: number }, account: string): void => void buying.add(buyKey(token, account));
+
+/** The purchase failed, or it isn't known how it ended: what is found of it later isn't. */
+export const stopBuying = (token: Token & { chainId: number }, account: string): void => void buying.delete(buyKey(token, account));
 
 /**
- * `account` bought `goal`: My items asks for it until its reads have it. `settledAt`: when it had gone through, for one that
- * was only found done: it may have been sold since, so it's shown once the chain says it is still the account's. Answers
- * whether it is kept.
+ * `account` bought `goal`: My items asks for it until its reads have it. A token is taken once per press on this page
+ * (`startBuying`): one found done after a reload, or that another tab sent, may have been sold since. Answers whether it is kept.
  */
-export function confirmBought(goal: Goal, account: string, chainId: number, settledAt?: number): boolean {
+export function confirmBought(goal: Goal, account: string, chainId: number): boolean {
   const [id, owner, now] = [goalId(goal, chainId), account.toLowerCase(), Date.now()];
   // One that ends after its buyer left is theirs to find: nothing of it is kept here.
   if (holder !== undefined && holder !== owner) return false;
-  if (goal.kind === "token" && goal.hash && over.has(overKey(owner, goal.hash))) return false;
+  if (goal.kind === "token" && !buying.delete(buyKey({ ...goal, chainId }, owner))) return false;
   const mine = readPurchases().filter((p) => p.account === owner);
   const before = mine.find((p) => p.id === id);
-  // The one kept is this same purchase, whose time never moves, or a later one of the token than one only found done.
-  if (before?.kind === "token" && ((before.hash !== null && before.hash === (goal as typeof before).hash) || settledAt !== undefined)) return true;
   // Two purchases of one item are waited for together.
   const copies = goal.kind === "copies" && before?.kind === "copies" ? { copies: goal.copies + before.copies } : {};
   if (goal.kind === "token") changes.delete(keyOf(goal));
-  writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at: settledAt ?? now, until: now + CONFIRMED_FOR_MS, standing: settledAt === undefined ? "done" : "unchecked", late: false }]);
+  writePurchases([...mine.filter((p) => p.id !== id), { ...goal, ...copies, id, account: owner, chainId, at: now, until: now + CONFIRMED_FOR_MS, standing: "done", late: false }]);
   return true;
 }
 
 export function forgetPurchases(ids: readonly string[]): void {
   const now = readPurchases();
   const left = now.filter((p) => !ids.includes(p.id));
-  for (const p of now) if (ids.includes(p.id) && p.kind === "token" && p.hash) over.add(overKey(p.account, p.hash));
   if (left.length !== now.length) writePurchases(left);
 }
 
@@ -152,6 +154,7 @@ export function updatePurchase(id: string, patch: Partial<Pick<Purchase, "standi
 /** Who is signed in now, and who was: on a sign-out or another account, what the last one bought here is no longer kept. */
 export function purchasesChangeHands(account: string | null, before: string | null): void {
   holder = account?.toLowerCase() ?? null;
+  if (before && before.toLowerCase() !== holder) buying.clear();
   if (before && before.toLowerCase() !== holder) forgetPurchases(readPurchases().filter((p) => p.account === before.toLowerCase()).map((p) => p.id));
 }
 
@@ -247,7 +250,7 @@ function subscribe(listener: () => void): () => void {
 export function resetConfirmedForTests(): void {
   changes.clear();
   cancelled.clear();
-  over.clear();
+  buying.clear();
   writePurchases([]);
   purchases = null;
   holder = undefined;

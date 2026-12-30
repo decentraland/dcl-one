@@ -2,7 +2,8 @@
 import "../../test-setup";
 // Buy now's dialog over the cart's own fakes (checkout/demo): the screens upstream's BuyModal shows, and that the
 // purchase goes through the cart's checkout without ever touching the buyer's cart.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { resetConfirmedForTests, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -146,6 +147,7 @@ const leaving = () => {
 };
 
 describe("the dialog on a resale, which only MANA pays", () => {
+  afterEach(() => resetConfirmedForTests());
   const RESALE: DemoLine = { offer: (x) => wearableResale(x), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket", rarity: "epic", category: "wearable" };
   const buyResale = (session: "web2" | "web3", wei: bigint, opts: Opts = {}) => {
     onTestFinished(marketplaceOn());
@@ -176,6 +178,8 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(authorizations(demo)).toHaveLength(0);
     // The buyer's own cart never held it.
     expect(demo.cart.getSnapshot().lines).toEqual([]);
+    // My items has it at once.
+    expect(renderHook(() => usePurchases()).result.current).toEqual([expect.objectContaining({ kind: "token", standing: "done", account: BOOK.buyer.toLowerCase() })]);
   });
 
   /** From `end` on the node says the listing is over: its trade reads `status`, and it is offered no more. */

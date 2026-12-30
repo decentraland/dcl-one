@@ -13,7 +13,6 @@ import { t } from "@shop/discovery/intl";
 import { RARITIES } from "@shop/discovery/lib/rarity";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
 import salesEmptyIllustration from "../../components/empty-art/sales-empty.svg?url";
-import { isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -151,17 +150,6 @@ function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
   }, (page) => page.items.length);
 }
 
-/** Whether a token just bought is one `f` asks for. A sub-category can't be told from here, so none is. */
-function asksFor(f: OwnedFilters, asset: MyAsset): boolean {
-  return (
-    f.status !== "on_sale" &&
-    (f.rarities.length === 0 || (!!asset.rarity && f.rarities.includes(asset.rarity))) &&
-    !f.subCategory &&
-    asset.name.toLowerCase().includes(f.search.trim().toLowerCase()) &&
-    (f.network === "all" || (f.network === "polygon") === isPolygon(asset.chainId))
-  );
-}
-
 function OwnedGrid({
   section,
   owned,
@@ -290,9 +278,11 @@ function OwnedMain({
   const [params] = useSearchParams();
   // One whose kind isn't known yet can be any section's.
   const mine = bought.filter(({ row }) => !row || row.nft.category === CATEGORY[section]);
-  const first = itemsPageIndex(params) === 0;
+  const filtered = status !== "all" || rarities.length > 0 || !!search || !!subCategory || network !== "all";
+  // A filtered list, or a later page, may leave it out for good.
+  const first = !filtered && itemsPageIndex(params) === 0;
   const listed = new Set(owned.current?.items.map(tokenKey));
-  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(tokenKey(row.nft)) && asksFor(filters, toMyAsset(row))) : [];
+  const shown = first ? mine.filter(({ purchase, row }) => purchase.standing === "done" && row && !listed.has(tokenKey(row.nft))) : [];
   const toggleRarity = (r: string) => onFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });
 
   // The chip bar's Clear all clears the chips; the search is not one and stays. The empty panel's clears everything.
@@ -301,7 +291,6 @@ function OwnedMain({
     setTyped("");
     onFilters({ ...noChips, search: "" });
   };
-  const filtered = status !== "all" || rarities.length > 0 || !!search || !!subCategory || network !== "all";
 
   const chips = [
     ...(status !== "all" ? [{ key: "status", label: STATUS_LABEL[status], onRemove: () => onFilters({ status: "all" }) }] : []),

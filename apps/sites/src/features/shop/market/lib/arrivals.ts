@@ -25,9 +25,6 @@ const NODES_AGREE_MS = 2 * 60_000;
 /** How long before a purchase was seen done its copies may have been made. */
 const MINTED_BEFORE_MS = 10 * 60_000;
 
-/** How many reads in a row have to leave a token out of a list whose filters or other pages can explain it. */
-const LISTS_WITHOUT = 3;
-
 type Token = { contractAddress: string; tokenId: string; chainId: number };
 
 const networkOf = (chainId: number) => (isEthereum(chainId as ChainId) ? "ETHEREUM" : "MATIC");
@@ -66,26 +63,25 @@ async function readLists(qc: QueryClient, account: string): Promise<void> {
 }
 
 /**
- * Where a token of `category` stands in the lists on screen: `shown`; `missing` from one that has everything, so it is behind;
- * `elsewhere` when a filter or another page can explain it; `closed` when no list of its kind is on screen, or none was read.
+ * Where a token of `category` stands in the lists on screen: `shown`; `behind`, left out of a first page that has everything;
+ * `onAnother`, left out of a first page that has more after it. `unseen` when no such page is on screen, or none was read: a
+ * filtered list and a later page never show what was just bought.
  */
-function inLists(qc: QueryClient, account: string, p: Token, category: string | undefined): "shown" | "missing" | "elsewhere" | "closed" {
+function inLists(qc: QueryClient, account: string, p: Token, category: string | undefined): "shown" | "behind" | "onAnother" | "unseen" {
   const isLand = category === "parcel" || category === "estate";
   const { items, land } = listsOf(account);
   const its = (query: { queryKey: readonly unknown[] }) => (isLand ? land(query) && query.queryKey[4] === "owned" : items(query) && query.queryKey[2] === category);
-  let found: "missing" | "elsewhere" | "closed" = "closed";
   for (const { queryKey, state } of qc.getQueryCache().findAll({ predicate: its, type: "active" })) {
     const page = state.data as { items?: Token[]; results?: NftResult[]; total: number } | undefined;
     if (!page) continue;
     const tokens: Token[] = page.items ?? (page.results ?? []).map(({ nft }) => nft);
     if (tokens.some((token) => tokenKey(token) === tokenKey(p))) return "shown";
     // The filters and the page are what tells one list's key from another's (myAssetsKey, usePagedList).
-    const [status, rarities, subCategory, search, , network] = isLand ? [] : (queryKey.slice(3) as [string, string[], unknown, string, string, string]);
-    const filtered = !isLand && (status !== "all" || rarities!.length > 0 || !!subCategory || !!search || network !== "all");
-    if (!filtered && queryKey.at(-1) === 0 && tokens.length >= page.total) found = "missing";
-    else if (found === "closed") found = "elsewhere";
+    const [status, rarities, subCategory, search, , network] = isLand ? ["all", [], null, "", "", "all"] : (queryKey.slice(3) as [string, string[], unknown, string, string, string]);
+    if (status !== "all" || rarities.length > 0 || subCategory || search || network !== "all" || queryKey.at(-1) !== 0) continue;
+    return tokens.length >= page.total ? "behind" : "onAnother";
   }
-  return found;
+  return "unseen";
 }
 
 /**
@@ -107,12 +103,12 @@ export function useArrivals(account: string | null, only: Token | null = null, o
   const latest = useRef({ purchases, onArrived });
   latest.current = { purchases, onArrived };
   // Kept over a change of what is asked: a receipt seen once stays seen.
-  const looks = useRef({ receipts: new Map<string, { seen: boolean; without: number }>(), arrived: new Map<string, number>() });
+  const looks = useRef(new Map<string, { seen: boolean; without: number }>());
   useEffect(() => {
     if (!account || asked === "") return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
-    const { receipts, arrived: rounds } = looks.current;
+    const receipts = looks.current;
     const look = async (p: Purchase): Promise<{ category?: string } | null> => {
       const seenBought = p.kind === "token" && p.hash !== null;
       const [arrived, receipt, owner] = await Promise.all([
@@ -154,27 +150,28 @@ export function useArrivals(account: string | null, only: Token | null = null, o
         const found = await Promise.all(open.map(look));
         if (!live) return;
         const arrived = open.filter((_, i) => found[i]);
-        for (const p of open) if (!arrived.includes(p)) rounds.delete(p.id);
+        const unseen = new Set<Purchase>();
         if (arrived.length > 0) {
           const [lists, page] = await Promise.all([said(readLists(qc, account).then(() => true)), only ? said(Promise.resolve(latest.current.onArrived?.())) : null]);
           if (!live) return;
           // Not before what is on screen has it: a list or a page that couldn't be read, or is still behind, would lose it.
-          const shown = arrived.filter((p) => {
-            if (only) return lists && page;
+          const over = arrived.filter((p) => {
+            if (!lists) return false;
+            if (only) return page;
             // No row stands for what isn't a token yet: only the lists have to be read.
-            const at = !lists ? "closed" : p.kind === "token" ? inLists(qc, account, p, found[open.indexOf(p)]!.category) : "elsewhere";
-            const without = at === "elsewhere" ? (rounds.get(p.id) ?? 0) + 1 : 0;
-            rounds.set(p.id, without);
-            return at === "shown" || without >= LISTS_WITHOUT;
+            if (p.kind !== "token") return true;
+            const at = inLists(qc, account, p, found[open.indexOf(p)]!.category);
+            if (at === "unseen") unseen.add(p);
+            return at === "shown" || at === "onAnother";
           });
-          if (shown.length > 0) {
-            for (const p of shown) rounds.delete(p.id);
-            // Those left are asked for again from the start.
-            return forgetPurchases(shown.map((p) => p.id));
-          }
+          // Those left are asked for again from the start.
+          if (over.length > 0) return forgetPurchases(over.map((p) => p.id));
         }
-        // One the server has isn't late, though a list on screen may still be behind.
-        for (const p of open) if (Date.now() >= p.until && !arrived.includes(p)) updatePurchase(p.id, { late: true });
+        for (const p of open.filter((one) => Date.now() >= one.until)) {
+          // The server has it, and no list on screen lacks it.
+          if (unseen.has(p)) forgetPurchases([p.id]);
+          else updatePurchase(p.id, { late: true });
+        }
         if (open.some((p) => Date.now() < p.until)) next(Math.min(Math.max(wait, FIRST_READ_MS / 2) * 2, LAST_READ_MS));
       }, wait);
     };

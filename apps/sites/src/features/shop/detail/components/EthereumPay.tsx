@@ -24,7 +24,7 @@ import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseVie
 import { pageRecords } from "../../market/ethereum/records";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { boughtHere, confirmBought, usePurchases } from "../../market/lib/confirmed-sales";
+import { boughtHere, confirmBought, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { fetchTrade, type Trade } from "../../market/lib/trades";
 import { BoughtName } from "./BoughtName";
 import { justSettled, readsAgainOnOpen, tradeFault, type EthereumListing } from "../lib/ethereumPay";
@@ -203,10 +203,9 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
 
   useLeaveHold(view.mustStayOpen);
   const complete = view.send?.kind === "complete";
-  // Whether this opening saw it being sent. One found done, or after its outcome wasn't known, may be an earlier purchase, of
-  // a token that left the account since.
-  const [followed, setFollowed] = useState(false);
-  if (!followed && view.send?.kind === "sending") setFollowed(true);
+  useEffect(() => {
+    if (account && (view.send?.kind === "failed" || view.send?.kind === "unconfirmed")) stopBuying(token, account);
+  }, [view.send, token, account]);
   // Once per purchase, with the dialog open or closed.
   const bought = useRef<string | null>(null);
   const { txHash } = view;
@@ -215,15 +214,14 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     if (!complete || bought.current === (txHash ?? "unknown")) return;
     bought.current = txHash ?? "unknown";
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
-    if (account) {
+    const record = account ? records.show(account).find(({ hash }) => hash === txHash) : undefined;
+    if (account && record && justSettled(record, Date.now())) {
       const [contractAddress, tokenId] = [token.contractAddress, token.tokenId];
-      const record = records.show(account).find(({ hash }) => hash === txHash);
-      const settledAt = followed && record && justSettled(record, Date.now()) ? undefined : (record?.settledAt ?? record?.sentAt ?? Date.now());
-      const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash: txHash, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId, settledAt);
+      const kept = confirmBought({ kind: "token", contractAddress, tokenId, hash: txHash, tradeId: purchase?.kind === "trade" ? purchase.trade.id : null }, account, token.chainId);
       if (kept && txHash) readBoughtToken(qc, account, token);
-    }
+    } else if (account) stopBuying(token, account);
     onBought();
-  }, [complete, qc, token, onBought, account, txHash, purchase, followed, records]);
+  }, [complete, qc, token, onBought, account, txHash, purchase, records]);
 
   // My items has it from the moment the purchase stands there, and still does once the server's list takes its place.
   const standing = boughtHere(usePurchases(), token, account);
@@ -261,6 +259,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   const usedName = isNameRegistrar(token.contractAddress);
   const pressedWith = useRef<EthereumWallet | null>(null);
   const press = (confirm: () => Promise<boolean>) => {
+    if (account) startBuying(token, account);
     if (usedName && account) pressedWith.current = ethereumWalletNow(account.toLowerCase());
     void confirm();
   };

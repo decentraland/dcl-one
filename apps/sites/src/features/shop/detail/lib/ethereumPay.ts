@@ -41,10 +41,7 @@ export function tradeFault(trade: Trade, listing: EthereumListing, quoted: boole
 /** How long after a purchase settled it is still one that just did. */
 const JUST_SETTLED_MS = 2 * 60_000;
 
-/**
- * Whether a purchase the page saw being sent went through just now. A page that slept, or that learned it from another tab,
- * finds one that may have been sold since: the chain has to say whose it is.
- */
+/** Whether a purchase the page followed went through just now: one that slept, or learns it from another tab, may find it late. */
 export const justSettled = ({ sentAt, settledAt }: Pick<SendRecord, "sentAt" | "settledAt">, now: number): boolean =>
   now - sentAt < UNCONFIRMED_AFTER_MS && now - (settledAt ?? now) < JUST_SETTLED_MS;
 
