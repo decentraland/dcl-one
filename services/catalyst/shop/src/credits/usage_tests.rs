@@ -53,6 +53,16 @@ async fn chain_rpc(
     axum::extract::State(chain): axum::extract::State<SharedChain>,
     axum::Json(req): axum::Json<Value>,
 ) -> axum::Json<Value> {
+    let (req, logs_end) = match crate::chain_index::rpc::log_batch(&req) {
+        Some((logs, end)) => (logs, Some(end)),
+        None => (req, None),
+    };
+    let respond = |answer: Value| {
+        axum::Json(match logs_end {
+            Some(end) => crate::chain_index::rpc::log_batch_answer(answer, Some(end)),
+            None => answer,
+        })
+    };
     let mut c = chain.lock().unwrap();
     let hex = |n: u64| format!("0x{n:x}");
     let parse =
@@ -74,7 +84,7 @@ async fn chain_rpc(
                 parse(&req["params"][0]["toBlock"]),
             );
             if to - from + 1 > c.limit {
-                return axum::Json(
+                return respond(
                     json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": format!("range {} exceeds limit of {}", to - from + 1, c.limit) } }),
                 );
             }
@@ -94,7 +104,7 @@ async fn chain_rpc(
         }
         other => panic!("unexpected {other}"),
     };
-    axum::Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+    respond(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
 }
 
 fn word(n: u128) -> String {

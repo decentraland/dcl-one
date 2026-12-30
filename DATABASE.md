@@ -11504,6 +11504,16 @@ for the first window ending at its height. A narrowed window can leave the
 same `to` for the next window, which reads a fresh opening header. Each
 window reads the closing header at `to` after the logs.
 
+An endpoint can be several nodes, and a node that has not reached the end
+of a range answers `eth_getLogs` with the logs it has and no error. So every
+range the shared client reads (the walks, their lanes and repairs, LAND
+rights and the Credits usage index) goes out as one JSON-RPC batch with
+`eth_getBlockByNumber` of its last block. One node answers a batch, and logs
+without that header are refused: the pass fails and the next one reads the
+same range. An endpoint that refuses batches cannot serve an index. This
+does not detect a gateway that splits one batch over several nodes, nor a
+node that has pruned the logs of blocks it still has.
+
 Each advance records the block it reached, with its hash and time, in
 `shop.chain_checkpoint`. One statement per window upserts the incoming
 point and deletes obsolete points, keeping the incoming height and up to

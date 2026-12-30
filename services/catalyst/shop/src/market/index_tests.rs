@@ -150,6 +150,9 @@ struct FakeChain {
     by_number_parents: Mutex<HashMap<u64, String>>,
     requests: AtomicUsize,
     get_logs: AtomicUsize,
+    /// The highest block of the node that answers `eth_getLogs`: it sends
+    /// the logs it has and no error.
+    logs_node_head: std::sync::atomic::AtomicU64,
     /// Answer eth_getLogs without `blockTimestamp` (the Polygon backends that do).
     strip_timestamps: std::sync::atomic::AtomicBool,
     /// Logs without their `blockHash`, as an endpoint that omits it.
@@ -309,6 +312,7 @@ impl FakeChain {
             by_number_parents: Mutex::new(HashMap::new()),
             requests: AtomicUsize::new(0),
             get_logs: AtomicUsize::new(0),
+            logs_node_head: std::sync::atomic::AtomicU64::new(u64::MAX),
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
             strip_block_hash: std::sync::atomic::AtomicBool::new(false),
             fail_chain_id: std::sync::atomic::AtomicBool::new(false),
@@ -428,6 +432,11 @@ async fn rpc(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::response::Response {
     chain.requests.fetch_add(1, Ordering::SeqCst);
+    // A log read is one request here: its batch adds only the last header.
+    let (body, logs_end) = match crate::chain_index::rpc::log_batch(&body) {
+        Some((logs, end)) => (logs, Some(end)),
+        None => (body, None),
+    };
     match chain.invalid_http_response.load(Ordering::SeqCst) {
         status @ (401 | 403) => return (StatusCode::from_u16(status as u16).unwrap(), axum::Json(json!({
             "jsonrpc":"2.0", "id":body["id"], "error":{"code":-32000,"message":"authentication failed"}
@@ -591,6 +600,13 @@ async fn rpc(
                 *chain.logs.lock() = logs;
                 *chain.fork_from.lock() = fork;
             }
+            let answered = match logs_end {
+                Some(end) => {
+                    let has = end <= chain.logs_node_head.load(Ordering::SeqCst);
+                    crate::chain_index::rpc::log_batch_answer(answered, has.then_some(end))
+                }
+                None => answered,
+            };
             axum::Json(answered).into_response()
         }
     }
@@ -808,6 +824,9 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
             let hits: Vec<Value> = logs
                 .iter()
                 .filter(|l| (from..=to).contains(&hex_u64(&l["blockNumber"])))
+                .filter(|l| {
+                    hex_u64(&l["blockNumber"]) <= chain.logs_node_head.load(Ordering::SeqCst)
+                })
                 .filter(|l| {
                     addresses.contains(&l["address"].as_str().unwrap().to_ascii_lowercase())
                 })
@@ -10421,6 +10440,55 @@ async fn mana_sync_atomic_replay_and_reorg() {
         0
     );
     assert!(pass(&st, &url, &ix).await.published);
+    db.drop().await;
+}
+
+/// The endpoint is several nodes: the one that serves the headers has the
+/// target, the one that serves the logs is behind. Its short answer fails the
+/// pass, so the next one still reads the log it left out.
+#[tokio::test]
+async fn a_log_node_that_is_behind_loses_no_event() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    use super::mana_transfers::{self, ManaTransfersIndex};
+    let event = |block: u64| crate::chain_index::rpc::RpcLog {
+        address: mana_transfers::contract(ChainNet::Matic),
+        topics: vec![
+            mana_transfers::TRANSFER.into(),
+            format!("0x{:0>64}", &ALICE[2..]),
+            format!("0x{:0>64}", &BOB[2..]),
+        ],
+        data: format!("0x{:064x}", 1),
+        block_number: format!("0x{block:x}"),
+        log_index: "0x0".into(),
+        block_timestamp: Some(format!("0x{:x}", time_of(block))),
+        block_hash: None,
+        transaction_hash: Some(format!("0x{block:064x}")),
+    };
+    let chain = FakeChain::new(100, vec![event(90), event(97)], 10_000, 1000);
+    chain.finalized_lag.store(2, Ordering::SeqCst);
+    chain.logs_node_head.store(95, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let state = state_over(db.pool.clone(), &url, index_settings(100, 10_000), false);
+    let index = ManaTransfersIndex {
+        net: ChainNet::Matic,
+    };
+    let stored = || async {
+        sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT (SELECT count(*) FROM shop.mana_transfer), (SELECT last_block FROM shop.chain_cursor WHERE indexer = 'mana_transfers')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let error = try_pass(&state, &url, &index).await.unwrap_err();
+    assert!(format!("{error:#}").contains("returned null"), "{error:#}");
+    assert_eq!(stored().await, (0, Some(-1)), "no block is covered");
+
+    chain.logs_node_head.store(u64::MAX, Ordering::SeqCst);
+    assert!(pass(&state, &url, &index).await.published);
+    assert_eq!(stored().await, (2, Some(98)));
     db.drop().await;
 }
 

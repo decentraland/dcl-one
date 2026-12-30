@@ -1382,8 +1382,20 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
                     ),
                     Some(mut answer) => {
                         answer["jsonrpc"] = json!("2.0");
-                        answer["id"] = request["id"].clone();
-                        let status = answer.get("status").and_then(Value::as_u64).unwrap_or(200);
+                        let status = answer.get("status").and_then(Value::as_u64);
+                        // A gateway refuses a whole batch with one envelope.
+                        answer = match crate::rpc::log_batch(&request) {
+                            Some((logs, end)) if status.is_none() => {
+                                answer["id"] = logs["id"].clone();
+                                let behind = answer["behind"] == json!(true);
+                                crate::rpc::log_batch_answer(answer, (!behind).then_some(end))
+                            }
+                            _ => {
+                                answer["id"] = request["id"].clone();
+                                answer
+                            }
+                        };
+                        let status = status.unwrap_or(200);
                         http(
                             u16::try_from(status).unwrap(),
                             "content-type: application/json\r\n",
@@ -1454,10 +1466,10 @@ async fn rpc_cost_follows_the_sending_source_through_retries_failure_and_cancell
     let scrape = handle.render();
     for sample in [
         r#"catalyst_index_rpc_sends_total{indexer="shared",network="matic",phase="group"} 2"#,
-        r#"catalyst_index_rpc_calls_total{indexer="shared",network="matic",phase="group"} 2"#,
+        r#"catalyst_index_rpc_calls_total{indexer="shared",network="matic",phase="group"} 4"#,
         r#"catalyst_index_rpc_refusals_total{indexer="shared",network="matic",phase="group"} 1"#,
         r#"catalyst_index_rpc_sends_total{indexer="sales",network="matic",phase="solo"} 1"#,
-        r#"catalyst_index_rpc_calls_total{indexer="sales",network="matic",phase="solo"} 1"#,
+        r#"catalyst_index_rpc_calls_total{indexer="sales",network="matic",phase="solo"} 2"#,
         r#"catalyst_index_rpc_refusals_total{indexer="sales",network="matic",phase="solo"} 1"#,
         r#"catalyst_index_rpc_sends_total{indexer="sales",network="matic",phase="close"} 1"#,
         r#"catalyst_index_rpc_calls_total{indexer="sales",network="matic",phase="close"} 2"#,
@@ -1495,6 +1507,75 @@ async fn only_block_limits_can_set_an_explicit_scan_width() {
             .unwrap();
         assert_eq!((upper, requests, reason), (end, 2, cause), "{message}");
         assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+}
+
+/// A node that has not reached the end of the range answers with the logs it
+/// has and no error. Its answer is refused, never narrowed: a shorter range
+/// would commit as if the endpoint had limited it.
+#[tokio::test]
+async fn logs_from_a_node_without_their_last_block_are_refused() {
+    let log = json!({"address": A, "topics": [T0], "data": "0x", "blockNumber": "0x65", "logIndex": "0x0"});
+    let http = crate::http::Outbound::for_tests();
+    for logs in [json!([]), json!([log])] {
+        let (url, seen) = scripted_rpc(vec![
+            json!({"result": logs, "behind": true}),
+            json!({"result": logs}),
+        ])
+        .await;
+        let holds = crate::rpc::Cooldowns::default();
+        let rpc = crate::rpc::Rpc::at(&http, &url).with_cooldowns(&holds);
+        let read = || async {
+            rpc.get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+                .await
+        };
+        assert!(matches!(read().await, Err(RpcError::BlockUnavailable(200))));
+        assert!(holds.until(&url).is_none(), "other walks keep the endpoint");
+        let (found, upper, sent) = read().await.unwrap();
+        assert_eq!(
+            (json!(found.len()), upper, sent),
+            (json!(logs.as_array().unwrap().len()), 200, 1)
+        );
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+}
+
+/// Every other answer that does not prove its range: a result beside an
+/// error or on a failed status, a removed log, one envelope for the batch.
+#[tokio::test]
+async fn an_answer_that_does_not_prove_its_logs_is_refused() {
+    let log = |extra: Value| {
+        let mut log = json!({"address": A, "topics": [T0], "data": "0x", "blockNumber": "0x64", "logIndex": "0x0"});
+        log.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({ "result": [log] })
+    };
+    let http = crate::http::Outbound::for_tests();
+    for refused in [
+        json!({"result": [], "error": {"code": -32000, "message": "backend lost"}}),
+        json!({"result": [], "status": 503}),
+        json!({"result": [], "status": 200}),
+        log(json!({"removed": true})),
+    ] {
+        let (url, _) = scripted_rpc(vec![refused.clone()]).await;
+        let read = crate::rpc::Rpc::at(&http, &url)
+            .get_logs_matching(100, 100, &json!([A]), &json!([T0]))
+            .await;
+        assert!(read.is_err(), "{refused}: {read:?}");
+    }
+    for (time, kept) in [("0x0", None), ("0x5", Some("0x5"))] {
+        let (url, _) =
+            scripted_rpc(vec![log(json!({"blockTimestamp": time, "removed": false}))]).await;
+        let (logs, ..) = crate::rpc::Rpc::at(&http, &url)
+            .get_logs_matching(100, 100, &json!([A]), &json!([T0]))
+            .await
+            .unwrap();
+        assert_eq!(
+            logs[0].block_timestamp.as_deref(),
+            kept,
+            "zero means unknown"
+        );
     }
 }
 

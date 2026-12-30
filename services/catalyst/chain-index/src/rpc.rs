@@ -520,8 +520,7 @@ impl<'a> Rpc<'a> {
         }
     }
 
-    /// Keep filter errors in the envelope for the log reader. Stop an
-    /// eth_getLogs retry loop on a known endpoint failure.
+    /// One call's envelope. Logs are read with [`Rpc::logs_with_end`].
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let rpc = self.jsonrpc(method, 1);
         let (status, answer) = if self.strict_status {
@@ -534,44 +533,102 @@ impl<'a> Rpc<'a> {
             rpc.envelope_with_status(method, params)
                 .await
                 .inspect_err(|e| self.transport_failure(method, e))
-                .map_err(|e| {
-                    if method == "eth_getLogs" {
-                        RpcError::Provider(e)
-                    } else {
-                        RpcError::Transport(format!("{method}: {e}"))
-                    }
-                })?
+                .map_err(|e| RpcError::Transport(format!("{method}: {e}")))?
         };
         if answer.get("result").is_none_or(Value::is_null)
             && let Some(reason) = endpoint_failure(method, status, &answer)
         {
             self.refuse(reason);
-            if method == "eth_getLogs" {
-                // The caller splits filters on an address-limit message.
-                // An endpoint refusal can mention the filter as well, so
-                // only pass the classified reason to that caller.
-                return Err(RpcError::Rpc(reason.message().into()));
-            }
-        }
-        if method == "eth_getLogs" && matches!(status, 504 | 524) {
-            // Preserve explicit filter errors for the range reader. Only
-            // an unclassified gateway timeout counts as log_transport.
-            if answer.get("result").is_none_or(Value::is_null)
-                && let Some(message) = answer.pointer("/error/message").and_then(Value::as_str)
-                && {
-                    let lower = message.to_ascii_lowercase();
-                    explicit_log_range(&lower)
-                        || suggested_range_limit(&lower).is_some()
-                        || is_address_limit(message)
-                }
-            {
-                return Ok(answer);
-            }
-            let error = crate::http::jsonrpc::RpcError::Status(status);
-            self.transport_failure(method, &error);
-            return Err(error.into());
         }
         Ok(answer)
+    }
+
+    /// The logs of one `eth_getLogs` filter, or the refusal's envelope.
+    ///
+    /// An endpoint is often several nodes, and one that has not reached
+    /// `upper` answers with the logs it has and no error. One node answers a
+    /// batch, so the header of `upper` in the same batch shows that the node
+    /// had the whole range. Logs without that header are never accepted.
+    async fn logs_with_end(&self, filter: Value, upper: u64) -> Result<Value, RpcError> {
+        const METHOD: &str = "eth_getLogs";
+        let batch = [
+            crate::http::jsonrpc::request(1, METHOD, json!([filter])),
+            crate::http::jsonrpc::request(
+                2,
+                "eth_getBlockByNumber",
+                json!([format!("0x{upper:x}"), false]),
+            ),
+        ];
+        let (status, answer) = self
+            .jsonrpc(METHOD, batch.len())
+            .batch_with_status(&batch)
+            .await
+            .inspect_err(|e| self.transport_failure(METHOD, e))
+            .map_err(RpcError::Provider)?;
+        let (mut logs, mut end) = (None, None);
+        match answer {
+            Value::Array(items) => {
+                for item in items {
+                    let slot = match item["id"].as_u64() {
+                        Some(1) => &mut logs,
+                        Some(2) => &mut end,
+                        _ => return Err(RpcError::Malformed("unmatched reply to logs".into())),
+                    };
+                    if slot.replace(item).is_some() {
+                        return Err(RpcError::Malformed("repeated reply to logs".into()));
+                    }
+                }
+            }
+            // One envelope refuses the whole batch.
+            refusal => {
+                logs = refusal
+                    .get("error")
+                    .is_some_and(|e| !e.is_null())
+                    .then_some(refusal);
+            }
+        }
+        let mut logs = logs.unwrap_or_else(|| json!({}));
+        if logs.get("error").is_some_and(|e| !e.is_null()) {
+            logs["result"] = Value::Null;
+        }
+        let answered = logs.get("result").is_some_and(|r| !r.is_null());
+        if !answered && let Some(reason) = endpoint_failure(METHOD, status, &logs) {
+            self.refuse(reason);
+            // The caller splits filters on an address-limit message.
+            // An endpoint refusal can mention the filter as well, so
+            // only pass the classified reason to that caller.
+            return Err(RpcError::Rpc(reason.message().into()));
+        }
+        if !(200..300).contains(&status) {
+            // Preserve explicit filter errors for the range reader. Only
+            // an unclassified gateway timeout counts as log_transport.
+            let refused = logs.pointer("/error/message").and_then(Value::as_str);
+            let filter_error = refused.is_some_and(|message| {
+                let lower = message.to_ascii_lowercase();
+                explicit_log_range(&lower)
+                    || suggested_range_limit(&lower).is_some()
+                    || is_address_limit(message)
+            });
+            if answered || matches!(status, 504 | 524) && !filter_error {
+                let error = crate::http::jsonrpc::RpcError::Status(status);
+                self.transport_failure(METHOD, &error);
+                return Err(error.into());
+            }
+        }
+        if answered {
+            let end = end.unwrap_or_default();
+            if end.get("result") == Some(&Value::Null)
+                && end.get("error").is_none_or(Value::is_null)
+            {
+                return Err(RpcError::BlockUnavailable(upper));
+            }
+            if numbered_header(&end["result"], upper).is_none() {
+                return Err(RpcError::Malformed(format!(
+                    "eth_getLogs came without the header of block {upper}"
+                )));
+            }
+        }
+        Ok(logs)
     }
 
     pub async fn head_block(&self) -> Result<u64, RpcError> {
@@ -828,18 +885,18 @@ impl<'a> Rpc<'a> {
                 break;
             }
             requests += 1;
-            let params = json!([{
+            let filter = json!({
                 "fromBlock": format!("0x{from:x}"),
                 "toBlock": format!("0x{upper:x}"),
                 "address": address,
                 "topics": topics,
-            }]);
+            });
             use crate::http::jsonrpc::RpcError as HttpError;
             let mut attempt = observation
                 .as_ref()
                 .map(|o| o.attempt(from, upper, requests));
             let Ok(mut answer) =
-                tokio::time::timeout_at(deadline, self.call("eth_getLogs", params)).await
+                tokio::time::timeout_at(deadline, self.logs_with_end(filter, upper)).await
             else {
                 self.record_refusal("log_transport");
                 break;
@@ -852,8 +909,7 @@ impl<'a> Rpc<'a> {
                     .and_then(|m| m.remove("result"))
                     .filter(|r| !r.is_null())
             {
-                let logs: Vec<RpcLog> = serde_json::from_value(result)
-                    .map_err(|e| RpcError::Rpc(format!("cannot read logs: {e}")))?;
+                let logs = read_logs(result)?;
                 if let Some(attempt) = &mut attempt {
                     attempt.success(logs.len());
                 }
@@ -957,6 +1013,23 @@ impl<'a> Rpc<'a> {
     }
 }
 
+/// The logs of one answer. A log that its node marks as removed belongs to
+/// no block of the chain. Some nodes send a time of zero for an unknown one.
+fn read_logs(result: Value) -> Result<Vec<RpcLog>, RpcError> {
+    if let Some(logs) = result.as_array()
+        && logs.iter().any(|log| log["removed"] == true)
+    {
+        return Err(RpcError::Malformed("eth_getLogs sent a removed log".into()));
+    }
+    let mut logs: Vec<RpcLog> = serde_json::from_value(result)
+        .map_err(|e| RpcError::Rpc(format!("cannot read logs: {e}")))?;
+    for log in &mut logs {
+        log.block_timestamp
+            .take_if(|time| hex_to_i64(time).is_some_and(|t| t <= 0));
+    }
+    Ok(logs)
+}
+
 /// Numbered reads require the same witness whether sent alone or in a batch.
 fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
     let quantity = |key: &str| {
@@ -979,6 +1052,28 @@ fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
         hash: hash.to_ascii_lowercase(),
         timestamp: quantity("timestamp")?,
     })
+}
+
+/// A log read's batch as a test endpoint takes it: the `eth_getLogs` call
+/// and the number of its last block.
+#[cfg(any(test, feature = "test-support"))]
+pub fn log_batch(body: &Value) -> Option<(Value, u64)> {
+    let [logs, end] = body.as_array()?.as_slice() else {
+        return None;
+    };
+    if logs["method"] != "eth_getLogs" || end["method"] != "eth_getBlockByNumber" {
+        return None;
+    }
+    let end = hex_to_i64(end["params"][0].as_str()?)?;
+    Some((logs.clone(), u64::try_from(end).ok()?))
+}
+
+/// One node's answer to [`log_batch`]: the envelope of its logs, with the
+/// header of `end` or, from a node that has not reached the block, null.
+#[cfg(any(test, feature = "test-support"))]
+pub fn log_batch_answer(logs: Value, end: Option<u64>) -> Value {
+    let header = end.map(|n| json!({ "number": format!("0x{n:x}"), "hash": format!("0x{n:064x}"), "timestamp": "0x1" }));
+    json!([logs, { "jsonrpc": "2.0", "id": 2, "result": header }])
 }
 
 #[cfg(test)]

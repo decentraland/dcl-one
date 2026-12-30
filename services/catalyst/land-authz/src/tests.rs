@@ -2228,6 +2228,16 @@ async fn rpc(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::response::Response {
     chain.requests.fetch_add(1, Ordering::SeqCst);
+    let (body, logs_end) = match crate::chain_index::rpc::log_batch(&body) {
+        Some((logs, end)) => (logs, Some(end)),
+        None => (body, None),
+    };
+    let respond = |answer: Value| {
+        axum::Json(match logs_end {
+            Some(end) => crate::chain_index::rpc::log_batch_answer(answer, Some(end)),
+            None => answer,
+        })
+    };
     if let Some(batch) = body.as_array() {
         if batch.iter().any(|request| {
             chain.header_gated(hex_to_i64(request["params"][0].as_str().unwrap()).unwrap() as u64)
@@ -2265,7 +2275,7 @@ async fn rpc(
         return axum::Json(replies).into_response();
     }
     let reply =
-        |result: Value| axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }));
+        |result: Value| respond(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }));
     match body["method"].as_str() {
         Some("eth_getBlockByNumber") => {
             if chain.headers_missing.load(Ordering::SeqCst) {
@@ -2360,7 +2370,7 @@ async fn rpc(
                 "{topics:?}"
             );
             if to - from + 1 > chain.max_span {
-                return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32602, "message": "block range too wide" } }))
+                return respond(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32602, "message": "block range too wide" } }))
                     .into_response();
             }
             let logs = chain.logs.lock();
@@ -2375,7 +2385,7 @@ async fn rpc(
                 let message = format!(
                     "Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range and no limit on the response size, or you can request any block range with a cap of 10K logs in the response. Based on your parameters and the response size limit, this block range should work: [0x{from:x}, 0x{hi:x}]"
                 );
-                return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32602, "message": message } })).into_response();
+                return respond(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32602, "message": message } })).into_response();
             }
             chain.calls.lock().push((from, to));
             if chain.logs_reverse.load(Ordering::SeqCst) {

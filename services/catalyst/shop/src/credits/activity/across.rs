@@ -482,6 +482,10 @@ mod tests {
                 let hash = hash.clone();
                 let other = other.clone();
                 async move {
+                    let (q, logs_end) = match crate::chain_index::rpc::log_batch(&q) {
+                        Some((logs, end)) => (logs, Some(end)),
+                        None => (q, None),
+                    };
                     let key = if q["method"] == "eth_getBlockByNumber" {
                         q["params"][0].as_str().unwrap()
                     } else {
@@ -514,7 +518,11 @@ mod tests {
                         "eth_getTransactionReceipt" => receipt,
                         _ => panic!("unexpected method"),
                     };
-                    axum::Json(json!({"jsonrpc":"2.0","id":1,"result":result}))
+                    let answer = json!({"jsonrpc":"2.0","id":1,"result":result});
+                    axum::Json(match logs_end {
+                        Some(end) => crate::chain_index::rpc::log_batch_answer(answer, Some(end)),
+                        None => answer,
+                    })
                 }
             }),
         );
