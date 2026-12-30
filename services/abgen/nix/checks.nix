@@ -24,7 +24,13 @@ let
     };
 
     no-node-spawn = pkgs.runCommand "abgen-no-node-spawn" { } ''
-      ! grep -rn 'Command::new("npm\|Command::new("node' ${src}/crate/src
+      if grep -rnE 'Command::new\("(npm|node)"' ${src}/crate/src; then
+        echo "converter code must not spawn Node or npm" >&2
+        exit 1
+      else
+        # Only grep's no-match status passes. A read error must fail the check.
+        test "$?" -eq 1
+      fi
       touch $out
     '';
 

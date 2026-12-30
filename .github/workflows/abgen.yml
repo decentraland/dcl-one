@@ -16,10 +16,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: abgen-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lambda:
     runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,6 +31,9 @@ jobs:
       - uses: ./.github/actions/install-nix
       - name: Test converter and native bindings on ARM64
         run: nix build ./services/abgen#checks.aarch64-linux.lambda-tests --no-link -L
+      - name: Test and lint the full converter workspace
+        shell: bash
+        run: nix build --no-link -L ./services/abgen#checks.aarch64-linux.{nextest,clippy,fmt,no-node-spawn,native-sanity}
       - name: Build the Lambda image
         run: |
           nix build ./services/abgen#lambdaImage -L --out-link "$RUNNER_TEMP/lambda-image"

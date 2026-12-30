@@ -34,6 +34,68 @@ class LambdaArchiveTests(unittest.TestCase):
         self.assertEqual(re.findall(r"runner.temp }}/abgen/(\S+)", upload), ["image.tar.gz", "SHA256SUMS"])
         self.assertIn("overwrite: true", upload)
 
+    def test_all_converter_checks_gate_the_archive(self):
+        source = WORKFLOW.read_text()
+        # A failure in the single job must prevent archive creation and retention.
+        checks, image = source.split("      - name: Build the Lambda image")
+        self.assertEqual(re.findall(r"^  (\w+):$", checks.split("jobs:\n")[1], re.M), ["lambda"])
+        self.assertNotIn("if:", checks)
+        self.assertIn("actions/upload-artifact@", image)
+        commands = re.findall(r"^        run: (nix build .*checks\.aarch64-linux\..*)$", checks, re.M)
+        expected = ["lambda-tests", "nextest", "clippy", "fmt", "no-node-spawn", "native-sanity"]
+        fixture = """
+            nix() {
+                for arg in "$@"; do
+                    case "$arg" in
+                        ./services/abgen#checks.aarch64-linux.*)
+                            echo "${arg##*.}"
+                            if [ "${arg##*.}" = "$FAILED" ]; then return 1; fi ;;
+                        build|--no-link|-L) ;;
+                        *) return 2 ;;
+                    esac
+                done
+            }
+        """
+        for failed in ["", *expected, ""]:
+            with self.subTest(failed=failed):
+                result = subprocess.run(
+                    ["bash", "-e", "-c", textwrap.dedent(fixture) + "\n".join(commands) + "\necho image"],
+                    text=True, capture_output=True, env=dict(os.environ, FAILED=failed),
+                )
+                if failed:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotIn("image", result.stdout.splitlines())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [*expected, "image"])
+
+    def test_only_superseded_pr_builds_are_cancelled(self):
+        source = WORKFLOW.read_text()
+        self.assertIn("group: abgen-${{ github.event_name == 'pull_request' && github.ref || github.sha }}", source)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", source)
+
+    def test_node_spawn_check_fails_on_a_match_or_missing_sources(self):
+        check = (ROOT / "services/abgen/nix/checks.nix").read_text()
+        script = check.split('runCommand "abgen-no-node-spawn" { } ' + "''", 1)[1].split("'';", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "crate/src"
+            source.mkdir(parents=True)
+            for command in ["cargo", "node", "npm", None]:
+                with self.subTest(command=command):
+                    code = source / "main.rs"
+                    if command:
+                        code.write_text(f'Command::new("{command}");')
+                    else:
+                        code.unlink()
+                        source.rmdir()
+                    out = Path(tmp) / str(command)
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script],
+                        env=dict(os.environ, src=tmp, out=str(out)), capture_output=True,
+                    )
+                    self.assertEqual(result.returncode == 0, command == "cargo")
+                    self.assertEqual(out.exists(), command == "cargo")
+
     def test_repeat_and_failed_image_checks(self):
         steps = re.findall(r"(?ms)^        run: \|\n(.*?)(?=^      - )", WORKFLOW.read_text())
         verify, = [textwrap.dedent(s) for s in steps if "sha256sum" in s]
