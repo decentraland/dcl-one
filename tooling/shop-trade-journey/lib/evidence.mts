@@ -411,6 +411,16 @@ export class Evidence {
     planned.splice(steps.length, 0, ...planned.splice(at, 1));
   }
 
+  /** Runs what a run that broke still has to clean up. One that fails, or that waits for the site, doesn't keep the next from
+   * running, nor the run from adding up what it spent: each has said why in its own record. */
+  async cleansUp(steps: readonly { name: string; actor: string; run: (tools: StepTools) => Promise<string | void>; onFailure?: OnFailure }[]): Promise<void> {
+    for (const { name, actor, run, onFailure } of steps) {
+      if (this.run.steps.some((s) => s.name === name)) continue;
+      this.goTo(name);
+      await this.step(name, actor, run, onFailure).catch(() => {});
+    }
+  }
+
   /** Closes the windows, which is when Playwright finishes their videos, and lets `finish` add up the run. */
   async close(finish: (run: RunRecord) => void | Promise<void>): Promise<void> {
     for (const a of this.#actors) {
