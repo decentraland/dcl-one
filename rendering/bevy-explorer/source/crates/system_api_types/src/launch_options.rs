@@ -50,7 +50,7 @@ pub struct LaunchOptions {
     pub position: Option<String>,
 
     /// Scene preview mode: hot-reloading, no failed-asset backoff, plain-http fetches allowed,
-    /// realm fixed.
+    /// realm fixed. Hosted World links turn preview off on web and interactive desktop.
     #[arg(long)]
     pub preview: bool,
 

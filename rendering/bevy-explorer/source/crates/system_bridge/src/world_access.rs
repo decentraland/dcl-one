@@ -64,7 +64,7 @@ pub fn handle_world_access(
     if prompts
         .pending
         .as_ref()
-        .is_some_and(|prompt| prompt.answer.is_closed())
+        .is_some_and(|prompt| !prompt.is_current())
     {
         prompts.pending = None;
         for stream in &prompts.streams {
@@ -95,7 +95,7 @@ pub fn handle_world_access(
     while let Ok(prompt) = prompts.incoming.try_recv() {
         // A cancelled admission can already be in the queue. It cannot replace
         // the live request that the player is answering.
-        if prompt.answer.is_closed() {
+        if !prompt.is_current() {
             continue;
         }
         *waiting_since = None;
@@ -161,11 +161,21 @@ mod tests {
     }
 
     fn send(app: &App, world: &str) -> oneshot::Receiver<Option<String>> {
+        send_for(app, world, 1)
+    }
+
+    fn send_for(app: &App, world: &str, change_id: u64) -> oneshot::Receiver<Option<String>> {
         let (answer, reply) = oneshot::channel();
+        let (_, latest) = tokio::sync::watch::channel(common::structs::IssuedRealmChange {
+            id: 1,
+            refusal: "superseded",
+        });
         app.world()
             .resource::<WorldPasswordPrompter>()
             .0
             .send(WorldPasswordPrompt {
+                change_id,
+                latest,
                 world: world.to_owned(),
                 error: None,
                 answer,
@@ -250,7 +260,10 @@ mod tests {
             Ok(WorldAccessEvent::PasswordRequest(_))
         ));
         drop(send(&app, "cancelled.dcl.eth"));
+        // The old worker hasn't polled its cancellation yet. Its receiver remains open.
+        let mut late = send_for(&app, "late.dcl.eth", 0);
         app.update();
+        assert_eq!(late.try_recv(), Err(TryRecvError::Closed));
         assert!(events.try_recv().is_err());
         app.world_mut()
             .send_event(SystemApi::SetWorldPassword(Some(WorldPassword(

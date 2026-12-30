@@ -102,9 +102,11 @@ fn enter_boot_world(
         match result {
             Err(reason) => {
                 commands.remove_resource::<BootWorldRealm>();
+                // System chat makes URLs clickable. Never echo the link's query or fragment.
+                let name = crate::world_access::world_name(&crate::map_realm_name(&boot.realm));
                 commands.insert_resource(BootWorldRefusal(format!(
                     "Failed to set realm `{}`: {reason}",
-                    boot.realm
+                    name.as_deref().unwrap_or("this World")
                 )));
                 return;
             }
@@ -256,6 +258,25 @@ mod tests {
         );
         assert!(tick(&mut app).is_empty());
         assert!(messages(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_refusal_does_not_echo_a_link_into_system_chat() {
+        let mut app = app();
+        let realm = crate::map_realm_name(WORLD);
+        app.world_mut().resource_mut::<BootWorldRealm>().realm =
+            format!("{realm}/about?notice=https://example.org#untrusted");
+        resolve_main(&mut app);
+        login(&mut app, 7);
+        let ChangeRealmEvent::Request { response, .. } = tick(&mut app).pop().unwrap() else {
+            panic!("expected a World entry")
+        };
+        response.send(Err("refused".to_owned()));
+        assert!(tick(&mut app).is_empty());
+        assert_eq!(
+            messages(&mut app),
+            ["Failed to set realm `boot.dcl.eth`: refused"]
+        );
     }
 
     #[test]

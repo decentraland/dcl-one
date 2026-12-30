@@ -22,12 +22,7 @@ use super::RealmChangeError;
 
 pub const SUPERSEDED: &str = "superseded by a later realm change";
 
-/// The latest issued realm change id, and the answer of every earlier change that stands down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Issued {
-    pub id: u64,
-    pub refusal: &'static str,
-}
+pub use common::structs::IssuedRealmChange as Issued;
 
 /// Whether a later id has been issued since the change this belongs to.
 pub struct Superseded {
@@ -447,11 +442,22 @@ where
     loop {
         let (answer, answered) = oneshot::channel();
         let prompt = WorldPasswordPrompt {
+            change_id: superseded.id,
+            latest: superseded.latest.clone(),
             world: world.to_owned(),
             error: error.take(),
             answer,
         };
-        let password = match prompter.0.send(prompt) {
+        // A lookup or validation can finish in the same poll that a login changes.
+        // Keep the id stable through the synchronous send, never across an await.
+        let sent = {
+            let latest = superseded.latest.borrow();
+            if latest.id != superseded.id {
+                return Err(RealmChangeError::Interrupted(latest.refusal));
+            }
+            prompter.0.send(prompt)
+        };
+        let password = match sent {
             // Dropping the unanswered prompt withdraws it from the HUD.
             Ok(()) => superseded.while_current(answered).await?.ok().flatten(),
             Err(_) => None,
@@ -790,6 +796,42 @@ mod tests {
             matches!(check.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(password))) if password == "right")
         );
         assert!(prompts.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_cancelled_check_cannot_enqueue_or_retry_a_password_prompt() {
+        use super::*;
+
+        for saved in [None, Some("old".to_owned())] {
+            let issued = |id| Issued {
+                id,
+                refusal: SUPERSEDED,
+            };
+            let (changes, latest) = watch::channel(issued(1));
+            let mut first = Superseded { id: 1, latest };
+            let (sender, mut prompts) = tokio::sync::mpsc::unbounded_channel();
+            let prompter = WorldPasswordPrompter(sender);
+            if saved.is_none() {
+                // The permissions response won its poll, then a new login took over.
+                changes.send_replace(issued(2));
+            }
+            let result = async_std::task::block_on(check_world_password(
+                "old.dcl.eth",
+                saved,
+                Some(&prompter),
+                &mut first,
+                |_| async {
+                    // Cancellation during the last poll of a failed validation.
+                    changes.send_replace(issued(2));
+                    Err("Incorrect password".to_owned())
+                },
+            ));
+            assert!(matches!(
+                result,
+                Err(RealmChangeError::Interrupted(SUPERSEDED))
+            ));
+            assert!(prompts.try_recv().is_err());
+        }
     }
 
     #[test]

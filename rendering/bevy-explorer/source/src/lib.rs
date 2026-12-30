@@ -241,10 +241,9 @@ impl DecentralandAppConfig {
     /// A link can set realmProvider as well as realm. Its /main must not load
     /// the very World whose admission is still pending.
     fn login_realm(default: String) -> String {
-        use common::base_domain::{composed_service, Service};
         if ipfs::world_access::requires_admission(&map_realm_name(&default)) {
             warn!("ignoring a realm provider that would start inside a World");
-            format!("{}/main", composed_service(Service::RealmProvider))
+            common::structs::deployment_home_realm()
         } else {
             default
         }

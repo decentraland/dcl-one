@@ -39,12 +39,13 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
     .unwrap();
     let (paused, loading) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
+    let (delay, delayed) = mpsc::channel();
     #[derive(Clone, Copy)]
     enum DuringLoad {
         SignOut,
         SwitchAccount,
         PlatformBan,
-        Unchanged,
+        LatePermissions,
         SwitchAndTravel,
         ReplacementSwitch,
         WelcomeSwitch,
@@ -59,7 +60,7 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
         SignOut,
         SwitchAccount,
         PlatformBan,
-        Unchanged,
+        LatePermissions,
         SwitchAndTravel,
         ReplacementSwitch,
         WelcomeSwitch,
@@ -80,6 +81,9 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
             ];
             if matches!(change, WelcomeCancel) {
                 responses.truncate(1); // only /permissions before the password is cancelled
+            }
+            if matches!(change, LatePermissions) {
+                responses.insert(0, ("/world/old.dcl.eth/permissions", responses[0].1));
             }
             if matches!(change, SwitchAndTravel) {
                 responses.extend([
@@ -115,12 +119,17 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                     paused.send(()).unwrap();
                     gate.recv_timeout(TIMEOUT).unwrap();
                 }
-                // A cancelled load can close its connection before the response.
-                let _ = write!(
-                    stream,
+                let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
+                // Keep accepting requests while the first login's lookup is paused.
+                if path == "/world/old.dcl.eth/permissions" {
+                    delay.send((stream, response)).unwrap();
+                } else {
+                    // A cancelled load can close its connection before the response.
+                    let _ = stream.write_all(response.as_bytes());
+                }
             }
         }
     });
@@ -198,6 +207,35 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
             .set_realm_about(ServerAbout::default());
         app.update();
         let previous = app.world().resource::<CurrentRealm>().about_url.clone();
+        let mut late = None;
+        if matches!(change, LatePermissions) {
+            let (response, mut first) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent::Request {
+                target: RealmInitialLocation::None,
+                new_realm: "old.dcl.eth".to_owned(),
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            app.update();
+            late = Some(delayed.recv_timeout(TIMEOUT).unwrap());
+            app.world_mut().resource_mut::<Wallet>().disconnect();
+            app.update();
+            assert_eq!(first.poll_once().unwrap(), Some(Err(SUPERSEDED.to_owned())));
+            // Consume A's refusal separately from B's eventual arrival.
+            assert!(app
+                .world_mut()
+                .resource_mut::<Events<LoadingEvent>>()
+                .drain()
+                .any(|event| matches!(
+                    event,
+                    LoadingEvent::RealmResolved {
+                        result: RealmLoadResult::Refused,
+                        ..
+                    }
+                )));
+            app.world_mut().resource_mut::<Wallet>().finalize_as_guest();
+        }
         let (response, mut reply) = RpcResultSender::channel();
         if !direct {
             app.world_mut().send_event(ChangeRealmEvent::Request {
@@ -215,6 +253,12 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
             app.update();
             if let Ok(prompt) = prompts.try_recv() {
                 prompts_seen += 1;
+                assert_eq!(prompt.world, "fixture.dcl.eth");
+                if let Some((mut stream, response)) = late.take() {
+                    // B has the prompt. Let A's permission response arrive before B answers.
+                    let _ = stream.write_all(response.as_bytes());
+                    app.update();
+                }
                 let answer = (!matches!(change, WelcomeCancel)).then(|| "fixture".to_owned());
                 prompt.answer.send(answer).unwrap();
             }
@@ -298,7 +342,7 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                         break;
                     }
                     WelcomeCancel => panic!("cancelled entry must not load the scene list"),
-                    Unchanged => {}
+                    LatePermissions => {}
                 }
                 resume.send(()).unwrap();
                 resumed = true;
@@ -353,7 +397,7 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                     world.resource::<IpfsResource>().about_url().as_ref(),
                     Some(current)
                 );
-                if !matches!(change, Unchanged) {
+                if !matches!(change, LatePermissions) {
                     let reason = if matches!(change, PlatformBan | WelcomeBan) {
                         REALM_CHANGE_BANNED
                     } else {
@@ -388,6 +432,7 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                         assert!(!app.world().contains_resource::<ipfs::InFlightRealmChange>());
                     }
                 } else {
+                    assert_eq!(prompts_seen, 1);
                     assert_eq!(result, Ok(()));
                     assert!(matches!(outcome, RealmLoadResult::Applied));
                     assert!(current.ends_with("/world/fixture.dcl.eth/about"));

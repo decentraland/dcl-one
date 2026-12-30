@@ -754,8 +754,19 @@ pub struct PreviousLogin {
     pub guest_account: bool,
 }
 
+const HOME_REALM_PATH: &str = "/main";
+
 pub fn default_home_realm() -> String {
-    crate::base_domain::url(crate::base_domain::Service::RealmProvider, "/main")
+    crate::base_domain::url(crate::base_domain::Service::RealmProvider, HOME_REALM_PATH)
+}
+
+/// The deployment's own main realm, even when a link overrides its realm provider.
+pub fn deployment_home_realm() -> String {
+    use crate::base_domain::{composed_service, Service};
+    format!(
+        "{}{HOME_REALM_PATH}",
+        composed_service(Service::RealmProvider)
+    )
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -4104,13 +4115,29 @@ impl SceneJsFile {
 /// Starts the `localStorage` root of a system scene (`scene_runner::initialize_scene::storage_root`).
 pub const SYSTEM_SCENE_STORAGE_PREFIX: &str = "system-scene.";
 
+/// The latest issued realm change id and the refusal sent to every earlier change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssuedRealmChange {
+    pub id: u64,
+    pub refusal: &'static str,
+}
+
 /// A world password the HUD must ask for (see `ipfs::world_access`); answered with the password,
 /// or `None` when the player gives up. Dropped unanswered when the realm change no longer needs it.
 pub struct WorldPasswordPrompt {
+    pub change_id: u64,
+    pub latest: tokio::sync::watch::Receiver<IssuedRealmChange>,
     pub world: String,
     /// Why the previous answer was refused; `None` on the first ask
     pub error: Option<String>,
     pub answer: tokio::sync::oneshot::Sender<Option<String>>,
+}
+
+impl WorldPasswordPrompt {
+    /// A worker can still hold its answer channel after a newer trip or login took over.
+    pub fn is_current(&self) -> bool {
+        !self.answer.is_closed() && self.latest.borrow().id == self.change_id
+    }
 }
 
 /// Where world password prompts go, installed by whatever shows them (the system bridge). Without

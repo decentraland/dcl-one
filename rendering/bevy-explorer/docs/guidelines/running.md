@@ -33,8 +33,9 @@ The client trusts a world name and loopback on any
 scheme; over https only, the three named `decentraland.org` hosts, any host under
 `decentraland.zone` and a host under a custom `--base-domain`; and the realm provider, worlds server
 and catalyst the client resolved (`common::trusted_realm`); the HUD also looks the realm up in the
-catalyst server list before it asks. `--preview` and `--editor` never ask, and neither does a run
-with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). A `--content-server` does not
+catalyst server list before it asks. The desktop client skips this question while preview
+is active, in `--editor` and in runs with nobody to answer (`--autopilot`, `--testing`,
+`--system-scene`). A `--content-server` does not
 change the question: its override reaches the realm when Continue takes the player there. The web page
 applies the same rule to `?realm=` before the engine loads, with no exemption a link could set. It
 reads the server list only from a catalyst the gate does not ask about itself: with an untrusted
@@ -42,6 +43,10 @@ reads the server list only from a catalyst the gate does not ask about itself: w
 
 A hosted World link on web or interactive desktop starts on main with scene loading and
 realm comms held. After sign-in the engine uses the same access checks as a realm change.
+The client turns preview off for these links, so an untrusted address can still ask for
+consent even with `--preview`. Trusting a host does not grant entry to another deployment.
+For example, a World on `decentraland.zone` is refused in a `decentraland.org` session.
+Start the client with the matching `--base-domain` or `--worlds-server`.
 If entry is refused, the player stays on main when it connected. System chat receives the
 reason once it is ready. An embed with chat hidden will not show it.
 Do not combine a hosted World link with `--bounds` on desktop or `bounds` on web.

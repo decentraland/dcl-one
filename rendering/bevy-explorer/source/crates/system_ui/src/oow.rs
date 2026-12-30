@@ -323,6 +323,7 @@ mod tests {
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest();
         app.add_event::<SystemApi>()
+            .add_event::<ipfs::ChangeRealmEvent>()
             .init_resource::<Time>()
             .init_resource::<CurrentRealm>()
             .init_resource::<ScenePointers>()
@@ -372,6 +373,7 @@ mod tests {
         ));
         assert!(loading_screen_shown(Landing::SpawnPoint(None), true, true));
         assert!(loading_screen_shown(Landing::Stay(Vec3::ZERO), true, true));
+        assert!(loading_screen_shown(Landing::Stay(Vec3::ZERO), false, true));
     }
 
     #[test]

@@ -225,7 +225,7 @@ pub fn service(service: Service) -> String {
 }
 
 /// This deployment's own endpoint, ignoring service and gateway overrides.
-pub fn composed_service(service: Service) -> String {
+pub(crate) fn composed_service(service: Service) -> String {
     let (scheme, sub, path) = service.composition();
     let host = if sub.is_empty() {
         get().to_owned()
