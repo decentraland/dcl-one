@@ -1234,11 +1234,11 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
             100.0 * count as f64 / smooth.len() as f64
         }
     };
-    let drawn = |pair: &DrawnPair, how: Drawn| pair.drawn == Some(how);
-    let rejected = |pair: &DrawnPair| !drawn(pair, Drawn::Cubic);
+    let is = |pair: &DrawnPair, how: Drawn| pair.drawn == Some(how);
+    let rejected = |pair: &DrawnPair| !is(pair, Drawn::Cubic);
     let stepped: Vec<&DrawnPair> = smooth
         .iter()
-        .filter(|pair| drawn(pair, Drawn::Stepped))
+        .filter(|pair| is(pair, Drawn::Stepped))
         .collect();
     p.set("m5_pairs", drawn.len() as f64);
     p.set("m5_smooth_pairs", smooth.len() as f64);
@@ -1248,12 +1248,7 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
     );
     p.set(
         "m5_line_pct",
-        share(
-            smooth
-                .iter()
-                .filter(|pair| drawn(pair, Drawn::Line))
-                .count(),
-        ),
+        share(smooth.iter().filter(|pair| is(pair, Drawn::Line)).count()),
     );
     let steps: Vec<f64> = stepped.iter().map(|pair| f64::from(pair.step)).collect();
     let left: Vec<f64> = stepped.iter().map(|pair| f64::from(pair.left)).collect();
@@ -1264,7 +1259,7 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
         share(
             smooth
                 .iter()
-                .filter(|pair| drawn(pair, Drawn::Clamped))
+                .filter(|pair| is(pair, Drawn::Clamped))
                 .count(),
         ),
     );
