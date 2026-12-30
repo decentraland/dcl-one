@@ -5,9 +5,11 @@
 // Buying a token listed on the legacy on-chain order contract (LAND parcels and estates, NAME resales,
 // classic wearable resales) from its token page. MANA only: no credit price, no top-up, no credits+MANA.
 // The cart cannot settle a single-asset order call, so this is the token page's own purchase: a web3
-// wallet on the signed account and on the order's network, the MANA allowance for the legacy
-// marketplace, then `executeOrder` at the order's exact price. A price that moved since the page's
-// quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
+// wallet on the signed account, the MANA allowance for the legacy marketplace, then `executeOrder` at the
+// order's exact price. On Polygon the relay sends both, whatever network the wallet is on; when it says that
+// it sent nothing, the buyer may pay the fee of that step. On Ethereum the wallet sends them from there.
+// A price that moved since the page's quote is shown and must be accepted; a broadcast that has not
+// confirmed is pending, and one nobody can tell went out is said so: neither is sent again.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from "@dcl/one-ui";
@@ -25,7 +27,8 @@ import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { removeSentToken } from "@shop/cart/sentToken";
-import { chainLabel, type ChainId } from "@shop/model/chain";
+import { relayLimitText } from "@shop/checkout/lib/errors";
+import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import {
@@ -44,7 +47,10 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useShopServices } from "../../checkout/services";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { PayFeeBody, payOffer, type PayOffer } from "../../market/components/payFee";
+import { DialogHint } from "../../market/components/tokenDialog";
+import { MetaTransactionError, MIN_RELAYED_SALE_WEI, relayRejectsCall } from "../../market/lib/metaTx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, noFundsForFee, OutcomeUnknownError, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isNameRegistrar } from "@shop/land/contracts";
@@ -70,8 +76,8 @@ export type LegacyOrderBuyProps = {
   quoted: ManaWei | null;
   onClose(): void;
   onDone?(txHash: string): void;
-  /** The sale was sent and is still confirming: the dialog stays on its notice, and the page may read the token again. */
-  onPending?(txHash: string): void;
+  /** The sale was sent and is still confirming, or may have been (null): the dialog stays on its notice, and the page may read the token again. */
+  onPending?(txHash: string | null): void;
   wait?: WaitOptions;
   /** An Estate's parcels as the page shows them: it is sold only with these. */
   parcels?: readonly { x: number; y: number }[];
@@ -87,13 +93,30 @@ export type LegacyOrderBuyProps = {
   watchMs?: number;
 };
 
+type Step = "approval" | "sale";
+
+/** What the relay's refusal says when it leaves its buyer nothing to pay for. */
+function relayFailure(e: MetaTransactionError, step: Step): string {
+  const limit = relayLimitText(e);
+  if (limit) return `${limit} Nothing was bought.`;
+  if (step === "approval") return "Authorizing the Marketplace with no network fee isn't available right now, so nothing was bought.";
+  if (relayRejectsCall(e)) return "The purchase can't go through now: the listing may have been sold or removed. Nothing was bought.";
+  return "Buying with no network fee isn't available right now. Nothing was bought.";
+}
+
 /** `note`: what was still confirming before the purchase did, so Buy has one step less. */
 type Phase =
   | { kind: "review"; note?: string }
   | PurchaseUnderWay
+  /** The relay sent nothing of `step`, and the buyer may send it from the wallet and pay the fee. */
+  | { kind: "pays"; step: Step; offer: PayOffer }
+  /** `step` may have gone out: nothing here sends it again. `relayed`: the relay had it, so no wallet's activity shows it. */
+  | { kind: "unknown"; step: Step; relayed: boolean; wait?: string }
   | { kind: "success"; txHash: string }
   | Extract<PurchaseFailure, { kind: "error" }>
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
+
+const unknownTitle = ({ step, relayed }: { step: Step; relayed: boolean }) => (!relayed ? "Check your wallet" : step === "sale" ? "Check My items" : "Authorization not confirmed");
 
 /** How many reviews this page has opened: each one's number tells its check from the others'. */
 let openings = 0;
@@ -119,7 +142,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const price = BigInt(order.price) as ManaWei;
   const moved = quoted !== null && quoted !== price;
   const provider = wallet.session.kind === "web3" ? (wallet.host?.provider?.() ?? null) : null;
-  const wrongNetwork = !!provider && wallet.chainId !== null && wallet.chainId !== chainId;
+  // On Polygon the buyer only signs, on any network: the relay sends it.
+  const relays = isPolygon(chainId);
+  const wrongNetwork = !relays && !!provider && wallet.chainId !== null && wallet.chainId !== chainId;
   const blocked = !provider
     ? "Connect a web3 wallet with MANA to buy this."
     : wallet.accountMismatch
@@ -134,7 +159,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id, found }),
   );
   const stopped = changed || blocked ? null : seller.stop;
-  const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+  const ready = !changed && !blocked && !stopped && !estate.changed && (relays || wallet.chainId === chainId) && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaPayment(provider ? wallet.account : null, chainId, price);
@@ -169,11 +194,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     onDone?.(hash);
   }
 
-  async function buy() {
+  /** `paid`: the step the buyer chose to send from the wallet and pay the fee for. */
+  async function buy(paid?: Step) {
     if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !wallet.account) return;
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
-    setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress }));
+    setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress, paysToAuthorize: paid === "approval" }));
     let sent: string | null = null;
+    let step: Step = "sale";
     buyer.current = wallet.account;
     const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender };
     try {
@@ -184,7 +211,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         order: { id: order.id, contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         found,
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
-        onPhase: (step) => setPhase((from) => movedTo(step, from)),
+        paid,
+        onPhase: (next) => {
+          step = next === "approving" ? "approval" : "sale";
+          setPhase((from) => movedTo(next, from));
+        },
         onSubmitted: (h) => {
           sent = h;
           removeSentToken(cart, asked.buyer, { chainId, contractAddress, tokenId });
@@ -193,6 +224,18 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       });
       bought(hash);
     } catch (e) {
+      if (relays && !sent) {
+        const offer = payOffer(e);
+        if (offer) return setPhase({ kind: "pays", step, offer });
+        if (e instanceof OutcomeUnknownError) {
+          // The MANA may be spent, and the token bought.
+          invalidateAfterPurchase(qc, { contractAddress, tokenId });
+          if (step === "sale") onPending?.(null);
+          return setPhase({ kind: "unknown", step, relayed: e.relayed, wait: e.wait });
+        }
+        if (e instanceof MetaTransactionError) return setPhase({ kind: "error", message: relayFailure(e, step) });
+        if (noFundsForFee(e)) return setPhase({ kind: "error", message: `You don't have enough ${gasTokenSymbol(chainId)} for the network fee. Nothing was bought.` });
+      }
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
       // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
       // and for the dialog opened again alike. One still confirming is read again once it ends.
@@ -236,6 +279,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ? purchaseStatus(phase)
       : confirming
         ? stillPending(confirming)
+        : phase.kind === "unknown"
+          ? "We couldn't tell how it ended."
           : phase.kind === "success"
             ? `Purchase complete. ${arriving}`
             : phase.kind === "review" && phase.note
@@ -254,9 +299,17 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   if (assign.dialog) return assign.dialog;
   // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
+  // Why it can't be bought from here now.
+  const stops = (
+    <>
+      {changed ? <DialogWarning testId="purchase-changed">{purchaseStopped(reported)}</DialogWarning> : null}
+      {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
+      {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+    </>
+  );
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : (frame?.title ?? "Buy Item")}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : phase.kind === "unknown" ? unknownTitle(phase) : (frame?.title ?? "Buy Item")}
       titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       titled={frame?.titled}
@@ -286,15 +339,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
-          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
+          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} relayed={relays && price >= MIN_RELAYED_SALE_WEI} feeShort={fee.short} />}
           {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
-          {changed ? (
-            <DialogWarning testId="purchase-changed">
-              {purchaseStopped(reported)}
-            </DialogWarning>
-          ) : null}
-          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
-          {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+          {stops}
           {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
@@ -322,6 +369,46 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {phase.kind === "working" ? <ManaPurchaseSteps purchase={phase} /> : null}
+
+      {phase.kind === "pays" ? (
+        <PayFeeBody
+          testId="order-pays"
+          chainId={chainId}
+          offer={phase.offer}
+          unavailable={phase.step === "approval" ? "Authorizing the Marketplace with no network fee isn't available right now, and nothing was sent." : "Buying with no network fee isn't available right now, and nothing was sent."}
+          disabled={!ready || !mana.covers || seller.reading}
+          onLater={close}
+          send={() => void buy(phase.step)}
+          readTimeoutMs={wait?.readTimeoutMs}
+          after={
+            <>
+              {phase.step === "approval" ? <DialogHint>This only authorizes the Marketplace. You buy {name} in the next step.</DialogHint> : null}
+              {mana.short !== null || mana.failed ? <ManaPaymentNote payment={mana} chainId={chainId} /> : null}
+              {stops}
+            </>
+          }
+        >
+          <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
+        </PayFeeBody>
+      ) : null}
+
+      {phase.kind === "unknown" ? (
+        <PendingBody
+          testId="order-unknown"
+          wait={phase.wait}
+          text={
+            phase.step === "sale"
+              ? `We couldn't tell whether you bought ${name}. ${phase.relayed ? "Wait a few minutes and check My items" : "Check your wallet's activity and My items"} before you try again.`
+              : `We couldn't tell whether the authorization went out, so nothing was bought. ${phase.relayed ? "Wait a few minutes" : "Check your wallet's activity"} before you try again.`
+          }
+        >
+          <DialogCtas>
+            <DialogButton variant="primary" onClick={close}>
+              Close
+            </DialogButton>
+          </DialogCtas>
+        </PendingBody>
+      ) : null}
 
       {confirming ? (
         <PendingBody text={stillPending(confirming)} testId="order-pending" checking>

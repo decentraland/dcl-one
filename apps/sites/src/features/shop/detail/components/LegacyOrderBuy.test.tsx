@@ -9,8 +9,9 @@ import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
+import { MetaTransactionError } from "../../market/lib/metaTx";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, OutcomeUnknownError, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
@@ -392,6 +393,103 @@ async function press(user: ReturnType<typeof userEvent.setup>, button: HTMLEleme
   await user.keyboard("{Enter}");
 }
 
+/** The relay's word that it sent nothing, and why. */
+const refusal = (code: string, status = 503, notSent = true) => new MetaTransactionError("no", code, status, true, { error: code }, notSent);
+/** Buy, once it can be pressed. */
+const buyButton = async () => {
+  const button = await screen.findByTestId("order-buy");
+  await vi.waitFor(() => expect(button).toBeEnabled());
+  return button;
+};
+
+describe("LegacyOrderBuy on Polygon, when the relay doesn't cover it", () => {
+  beforeEach(() => void vi.mocked(executeLegacyOrder).mockClear());
+  const press1 = async (name: string) => act(async () => fireEvent.click(await screen.findByRole("button", { name })));
+  const paid = () => vi.mocked(executeLegacyOrder).mock.calls.map(([opts]) => opts.paid);
+
+  it("buys from a wallet on Ethereum with no switch, and says that there is no network fee", async () => {
+    open({ walletChainId: 1 });
+    expect(await screen.findByText(/There's no network fee\./)).toBeInTheDocument();
+    expect(screen.queryByTestId("order-network")).toBeNull();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect([paid(), asked!.chainId]).toEqual([[undefined], 1]);
+  });
+
+  it.each([
+    ["high_congestion", "Network fees on Polygon are very high right now, so we can't cover this one. Nothing was sent."],
+    ["sale_price_too_low", "This is priced too low for us to cover the network fee."],
+    ["relayer_unavailable", "Buying with no network fee isn't available right now, and nothing was sent."],
+  ])("says why, for %s, and pays only once the buyer chooses to, on Polygon", async (code, why) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal(code));
+    open({ walletChainId: 1 });
+    await act(async () => fireEvent.click(await buyButton()));
+    const pays = await screen.findByTestId("order-pays");
+    expect(pays).toHaveTextContent(why);
+    expect(screen.getByTestId("order-pays-fee")).toHaveTextContent("Paid in POL from your wallet");
+    expect([paid(), asked!.chainId]).toEqual([[undefined], 1]);
+    await press1("Pay the fee yourself");
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect([paid(), asked!.chainId]).toEqual([[undefined, "sale"], 137]);
+  });
+
+  it("pays for the authorization alone when that is what the relay refused", async () => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onPhase?.("approving");
+      throw refusal("high_congestion");
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-pays")).toHaveTextContent("This only authorizes the Marketplace. You buy Vintage Jacket in the next step.");
+    await press1("Pay the fee yourself");
+    expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    expect(paid()).toEqual([undefined, "approval"]);
+  });
+
+  it("sends nothing when the wallet refuses to change network, and says there is no POL when there isn't", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal("high_congestion")).mockRejectedValueOnce(Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }));
+    open({ walletChainId: 1 });
+    await act(async () => fireEvent.click(await buyButton()));
+    await screen.findByTestId("order-pays");
+    const answer = asked!.request.bind(asked);
+    asked!.request = async (request) => (request.method === "wallet_switchEthereumChain" ? Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })) : answer(request));
+    await press1("Pay the fee yourself");
+    expect(await screen.findByTestId("order-pays-network")).toHaveTextContent("Your wallet didn't switch to Polygon, so nothing was sent.");
+    expect(paid()).toEqual([undefined]);
+    asked!.request = answer;
+    await press1("Pay the fee yourself");
+    expect(await screen.findByRole("alert")).toHaveTextContent("You don't have enough POL for the network fee. Nothing was bought.");
+  });
+
+  it.each<[string, Error, string]>([
+    ["a throttle", refusal("rate_limited", 429), "Too many fee-free requests."],
+    ["a call that would fail", refusal("invalid_transaction", 400), "The purchase can't go through now: the listing may have been sold or removed. Nothing was bought."],
+    ["a refusal that doesn't say that nothing was sent", refusal("relayer_unavailable", 503, false), "Buying with no network fee isn't available right now."],
+  ])("offers no fee to pay after %s", async (_, error, says) => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(error);
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByRole("alert")).toHaveTextContent(says);
+    expect(screen.queryByRole("button", { name: "Pay the fee yourself" })).toBeNull();
+  });
+
+  it.each<[string, OrderPhase, boolean, string, string]>([
+    ["the purchase, by the relay", "confirming", true, "Check My items", "We couldn't tell whether you bought Vintage Jacket. Wait a few minutes and check My items before you try again."],
+    ["the purchase, by the wallet", "confirming", false, "Check your wallet", "We couldn't tell whether you bought Vintage Jacket. Check your wallet's activity and My items before you try again."],
+    ["the authorization, by the relay", "approving", true, "Authorization not confirmed", "We couldn't tell whether the authorization went out, so nothing was bought. Wait a few minutes before you try again."],
+  ])("only closes when it can't tell how %s ended", async (_, phase, relayed, title, says) => {
+    vi.mocked(executeLegacyOrder).mockImplementationOnce(async (opts) => {
+      opts.onPhase?.(phase);
+      throw new OutcomeUnknownError(undefined, relayed);
+    });
+    open();
+    await act(async () => fireEvent.click(await buyButton()));
+    expect(await screen.findByTestId("order-unknown")).toHaveTextContent(says);
+    expect(screen.getByRole("dialog", { name: `${title} — Vintage Jacket` })).toBeInTheDocument();
+    for (const name of ["Pay the fee yourself", "Try again", "Buy"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+});
+
 describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
   it("Buy pressed from the keyboard keeps the focus in the dialog while the wallet asks, and after the purchase", async () => {
     const user = userEvent.setup();
@@ -425,13 +523,15 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     await tabsStayInside(user, dialog);
   });
 
-  it("the network switch pressed from the keyboard keeps the focus in the dialog while the wallet asks", async () => {
+  it("the network switch of the fee it pays, pressed from the keyboard, keeps the focus in the dialog while the wallet asks", async () => {
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(refusal("high_congestion"));
     const user = userEvent.setup();
     const dialog = open({ walletChainId: 1 });
-    const change = await screen.findByTestId("order-switch");
-    // Too long to share a phone's row with Cancel: the two stack there.
-    expect(change.parentElement).toHaveAttribute("data-stack");
-    await press(user, change);
+    await act(async () => fireEvent.click(await buyButton()));
+    const answer = asked!.request.bind(asked);
+    asked!.request = async (request) => (request.method === "wallet_switchEthereumChain" ? new Promise(() => {}) : answer(request));
+    await press(user, await screen.findByRole("button", { name: "Pay the fee yourself" }));
+    await screen.findByRole("button", { name: "Switching to Polygon…" });
     await tabsStayInside(user, dialog);
   });
 

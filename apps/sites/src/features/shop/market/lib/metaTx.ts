@@ -43,6 +43,12 @@ export class MetaTransactionError extends Error {
   }
 }
 
+/** The lowest sale the relay takes with no fee (`MIN_SALE_VALUE_IN_WEI` in the node's relay). */
+export const MIN_RELAYED_SALE_WEI = 10n ** 18n;
+
+/** The relay's answer to a sale below that, known before anyone signs for it. The relay still has the last word on any other. */
+export const tooLowForRelay = () => new MetaTransactionError("The price is too low for the relay", "sale_price_too_low", undefined, true, {}, true);
+
 /**
  * The relay's word that the call itself would fail on chain (its simulation reverted, as an offer already accepted or
  * cancelled would), so sending it another way would fail too. A signed nonce that went stale, a relayer that refused to

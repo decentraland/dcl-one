@@ -139,6 +139,8 @@ export async function ensureManaAllowance(opts: {
   queueTimeoutMs?: number;
   /** Its owner chose to send it from the wallet and pay the fee. Without it, on Polygon only the relay sends it. */
   paid?: boolean;
+  /** The relay was handed the signed approval, which may land whatever it answers. */
+  onPosted?: () => void;
 }): Promise<string | null> {
   const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = opts.owner?.toLowerCase() ?? (await bounded(walletAccount(opts.provider), ms));
@@ -152,7 +154,7 @@ async function stillOn(provider: Eip1193Provider, owner: string, ms: number): Pr
 }
 
 async function decideApproval(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions; paid?: boolean },
+  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; beforeAsk?: () => Promise<void>; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions; paid?: boolean; onPosted?: () => void },
   owner: string,
   key: string,
   release: () => void,
@@ -208,6 +210,10 @@ async function decideApproval(
         opts.onStep?.("approve");
       },
       beforePost: opts.beforeAsk,
+      fetchImpl: opts.onPosted && (async (...request: Parameters<typeof fetch>) => {
+        opts.onPosted?.();
+        return fetch(...request);
+      }),
     });
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);
   }

@@ -21,7 +21,7 @@ import { isContractSignature, ZERO_ADDRESS } from "@shop/market/lib/intentParts"
 import type { Bid } from "@shop/market/lib/api";
 import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import { ensureManaAllowance, readManaAllowance, readManaBalance } from "../lib/mana";
-import { MetaTransactionError, sendMetaTransaction } from "../lib/metaTx";
+import { MIN_RELAYED_SALE_WEI, sendMetaTransaction, tooLowForRelay } from "../lib/metaTx";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, onChainTrade, postingWith, postTrade, relayAcceptTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readSince } from "../lib/readSince";
 import { refuseReported } from "../lib/reported";
@@ -385,9 +385,6 @@ export class TokenListedError extends Error {
   }
 }
 
-/** The lowest offer the relay accepts with no fee (`MIN_SALE_VALUE_IN_WEI` in the node's relay). */
-export const MIN_RELAYED_OFFER_WEI = 10n ** 18n;
-
 /** `approve`: the marketplace may take the collection's tokens. `accept`: the token goes to the bidder. */
 export type AcceptStep = "approve" | "accept";
 
@@ -506,7 +503,9 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     if (closed()) throw expired();
     const relayed = isPolygon(bid.chainId) && !opts.paid;
     // Refused for certain, so nobody signs for it. The relay still has the last word on any other.
-    if (relayed && priceWei < MIN_RELAYED_OFFER_WEI) throw new MetaTransactionError("The offer is too low for the relay", "sale_price_too_low", undefined, true, {}, true);
+    if (relayed && priceWei < MIN_RELAYED_SALE_WEI) throw tooLowForRelay();
+    // `sendCall` asks this of whatever the wallet sends; the relayed one is asked here.
+    if (relayed) await closing(refuseReported(token));
     opts.onStep?.("accept");
     const sent = { review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait };
     return guardStep(opts.provider, (to) => closing(relayed ? relayAcceptTrade({ ...to, ...sent, account: opts.account }) : acceptTrade({ provider: to.provider, ...sent, buyer: opts.account })));
@@ -525,12 +524,14 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
   await checkPays(bidContract);
   // The Bid contract refuses a bid that ran out while the wallet was read: it isn't sent.
   const legacy = whileOpen(opts.review, () => !Number.isSafeInteger(bid.expiresAt) || wholeSeconds(bid.expiresAt) <= wholeSeconds(Date.now()), () => new OfferClosedError());
+  const relayed = isPolygon(bid.chainId) && !opts.paid;
+  if (relayed) await legacy.closing(refuseReported(token));
   opts.onStep?.("accept");
   return guardStep(opts.provider, async (to) => {
     const call = { abi: LEGACY_ACCEPT_BID_ABI, functionName: "safeTransferFrom", args: [owner, bidContract, BigInt(tokenId), blockchainId] } as const;
     const bound = { review: legacy.review, account: owner, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS };
     const hash = await legacy.closing(
-      isPolygon(bid.chainId) && !opts.paid
+      relayed
         ? sendMetaTransaction({ provider: to.provider, contract: collectionV2(bid.chainId, bid.contractAddress), kind: "collection", functionData: encodeFunctionData(call as never), fetchImpl: postingWith(to.onPosted), ...bound })
         : sendCall(to.provider, { chainId: bid.chainId, to: bid.contractAddress, ...call, ...bound }),
     );

@@ -7,6 +7,7 @@
 // inventory's forbidden credit path for EXECUTE_ORDER). The buyer allows the marketplace the MANA, then
 // accepts the signed trade, or executes the legacy on-chain order.
 
+import { encodeFunctionData } from "viem";
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
@@ -16,11 +17,12 @@ import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade, orderBook } from "@shop/market/lib/contracts";
 import { orderIdOf } from "@shop/market/lib/sendIntent";
 import { ensureManaAllowance } from "../lib/mana";
-import { readNonce, sendMetaTransaction } from "../lib/metaTx";
+import { MIN_RELAYED_SALE_WEI, readNonce, sendMetaTransaction, tooLowForRelay } from "../lib/metaTx";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, postingWith, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, SellerPermissionOffError, SellerPermissionUnreadError, sendCall, waitForMined, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
 import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
+import { guardStep } from "./outcome";
 import { cancelOrderCall, removedOrder } from "./ownListing";
 import { orderSellerPermission, requireSellable, tradeSellerPermission, type OrderFound } from "./sellerPermission";
 
@@ -163,6 +165,11 @@ export async function executeLegacyOrder(opts: {
   fingerprint?: `0x${string}`;
   onPhase?: (phase: OrderPhase) => void;
   onSubmitted?: (hash: string) => void;
+  /**
+   * On Polygon, the step its buyer chose to send from the wallet and pay the fee for. Every other one goes through the relay,
+   * which throws a `MetaTransactionError` when it sent nothing, and an `OutcomeUnknownError` when it can't tell.
+   */
+  paid?: "approval" | "sale";
   wait?: WaitOptions;
 }): Promise<string> {
   const chainId = opts.order.chainId as ChainId;
@@ -183,29 +190,51 @@ export async function executeLegacyOrder(opts: {
     await refuseEndedOrder({ ...reviewed, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);
     await requireSellable(sellable);
   };
-  const approval = await ensureManaAllowance({
-    provider: opts.provider,
-    review: opts.review,
-    chainId,
-    spender: venue,
-    amount: price,
-    wait: opts.wait,
-    owner: buyer,
-    beforeAsk: async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })])),
-    onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
-  });
+  const mayBuy = async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })]));
+  const relays = isPolygon(chainId);
+  // The relay takes no sale this low, so nothing is asked for it, its approval included.
+  if (relays && opts.paid !== "sale" && price < MIN_RELAYED_SALE_WEI) throw tooLowForRelay();
+  const allow = (to: { provider: Eip1193Provider; onPosted?: () => void }) =>
+    ensureManaAllowance({
+      ...to,
+      review: opts.review,
+      chainId,
+      spender: venue,
+      amount: price,
+      wait: opts.wait,
+      owner: buyer,
+      paid: opts.paid === "approval",
+      beforeAsk: mayBuy,
+      onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
+    });
+  const approval = await (relays ? guardStep(opts.provider, allow) : allow({ provider: opts.provider }));
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
   const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, check: refuseEnded, onAsk: () => opts.onPhase?.("confirming") };
   let hash: string;
   try {
-    hash = await sendCall(
-      opts.provider,
-      opts.fingerprint
-        ? { chainId, to: venue, abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [opts.order.contractAddress, assetId, price, opts.fingerprint], ...bound }
-        : { chainId, to: venue, abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [opts.order.contractAddress, assetId, price], ...bound },
-    );
+    const call = opts.fingerprint
+      ? { abi: LEGACY_MARKETPLACE_ABI, functionName: "safeExecuteOrder", args: [opts.order.contractAddress, assetId, price, opts.fingerprint] }
+      : { abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [opts.order.contractAddress, assetId, price] };
+    const pay = (provider: Eip1193Provider) => sendCall(provider, { chainId, to: venue, ...call, ...bound });
+    const relay = (to: { provider: Eip1193Provider; onPosted: () => void }) =>
+      sendMetaTransaction({
+        provider: to.provider,
+        contract: legacy,
+        kind: "collection",
+        functionData: encodeFunctionData(call as never),
+        account: buyer,
+        readTimeoutMs: bound.readTimeoutMs,
+        review: opts.review,
+        beforeSign: async () => {
+          await mayBuy();
+          bound.onAsk();
+        },
+        beforePost: mayBuy,
+        fetchImpl: postingWith(to.onPosted),
+      });
+    hash = await (!relays ? pay(opts.provider) : guardStep(opts.provider, (to) => (opts.paid === "sale" ? pay(to.provider) : relay(to))));
   } catch (e) {
     throw stoppedAfterApproval(e, approval);
   }
