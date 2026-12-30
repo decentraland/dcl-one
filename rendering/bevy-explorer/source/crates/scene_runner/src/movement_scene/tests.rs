@@ -159,7 +159,10 @@ fn app(answers: Answers) -> App {
             )
                 .chain(),
         )
-        .add_systems(PostUpdate, (take_late_reply, note_step).chain())
+        .add_systems(
+            PostUpdate,
+            (take_late_reply.run_if(measure::takes_replies), note_step).chain(),
+        )
         .add_systems(
             Last,
             run_runtime(Answers::AfterTheMovementStep).before(update_frame_count),
