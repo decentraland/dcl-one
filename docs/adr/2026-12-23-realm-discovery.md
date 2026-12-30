@@ -26,6 +26,11 @@ one entry. A `?catalyst=` query cannot select a different deployment.
 - **Entry.** Return HTTP 200 when content reports `Syncing` and any attached
   Comms probe is healthy. Otherwise return HTTP 503 with the same diagnostic
   document, including `healthy: false` and `acceptingUsers: false`.
+  Content that reports `Bootstrapping` also allows entry when the database
+  holds a sync frontier: the node has followed its peers before, and every
+  release starts a new sync leader that catches up from there. Its document
+  still says `Bootstrapping` and `content.healthy: false`. A first sync has
+  no frontier and keeps entry closed.
   An attached population reader is unhealthy before its first update and
   when its last update is more than 90 seconds old. An unknown count within
   that window, a known zero and an intentionally absent Comms attachment

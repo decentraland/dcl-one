@@ -213,7 +213,7 @@ pub fn about(state: &Shared) -> AboutResponse {
     let probe = state.content.about_comms().map(|about| about.probe());
     let comms_healthy = probe.is_none_or(|probe| probe.healthy);
     let users_count = probe.map_or(0, |probe| probe.user_count);
-    let healthy = content_healthy && comms_healthy;
+    let healthy = state.content.sync.admits_entry() && comms_healthy;
     let commit_hash = content.commit_hash.clone().unwrap_or_default();
     AboutResponse {
         healthy,

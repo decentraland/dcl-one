@@ -212,6 +212,19 @@ impl SyncStatus {
         }
     }
 
+    /// The stored frontier, for a process that leads the sync before it ever
+    /// followed: only a follower's refresh reads it otherwise.
+    pub(crate) async fn load_frontier(&self, pool: &PgPool) {
+        match read(pool).await {
+            Ok(Some(Published {
+                frontier_ms: Some(ms),
+                ..
+            })) => self.advance_sync_frontier_ms(ms),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "could not read the stored sync frontier"),
+        }
+    }
+
     async fn load_snapshot(&self, pool: &PgPool, generation: u64) {
         #[cfg(test)]
         self.follower
@@ -441,6 +454,32 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(restored, SyncState::Syncing.to_property());
+    }
+
+    /// A process can take the lease before its first refresh. It still knows
+    /// that this database followed its peers before.
+    #[tokio::test]
+    async fn a_new_leader_admits_entry_once_the_database_holds_a_frontier() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let leader = SyncStatus::default();
+        publish(&pool, &leader, "previous").await.unwrap();
+        leader.load_frontier(&pool).await;
+        assert_eq!(leader.state(), SyncState::Bootstrapping);
+        assert!(!leader.admits_entry(), "a first sync");
+
+        sqlx::query(
+            "INSERT INTO content.system_properties (key, value) VALUES ($1, '1700000000000')",
+        )
+        .bind(FRONTIER_KEY)
+        .execute(&pool)
+        .await
+        .unwrap();
+        leader.load_frontier(&pool).await;
+        assert_eq!(leader.sync_frontier_ms(), Some(1_700_000_000_000));
+        assert!(leader.admits_entry() && !leader.is_ready());
+        assert!(!leader.takes_some_deploys());
     }
 
     #[tokio::test]

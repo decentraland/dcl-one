@@ -456,6 +456,7 @@ impl Leader {
         let _authority = Authority::take(&self.status);
         // A takeover starts where a process restart would: nothing is followed
         // until the orchestrator has caught up with every peer again.
+        self.status.load_frontier(&self.pool).await;
         self.status.set_state(SyncState::Bootstrapping);
         status_mirror::spawn_publisher(&self.jobs, &ctx, self.pool.clone(), self.status.clone());
         // A failed sync stops new work immediately, but its lease still protects
