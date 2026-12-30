@@ -73,11 +73,15 @@ export function sellerCheck(
   trades: readonly SignedTrade[],
   coupons: readonly ListingCoupon[] = [],
 ): ((sent?: AlreadySent) => Promise<void>) | undefined {
-  const first = trades[0];
-  if (!first) return undefined;
-  const tokens = trades.flatMap((trade) => listedTokens(trade));
-  const sale = { marketplace: first.contract, trades: trades.map((trade) => getOnChainTrade(trade, ctx.buyer)), coupons: coupons.map((coupon) => getOnChainCoupon(coupon)) };
+  if (trades.length === 0) return undefined;
+  // Prepared by the first check, whose caller ends the purchase on a listing that can't be read.
+  const prepare = () => ({
+    tokens: trades.flatMap((trade) => listedTokens(trade)),
+    sale: { marketplace: trades[0]!.contract, trades: trades.map((trade) => getOnChainTrade(trade, ctx.buyer)), coupons: coupons.map((coupon) => getOnChainCoupon(coupon)) },
+  });
+  let prepared: ReturnType<typeof prepare> | undefined;
   return async (sent) => {
+    const { tokens, sale } = (prepared ??= prepare());
     // Read at once: a listing that ended says so, whatever its seller's permission is.
     const permission = tokens.length > 0 ? readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {}) : "on";
     const answer = (await signedSaleEnded(chainId, sale, ctx.reader)) ? "moved" : await permission;

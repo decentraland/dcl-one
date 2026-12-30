@@ -1,6 +1,7 @@
 // Whether a signed sale can't be bought any more, read from the chain right before each request of its purchase: the node's
 // index may not know yet that its seller took it down or changed its price.
 
+import { marketplaceVersion } from "@shop/market/lib/contracts";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { couponSignatureKeys, SIGNATURES_ABI, tradeSignatureKeys, type OnChainCoupon } from "@shop/market/lib/signatureKeys";
 import type { ChainId } from "@shop/model/chain";
@@ -15,11 +16,12 @@ export type SignedSale = { marketplace: string; trades: readonly OnChainTrade[];
 /** How long the chain has to answer: past it, nothing is proved. */
 const ANSWER_MS = 4_000;
 
-/** A signature of the sale's: the contract that keeps its state, and how many of its uses the sale takes. */
-type Signed = { book: string; signer: string; checks: OnChainCoupon["checks"]; keys: readonly Hex[]; takes: bigint };
+/** A signature of the sale's: the contract that keeps its state, and the keys it may keep it under, with the uses the sale takes of each. */
+type Signed = { book: string; signer: string; checks: OnChainCoupon["checks"]; keys: readonly { key: Hex; takes: bigint }[] };
 
 function signedOf(chainId: ChainId, { marketplace, trades, coupons = [] }: SignedSale): Signed[] {
-  const manager = getCouponManagerForTrade({ contract: marketplace, chainId });
+  const deployed = { contract: marketplace, chainId };
+  const manager = getCouponManagerForTrade(deployed);
   const all = [
     ...trades.map((trade) => ({ book: marketplace, signer: trade.signer, checks: trade.checks, keys: tradeSignatureKeys(trade, marketplace, chainId) })),
     ...(manager
@@ -29,12 +31,18 @@ function signedOf(chainId: ChainId, { marketplace, trades, coupons = [] }: Signe
         })
       : []),
   ];
-  const once = new Map<string, Signed>();
-  for (const signed of all) {
-    const key = `${signed.book}:${signed.keys.at(-1)}`.toLowerCase();
-    once.set(key, { ...signed, takes: (once.get(key)?.takes ?? 0n) + 1n });
-  }
-  return [...once.values()];
+  // Two signatures of the same terms share the uses only where the contract counts them by those terms (V3 and its
+  // CouponManager): the earlier ones count each signature's own.
+  const byTerms = marketplaceVersion(deployed) === "V3";
+  const id = ({ book, keys }: (typeof all)[number], key: number) => `${book}:${keys[key]}`.toLowerCase();
+  const once = new Map(all.map((signed) => [id(signed, 1), signed]));
+  return [...once.values()].map((signed) => ({
+    ...signed,
+    keys: signed.keys.map((key, i) => {
+      const counted = i === 2 && byTerms ? 2 : 1;
+      return { key, takes: BigInt(all.filter((other) => id(other, counted) === id(signed, counted)).length) };
+    }),
+  }));
 }
 
 /**
@@ -57,8 +65,8 @@ export async function signedSaleEnded(chainId: ChainId, sale: SignedSale, reader
     const reads = all.map(({ book, signer, keys }) => ({
       contractIndex: ask(book, "contractSignatureIndex"),
       signerIndex: ask(book, "signerSignatureIndex", [signer]),
-      cancelled: keys.map((key) => ask(book, "cancelledSignatures", [key])),
-      uses: keys.map((key) => ask(book, "signatureUses", [key])),
+      cancelled: keys.map(({ key }) => ask(book, "cancelledSignatures", [key])),
+      uses: keys.map(({ key }) => ask(book, "signatureUses", [key])),
     }));
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => (over.abort(), reject(new Error("The chain didn't answer in time"))), ms);
@@ -66,12 +74,12 @@ export async function signedSaleEnded(chainId: ChainId, sale: SignedSale, reader
     const answer = reader.call(chainId, MULTICALL3, encodeFunctionData({ abi: MULTICALL_ABI, functionName: "tryAggregate", args: [false, calls] }), over.signal);
     const results: Results = decodeFunctionResult({ abi: MULTICALL_ABI, functionName: "tryAggregate", data: await Promise.race([answer, late]) });
     const now = said(results[time], () => decodeFunctionResult({ abi: MULTICALL_ABI, functionName: "getCurrentBlockTimestamp", data: results[time]!.returnData }));
-    return all.some(({ checks, takes }, i) => {
+    return all.some(({ checks, keys }, i) => {
       const read = reads[i]!;
       const past = (index: bigint | null, signed: bigint) => index !== null && index > signed;
       return (
         read.cancelled.some((key) => key<boolean>(results) === true) ||
-        read.uses.some((key) => (key<bigint>(results) ?? 0n) + takes > checks.uses) ||
+        read.uses.some((key, k) => (key<bigint>(results) ?? 0n) + keys[k]!.takes > checks.uses) ||
         past(read.contractIndex(results), checks.contractSignatureIndex) ||
         past(read.signerIndex(results), checks.signerSignatureIndex) ||
         (now !== null && checks.expiration <= now)

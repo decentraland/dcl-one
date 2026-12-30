@@ -99,6 +99,47 @@ describe("signedSaleEnded", () => {
     expect(await ended(chain, both)).toBe(true);
   });
 
+  describe("two discounts signed for the same terms", () => {
+    const V2 = "0xa40b1d129b8906888720686f3a01921ddf37716f";
+    const keysOf = (market: string, signed: ReturnType<typeof coupon>) => {
+      const address = getCouponManagerForTrade({ contract: market, chainId: CHAIN.POLYGON })!;
+      return { address, keys: couponSignatureKeys(signed, BOOK.creator, { address, name: "CouponManager", version: "1.0.0", chainId: CHAIN.POLYGON }) };
+    };
+    const pair = (market: string, uses: number) => {
+      const a = coupon({ uses });
+      const b = { ...a, signature: `0x${"cc".repeat(65)}` as Hex };
+      const trades = [creatorTrade({ checks: checks({ uses: 9 }) }), creatorTrade({ checks: checks({ uses: 9 }), signature: `0x${"dd".repeat(65)}` })];
+      return { a, b, sales: [[a, b], [b, a]].map((coupons) => ({ ...saleOf(trades, coupons), marketplace: market })) };
+    };
+
+    it("ends with either of them, in any order, cancelled or used up", async () => {
+      const { a, b, sales } = pair(V2, 2);
+      for (const signed of [a, b]) {
+        const { address, keys } = keysOf(V2, signed);
+        for (const [functionName, result] of [["cancelledSignatures", true], ["signatureUses", 2n]] as const) {
+          for (const sale of sales) {
+            const chain = createFakeChain();
+            chain.signatures.push({ functionName, contract: address, arg: keys[1]!, result });
+            expect(await ended(chain, sale)).toBe(true);
+          }
+        }
+      }
+    });
+
+    it("counts the uses of each signature on its own where the contract does, and together where it counts by terms", async () => {
+      for (const sale of pair(V2, 1).sales) expect(await ended(createFakeChain(), sale)).toBe(false);
+      for (const sale of pair(MARKET, 1).sales) expect(await ended(createFakeChain(), sale)).toBe(true);
+      const { a, sales } = pair(MARKET, 2);
+      const { address, keys } = keysOf(MARKET, a);
+      for (const sale of sales) {
+        const chain = createFakeChain();
+        expect(await ended(chain, sale)).toBe(false);
+        chain.signatures.push({ functionName: "signatureUses", contract: address, arg: keys[2]!, result: 1n });
+        expect(await ended(chain, sale)).toBe(true);
+      }
+    });
+  });
+
   it("goes on when the chain fails, answers something else or doesn't answer in time", async () => {
     const sale = saleOf([resaleTrade()]);
     expect(await ended({ call: () => Promise.reject(new Error("the RPC is down")) }, sale)).toBe(false);

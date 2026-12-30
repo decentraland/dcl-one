@@ -863,8 +863,8 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         }
       } else {
         // A managed wallet signs it without a step of ours: the review is read before the signature and once it is back.
-        await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review, check });
-        authorized = true;
+        const granted = await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review, check });
+        authorized ||= granted;
       }
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
