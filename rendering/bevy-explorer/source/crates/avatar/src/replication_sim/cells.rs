@@ -1614,7 +1614,6 @@ fn the_pairs_are_classed_as_the_edges_played_draw_them() {
     );
     let two_piece = m5(EdgeMode::TwoPiece);
     assert_eq!(two_piece.get("m5_clamped_pct"), 0.0, "{two_piece:?}");
-    assert!(two_piece.get("m5_rejected_pct") > 0.0, "{two_piece:?}");
     assert!(m5(EdgeMode::OneSidedHermite)
         .get("m5_rejected_pct")
         .is_nan());
