@@ -359,18 +359,33 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
   let secondsSynced = 0
   let isStarting = false
 
+  /** Whether somebody loaded or unloaded something in the slot, as far as this player knows. */
+  function isChanged({ entity, initial }: Marker): boolean {
+    const now = Loaded.getOrNull(entity)
+    return !now || !initial || !isSame(now, initial)
+  }
+
+  /** Forgets what this player changed before it knew that somebody else had. */
+  function dropEarly(marker: Marker) {
+    if (marker.early === 0 || !isChanged(marker)) return
+    marker.early = 0
+    marker.asked = undefined
+  }
+
   function ask(marker: Marker, level: string) {
     if (!markers.has(marker.entity) || isRemoved(marker.entity)) {
       console.error('The place to load a level in is not in the scene any more')
       return
     }
+    dropEarly(marker)
     const wanted = getWanted(marker)
     if ((wanted?.level ?? '') === level) return
     const within = wanted?.within ?? 0
     // What a script does as the scene or its level starts, every player's does. It can't undo what
     // somebody has done since, so it is numbered for all of them to ask for the same.
-    const isEarly = marker.isShared && !marker.isSpawned && (!isReady || isStarting)
-    if (isEarly) marker.early++
+    const isUnknown = !isReady && !isChanged(marker)
+    const isEarly = marker.isShared && !marker.isSpawned && (isUnknown || isStarting)
+    marker.early = isEarly ? marker.early + 1 : 0
     marker.asked = { level, load: isEarly ? marker.early : randomLoad(), within }
   }
 
@@ -767,16 +782,12 @@ export function createLoader(engine: IEngine, host: LoaderHost) {
   }
 
   function writeAsked(marker: Marker) {
-    if (!marker.asked || !marker.isShared || isRemoved(marker.entity)) return
-    if (marker.early > 0) {
-      // Until this player has what the others shared, it is the only one who sees this.
-      if (!isReady) return
-      marker.early = 0
-      const now = Loaded.getOrNull(marker.entity)
-      if (now && marker.initial && isSame(now, marker.initial)) Loaded.createOrReplace(marker.entity, marker.asked)
-    } else {
-      Loaded.createOrReplace(marker.entity, marker.asked)
-    }
+    if (!marker.isShared || isRemoved(marker.entity)) return
+    dropEarly(marker)
+    // Until this player has what the others shared, it is the only one who sees an early change.
+    if (!marker.asked || (marker.early > 0 && !isReady)) return
+    Loaded.createOrReplace(marker.entity, marker.asked)
+    marker.early = 0
     marker.asked = undefined
   }
 

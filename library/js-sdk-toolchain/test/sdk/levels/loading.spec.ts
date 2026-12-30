@@ -97,6 +97,19 @@ describe('when a level is loaded in a slot', () => {
     await world.tick(LONG)
     for (const player of [a, b]) expect(player.look()).toEqual(CAVE)
   })
+
+  it('should keep what a late player changes as soon as it sees what the others loaded', async () => {
+    slot.load('Cave')
+    await world.tick(5)
+    let late!: typeof slot
+    const b = await world.join('B', (player) => (late = player.loader.slot('level', { initial: 'Tower' })))
+    for (let i = 0; i < LONG && b.look().join() !== CAVE.join(); i++) await world.tick(1)
+    late.load('Tower')
+    await world.tick(10)
+    for (const player of [a, b]) expect(player.look()).toEqual(withTop(TOWER))
+    await world.tick(LONG)
+    for (const player of [a, b]) expect(player.look()).toEqual(withTop(TOWER))
+  })
 })
 
 describe('when a level is spawned', () => {
