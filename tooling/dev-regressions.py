@@ -426,14 +426,17 @@ def validate_runtime_script(script):
     start = lines.index(VENDOR) + 1
     require(lines[start:start + len(SEQUENCE)] == SEQUENCE and logical.count(EXTERNAL_COMMAND) == 1,
             "provisioned Archipelago tests must run exactly once after the broad runtime, which they must not overlap, and fail the step")
+    runners = ("python3 tooling/run-unittest-parallel.py -j 2 -s tooling/tests "
+               "-p 'test_dev_regressions.py' -p 'test_catalyst_binary_runner.py'")
     fixture_commands = [
+        runners,
         "python3 -m unittest discover -s tooling/tests -p 'test_archipelago_fixtures.py'",
         "python3 tooling/archipelago-fixtures.py check",
     ]
     for command in fixture_commands:
         require(logical.count("      " + command + "\n") == 1 and logical.count(command) == 1,
                 "fixture integrity check and selftests must run exactly once without conditions or masking")
-    fixture_sequence = "      python3 -m unittest discover -s tooling/tests -p 'test_dev_regressions.py'\n" + "".join(
+    fixture_sequence = "".join(
         "      " + command + "\n" for command in fixture_commands
     ) + "      python3 -m unittest discover -s tooling/tests -p 'test_enet_provenance.py'\n"
     require(logical.count(fixture_sequence) == 1,
