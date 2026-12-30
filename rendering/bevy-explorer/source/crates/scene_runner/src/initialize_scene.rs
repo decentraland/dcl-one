@@ -35,6 +35,7 @@ use dcl_component::{
     proto_components::sdk::components::{PbMainCamera, PbRealmInfo, PbVisibilityComponent},
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
 };
+use dcl_imposter_tiles::{parent_key, scene_key};
 use dcl_types::{
     interface::{crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtStore, CrdtType},
     SceneElapsedTime, SceneId, SceneResponse, SceneResponseSender, SceneWake,
@@ -1119,12 +1120,14 @@ pub use common::partition::PARCEL_SIZE;
 pub struct ScenePointers {
     pointers: HashMap<IVec2, PointerResult>,
     realm_bounds: (IVec2, IVec2),
-    // Pre-clip applied to `set_realm`'s argument. Set by the impost binary's
-    // `--range` for fast iteration: parcels outside this box are treated as
+    // Pre-clip applied to `set_realm`'s argument. Set by the impost binary to the tile of
+    // `--expect-key`, or to `--range` for fast iteration: parcels outside this box are treated as
     // empty for reads/crc, while still letting the bake generate mips from
     // the in-range parcels. None = no clipping (normal client behaviour).
     bake_clip: Option<(IVec2, IVec2)>,
-    crcs: Vec<Vec<Option<u32>>>,
+    // the realm has bounds, and they lie outside the clip
+    clipped_away: bool,
+    crcs: Vec<Vec<Option<u128>>>,
     terrain: TerrainTargets,
     // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
     // definition it is read from is dropped when the scene unloads. None until then, and again
@@ -1148,6 +1151,7 @@ impl Default for ScenePointers {
             pointers: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
             bake_clip: None,
+            clipped_away: false,
             crcs: Default::default(),
             terrain: Default::default(),
             landscape: None,
@@ -1182,7 +1186,7 @@ fn landscape_occupancy(
 
 impl ScenePointers {
     pub fn is_full(&self) -> bool {
-        if self.realm_bounds.0.cmpgt(self.realm_bounds.1).any() {
+        if self.all_scenes_known || self.realm_bounds.0.cmpgt(self.realm_bounds.1).any() {
             return true;
         }
 
@@ -1248,10 +1252,12 @@ impl ScenePointers {
     }
 
     pub fn set_realm(&mut self, min_bound: IVec2, max_bound: IVec2) {
+        let bounded = min_bound.cmple(max_bound).all();
         let (min_bound, max_bound) = match self.bake_clip {
             Some((clip_min, clip_max)) => (min_bound.max(clip_min), max_bound.min(clip_max)),
             None => (min_bound, max_bound),
         };
+        self.clipped_away = bounded && min_bound.cmpgt(max_bound).any();
         self.realm_bounds = (min_bound, max_bound);
         self.all_scenes_known = false;
         self.pointers.clear();
@@ -1386,8 +1392,8 @@ impl ScenePointers {
     }
 
     /// Restrict the effective realm bounds to the intersection with this box.
-    /// Used by the impost binary's `--range` for fast iteration; safe to call
-    /// either before or after `set_realm` (a current realm is re-clipped).
+    /// The baker clips to the requested tile with `--expect-key` or to the
+    /// manual `--range`. Calling this after `set_realm` also clips the current realm.
     pub fn set_bake_clip(&mut self, min: IVec2, max: IVec2) {
         self.bake_clip = Some((min, max));
         if self.realm_bounds.0.cmple(self.realm_bounds.1).all() {
@@ -1396,6 +1402,31 @@ impl ScenePointers {
             self.set_realm(rmin, rmax);
         }
     }
+
+    /// A World can finish listing its scenes without placing any. Its bounds
+    /// then stay empty, just as they were before the first answer.
+    pub fn bake_is_resolved(&self) -> bool {
+        self.all_scenes_known
+            || self.clipped_away
+            || (self.min().cmple(self.max()).all() && self.is_full())
+    }
+
+    /// The known footprint even when a scene never produced a renderer context.
+    pub fn scene_parcels<'a>(&'a self, hash: &'a str) -> impl Iterator<Item = IVec2> + 'a {
+        self.pointers.iter().filter_map(move |(parcel, scene)| {
+            matches!(scene, PointerResult::Exists { hash: h, .. } if h == hash).then_some(*parcel)
+        })
+    }
+
+    /// Whether the realm is known to have nothing inside the bake clip: its bounds lie outside it,
+    /// or its scenes are all placed and none is there. The bounds alone do not tell: they are
+    /// empty too until the realm has loaded.
+    fn bake_clip_is_empty(&self) -> bool {
+        self.bake_clip.is_some()
+            && self.realm_bounds.0.cmpgt(self.realm_bounds.1).any()
+            && (self.clipped_away || self.all_scenes_known)
+    }
+
     pub fn insert(&mut self, parcel: IVec2, result: PointerResult) -> Option<(IVec2, IVec2)> {
         // Respect bake_clip: parcels outside the clip aren't stored at all.
         // Storing them (as Nothing) would inflate `pointers.len()` past
@@ -1421,7 +1452,19 @@ impl ScenePointers {
         }
         self.terrain
             .mark(parcel, matches!(result, PointerResult::Exists { .. }));
-        self.pointers.insert(parcel, result);
+        let previous = self.pointers.insert(parcel, result);
+        if res.is_some() {
+            // Every level's origin or row stride may have changed.
+            self.crcs.clear();
+        } else if previous.is_some() || self.all_scenes_known {
+            // A late parcel answer can replace a listed scene or a known empty parcel.
+            // Invalidate just its path to the root, leaving unrelated tiles warm.
+            for level in 0..self.crcs.len() {
+                if let Some(index) = self.crc_index(parcel, level) {
+                    self.crcs[level][index] = None;
+                }
+            }
+        }
         self.generation += 1;
         res
     }
@@ -1452,8 +1495,25 @@ impl ScenePointers {
         self.realm_bounds.1
     }
 
-    pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u32> {
+    fn crc_index(&self, parcel: IVec2, level: usize) -> Option<usize> {
+        let min = self.realm_bounds.0 >> level as u32;
+        let max = self.realm_bounds.1 >> level as u32;
+        let tile = parcel >> level as u32;
+        if tile.cmplt(min).any() || tile.cmpgt(max).any() {
+            return None;
+        }
+        let offset = tile - min;
+        Some((offset.y * (max.x - min.x + 1) + offset.x) as usize)
+    }
+
+    /// The key of the imposter tile at `parcel` and `level`: [`scene_key`] of its scene at
+    /// level 0, [`parent_key`] of its four children above. 0 where the tile has no
+    /// scenes, None until its pointers have resolved.
+    pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u128> {
         let parcel: IVec2 = *parcel.borrow();
+        if self.bake_clip_is_empty() {
+            return Some(0);
+        }
 
         // println!("crc {parcel} {level}");
         while self.crcs.len() <= level {
@@ -1465,19 +1525,9 @@ impl ScenePointers {
             // println!("added {} entry with {} members", self.crcs.len(), self.crcs[self.crcs.len()-1].len());
         }
 
-        let level_bounds_min = self.realm_bounds.0 >> level as u32;
-        let level_bounds_max = self.realm_bounds.1 >> level as u32;
-        let level_bounds = level_bounds_max - level_bounds_min + 1;
-        let level_parcel = parcel >> level as u32;
-        if level_parcel.cmplt(level_bounds_min).any() || level_parcel.cmpgt(level_bounds_max).any()
-        {
+        let Some(index) = self.crc_index(parcel, level) else {
             return Some(0);
-        }
-
-        let level_parcel_offset = level_parcel - level_bounds_min;
-        let index = (level_parcel_offset.y * level_bounds.x + level_parcel_offset.x) as usize;
-
-        // println!("parcel index {parcel} @ {level} [in {level_bounds} from {level_bounds_min}] = {level_parcel} / {index}");
+        };
 
         if let Some(crc) = self.crcs[level][index] {
             // println!("cached");
@@ -1486,9 +1536,7 @@ impl ScenePointers {
 
         if level == 0 {
             let crc = match self.get(parcel) {
-                Some(PointerResult::Exists { hash, .. }) => {
-                    crc::Crc::<u32>::new(&crc::CRC_32_CKSUM).checksum(hash.as_bytes())
-                }
+                Some(PointerResult::Exists { hash, .. }) => scene_key(hash),
                 Some(PointerResult::Nothing) => 0,
                 None => return None,
             };
@@ -1498,18 +1546,11 @@ impl ScenePointers {
             return Some(crc);
         }
 
-        let mut calc = 0;
         // println!("checking sub levels");
-        for (ix, offset) in [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE]
-            .into_iter()
-            .enumerate()
-        {
-            let sub_crc = self.crc(
-                (level_parcel << level as u32) + (offset << (level - 1) as u32),
-                level - 1,
-            )?;
-            calc ^= sub_crc.rotate_right(ix as u32);
-        }
+        let start = (parcel >> level as u32) << level as u32;
+        let calc = parent_key(level as u32, start.x, start.y, |x, y| {
+            self.crc(IVec2::new(x, y), level - 1)
+        })?;
         // println!("success {level}");
         self.crcs[level][index] = Some(calc);
         Some(calc)
@@ -2023,7 +2064,12 @@ fn load_active_entities(
 
     let awaiting_scene_list = wants_scene_list && !city_scenes.settled();
 
+    // The World URNs are fetched together. Out-of-clip replies intentionally
+    // leave no pointer and must not cause another request on every frame.
+    let clipped_world_placed =
+        has_scene_urns && pointers.bake_clip.is_some() && pointers.all_scenes_known;
     if pointer_request.is_none()
+        && !clipped_world_placed
         && !current_realm.address.is_empty()
         && ipfas.active_endpoint().is_some()
     {
