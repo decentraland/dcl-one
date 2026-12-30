@@ -123,7 +123,9 @@ use common::{
     structs::{AppConfig, PrimaryUser},
     util::TryPushChildrenEx,
 };
-use cosmic_text::{CacheKey, CacheKeyFlags, LayoutGlyph, Placement, SwashContent};
+use cosmic_text::{
+    CacheKey, CacheKeyFlags, LayoutGlyph, Placement, ShapeGlyph, ShapeLine, SwashContent,
+};
 use dcl_component::{
     proto_components::{
         sdk::components::{common::TextAlignMode, PbTextShape},
@@ -1388,6 +1390,47 @@ struct TextLine<'a> {
     width: f32,
 }
 
+/// Widen the glyphs of a shaped line by the spans' letter spacing. The space goes between two
+/// characters: none after the line's last.
+fn space_letters(line: &mut ShapeLine, spans: &[TextSpanData], font_size: f32) {
+    let rtl = line.rtl;
+    let mut glyphs: Vec<(bool, &mut ShapeGlyph)> = line
+        .spans
+        .iter_mut()
+        .flat_map(|span| &mut span.words)
+        .flat_map(|word| {
+            let blank = word.blank;
+            word.glyphs.iter_mut().map(move |glyph| (blank, glyph))
+        })
+        // a word joiner or a combining mark is no character of its own
+        .filter(|(_, glyph)| glyph.x_advance > 0.0)
+        .collect();
+    let end = glyphs
+        .iter()
+        .rposition(|(blank, _)| !blank)
+        .map_or(0, |last| last + 1);
+    for next in 1..end {
+        let previous = next - 1;
+        let Some(extras) = spans[glyphs[previous].1.metadata].3 else {
+            continue;
+        };
+        // the glyph that takes the space between the two: a blank, which a line that wraps there
+        // leaves out of its width, else the left one, as a glyph's advance is to its right in a
+        // right-to-left line too
+        let widened = match (glyphs[previous].0, glyphs[next].0) {
+            (true, _) => previous,
+            (false, true) => next,
+            (false, false) if rtl => next,
+            (false, false) => previous,
+        };
+        let glyph = &mut glyphs[widened].1;
+        let font_size = glyph
+            .metrics_opt
+            .map_or(font_size, |metrics| metrics.font_size);
+        glyph.x_advance += extras.letter_spacing / font_size;
+    }
+}
+
 /// The lines of a shaped `buffer`, wrapped and justified with the spans' letter spacing.
 fn text_lines<'a>(buffer: &'a CosmicBuffer, spans: &[TextSpanData]) -> Vec<TextLine<'a>> {
     if !is_spaced(spans) {
@@ -1412,24 +1455,7 @@ fn text_lines<'a>(buffer: &'a CosmicBuffer, spans: &[TextSpanData]) -> Vec<TextL
         let Some(mut shape) = line.shape_opt().cloned() else {
             continue;
         };
-        let glyphs = shape
-            .spans
-            .iter_mut()
-            .flat_map(|span| &mut span.words)
-            .flat_map(|word| &mut word.glyphs)
-            // a word joiner or a combining mark is no character of its own
-            .filter(|glyph| glyph.x_advance > 0.0);
-        // the space goes between characters: none after the line's last
-        let last = line.text().trim_end().len();
-        for glyph in glyphs.filter(|glyph| glyph.end < last) {
-            let Some(extras) = spans[glyph.metadata].3 else {
-                continue;
-            };
-            let font_size = glyph
-                .metrics_opt
-                .map_or(metrics.font_size, |metrics| metrics.font_size);
-            glyph.x_advance += extras.letter_spacing / font_size;
-        }
+        space_letters(&mut shape, spans, metrics.font_size);
         for line in shape.layout(
             metrics.font_size,
             buffer.size().0,
@@ -1503,7 +1529,11 @@ pub fn layout_text(
     };
     let mut lines = text_lines(computed.buffer(), spans);
     let mut size = block_size(&lines);
-    if width.is_none() && justify != JustifyText::Left && computed.buffer().lines.len() > 1 {
+    // the buffer justifies unbounded text within its unspaced widest line
+    if width.is_none()
+        && justify != JustifyText::Left
+        && (computed.buffer().lines.len() > 1 || is_spaced(spans))
+    {
         drop(lines);
         update(Some(size.x), &mut computed)?;
         lines = text_lines(computed.buffer(), spans);

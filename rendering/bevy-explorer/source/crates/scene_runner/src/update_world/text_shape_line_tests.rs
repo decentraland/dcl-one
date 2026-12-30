@@ -383,3 +383,54 @@ fn spaced_lines_sit_where_the_unspaced_do() {
         assert_eq!(spaced.bars.len(), plain.bars.len());
     }
 }
+
+#[test]
+fn a_spaced_line_with_no_box_fills_its_own_width() {
+    let mut harness = LayoutHarness::new();
+    for justify in [JustifyText::Left, JustifyText::Center, JustifyText::Right] {
+        for spacing in [-3.0, 5.0] {
+            let text = harness.shape_letters("ABCD", spacing, None, justify);
+            let bar = &text.bars[0];
+            assert!(bar.min.x.abs() < 0.01, "{justify:?} {spacing}");
+            assert!(
+                (bar.max.x - text.size.x).abs() < 0.01,
+                "{justify:?} {spacing}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_word_wraps_without_the_space_after_its_last_letter() {
+    let mut harness = LayoutHarness::new();
+    let word = harness.shape_letters("HELLO", 5.0, None, JustifyText::Left);
+    let width = word.size.x + 1.0;
+
+    let text = harness.shape_letters("HELLO WORLD", 5.0, Some(width), JustifyText::Left);
+    assert_eq!(text.size.y, word.size.y * 2.0, "one word on each line");
+
+    // the line ends at its last letter, and the word starts where it does alone
+    let text = harness.shape_letters("HELLO WORLD", 5.0, Some(width), JustifyText::Right);
+    for (wrapped, alone) in text.glyphs.iter().zip(&word.glyphs) {
+        assert!((wrapped.pen.x - alone.pen.x - 1.0).abs() <= 1.0);
+    }
+}
+
+#[test]
+fn right_to_left_letters_are_spaced_between_them() {
+    let mut harness = LayoutHarness::new();
+    let hebrew = "\u{5d0}\u{5d1}\u{5d2}\u{5d3}";
+    let plain = harness.shape_letters(hebrew, 0.0, None, JustifyText::Left);
+    let spaced = harness.shape_letters(hebrew, 5.0, None, JustifyText::Left);
+    assert!((spaced.size.x - plain.size.x - 15.0).abs() < 0.01);
+    let (plain, spaced) = (pens(&plain), pens(&spaced));
+    assert!(plain[0] > plain[3], "the first letter is the rightmost");
+    // the last letter stays at the left edge, and each one before it is a space further right
+    for (ix, (spaced, plain)) in spaced.iter().zip(&plain).enumerate() {
+        let moved = spaced - plain;
+        assert!(
+            (moved - (3 - ix) as f32 * 5.0).abs() <= 1.0,
+            "{ix}: {moved}"
+        );
+    }
+}

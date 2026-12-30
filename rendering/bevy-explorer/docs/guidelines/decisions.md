@@ -2772,9 +2772,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     does, isn't supported by the layout.
   - An absolute `<size>` or `<cspace>` on an auto-sized `TextShape` is taken against its
     `fontSize`, not the size the fit chose, because the spans are built before the fit.
-  - Where a `TextShape` with `<cspace>` wraps, the space after the last letter of the line
-    counts in its width; TextMeshPro leaves it out. It moves a centred or right-aligned line by
-    at most that space.
+  - Where a `TextShape` with `<cspace>` wraps with no blank to break at (after a hyphen, inside
+    a word), the space at the break counts in a line's width; TextMeshPro leaves it out. The
+    line can break up to that space early, and a centred or right-aligned one is off by as much.
 - **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
   variant lists the tips for new players and for players on their third launch or later. The HUD
   asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`
