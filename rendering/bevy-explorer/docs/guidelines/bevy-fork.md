@@ -107,6 +107,11 @@ across workers:
   keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
+- **Throwaway** ([upstream #26984](https://github.com/bevyengine/bevy/pull/26984)).
+  `check_entities_needing_specialization` collects changed meshes in one serial pass
+  so that each material type avoids scheduling parallel work on idle frames.
+  Drop this patch when upgrading to a version that includes the upstream change.
+  Bevy 0.19.0 still uses parallel collection. Keep its removal handling intact.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
   replaces `EntitySpecializationTicks` for 3D materials.
   A mesh can become visible with a material added after the `PostUpdate` specialization

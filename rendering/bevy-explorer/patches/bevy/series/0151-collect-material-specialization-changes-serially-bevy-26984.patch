@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000
+Subject: Collect material specialization changes serially (Bevy #26984)
+Date: 1980-01-01T00:00:00+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/material.rs b/crates/bevy_pbr/src/material.rs
+index 700cc8a97a14216fefaeafae879a6389915755dd..5dab1b267f45a30836c9eeacec0fb3a693f3dd4d 100644
+--- a/crates/bevy_pbr/src/material.rs
++++ b/crates/bevy_pbr/src/material.rs
+@@ -53,7 +53,6 @@ use bevy_render::{
+ };
+ use bevy_render::{mesh::allocator::MeshAllocator, sync_world::MainEntityHashMap};
+ use bevy_render::{texture::FallbackImage, view::RenderVisibleEntities};
+-use bevy_utils::Parallel;
+ use core::{hash::Hash, marker::PhantomData};
+ use tracing::error;
+ 
+@@ -1250,18 +1249,12 @@ pub fn check_entities_needing_specialization<M>(
+             With<MeshMaterial3d<M>>,
+         ),
+     >,
+-    mut par_local: Local<Parallel<Vec<Entity>>>,
+     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
+ ) where
+     M: Material,
+ {
+     entities_needing_specialization.clear();
+-
+-    needs_specialization
+-        .par_iter()
+-        .for_each(|entity| par_local.borrow_local_mut().push(entity));
+-
+-    par_local.drain_into(&mut entities_needing_specialization);
++    entities_needing_specialization.extend(needs_specialization.iter());
+ }
+ 
+ pub fn specialize_material_meshes<M: Material>(
+@@ -2131,6 +2124,30 @@ mod specialization_tests {
+     use super::*;
+     use bevy_render::MainWorld;
+ 
++    #[test]
++    fn an_idle_scan_clears_previous_matches_and_the_next_change_is_detected() {
++        type Matches = EntitiesNeedingSpecialization<StandardMaterial>;
++        let mut main = MainWorld::default();
++        main.init_resource::<Matches>();
++        let mut scan = Schedule::default();
++        scan.add_systems(check_entities_needing_specialization::<StandardMaterial>);
++        let mesh = main
++            .spawn((
++                Mesh3d::default(),
++                MeshMaterial3d::<StandardMaterial>::default(),
++            ))
++            .id();
++
++        scan.run(&mut main);
++        assert_eq!(main.resource::<Matches>().entities, [mesh]);
++        scan.run(&mut main);
++        assert!(main.resource::<Matches>().is_empty());
++
++        main.entity_mut(mesh).insert(Mesh3d::default());
++        scan.run(&mut main);
++        assert_eq!(main.resource::<Matches>().entities, [mesh]);
++    }
++
+     #[test]
+     fn visible_material_added_after_the_scan_specializes_until_its_tick_arrives() {
+         let mut main = MainWorld::default();
