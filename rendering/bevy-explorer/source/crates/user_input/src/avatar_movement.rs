@@ -272,8 +272,9 @@ fn add_unplayed_animation(
             // used only if the clip starts now, and then the late reply is what started it
             animation.transition_seconds = late.transition_seconds;
         }
-        // a scene can hold one list over replies, which plays once; `merge_riders` in `comms` keeps
-        // both lists, as a sender leaves such repeats out
+        // a scene can hold one list over replies, which plays once; `merge_riders` in `comms` and
+        // `PendingSceneAnim::take_due` in `avatar` merge replaced animations too, but keep both
+        // lists, as a sender leaves such repeats out
         late.sounds.retain(|late| !animation.sounds.contains(late));
         animation.sounds.splice(..0, late.sounds);
     }

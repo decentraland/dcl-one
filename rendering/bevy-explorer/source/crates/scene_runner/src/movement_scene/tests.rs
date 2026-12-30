@@ -55,6 +55,8 @@ struct Runtime {
 }
 
 const FRAME: Duration = Duration::from_millis(5);
+/// The frame of the last reply, before the first one.
+const NO_FRAME: u32 = u32::MAX;
 
 fn answer(updates: &SceneUpdates, scene: Entity) {
     let census = SceneCensus {
@@ -117,6 +119,7 @@ fn running_scene(world: &mut World) -> (Entity, UnboundedReceiver<RendererRespon
     // past the first ticks, which the engine times apart
     context.tick_number = 10;
     context.last_sent = -FRAME.as_secs_f64();
+    context.last_update_frame = NO_FRAME;
     world.entity_mut(scene).insert(context);
     (scene, ticks)
 }
@@ -230,7 +233,7 @@ fn a_reply_after_the_movement_step_waits_for_the_next_loop() {
     let mut app = app(Answers::AfterTheMovementStep);
     let runtime = run(&mut app, 4);
     assert_eq!(runtime.sent, [0, 2]);
-    assert_eq!(runtime.steps, [(0, 0), (1, 1), (1, 1), (2, 3)]);
+    assert_eq!(runtime.steps, [(0, NO_FRAME), (1, 1), (1, 1), (2, 3)]);
 }
 
 #[test]
@@ -264,11 +267,15 @@ fn a_late_look_takes_one_reply_and_leaves_the_rest_in_order() {
         let context = world.get::<RendererSceneContext>(scene).unwrap();
         context.tick_number - 10
     };
-    take_late_reply(world);
-    assert_eq!((ticks(world, scene), ticks(world, other)), (1, 0));
-    let held = &world.resource::<SceneUpdates>().movement_scene.held;
-    let held: Vec<_> = held.iter().map(|(id, _)| id.0).collect();
-    assert_eq!(held, [other, scene, scene]);
+    // the second look finds a reply already received in its frame, as after one the loop received
+    for _ in 0..2 {
+        take_late_reply(world);
+        assert_eq!((ticks(world, scene), ticks(world, other)), (1, 0));
+        let held = &world.resource::<SceneUpdates>().movement_scene.held;
+        let held: Vec<_> = held.iter().map(|(id, _)| id.0).collect();
+        assert_eq!(held, [other, scene, scene]);
+    }
+    world.resource_mut::<FrameCount>().0 += 1;
     take_late_reply(world);
     assert_eq!((ticks(world, scene), ticks(world, other)), (2, 0));
 }

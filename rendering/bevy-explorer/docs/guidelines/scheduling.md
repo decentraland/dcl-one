@@ -212,8 +212,9 @@ next loop, its reply would move the player a frame late, and the scene would get
 frame, whose queue is built before the loop receives. So `take_late_reply`
 (`scene_runner/src/movement_scene.rs`) looks for the reply once more, at the start of
 `PlayerUpdate`, and never waits for it. It runs one pass of the loop's schedule that receives from
-that scene alone and sends nothing. The pass takes one reply: anything more the scene has sent, and
-what other scenes have, waits for the next loop. So does a reply that misses the movement step too.
+that scene alone and sends nothing. The pass takes one reply, and none if the loop has received one
+in the same frame: anything more the scene has sent, and what other scenes have, waits for the next
+loop. So does a reply that misses the movement step too.
 
 `PostLoop` has run by then, so its part is done again: `pick_movement` picks the player's movement
 as it does there, and `end_move_by_late_reply` ends the timed `movePlayerTo` or the `walkPlayerTo`

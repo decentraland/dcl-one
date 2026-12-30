@@ -40,7 +40,7 @@ use common::{
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
     runtime_analytics::LoadingEvent,
-    sets::SceneSets,
+    sets::{PostUpdateSets, SceneSets},
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing,
         PermissionType, PlayerAddress, PlayerBounds, PlayerTeleported, PreviewCommand, PreviewMode,
@@ -156,7 +156,8 @@ impl Plugin for RestrictedActionsPlugin {
             // before the movement step, which the move no longer holds back then
             end_move_by_late_reply
                 .after(pick_movement)
-                .before(apply_rotation),
+                .before(apply_rotation)
+                .in_set(PostUpdateSets::PlayerUpdate),
         );
         app.add_plugins(bounds::BoundsPlugin);
         app.add_plugins(SceneCreditsPlugin);
