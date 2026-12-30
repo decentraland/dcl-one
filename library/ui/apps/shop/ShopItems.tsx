@@ -13,6 +13,7 @@ import { shortAddr, userColor } from '@explorer-core/lib/identity'
 import emotesIcon from '@hud/assets/backpack/icon-emotes.webp'
 import { CategoryIcon } from '@hud/features/backpack/categoryIcons'
 import { useProfile } from '@hud/features/session/profileStore'
+import { useEthereumResale, withResale } from './ethereumResale'
 import { useItemEntity } from './itemEntity'
 import type { ShopLand } from './landsQuery'
 import { tryOnUrn, webShopUrl } from './itemLinks'
@@ -77,7 +78,8 @@ export function ShopCard({
   onTryOn,
   onOpenOnWeb,
   onBuy,
-  emoteTryOn = false
+  emoteTryOn = false,
+  resales = false
 }: {
   item: CatalogItem
   selected: boolean
@@ -90,13 +92,19 @@ export function ShopCard({
   onBuy: (input: PressedWith) => void
   /** Whether an emote can be tried on (InWorldShop's emoteTryOn). */
   emoteTryOn?: boolean
+  /** The buyer sees resales (the Marketplace's audience): an item on Ethereum shows what its cheapest copy on sale costs. */
+  resales?: boolean
 }): React.JSX.Element {
   const creator = useProfile(item.creator)
   const creatorName = creator?.name || shortAddr(item.creator)
   // Priced signed out: credits for primary sales, MANA for resales. The HUD's identity doesn't say how the
   // buyer signed in (features/auth/sso.ts forwards it whatever the method), so a web3 buyer's extra MANA
   // price waits for the Buy flow's wallet bridge, which knows.
-  const { price, tag } = useShownPrice(item)
+  const { price: own, tag } = useShownPrice(item)
+  const resale = useEthereumResale(item, resales)
+  const price = withResale(own, resale)
+  // Not for sale, sold out or unpriced: a status, not an amount (MANA at checkout keeps its mark, as an amount does).
+  const status = price.kind === 'notForSale' || price.kind === 'soldOut' || price.kind === 'creditsUnavailable'
   const emote = item.category === 'emote'
   return (
     <CatalogueCard
@@ -104,9 +112,12 @@ export function ShopCard({
       image={item.thumbnail}
       rarity={item.rarity ?? 'base'}
       creator={{ name: creatorName, picture: creator?.picture }}
-      price={<PriceTag price={price} size={16} network={manaNetwork(item)} />}
-      // Not for sale, sold out or unpriced: a status, not an amount (MANA at checkout keeps its mark, as an amount does).
-      priceStatus={price.kind === 'notForSale' || price.kind === 'soldOut' || price.kind === 'creditsUnavailable'}
+      // Not said to be out of sale while what its copies cost is being read, nor when that read failed.
+      price={resale?.unknown ? <span>&nbsp;</span> : <PriceTag price={price} size={16} network={manaNetwork(item)} />}
+      // A resale's MANA, or a status, may run too long for the tags' row: then every such price of the row moves under the
+      // tags together, as the web Shop's resale cards do, never one card on its own. Credits keep their own row.
+      priceAlign={resale?.wei != null || status ? 'bottom' : undefined}
+      priceStatus={status}
       discount={tag}
       // The design's large flap (explorer-shop-card), its glyph 26px.
       categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 26) : undefined}
@@ -184,7 +195,8 @@ export function SelectedItemPanel({
   onBuy,
   onAddToCart,
   saved = false,
-  onSave
+  onSave,
+  resales = false
 }: {
   item: CatalogItem
   /** The buyer is shown MANA (capabilities' `mana`): the MANA equivalent goes under a credits price. */
@@ -199,20 +211,24 @@ export function SelectedItemPanel({
   saved?: boolean
   /** The heart: saves or removes the item; absent while it can't (its favourites not read yet). */
   onSave?: () => void
+  /** The buyer sees resales: an item on Ethereum shows what its cheapest copy on sale costs, as its card does. */
+  resales?: boolean
 }): React.JSX.Element {
   const creator = useProfile(item.creator)
   const entity = useItemEntity(tryOnUrn(item))
   const rarity = item.rarity || 'base'
   const max = MAX_SUPPLY[rarity]
   const creatorName = creator?.name || shortAddr(item.creator)
-  const { price, tag } = useShownPrice(item)
+  const { price: own, tag } = useShownPrice(item)
+  const resale = useEthereumResale(item, resales)
   return (
     <ShopItemPanel
       name={item.name}
       thumbnail={item.thumbnail}
       rarity={rarity}
       icon={itemIcon(item, 28)}
-      price={price}
+      price={withResale(own, resale)}
+      priceUnknown={resale?.unknown}
       discount={tag}
       network={manaNetwork(item)}
       manaPrice={showMana ? parseManaWei(item.manaWei ?? null) : null}

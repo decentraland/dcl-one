@@ -4,7 +4,7 @@
 // Its state lives in a store per account and purchase (`purchase.ts`): closing and reopening the dialog on the same item
 // comes back to the same purchase, and a reload comes back to what the records say was sent. Another account signing in,
 // or a sign-out, ends the previous account's stores: nothing more is sent from them, and their balances aren't kept.
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ShopEthereumFunds, ShopEthereumSendState, ShopEthereumUsd } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -76,6 +76,8 @@ export type EthereumPurchaseView = {
   stillGiven: boolean | null;
   /** Whether it is such a transfer: said even when neither of the two above is known. */
   halfway: boolean;
+  /** A used NAME bought here: the most ETH wei confirmed, with its purchase, for taking over its ENS record; null when nothing was. */
+  recordMax: bigint | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -126,11 +128,20 @@ export function resetEthereumPurchasesForTests(): void {
   watching = null;
 }
 
+/** The stores each `onBuySent` listens to already. */
+const watchedForBuy = new WeakSet<EthereumPurchaseStore>();
+
+/** Whether the purchase itself went out, after any authorization. */
+const buySent = (send: ShopEthereumSendState | null): boolean =>
+  send?.kind === "complete" || (send?.kind === "sending" && send.steps.some(({ step, state }) => step === "buy" && (state === "sent" || state === "confirmed")));
+
 /**
+ * `onBuySent`: called once the purchase itself is sent, also after whoever asked is gone, since its store goes on sending
+ * without them. Called again as it goes on, so it has to stand being repeated.
  * `staysOnceSent`: one that was sent, or ended, while this is mounted stays readable when the account loses the capability
  * (the switch goes off, or this browser's sign-in is gone). The sender still signs nothing without it.
  */
-export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: EthereumPurchaseEnv, { staysOnceSent = false } = {}): EthereumPurchaseView {
+export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: EthereumPurchaseEnv, { staysOnceSent = false, onBuySent }: { staysOnceSent?: boolean; onBuySent?: () => void } = {}): EthereumPurchaseView {
   const capable = useEthereumByEmail();
   const wallet = useShopWallet();
   const account = wallet.session.kind === "web2" ? wallet.session.account : null;
@@ -152,6 +163,18 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
   useLayoutEffect(() => {
     if (store && purchase) store.adopt(purchase);
   }, [store, purchase]);
+  const tellBuySent = useRef(onBuySent);
+  tellBuySent.current = onBuySent;
+  // Before the store starts, which may find the purchase sent already. It tells whoever opened the store, for the account
+  // it buys with: a later render may be for another one.
+  useEffect(() => {
+    const tell = tellBuySent.current;
+    if (!store || !tell || watchedForBuy.has(store)) return;
+    watchedForBuy.add(store);
+    store.subscribe(() => {
+      if (buySent(store.snapshot().send)) tell();
+    });
+  }, [store]);
   useEffect(() => {
     if (!store) return;
     const { signedInAs } = env ?? siteEnv();
@@ -185,6 +208,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     stillHeld: view.stillHeld,
     stillGiven: view.stillGiven,
     halfway: view.halfway,
+    recordMax: view.recordMax,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

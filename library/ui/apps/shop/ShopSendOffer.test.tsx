@@ -265,7 +265,7 @@ describe('when the offer is being sent', () => {
 
 describe("when the offer's MANA is authorized in a step of its own", () => {
   type Complete = Extract<ShopSendOfferStep, { kind: 'complete' }>
-  const base = () => ({ kind: 'complete' as const, settingsHref: '/shop/settings', onNext: vi.fn() })
+  const base = () => ({ kind: 'complete' as const, network: 'polygon' as const, settingsHref: '/shop/settings', onNext: vi.fn() })
   const approval = { total: '80', contract: { name: 'Decentraland Marketplace', href: 'https://example.com/address/0x1' }, chain: 'Polygon' }
   const authorize = (over: Partial<Extract<Complete, { at: 'authorize' }>> = {}): Complete => ({ ...base(), at: 'authorize', approval, ...over })
   const sign = (over: Partial<Extract<Complete, { at: 'sign' }>> = {}): Complete => ({ ...base(), at: 'sign', amount: '80', ...over })
@@ -278,7 +278,8 @@ describe("when the offer's MANA is authorized in a step of its own", () => {
     const dialog = screen.getByRole('dialog', { name: 'Complete your offer' })
     expect(dialog).toHaveTextContent('MANA balance: 200')
     expect(current()).toHaveTextContent('1Authorize')
-    expect(dialog).toHaveTextContent('First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.')
+    expect(dialog).toHaveTextContent('First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. No MANA is charged now.')
+    expect(dialog).not.toHaveTextContent('network fee')
     expect(screen.getByRole('link', { name: 'Decentraland Marketplace (opens in a new tab)' })).toHaveAttribute('href', approval.contract.href)
     expect(screen.getByRole('status')).toHaveTextContent('Only what this offer needsUp to 80 MANA. You can change it anytime in Settings.')
     expect(screen.getByRole('link', { name: 'Settings (opens in a new tab)' })).toHaveAttribute('href', '/shop/settings')
@@ -287,11 +288,11 @@ describe("when the offer's MANA is authorized in a step of its own", () => {
   })
 
   it('should tell the other open offers it covers, and the network fee where there is one', () => {
-    render(<ShopSendOffer item={ITEM} step={authorize({ networkFee: true, approval: { ...approval, total: '180', parts: { offer: '80', others: '100' }, chain: 'Ethereum' } })} onClose={() => {}} />)
+    render(<ShopSendOffer item={ITEM} step={authorize({ network: 'ethereum', networkFee: true, approval: { ...approval, total: '180', parts: { offer: '80', others: '100' }, chain: 'Ethereum' } })} onClose={() => {}} />)
     const dialog = screen.getByRole('dialog', { name: 'Complete your offer' })
     expect(dialog).toHaveTextContent('No MANA is charged now: you only pay the network fee.')
-    expect(dialog).not.toHaveTextContent('Nothing is charged now')
     expect(screen.getByRole('status')).toHaveTextContent('Only what your offers needUp to 180 MANA: 80 for this offer and 100 for your other open offers. You can change it')
+    expect([...screen.getByRole('status').querySelectorAll('[data-network]')].map((mark) => mark.getAttribute('data-network'))).toEqual(['ethereum', 'ethereum', 'ethereum'])
   })
 
   it('should hold the dialog and its button while the step is under way, and take the focus', () => {
@@ -333,9 +334,15 @@ describe("when the offer's MANA is authorized in a step of its own", () => {
     expect(current()).toHaveTextContent('2Sign')
     expect(screen.getByRole('group', { name: 'Sign your offer' })).toHaveFocus()
     expect(dialog).toHaveTextContent('MANA authorized. Sign to place your offer of 80 MANA for Dance Bug.')
+    expect(screen.getByRole('group', { name: 'Sign your offer' }).querySelector('[data-network]')).toHaveAttribute('data-network', 'polygon')
     expect(screen.getByRole('status')).toHaveTextContent("It stays authorized even if you don't sign this offer. You can change it anytime in Settings.")
     fireEvent.click(screen.getByRole('button', { name: 'Sign offer' }))
     expect(step.onNext).toHaveBeenCalledOnce()
+  })
+
+  it("should mark the offer's MANA with Ethereum's icon on Ethereum", () => {
+    render(<ShopSendOffer item={ITEM} step={sign({ network: 'ethereum' })} onClose={() => {}} />)
+    expect(screen.getByRole('group', { name: 'Sign your offer' }).querySelector('[data-network]')).toHaveAttribute('data-network', 'ethereum')
   })
 
   it('should show what went wrong in the step, and hand the focus to the form when it comes back', () => {
@@ -352,6 +359,19 @@ describe('when the buyer cannot offer', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('You own Dance Bug.')
     expect(screen.queryByLabelText('Price')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Send offer' })).toBeNull()
+  })
+
+  it('should ask for no amount or date beside a message', () => {
+    render(<ShopSendOffer item={ITEM} step={{ kind: 'message', message: <p>You own Dance Bug.</p> }} onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Make an offer' })).not.toHaveTextContent('Set your offer amount')
+  })
+
+  it('should draw what the message needs as its one button', () => {
+    const onClick = vi.fn()
+    render(<ShopSendOffer item={ITEM} step={{ kind: 'message', message: <p>Offers need a wallet.</p>, action: { label: 'Connect a wallet', onClick } }} onClose={() => {}} />)
+    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Close', 'Connect a wallet'])
+    fireEvent.click(screen.getByRole('button', { name: 'Connect a wallet' }))
+    expect(onClick).toHaveBeenCalledOnce()
   })
 })
 

@@ -10,7 +10,6 @@ import { useShopServices } from "../checkout/services";
 import { assetKey, type AssetId } from "@shop/model/asset";
 import type { CartLine, CartListingRef, PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
-import type { GuidanceRevalidation } from "../wallet/ManaGuidance";
 
 export function useOfferSource(): OfferSource {
   const { client, offerSource } = useShopServices();
@@ -84,19 +83,4 @@ export function useOffers(queries: OfferQuery[], session: Session, revision = ""
   // Until the effect has asked for THESE queries, an older answer is not theirs: report loading.
   if (state.asked !== asked) return { status: queries.length ? "loading" : "idle", offers: {}, error: null, retry };
   return { status: state.status, offers: state.offers, error: state.error, retry };
-}
-
-/** The MANA guidance's after-switch note for an offer's (re)quote. */
-export function offersRevalidation(status: OffersStatus, retry: () => void): GuidanceRevalidation | null {
-  switch (status) {
-    case "loading":
-      return { status: "checking", onRetry: retry };
-    case "ready":
-      return { status: "current", onRetry: retry };
-    case "failed":
-    case "routeMissing":
-      return { status: "failed", onRetry: retry };
-    default:
-      return null;
-  }
 }

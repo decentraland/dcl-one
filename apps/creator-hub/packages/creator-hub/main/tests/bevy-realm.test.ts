@@ -53,6 +53,7 @@ vi.mock('node:fs/promises', () => ({
     return content;
   }),
 }));
+vi.mock('node:crypto', () => ({ randomBytes: vi.fn(() => Buffer.from('token')) }));
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/modules/bin', () => ({ run: vi.fn(() => mocks.child) }));
 vi.mock('../src/modules/port', () => ({ getAvailablePort: vi.fn(async () => 8004) }));
@@ -290,7 +291,7 @@ describe('bevy-realm supervision', () => {
       it('should spawn a fresh realm', async () => {
         await expect(start(path)).resolves.toEqual({
           url: 'http://localhost:8004',
-          wsUrl: 'ws://localhost:8004/data-layer',
+          wsUrl: 'ws://127.0.0.1:8004/data-layer?token=746f6b656e',
         });
       });
     });
@@ -418,6 +419,35 @@ describe('bevy-realm restarts', () => {
     mocks.previewRunsServer.mockReturnValue(false);
   });
 
+  describe('when the editor saves the scene itself', () => {
+    it('should start a realm that only builds and serves it', async () => {
+      await expect(start(path, { editorSaves: true })).resolves.toEqual({
+        url: 'http://localhost:8004',
+        wsUrl: undefined,
+      });
+      expect(spawnedArgs()).not.toContain('--data-layer');
+    });
+
+    it('should keep it so when the realm restarts', async () => {
+      await start(path, { editorSaves: true });
+      mocks.child = createFakeChild().child;
+      fake.exit();
+      await flush();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(spawnedArgs(1)).not.toContain('--data-layer');
+    });
+
+    it('should save it from the realm again once the editor asks for that', async () => {
+      await start(path, { editorSaves: true });
+      await kill(path);
+      mocks.child = createFakeChild().child;
+      await start(path, { editorSaves: false });
+
+      expect(spawnedArgs(1)).toContain('--data-layer');
+    });
+  });
+
   describe('when a running realm exits unexpectedly', () => {
     let next: FakeChild;
 
@@ -447,7 +477,7 @@ describe('bevy-realm restarts', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           },
         ]);
       });
@@ -476,7 +506,7 @@ describe('bevy-realm restarts', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           },
         ]);
       });
@@ -668,7 +698,7 @@ describe('bevy-realm restarts', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           });
         });
       });
@@ -860,6 +890,24 @@ describe('bevy-realm restarts', () => {
       expect(supervisionEvents()).toEqual([]);
     });
   });
+
+  describe('when a realm starts', () => {
+    let realm: { url: string; wsUrl: string };
+
+    beforeEach(async () => {
+      realm = await start(path);
+    });
+
+    it('should make its server listen on the loopback address only', () => {
+      expect(vi.mocked(run).mock.calls[0][2]!.env).toMatchObject({ HTTP_SERVER_HOST: '127.0.0.1' });
+    });
+
+    it('should give the server and the inspector the same data-layer token', () => {
+      const token = vi.mocked(run).mock.calls[0][2]!.env!.DATA_LAYER_TOKEN;
+      expect(token).toBe('746f6b656e');
+      expect(realm.wsUrl).toBe(`ws://127.0.0.1:8004/data-layer?token=${token}`);
+    });
+  });
 });
 
 describe('ignoresAllButDependencies', () => {
@@ -979,7 +1027,7 @@ describe('bevy-realm dependency changes', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           },
         ]);
       });

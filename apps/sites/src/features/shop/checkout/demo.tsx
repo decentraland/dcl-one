@@ -3,6 +3,8 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
+import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { createCartStore, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import type { OfferFetcher } from "@shop/cart/revalidate";
@@ -111,8 +113,8 @@ export function createDemo(s: DemoScenario) {
       ...(s.cardPurchases ? { cardPurchases: s.cardPurchases } : {}),
     }),
     authorizeCreditBatch: ({ body }) => {
-      if (s.authorize === "insufficient") return { status: 402, body: { error: "Insufficient USD credits", balanceCents, requiredCents: balanceCents + 250 } };
-      if (s.authorize === "disabled") return { status: 404, body: { error: "USD credits are not enabled" } };
+      if (s.authorize === "insufficient") return { status: 402, body: { ok: false, error: "Insufficient credits", message: "Insufficient credits", balanceCents, requiredCents: balanceCents + 250 } };
+      if (s.authorize === "disabled") return { status: 404, body: { ok: false, error: "USD credits are not enabled" } };
       return batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
     },
     cancelCreditAuthorizations: ({ body }) => ({ released: (body as { salts: string[] }).salts.length, retired: 0, spendableAtSeconds: null }),
@@ -140,6 +142,17 @@ export function createDemo(s: DemoScenario) {
     },
   });
 
+  // An email account signs with its in-app wallet, which checks what it signs as in the Shop. The fake wallet only answers
+  // the signature, and the collection factories say every collection is theirs.
+  const signer =
+    session.kind === "web2"
+      ? managedShopProvider(
+          BOOK.buyer,
+          async (typed, from) => (await wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string,
+          managedTypedDataCheck(() => async () => `0x${"1".padStart(64, "0")}`),
+        )
+      : wallet;
+
   const offersMode = s.offers ?? "live";
   const fetchOffers: OfferFetcher | null =
     offersMode === "outage"
@@ -157,7 +170,14 @@ export function createDemo(s: DemoScenario) {
         };
 
   const resolvers: SettlementResolvers = {
-    trade: async (line) => (line.listing.tradeId === "trade-resale-1" ? resaleTrade() : line.listing.tradeId ? creatorTrade({ id: line.listing.tradeId }) : null),
+    trade: async (line) => {
+      const id = line.listing.tradeId;
+      if (!id) return null;
+      if (id === "trade-resale-1") return resaleTrade();
+      const trade = creatorTrade({ id });
+      // A bundle: one order that sends another item too.
+      return id === "trade-bundle-1" ? { ...trade, sent: [trade.sent[0]!, { ...trade.sent[0]!, itemId: "8" }] } : trade;
+    },
     // A store item re-priced (`bump`) asks its new price: settlement holds the mint to the MANA quote the buyer accepted.
     store: async () => ({ priceWei: ((offersMode === "repriced" ? 2_400n : 2_300n) * 10n ** 15n).toString(), available: 10 }),
     coupon: async () => undefined,
@@ -190,7 +210,7 @@ export function createDemo(s: DemoScenario) {
   const host: ShopWalletHost = {
     identity: session.kind === "signedOut" ? null : demoIdentity(BOOK.buyer),
     walletKind: session.kind === "web3" ? "web3" : session.kind === "web2" ? "managed" : null,
-    provider: s.noSigner ? null : () => wallet,
+    provider: s.noSigner ? null : () => signer,
     onSignIn: () => {},
     onConnectWallet: () => {},
     onSwitchAccount: () => {},

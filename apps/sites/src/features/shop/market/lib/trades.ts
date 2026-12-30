@@ -522,7 +522,8 @@ export class ApprovalNotShownError extends Error {
  * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
  * `ApprovalNotShownError` instead of being asked for. Once this page saw it confirm, no node behind that block tells that it is
  * missing (`readSince`): with none past it, the read fails and nothing is asked. `given`: the same, for one whose receipt
- * named no block: it is read again for a few seconds before it counts as missing. `beforeAsk`: the permission is missing and is about to be asked for, or shown first;
+ * named no block, or that a plain read found held: it is read again for a few seconds before it counts as missing. `onMissing`: it is missing, whatever a caller
+ * saw given before; told before `beforeAsk`, which may throw. `beforeAsk`: the permission is missing and is about to be asked for, or shown first;
  * the decision may have waited behind another one, so a caller reads again there what asking depends on, and throws to ask
  * for nothing; it is bounded like a read. `onAsk`: the wallet is about to be asked for it. Each read is bounded
  * (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent. While a permission this page
@@ -543,6 +544,7 @@ export async function ensureApproval(opts: {
   operator?: ContractData;
   wait?: WaitOptions;
   onPosted?: () => void;
+  onMissing?: () => void;
   beforeAsk?: () => Promise<void>;
   onAsk?: () => void;
   account?: string;
@@ -633,6 +635,7 @@ async function decidePermission(
     forget();
     return null;
   }
+  opts.onMissing?.();
   // What rules the sale out is found before its owner is shown what to authorize for it, as before it is asked for.
   if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
   if (opts.shown === false) throw new ApprovalNotShownError();
@@ -744,7 +747,7 @@ function tradeMarketplace(trade: Trade): ContractData {
 }
 
 /** The relay's transport, telling when it is handed something. */
-const postingWith =
+export const postingWith =
   (onPosted?: () => void): typeof fetch =>
   (...request) => {
     onPosted?.();
@@ -793,8 +796,9 @@ export async function acceptTrade(opts: {
   onSubmitted?: (hash: string) => void;
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
-  /** Both `sendCall`'s. */
+  /** All three `sendCall`'s. */
   tellsUnread?: boolean;
+  check?: () => Promise<void>;
   onAsk?: () => void;
 }): Promise<string> {
   // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
@@ -809,6 +813,7 @@ export async function acceptTrade(opts: {
     args: [[onChainTrade(opts.trade, caller)]],
     ...(opts.buyer ? { account: caller, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {}),
     tellsUnread: opts.tellsUnread,
+    check: opts.check,
     onAsk: opts.onAsk,
   });
   opts.onSubmitted?.(hash);

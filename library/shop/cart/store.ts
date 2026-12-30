@@ -17,7 +17,8 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
-import { applyEvent, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
+import { creditRequestId, creditsAsked, forgetCreditRequest } from "./creditRequest";
+import { applyEvent, groupUnderWay, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
 import type { CartStorage } from "./storage";
@@ -65,12 +66,25 @@ export type CartStore = {
    * stands, or took one of `lineIds` out of it. Read before anything that pays, so two tabs never pay for one cart twice.
    */
   changedElsewhere(lineIds?: readonly string[]): boolean;
+  /**
+   * The lines that a checkout of this cart is paying or bought, as this page holds it and as it is stored now: another page may
+   * have started it, or ended one this page still shows as being authorized. One of them taken out would leave its purchase
+   * with no line to follow.
+   */
+  linesUnderWay(): ReadonlySet<string>;
   /** Takes the stored cart and checkout when `changedElsewhere`, and says whether it did. */
   syncCheckout(lineIds?: readonly string[]): boolean;
   /** Takes the stored cart and checkout, whatever this page holds. */
   takeStored(): void;
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
+  /**
+   * The id to ask for the group's credit under (cart/creditRequest): the last one, after an answer that never came, or
+   * `newId`'s. `forget`: its credit came back, or none is held, so it is not asked under again.
+   */
+  creditRequest(group: CartGroup, lines: string, cents: number, newId: () => string): { id: string; forget(): void };
+  /** What the credits asked for these groups and not yet back charge together: Credits the node holds up to it still pay for a new try. */
+  creditsAsked(groups: CartGroup[]): number;
 };
 
 const EMPTY: CartSnapshot = Object.freeze({ account: null, lines: [], checkout: null }) as CartSnapshot;
@@ -322,7 +336,10 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     startCheckout(groups) {
       const s = current();
       if (!s.account) throw new Error("a checkout needs a signed-in account");
-      const checkout = newCheckout(s.account, groups, now());
+      // Never before what is stored, so that each change from here is later than it: should they not be saved, they are still
+      // told for the newer.
+      const stored = readCheckout(storage(), s.account)?.groups ?? [];
+      const checkout = newCheckout(s.account, groups, Math.max(now(), ...stored.map((g) => g.updatedAt)));
       commit({ ...s, checkout });
       return checkout;
     },
@@ -344,6 +361,17 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const kept = new Set((linesMoved(account) ? parseLines(rawLines(account) ?? null) : lines).map((l) => l.id));
       return startedElsewhere(stored, checkout) || movedElsewhere(stored, checkout) || lineIds.some((id) => !kept.has(id));
     },
+    linesUnderWay() {
+      const { account, checkout } = current();
+      const stored = readCheckout(storage(), account)?.groups ?? [];
+      const readable = rawLines(account) !== undefined;
+      // Each group as it was last left, by whichever page. One no longer stored was given up, unless it was sent.
+      const mine = (checkout?.groups ?? []).filter((m) => {
+        const kept = stored.find((g) => g.keyId === m.keyId);
+        return kept ? kept.updatedAt < m.updatedAt : m.status !== "authorizing" || !readable;
+      });
+      return new Set([...mine, ...stored].filter(groupUnderWay).flatMap((g) => g.lineIds));
+    },
     syncCheckout(lineIds) {
       if (!store.changedElsewhere(lineIds)) return false;
       store.takeStored();
@@ -363,6 +391,16 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       } catch {
         return false;
       }
+    },
+    creditRequest(group, lines, cents, newId) {
+      const { account } = current();
+      if (!account) return { id: newId(), forget: () => {} };
+      const id = creditRequestId(storage(), account, group, lines, cents, newId, now());
+      return { id, forget: () => forgetCreditRequest(storage(), account, group.keyId, id) };
+    },
+    creditsAsked(groups) {
+      const { account } = current();
+      return account ? creditsAsked(storage(), account, groups, now()) : 0;
     },
   };
   return store;

@@ -634,6 +634,7 @@ const held = (mana: bigint, eth: bigint) => ({
 
 const COMPLETES = {
   kind: 'complete' as const,
+  network: 'polygon' as const,
   settingsHref: '#settings',
   onNext: noop
 }
@@ -864,6 +865,7 @@ const inSteps = (
   </Modal>
 )
 const MARKETPLACE = { name: 'Decentraland Marketplace', href: TX }
+const RENTALS = { name: 'Decentraland Rentals contract', href: TX }
 const BUY_STEPS = { label: "Your purchase's steps", action: 'Buy', settingsHref: '#settings' }
 const SELL_STEPS = { label: "Your sale's steps", action: 'Accept', settingsHref: '#settings' }
 
@@ -882,6 +884,7 @@ const SHOP_STEPS: readonly CaptureView[] = [
           at: 'authorize',
           permission: {
             of: 'mana',
+            network: 'ethereum',
             for: 'purchase',
             total: '3,500',
             contract: MARKETPLACE,
@@ -891,6 +894,35 @@ const SHOP_STEPS: readonly CaptureView[] = [
           busy: 'Authorize 3,500 MANA in your wallet, then wait for Ethereum to confirm it. The purchase comes next.'
         },
         '5,000'
+      )
+  },
+  {
+    id: 'shop/steps/buy-two-contracts',
+    title:
+      'Buying with MANA: the first of the two contracts a purchase needs authorized, which later ones use too',
+    shows: [
+      'Authorize MANA (1 of 2)',
+      'Only the first time for this contract',
+      'This purchase takes'
+    ],
+    render: () =>
+      inSteps(
+        'Complete your purchase',
+        'Authorize',
+        {
+          ...BUY_STEPS,
+          at: 'authorize',
+          permission: {
+            of: 'mana',
+            network: 'polygon',
+            for: 'purchases',
+            count: { number: 1, total: 2 },
+            total: '36',
+            contract: MARKETPLACE,
+            chain: 'Polygon'
+          }
+        },
+        '1,250'
       )
   },
   {
@@ -936,6 +968,48 @@ const SHOP_STEPS: readonly CaptureView[] = [
         ...SELL_STEPS,
         at: 'authorize',
         permission: { of: 'collection', contract: MARKETPLACE, chain: 'Ethereum', networkFee: true }
+      })
+  },
+  {
+    id: 'shop/steps/accept-authorize-no-settings',
+    title:
+      "Accepting an offer on Ethereum from an account that can't turn a permission off yet: the step names the item",
+    shows: [
+      'Authorize the sale',
+      "Green Hoodie isn't sold yet",
+      "You can't turn it off from the Shop yet."
+    ],
+    render: () =>
+      inSteps('Accept offer', 'Authorize', {
+        ...SELL_STEPS,
+        settingsHref: null,
+        at: 'authorize',
+        permission: {
+          of: 'collection',
+          item: <strong>Green Hoodie</strong>,
+          contract: MARKETPLACE,
+          chain: 'Ethereum',
+          networkFee: true
+        }
+      })
+  },
+  {
+    id: 'shop/steps/rent-authorize',
+    title: 'Putting a parcel up for rent: authorizing the Rentals contract',
+    shows: ['Authorize the rental', 'Nothing is rented yet: you only pay the network fee.'],
+    render: () =>
+      inSteps('List for rent', 'Authorize', {
+        label: "The rental's steps",
+        action: 'Sign',
+        settingsHref: null,
+        at: 'authorize',
+        permission: {
+          of: 'rentals',
+          rents: 'parcel',
+          contract: RENTALS,
+          chain: 'Ethereum',
+          networkFee: true
+        }
       })
   },
   {

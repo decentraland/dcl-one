@@ -3,7 +3,7 @@
 // with its own fee and its own confirmation. The offer is read, matched to its row and held against the chain before either
 // is asked for, so an offer that can't be accepted never costs the permission. A token on sale is taken off sale first: its
 // listings are read again as each is confirmed (`useOwnListing`).
-import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark } from "@dcl/one-ui";
+import { GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopEthereumNotice, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -21,7 +21,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Pr
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
 import { REPORTED_LINE } from "../../detail/reportedToken";
-import { useTradesOnEthereum } from "../emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../emailTrading";
 import { ethereumWalletNow } from "../ethereum/capability";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
@@ -34,11 +34,12 @@ import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 import { acceptablePrice, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, prepareAcceptance, TokenListedError } from "../purchase/bids";
 import { heldOfferAccept, offerKey, reserveOfferAccept, tokenKey, type OfferReservation } from "../store/cancelledOffers";
 import { AllowMarketplace } from "./AllowMarketplace";
+import { EARLIER_TEXT, earlierOf, type Earlier } from "./earlierAcceptance";
 import { useFeeUpdated } from "./feeUpdated";
 import { manaNetworkOf } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, type Block } from "./tokenDialog";
+import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useSignInBlock, type Block } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
 
 type Send<N extends EthereumAction["name"]> = { purchase: { kind: "action"; chainId: number; action: Extract<EthereumAction, { name: N }>; item: { name: string; kind: string; image?: string } } };
@@ -49,28 +50,53 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Another offer on the token was accepted from this browser, and may still go through. */
 class TokenTakenError extends Error {}
 
+/** The offer can't be accepted (`cause`), and offers for the token were accepted from this browser. */
+class AcceptedEarlierError extends Error {
+  constructor(
+    readonly earlier: Earlier,
+    override readonly cause: unknown,
+  ) {
+    super("an offer for the token was accepted from this browser");
+  }
+}
+
 /** The acceptances read on this page, by account and offer: one that was sent is followed even once its offer can't be read. */
 const readHere = new Map<string, Pick<Read, "accept" | "allow">>();
 
-const wasSent = (account: string, read: Pick<Read, "accept">, chainId: EthereumChainId, env?: EthereumPurchaseEnv) =>
-  persistedEthereumSend(account, read.accept.purchase, chainId, env?.records)?.some((record) => record.outcome === undefined || record.outcome === "success") ?? false;
+const wasSent = (account: string, accept: Read["accept"], chainId: EthereumChainId, env?: EthereumPurchaseEnv) =>
+  persistedEthereumSend(account, accept.purchase, chainId, env?.records)?.some((record) => record.outcome === undefined || record.outcome === "success") ?? false;
 
 /**
  * The offer as signed, matched to `bid`, with what the chain says of it and of the permission it needs, at one block, and
  * whether its token is on sale (`refuseListed`, which throws then).
  */
 async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseListed: () => Promise<void>, env?: EthereumPurchaseEnv): Promise<Read> {
+  const refused = async (cause: unknown) => {
+    const earlier = await bounded(earlierOf(token, account, env?.records), READ_TIMEOUT_MS);
+    return earlier && new AcceptedEarlierError(earlier, cause);
+  };
+  const read = await readNow(bid, token, account, refuseListed, env).catch(async (error: unknown) => {
+    throw (settled(error) && (await refused(error))) || error;
+  });
+  const earlier = read.ended && (await refused(read.ended.cause));
+  if (earlier) throw earlier;
+  return read;
+}
+
+async function readNow(bid: Bid, token: TokenRecord, account: string, refuseListed: () => Promise<void>, env?: EthereumPurchaseEnv): Promise<Read> {
   const chainId = token.chainId as EthereumChainId;
   const key = `${account.toLowerCase()}|${tokenKey(token)}|${offerKey(bid)}`;
   // One this browser sent already is followed to its end, whatever became of the offer since: it may have expired meanwhile.
   const earlier = readHere.get(key);
-  if (earlier && wasSent(account, earlier, chainId, env)) return { ...earlier, allowed: true, ended: null };
-  const { accept, allow } = await bounded(prepareAcceptance(bid, token, account), READ_TIMEOUT_MS);
+  if (earlier && wasSent(account, earlier.accept, chainId, env)) return { ...earlier, allowed: true, ended: null };
   const item = { name: tokenName(token), kind: tokenKind(token), image: token.image || undefined };
-  const read = { accept: { purchase: { kind: "action" as const, chainId, action: accept, item } }, allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
+  const sendOf = (action: Read["accept"]["purchase"]["action"]): Read["accept"] => ({ purchase: { kind: "action", chainId, action, item } });
+  // The same after a reload: the record is looked for before the offer is refused, for its date for one.
+  let sent = false;
+  const { accept, allow } = await bounded(prepareAcceptance(bid, token, account, (action) => (sent = wasSent(account, sendOf(action), chainId, env))), READ_TIMEOUT_MS);
+  const read = { accept: sendOf(accept), allow: { purchase: { kind: "action" as const, chainId, action: allow, token: { contractAddress: token.contractAddress, tokenId: token.tokenId }, item } } };
   readHere.set(key, read);
-  // The same after a reload, once it is read.
-  if (wasSent(account, read, chainId, env)) return { ...read, allowed: true, ended: null };
+  if (sent) return { ...read, allowed: true, ended: null };
   // Another offer's acceptance, or a transfer, may still take the token: this one would revert then, its fee paid.
   const rival = await rivalOf(chainId, account, (env?.records ?? pageRecords).show(account), purchaseKey(read.accept.purchase, chainId), Date.now());
   if (rival?.earlierTransfer) return { ...read, allowed: false, ended: null, behind: { txUrl: explorerTxUrl(chainId, rival.hash) } };
@@ -88,6 +114,13 @@ async function readOffer(bid: Bid, token: TokenRecord, account: string, refuseLi
   throw new Error("the offer couldn't be read");
 }
 
+/** What an account that can't accept from here now is told: to sign in again, when that is what it lacks. */
+function useNotNow(token: TokenRecord): Block {
+  const signsIn = useTradesAfterSignIn(token);
+  const signIn = useSignInBlock();
+  return signsIn ? signIn : { text: <>Accepting offers from this account isn&apos;t available right now.</> };
+}
+
 type Props = { token: TokenRecord; bid: Bid; /** Reported as stolen: nothing more is sent, and what went out is still followed. */ reported?: boolean; onClose: () => void; env?: EthereumPurchaseEnv };
 
 export function AcceptEthereumOffer(props: Props) {
@@ -99,7 +132,9 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   const [openedAs] = useState(account);
   const [allowed, setAllowed] = useState(false);
   const asked = useRef(false);
+  const failed = useRef(false);
   const capable = useTradesOnEthereum(token);
+  const notNow = useNotNow(token);
   const owner = useIsOwner(token);
   const { block: listed, refuseListed } = useOwnListing(token, openedAs);
   const read = useResource(openedAs && isEthereumChain(token.chainId) ? () => readOffer(bid, token, openedAs, refuseListed, env) : null, [openedAs, bid.id, bid.tradeId, bid.price]);
@@ -118,19 +153,25 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
     </DialogButton>
   );
   if (offer && !offer.ended && (offer.allowed || allowed)) return <Accept token={token} bid={bid} reported={reported} reviewed={offer.accept} authorized={allowed || asked.current} moved={account !== openedAs} capable={capable} onClose={onClose} env={env} />;
-  if (offer?.behind) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
+  // A later read that fails says why instead, and what it was read from has no say while it is done again.
+  if (read.status !== "loading") failed.current = read.status === "error";
+  if (offer?.behind && !failed.current) return <ShopEthereumNotice forOffers reason="waits" txUrl={offer.behind.txUrl} onRetry={read.reload} onClose={onClose} />;
+  const earlier = read.status === "error" && read.error instanceof AcceptedEarlierError ? earlierBlock(read.error.earlier) : null;
   const block: Block | null =
-    account !== openedAs || !owner
-      ? { text: <>This account isn&apos;t the one that was accepting the offer for {named}. Open the offer again.</> }
-      : reported
-        ? { text: REPORTED_LINE }
-        : !capable
-          ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
-          : read.status === "error" && settled(read.error)
-            ? { text: whyNot(read.error) }
-            : offer?.ended
-              ? { text: ENDED[offer.ended.cause ?? ""] ?? <>This offer can&apos;t be accepted right now. Nothing was sent.</> }
-              : (listed ?? (read.status === "error" && !cleared ? { text: whyNot(read.error), action: again } : null));
+    // Before whose token it is: once its sale went through it is somebody else's.
+    account === openedAs && (earlier || (!owner && read.status === "error" && unsure(read.error)))
+      ? (earlier ?? { text: whyNot(read.error), action: again })
+      : account !== openedAs || (!owner && !(read.status === "loading" && !offer))
+        ? { text: <>This account isn&apos;t the one that was accepting the offer for {named}. Open the offer again.</> }
+        : reported
+          ? { text: REPORTED_LINE }
+          : !capable
+            ? notNow
+            : read.status === "error" && settled(read.error)
+              ? { text: whyNot(read.error) }
+              : offer?.ended
+                ? { text: endedText(offer.ended.cause) }
+                : (listed ?? (read.status === "error" && !cleared ? { text: whyNot(read.error), action: again } : null));
   // As it is once the seller allows it: an offer that ended meanwhile, or a token put on sale, is read again, and says why, and
   // nothing is paid for it.
   const stillNeeded = async () => {
@@ -144,28 +185,52 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
       {block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-accept-blocked" /> : <ProcessingBody text="Checking the offer…" />}
     </DialogShell>
   );
+  if (offer?.behind && !block) return shell;
   // Once asked for, a permission on its way stays on screen whatever stops the next one.
   if (offer && !offer.ended && !block) asked.current = true;
-  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
+  if (offer && !offer.ended && asked.current) return <AllowMarketplace token={token} reviewed={offer.allow} title="Accept offer" action="Accept" item={named} blocked={block && shell} beforeAllow={stillNeeded} onAllowed={() => setAllowed(true)} onClose={onClose} env={env} />;
   return shell;
 }
 
 const UNREAD = "We couldn't check this offer. Try again in a moment.";
 
-const ENDED: Partial<Record<string, ReactNode>> = {
-  "offer-ended": "This offer is no longer available. Nothing was sent.",
-  "bidder-short": "The buyer can't pay this offer right now. Nothing was sent.",
-  moved: "This isn't in your account anymore. Nothing was sent.",
-  reported: REPORTED_LINE,
+const ENDED: Partial<Record<string, string>> = {
+  "offer-ended": "This offer is no longer available.",
+  "bidder-short": "The buyer can't pay this offer right now.",
+  moved: "This isn't in your account anymore.",
 };
 
-/** Whether reading it again would say the same. */
-const settled = (error: unknown): boolean => error instanceof OfferClosedError || error instanceof OfferConditionsError || error instanceof OfferMismatchError;
+/** `text`, and that nothing was sent unless an acceptance of an offer for the token was (`sent`). */
+const refusal = (text: string, sent: boolean) => (sent ? text : `${text} Nothing was sent.`);
 
-function whyNot(error: unknown): ReactNode {
-  if (error instanceof OfferClosedError) return ENDED["offer-ended"];
+const endedText = (cause: string | null, sent = false): ReactNode => (cause === "reported" ? REPORTED_LINE : refusal(ENDED[cause ?? ""] ?? "This offer can't be accepted right now.", sent));
+
+/** An acceptance that may still go through, or that did, takes the place of why this offer can't be accepted. */
+function earlierBlock({ kind, txUrl }: Earlier): Block | null {
+  if (kind === "over") return null;
+  return {
+    text: EARLIER_TEXT[kind],
+    informs: kind === "sold",
+    closeLabel: "Close",
+    action: txUrl ? (
+      <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
+        View transaction
+      </DialogLinkButton>
+    ) : undefined,
+  };
+}
+
+/** Whether reading it again would say the same. */
+const settled = (error: unknown): boolean => error instanceof AcceptedEarlierError || error instanceof OfferClosedError || error instanceof OfferConditionsError || error instanceof OfferMismatchError;
+
+/** Whether an acceptance from here may be why the token is somebody else's now: read again, it says so. */
+const unsure = (error: unknown): boolean => !settled(error) && !(error instanceof TokenListedError || error instanceof OfferNotYetEffectiveError);
+
+function whyNot(error: unknown, sent = false): ReactNode {
+  if (error instanceof AcceptedEarlierError) return error.cause instanceof Error ? whyNot(error.cause, true) : endedText(error.cause as string | null, true);
+  if (error instanceof OfferClosedError) return endedText("offer-ended", sent);
   if (error instanceof OfferConditionsError) return "This offer has conditions the Shop can't meet, so it can't be accepted here.";
-  if (error instanceof OfferMismatchError) return "This offer changed since this page loaded, or can't be checked, so it can't be accepted. Nothing was sent.";
+  if (error instanceof OfferMismatchError) return refusal("This offer changed since this page loaded, or can't be checked, so it can't be accepted.", sent);
   if (error instanceof TokenTakenError) return "You accepted another offer for this item, and it may still go through. Check how it ends first.";
   if (error instanceof OfferNotYetEffectiveError) return "This offer isn't in effect yet. Try again in a few minutes.";
   return UNREAD;
@@ -181,6 +246,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
   const [seller] = useState(account);
   const [typed, setTyped] = useState("");
   const [taken, setTaken] = useState(false);
+  const notNow = useNotNow(token);
   const name = tokenName(token);
   const price = acceptablePrice(bid);
   const collectionName = useCollectionName(bid.contractAddress);
@@ -267,7 +333,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
   if (done)
     return (
       <DialogShell title="Offer accepted!" titleIcon={<GeneralVerified size={32} />} subject={name} testId="shop-accept" busy={false} onClose={onClose} phase="done" status={`Offer accepted. ${name} is on its way to its new owner.`}>
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name}${price === null ? "" : ` for ${formatMana(price, { group: true })} MANA`}. Any fees and royalties came out of that amount before it reached your account.`}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold <TokenNameText token={token} />{price === null ? null : <> for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={formatMana(price, { group: true })} /></>}. Any fees and royalties came out of that amount before it reached your account.</>}>
           <DialogCtas stack>
             {view.txUrl ? (
               <DialogLinkButton variant="secondary" href={view.txUrl} target="_blank" rel="noreferrer">
@@ -289,7 +355,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
       : reported
         ? { text: REPORTED_LINE }
         : !capable
-          ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
+          ? notNow
           : taken
             ? { text: <>Another offer for <TokenNameText token={token} /> is being accepted from this page. Check how it ends first.</> }
             : price === null
@@ -329,7 +395,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
           settingsHref={null}
           at="action"
           title="Accept the offer"
-          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for {formatMana(price, { group: true })} MANA.</>}
+          lead={<>Authorized. Confirm to sell <TokenNameText token={token} /> for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={formatMana(price, { group: true })} />. This action can&apos;t be undone.</>}
           unless="accept this offer"
         />
       ) : null}
@@ -340,7 +406,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
             <TokenAsset token={token} />
           </>
         )}
-        <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} managed />
+        <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={{ name: "Decentraland Marketplace", address: reviewed.purchase.action.args.marketplace }} />
         {fee}
         {view.review?.replaces ? <DialogHint testId="shop-accept-replaces">An earlier sale or transfer of this item hasn&apos;t shown up on the network. Accepting this offer replaces it, but the earlier one could still go through instead.</DialogHint> : null}
         <InputWebCreatorTools
@@ -361,7 +427,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
             Accept offer
           </DialogButton>
         </DialogCtas>
-        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+        {view.review ? <DialogHint>Confirming here sends it from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

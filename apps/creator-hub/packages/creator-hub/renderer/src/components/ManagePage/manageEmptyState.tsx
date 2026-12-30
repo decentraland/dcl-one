@@ -1,10 +1,10 @@
 import { t } from '/@/modules/store/translation/utils';
+import { CLAIM_NAME_URL } from '/@/modules/utils';
 import { FilterBy, type ManageTab } from '/shared/types/manage';
 
 import type { EmptyState } from './EmptyState';
 import { InlineLink } from './EmptyState';
 
-export const CLAIM_NAME_URL = 'https://decentraland.org/marketplace/names/claim';
 const ENS_URL = 'https://app.ens.domains/';
 const WORLDS_READ_MORE_URL =
   'https://decentraland.org/blog/about-decentraland/decentraland-worlds-your-own-virtual-space';

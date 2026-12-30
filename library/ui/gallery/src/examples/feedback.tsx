@@ -1781,6 +1781,27 @@ export const feedbackEntries: GalleryEntry[] = [
             </Alert>
           </div>
         )
+      },
+      {
+        id: 'actions',
+        title: 'With buttons that drop under the message when it is narrow',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              actions={
+                <>
+                  <Button size="sm" variant="secondary">
+                    Back to cart
+                  </Button>
+                  <Button size="sm">Try again</Button>
+                </>
+              }
+            >
+              Your sign-in changed, so the purchase stopped.
+            </Alert>
+          </div>
+        )
       }
     ]
   },
@@ -1819,6 +1840,7 @@ export const feedbackEntries: GalleryEntry[] = [
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <ProgressBar aria-label="Completing transaction..." indeterminate />
+            <ProgressBar aria-label="Completing transaction..." indeterminate valueLabel="1/2" />
           </div>
         )
       }

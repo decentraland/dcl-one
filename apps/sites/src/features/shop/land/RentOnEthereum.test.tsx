@@ -255,6 +255,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await screen.findByTestId("shop-rent-out-confirm");
     expect(screen.getByText("Step 2 of 2 · Sign")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Sign your listing" })).toHaveTextContent(/Authorized\. Sign to list .+ for rent at [\d,.]+ MANA per day until \w{3} \d{1,2}, \d{4}\.It stays authorized even if you don't sign this listing\. You can't turn it off from the Shop yet\.$/);
+    expect(screen.getByRole("group", { name: "Sign your listing" }).querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     // Said by the step's own line, and by the step before.
     expect([screen.queryByTestId("shop-rent-out-price"), screen.queryByTestId("shop-rent-out-older")]).toEqual([null, null]);
     expect(screen.getByTestId("shop-rent-out-warning")).toHaveTextContent("Anyone can rent it at this price.");
@@ -269,7 +270,7 @@ describe("when an email account puts its LAND up for rent", () => {
     await fill();
     fireEvent.click(within(await screen.findByTestId("shop-allow-confirm")).getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("button", { name: "Continue" })).toBeEnabled();
-    expect(screen.getByText(/You first authorize the Rentals contract to transfer your LAND, which has a network fee\. Listing it is free\./)).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("Renters pay for all the days at once, in MANA on Ethereum. You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. Removing the listing before its date has a network fee.");
     expect(confirm).not.toHaveBeenCalled();
   });
 
@@ -359,7 +360,7 @@ describe("when an email account puts its LAND up for rent", () => {
     ["somebody else rents it out", () => (s.held = { ...s.held, lessor: TENANT }), /isn't in your account anymore/],
     ["it is rented", () => (s.held = { ...s.held, lessor: OWNER, until: NOW + 60n }), /or it's rented/],
     ["its indexes moved", () => (s.nonces = ["0", "1", "3"]), /just changed/],
-    ["the permission was taken back", () => (s.allowed = false), /isn't allowed to move your LAND yet/],
+    ["the permission was taken back", () => (s.allowed = false), /isn't authorized to move your LAND yet/],
   ])("should sign nothing when %s since", async (_, change, why) => {
     manage();
     await fill();
@@ -433,6 +434,25 @@ describe("when an email account puts its LAND up for rent", () => {
     expect([confirm.mock.calls.length, sign.mock.calls.length, posted.length]).toEqual([0, 0, 0]);
   });
 
+  it("should say when it can't tell whether the contract is authorized, and look again", async () => {
+    s.unread = true;
+    manage();
+    fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
+    const alert = await screen.findByText("We couldn't check if the Rentals contract is authorized, so it can't be listed yet.");
+    expect(alert).toBeInTheDocument();
+    // Whether listing is free depends on that: not said until it is known.
+    const note = screen.getByText(/^Renters pay for all the days at once/);
+    expect(note).toHaveTextContent(/in MANA on Ethereum\. Removing the listing before its date has a network fee\.$/);
+    s.unread = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(note).toHaveTextContent("on Ethereum. Listing is free. Removing");
+    // Read, the form goes on.
+    fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  });
+
   it("should keep the permission it read when reading it again fails on the review", async () => {
     const queries = manage();
     await fill();
@@ -459,7 +479,8 @@ describe("when an email account puts its LAND up for rent", () => {
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
     expect(screen.getByRole("link", { name: "List for sale" })).toHaveAttribute("href", expect.stringMatching(/\/sell$/));
     act(() => primeRemoteFlags({ ...ON, "dapps-shop-email-trading": false }));
-    expect(screen.getByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
-    expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
+    expect(screen.getByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
+    expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
   });
 });

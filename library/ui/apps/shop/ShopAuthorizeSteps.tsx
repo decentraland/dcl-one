@@ -10,6 +10,7 @@ import { Alert } from '../../components/Alert/Alert'
 import { Stepper } from '../../components/Stepper/Stepper'
 import styles from './ShopAuthorizeSteps.module.css'
 import { ShopContractLink } from './ShopContractLink'
+import { ShopManaText } from './ShopManaText'
 
 type PermissionOn = {
   /** The contract that is authorized, by name, with a link to its address. */
@@ -21,23 +22,32 @@ type PermissionOn = {
 }
 
 /**
- * What Authorize allows. `mana`: up to an exact amount of the account's MANA, for an offer or a purchase. `collection`:
+ * What Authorize allows. `mana`: up to an exact amount of the account's MANA, for an offer or a purchase, or as much as each
+ * later purchase takes, until the account turns it off (`purchases`). `collection`:
  * moving every item of one collection as it is sold, until the account turns it off. `rentals`: the same of its LAND, as
  * somebody rents it. Amounts are whole MANA to show, such as "180".
  */
 export type ShopPermission =
-  | (PermissionOn & { of: 'mana'; total: string } & (
+  | (PermissionOn & { of: 'mana'; /** Whose mark the amounts take. */ network: 'ethereum' | 'polygon'; total: string } & (
         | {
             for: 'offer'
             /** An offer's permission covers every open offer: this one's part of the total and the others'. */
             parts?: { offer: string; others: string }
           }
         | { for: 'purchase' }
+        | {
+            /** `total` is what the purchase under way takes. */
+            for: 'purchases'
+            /** Which one it is, when that purchase needs several contracts authorized. */
+            count?: { number: number; total: number }
+          }
       ))
   | (PermissionOn & {
       of: 'collection'
       /** LAND and NAMEs have no collection their owner knows of: they are named instead. */
       sells?: 'parcel' | 'estate' | 'name'
+      /** The item being sold, by name, when no screen before this one shows it. */
+      item?: ReactNode
     })
   | (PermissionOn & { of: 'rentals'; rents: 'parcel' | 'estate' })
 
@@ -67,7 +77,8 @@ export type ShopAuthorizeStepsProps = {
 
 const MANA_USE = {
   offer: { use: 'when a seller accepts your offer', only: 'Only what this offer needs' },
-  purchase: { use: 'for this purchase', only: 'Only what this purchase needs' }
+  purchase: { use: 'for this purchase', only: 'Only what this purchase needs' },
+  purchases: { use: 'when you buy', only: 'Only the first time for this contract' }
 } as const
 
 /** What a sale's or a rental's permission covers: all of it, one of it, and what it is given for the first time. */
@@ -87,7 +98,7 @@ function says(permission: ShopPermission) {
       lead: (
         <>
           First, authorize the {contract} on {permission.chain} to transfer your {SOLD[permission.sells ?? 'collection'].all} when you sell them.
-          {permission.networkFee ? ' Nothing is sold yet: you only pay the network fee.' : null}
+          {permission.networkFee ? <> {permission.item ? <>{permission.item} isn&apos;t</> : 'Nothing is'} sold yet: you only pay the network fee.</> : null}
         </>
       ),
       parts: undefined,
@@ -107,12 +118,13 @@ function says(permission: ShopPermission) {
     }
   const { use, only } = MANA_USE[permission.for]
   const parts = permission.for === 'offer' ? permission.parts : undefined
+  const count = permission.for === 'purchases' ? permission.count : undefined
   return {
-    title: 'Authorize MANA',
+    title: count && count.total > 1 ? `Authorize MANA (${count.number} of ${count.total})` : 'Authorize MANA',
     lead: (
       <>
         First, authorize the {contract} on {permission.chain} to use your MANA {use}.{' '}
-        {permission.networkFee ? 'No MANA is charged now: you only pay the network fee.' : 'Nothing is charged now.'}
+        No MANA is charged now{permission.networkFee ? ': you only pay the network fee' : null}.
       </>
     ),
     parts,
@@ -169,10 +181,23 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
           {settings ? <>until you turn it off in {settings}.</> : <>now and later. {kept}</>}{' '}
           {reopens(props.permission)}
         </Alert>
+      ) : props.permission.for === 'purchases' ? (
+        <Alert tone="info" title={only}>
+          This purchase takes <ShopManaText network={props.permission.network} amount={props.permission.total} />. It stays authorized for later purchases too
+          {settings ? <>, until you turn it off in {settings}.</> : <>. {kept}</>}
+        </Alert>
       ) : (
         <Alert tone="info" title={only}>
-          Up to {props.permission.total} MANA
-          {parts ? `: ${parts.offer} for this offer and ${parts.others} for your other open offers.` : '.'} {change}
+          Up to <ShopManaText network={props.permission.network} amount={props.permission.total} />
+          {parts ? (
+            <>
+              : <ShopManaText network={props.permission.network} amount={parts.offer} unit="hidden" /> for this offer and{' '}
+              <ShopManaText network={props.permission.network} amount={parts.others} unit="hidden" /> for your other open offers.
+            </>
+          ) : (
+            '.'
+          )}{' '}
+          {change}
         </Alert>
       )}
       {props.status}

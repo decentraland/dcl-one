@@ -536,6 +536,41 @@ CREATE TABLE shop.moderation_flags (
 -- /admin/market/flags?kind= newest first.
 CREATE INDEX moderation_flags_kind_idx ON shop.moderation_flags (target_kind, flagged_at DESC);
 
+-- Operator flags on one asset (shop::market::moderation): a token, or a
+-- collection's item with every copy of it. No read shows an open position on
+-- one and no route helps to buy it; the stored listing summaries keep every
+-- position, so a cleared flag needs no rebuild.
+CREATE TABLE shop.moderated_assets (
+    network text NOT NULL,
+    contract_address character varying(42) NOT NULL,
+    kind text NOT NULL,
+    -- The token id, or the item's id in its collection.
+    asset_id numeric(78,0) NOT NULL,
+    -- An Ethereum item's copies carry this name, not the item's id.
+    wearable_id text,
+    reason text NOT NULL DEFAULT '',
+    flagged_by text NOT NULL,
+    flagged_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT moderated_assets_pkey PRIMARY KEY (network, contract_address, kind, asset_id),
+    CONSTRAINT moderated_assets_network_known CHECK (network IN ('ethereum', 'matic')),
+    CONSTRAINT moderated_assets_contract_known CHECK (contract_address ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT moderated_assets_kind_known CHECK (kind IN ('token', 'item')),
+    CONSTRAINT moderated_assets_wearable_named CHECK ((wearable_id IS NOT NULL) = (kind = 'item' AND network = 'ethereum'))
+);
+
+CREATE TRIGGER moderated_assets_revision_insert
+    AFTER INSERT ON shop.moderated_assets REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_update
+    AFTER UPDATE ON shop.moderated_assets REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_delete
+    AFTER DELETE ON shop.moderated_assets REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_truncate
+    AFTER TRUNCATE ON shop.moderated_assets
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+
 CREATE TABLE shop.disputes (
     trade_hash text PRIMARY KEY,
     status text NOT NULL DEFAULT 'open',
