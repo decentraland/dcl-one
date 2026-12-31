@@ -484,10 +484,7 @@ fn letters_against_the_line_are_spaced_between_them() {
         ("\u{5d2}", 0.0),
         ("B", 0.0),
     ];
-    assert_moved(
-        &moved(&mut harness, &parts),
-        &[0.0, 20.0, 10.0, 0.0, 20.0],
-    );
+    assert_moved(&moved(&mut harness, &parts), &[0.0, 20.0, 10.0, 0.0, 20.0]);
     // a line that runs to the left, whose Latin word is at its left edge
     let parts = [
         ("\u{5d0}", 0.0),
@@ -496,10 +493,7 @@ fn letters_against_the_line_are_spaced_between_them() {
         ("B", 10.0),
         ("C", 0.0),
     ];
-    assert_moved(
-        &moved(&mut harness, &parts),
-        &[20.0, 20.0, 0.0, 10.0, 20.0],
-    );
+    assert_moved(&moved(&mut harness, &parts), &[20.0, 20.0, 0.0, 10.0, 20.0]);
 }
 
 #[test]
