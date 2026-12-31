@@ -10,7 +10,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { getTransactionError } from "viem/utils";
 import { asSigned, askedToSend, askedToSign, type Asked, type TypedData } from "./asked.mts";
-import { checkedRelay } from "./relay-access.mts";
+import { verifiedRelay } from "./relay-access.mts";
 import { feesFor } from "./fees.mts";
 import type { Issued } from "./credits.mts";
 
@@ -86,6 +86,8 @@ export type TestnetWallet = {
   reserveGas?: (chain: number, gas: bigint, price: bigint, cleanup: boolean) => void;
   /** Hashes of the transactions this wallet broadcast, in order. */
   sent: Hex[];
+  /** Save a known hash immediately. Undo only a definitive refusal before broadcast. */
+  onDispatched?: (hash: Hex, via: "wallet" | "relay") => () => void;
   /** Attempts at the sender, including any that get no hash back. */
   submissions: number;
   trackPublicListing?: boolean;
@@ -260,10 +262,12 @@ export function testnetWallet(opts: {
     request?.intervals?.push({ start: signing, end: Date.now() });
     wallet.submissions++;
     const hash = await dispatch(serializedTransaction, id => {
+      const retract = wallet.onDispatched?.(id, "wallet");
       wallet.sent.push(id);
       return () => {
         const index = wallet.sent.lastIndexOf(id);
         if (index >= 0) wallet.sent.splice(index, 1);
+        retract?.();
       };
     }, () => w.sendRawTransaction({ serializedTransaction })).catch((e: unknown) => {
       // With the words for what the node refused, as no funds for the gas.
@@ -370,7 +374,6 @@ export function testnetWallet(opts: {
         // One that sends can still be made to pay for what it signs for a stand-in.
         const local = data.primaryType === "MetaTransaction" && wallet.holds ? wallet.localPurchase : undefined;
         await ask(one!, asked, !local && !(toStandIn && wallet.holds), true);
-        if (toStandIn && (toStandIn !== wallet.standIn || !checkedRelay(wallet))) throw new WalletRefusal("The local simulation was not verified");
         if (local) {
           if (!account || toStandIn || params.length !== 2) throw new WalletRefusal("Unexpected purchase signer");
           await local.beforeSign(raw);
@@ -384,6 +387,7 @@ export function testnetWallet(opts: {
           ? keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [
             wallet.address, hashTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never),
           ])) : undefined;
+        if (toStandIn && !await verifiedRelay(wallet, toStandIn)) throw new WalletRefusal("The local simulation was not verified");
         const signing = Date.now();
         const signature = account ? await account.signTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never) : await sign();
         one?.intervals?.push({ start: signing, end: Date.now() });

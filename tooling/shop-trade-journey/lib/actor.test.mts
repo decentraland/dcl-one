@@ -11,6 +11,11 @@ const SITE = "https://testnet.example.com";
 
 it("keeps an isolated forward without a reply unknown and counts a confirmed result once", async () => {
   const { actor } = await opened(true, true);
+  const recorded: string[] = [];
+  actor.wallet.onDispatched = (hash, via) => {
+    recorded.push(via + " " + hash);
+    return () => {};
+  };
   forwarding(actor);
   forwarding(actor)(504, {});
   forwarding(actor)(500, { not_sent: true });
@@ -19,6 +24,7 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
   assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
   const hash = "0x" + "12".repeat(32);
   reply(200, { txHash: hash });
+  assert.deepEqual(recorded, ["relay " + hash]);
   assert.deepEqual(await allSent(actor, 10), [null, null, null, hash]);
 });
 

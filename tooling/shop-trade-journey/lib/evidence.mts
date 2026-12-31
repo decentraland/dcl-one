@@ -1,6 +1,6 @@
 // Records a scenario run: each step's outcome, both windows at its end, its waits and transactions, a video and a
 // Playwright trace of each window. The report is rewritten after every step, so a run that dies leaves one.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
@@ -193,8 +193,14 @@ export type StepTools = {
   permissions(): number;
 };
 
+function saveJson(dir: string, run: RunRecord) {
+  const next = join(dir, "run.json.tmp");
+  writeFileSync(next, `${maskAddresses(JSON.stringify(run, null, 2))}\n`, { mode: 0o600 });
+  renameSync(next, join(dir, "run.json"));
+}
+
 export function saveRun(dir: string, run: RunRecord) {
-  writeFileSync(join(dir, "run.json"), `${maskAddresses(JSON.stringify(run, null, 2))}\n`);
+  saveJson(dir, run);
   writeFileSync(join(dir, "report.html"), renderReport(run));
 }
 
@@ -227,7 +233,14 @@ export class Evidence {
     this.#actors = actors;
     if (this.run.emailGuard) for (const a of actors) untraced.add(a.page);
     this.#agreeToNothing();
-    for (const a of actors) this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
+    for (const a of actors) {
+      this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
+      a.wallet.onDispatched = (hash, via) => {
+        const step = this.run.steps.at(-1);
+        if (!step) throw new Error("No step for the transaction");
+        return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
+      };
+    }
     // No film strip: the video has it, and it is nearly all of a trace's size.
     // A trace is on the disk from its start, so one already known not to be kept is never begun. A page that a step
     // adds to them later has its own dropped at the end.
@@ -236,6 +249,22 @@ export class Evidence {
 
   save(): void {
     saveRun(this.dir, this.run);
+  }
+
+  /** The hash must be recoverable while the caller still waits for the node. */
+  #record(step: StepRecord, hash: Hex, by: string) {
+    if (this.run.steps.some(s => s.tx.some(t => t.hash.toLowerCase() === hash.toLowerCase()))) return () => {};
+    const tx = { hash, by };
+    step.tx.push(tx);
+    try { saveJson(this.dir, this.run); }
+    catch (error) {
+      step.tx.pop();
+      throw error;
+    }
+    return () => {
+      step.tx = step.tx.filter(t => t !== tx);
+      saveJson(this.dir, this.run);
+    };
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -376,12 +405,8 @@ export class Evidence {
           }
         }),
       note: (text) => void record.notes.push(text),
-      dispatched: (hash, by) => {
-        const tx = { hash, by };
-        record.tx.push(tx);
-        return () => { record.tx = record.tx.filter(row => row !== tx); };
-      },
-      sent: (hash, by) => void record.tx.push({ hash, by }),
+      dispatched: (hash, by) => this.#record(record, hash, by),
+      sent: (hash, by) => void this.#record(record, hash, by),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
     };
@@ -457,9 +482,9 @@ export class Evidence {
     if (failure instanceof Waiting && record.aside) this.run.blocked ??= record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
-      for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
+      for (const hash of a.wallet.sent.slice(sent)) this.#record(record, hash, `${a.name}'s wallet`);
       for (const r of a.relay.slice(relay)) {
-        if (r.hash) record.tx.push({ hash: r.hash, by: `the relay, for ${a.name}` });
+        if (r.hash) this.#record(record, r.hash, `the relay, for ${a.name}`);
         else if (!r.notSent) record.notes.push(`The relay answered ${r.status} for ${a.name}. Whether it sent the transaction is unknown.`);
         else record.notes.push(`The relay sent nothing for ${a.name} and answered ${r.status}${!this.run.emailGuard && r.message ? `: ${r.message}` : ""}`);
       }

@@ -363,8 +363,18 @@ describe("what the email account can send", () => {
   it("releases the approved bytes exactly once, including concurrent attempts", async () => {
     const raw = await account.signTransaction(unsigned);
     let sends = 0;
-    const submit = async (value: Hex) => { sends++; return keccak256(value); };
-    const gate = gateFor();
+    const wallet = walletFor();
+    const recorded: string[] = [];
+    wallet.onDispatched = (hash, via) => {
+      recorded.push(via + " " + hash);
+      return () => {};
+    };
+    const submit = async (value: Hex) => {
+      assert.deepEqual(recorded, ["wallet " + keccak256(value)]);
+      sends++;
+      return keccak256(value);
+    };
+    const gate = gateFor(undefined, wallet);
     await assert.rejects(gate.release(raw, submit));
     await gate.sign({ transactionPayload: tx }, async () => raw);
     const other = await account.signTransaction({ ...unsigned, nonce: unsigned.nonce + 1 });

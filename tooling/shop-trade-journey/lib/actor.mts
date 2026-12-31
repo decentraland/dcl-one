@@ -43,10 +43,12 @@ function result(status: number, body: unknown): RelayAnswer {
 const outcome = (r: RelayAnswer): Relayed => r.hash ?? (r.notSent ? "none" : null);
 
 /** An isolated page forwards one request itself. A lost response leaves that submission unresolved. */
-export function forwarding(a: Pick<Actor, "relayed">) {
+export function forwarding(a: Pick<Actor, "relayed" | "wallet">) {
   const index = a.relayed.push(Promise.resolve(null)) - 1;
   return (status: number, body: unknown) => {
-    a.relayed[index] = Promise.resolve(outcome(result(status, body)));
+    const answer = result(status, body);
+    a.relayed[index] = Promise.resolve(outcome(answer));
+    if (answer.hash) a.wallet.onDispatched?.(answer.hash, "relay");
   };
 }
 
@@ -212,6 +214,10 @@ export async function openActor(
       const answer = result(response.status(), body);
       relay.push(answer);
       tell(outcome(answer));
+      if (answer.hash) {
+        try { wallet.onDispatched?.(answer.hash, "relay"); }
+        catch { cut.push("Could not save the relay transaction hash"); }
+      }
     };
     response.json().then(add, () => add(null));
   });

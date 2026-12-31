@@ -270,6 +270,18 @@ describe("testnetWallet", () => {
     assert.equal(signed, 0);
     assert.equal(wallet.standIn, undefined);
   });
+  for (const name of ["Amoy", "Sepolia"] as const) it("checks " + name + " again before a second simulated relay signature", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds: true });
+    const { nodes } = localWallet(wallet);
+    const standIn = await armSimulation({ wallet, address: wallet.address, page: { url: () => localOrigin } } as never);
+    const sign = () => wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, meta] });
+    await sign();
+    const { chain } = nodes[name];
+    Object.assign(chain, { request: async ({ method }: { method: string }) =>
+      method === "web3_clientVersion" ? "other/test" : chain.chain.id });
+    await assert.rejects(sign(), WalletRefusal);
+    assert.equal(standIn.signed.length, 1);
+  });
   it("signs a call for the relay while the relay is a stand-in, and nothing else", async () => {
     const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds: true });
     const standIn = await localSimulation(wallet);

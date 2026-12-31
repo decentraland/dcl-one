@@ -127,6 +127,20 @@ describe("Evidence", () => {
     await evidence.film(actors);
     return { evidence, actors, told: () => run.steps[0]!.shots.map((s) => `${s.window}: ${s.caption ?? "the end"}`) };
   };
+  it("saves a hash during the step, retracts a definite refusal and counts a repeated hash once", async () => {
+    const { evidence } = await filmed("checkpoint", {});
+    const saved = () => (JSON.parse(readFileSync(join(evidence.dir, "run.json"), "utf8")) as RunRecord).steps[0]!.tx;
+    await evidence.step("one", "A", async s => {
+      const undo = s.dispatched(HASH, "the treasury");
+      assert.deepEqual(saved(), [{ hash: HASH, by: "the treasury" }]);
+      undo();
+      assert.deepEqual(saved(), []);
+      s.sent(HASH, "the relay, for A");
+      s.sent(HASH, "the relay, for A");
+      assert.deepEqual(saved(), [{ hash: HASH, by: "the relay, for A" }]);
+    });
+    assert.equal(saved().length, 1);
+  });
   it("stops a dialog or a probe at the first cut and names the refused request", async () => {
     for (const kind of ["screen", "wait"]) {
       const { actors, evidence } = await filmed("refused-" + kind, {});
@@ -583,7 +597,7 @@ describe("Evidence", () => {
       const a = actors[0]!;
       const treasury = kind.includes("top-up");
       const none = kind === "preparation failed" || kind === "definite refusal" || kind === "top-up refused";
-      const dispatched: string[] = [];
+      const dispatched: string[] = [], onDisk: string[] = [];
       let visible = false, cleaned = false;
       t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
         const { method, params, id } = JSON.parse(String(init.body));
@@ -602,6 +616,11 @@ describe("Evidence", () => {
           case "eth_sendRawTransaction": {
             const hash = keccak256(params[0]);
             dispatched.push(hash);
+            const file = join(evidence.dir, "run.json");
+            if (existsSync(file)) {
+              const snapshot = JSON.parse(readFileSync(file, "utf8")) as RunRecord;
+              onDisk.push(...snapshot.steps.flatMap(step => step.tx.map(tx => tx.hash)));
+            }
             const tx = parseTransaction(params[0]);
             assert.equal(tx.chainId, AMOY.chain.id);
             if (kind === "top-up refused") return refused("insufficient funds for gas * price + value");
@@ -632,6 +651,8 @@ describe("Evidence", () => {
         else await a.wallet.sendOwn({ to: AMOY.mana, data: "0x" });
       }));
       assert.equal(dispatched.length, kind === "preparation failed" ? 0 : 1);
+      assert.deepEqual(onDisk, dispatched);
+      assert.deepEqual(run.steps[0]!.tx.map(tx => tx.hash), none ? [] : dispatched);
       await evidence.cleansUp([{ name: "cleanup", actor: "A", run: async () => { cleaned = true; } }]);
       assert.ok(cleaned);
       visible = kind === "late receipt";

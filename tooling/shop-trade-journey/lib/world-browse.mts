@@ -39,8 +39,15 @@ export function wearState(reports: Preview[], item: Item) {
 
 export const isWorn = (reports: Preview[], item: Item) => wearState(reports, item).worn;
 
+export function originalLook(hud: Frame, s: StepTools) {
+  return s.wait("A's original look in the preview", async () => {
+    const reports = await avatars(hud);
+    return reports.some(v => v.kind === "preview" && v.rendered?.processed) ? reports : undefined;
+  }, PAGE_MS);
+}
+
 // Before selection the preview still shows A's original look. Include equipped items hidden by another layer.
-function alreadyWorn(look: Preview[], item: Item) {
+export function alreadyWorn(look: Preview[], item: Item) {
   const urn = urnOf(item);
   const same = (value: string) => value.toLowerCase() === urn || value.toLowerCase().startsWith(urn + ":");
   return look.some(v => (v.kind === "player" || v.kind === "preview") &&
@@ -237,10 +244,7 @@ export const BROWSE_WORLD: Scenario = {
       name: "A chooses a wearable. The preview wears it, the card says Take off and the panel shows its details",
       part: "when", actor: "A", async run(s) {
         section = shop.locator('section[aria-label="Wearables"]');
-        const look = await s.wait("A's original look in the preview", async () => {
-          const reports = await avatars(hud);
-          return reports.some(v => v.kind === "preview" && v.rendered?.processed) ? reports : undefined;
-        }, PAGE_MS);
+        const look = await originalLook(hud, s);
         chosen = await selectItem(hud, sites, rows, "wearable", () => true, card => !alreadyWorn(look, card));
         tile = grid(section).filter({ has: hud.locator('button[aria-pressed="true"][aria-describedby]') });
         rarity = (await tile.getAttribute("data-rarity"))!;
