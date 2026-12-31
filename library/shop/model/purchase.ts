@@ -115,7 +115,7 @@ export type GroupFailure = {
   /**
    * rejected: the wallet declined, or a payment with no transaction ended unspent; refused: the server refused; reverted: its
    * transaction reverted, or can't buy any more (its credit expired unspent, its nonce went to another call, its listing
-   * ended, it was not mined in a day); error: anything else before a broadcast.
+   * ended); error: anything else before a broadcast.
    */
   kind: "rejected" | "refused" | "reverted" | "error";
   message: string;

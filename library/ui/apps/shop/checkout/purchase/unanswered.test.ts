@@ -999,20 +999,7 @@ describe("a MANA payment whose answer was lost", () => {
       expect(b.relay.posts).toHaveLength(1);
     });
 
-    it("ends not bought once the relay refuses it over a day after it was sent, with its transaction never mined", async () => {
-      const b = await unconfirmed({ mint: true });
-      later(25 * HOUR);
-      b.relay.fate = "refuse";
-      expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("never went through") } });
-      expect(b.group()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
-      Object.assign(b.relay, { fate: "answer", mines: true });
-      expect(await b.pay()).toMatchObject({ status: "confirmed" });
-      // The dropped one names the nonce that the new one spent, so it can't buy a second time.
-      expect(b.nonce()).toBe(1n);
-      expect(b.signatures()).toBe(2);
-    });
-
-    it.each([16 * MINUTE, 24 * HOUR])("stays pending when the relay refuses it %i ms later: it was sent before", async (wait) => {
+    it.each([16 * MINUTE, 25 * HOUR])("stays pending when the relay refuses it %i ms later: it was sent before", async (wait) => {
       const b = await unconfirmed({ mint: true });
       later(wait);
       b.relay.fate = "refuse";

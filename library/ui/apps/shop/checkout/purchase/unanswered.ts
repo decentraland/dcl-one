@@ -6,7 +6,7 @@
 //
 //  - bought: the call ran at its nonce, or the relay answers the transaction it was sent in (then its receipt decides);
 //  - not bought: another call spent the nonce, or the listing ended with the nonce unused, or the relay refuses this call
-//    while the nonce is still unused, and it never answered with a transaction, or it was last sent over a day ago;
+//    while the nonce is still unused, and it never answered with a transaction, or its last one reverted over a day ago;
 //  - unknown: anything else. The group stays as it is, and nothing new is signed for its lines.
 
 import { decodeFunctionData, keccak256, type Hex } from "viem";
