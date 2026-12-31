@@ -9,7 +9,7 @@
 // missing, its owner goes on in two steps, each with its press: Authorize, and then Sign.
 
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, OtherOrderRemovedError, removeOnce, removeOrderOnce, useRemovalBlock } from "../components/listingCancellation";
+import { cancellationFailure, cancellationTarget, OtherOrderRemovedError, removeOnce, removeOrderOnce, sawRemoved, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -271,7 +271,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [authorized, setAuthorized] = useState(false);
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "steps" || phase.kind === "pays";
   const book = useSellerListings(token);
-  const active = liveOrders(book.data ?? [], dead, removed ? current : null);
+  // The list may keep one this browser saw cancelled before a reload too. How the replaced one's own removal ended is `held`'s to say.
+  const cameDown = (id: string) => dead(id) || (id !== current?.id && sawRemoved(token, id));
+  const active = liveOrders(book.data ?? [], cameDown, removed ? current : null);
   const multiple = active.length > 1;
   // An email account's in-app wallet asks nobody, so the listing it replaces is read and matched to its list before the
   // press: what the account confirms is that one listing.
@@ -410,7 +412,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     /** The listing this sale replaces, read again: one gone, or not this seller's listing of this token, sends nothing. */
     const readCurrent = async () => {
       const orders = await fetchOwnListings(shopClient(), account, token);
-      const live = liveOrders(orders, dead, removed ? current : null);
+      const live = liveOrders(orders, cameDown, removed ? current : null);
       if (!replaces) {
         if (live.length) throw new ListingChangedError();
         return null;

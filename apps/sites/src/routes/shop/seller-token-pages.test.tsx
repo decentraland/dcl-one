@@ -484,6 +484,86 @@ describe("List a token for sale: a resale, MANA only", () => {
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("cancelSignature");
   });
 
+  describe("and the seller's list still has the listing an earlier price change took down", () => {
+    /** Sells at 1 MANA, then at 3 once a price change is listed; the list goes on naming every listing it had. */
+    const lagging = async (wallet: ReturnType<typeof fakeWallet>, more: ReturnType<typeof nftRow>[] = []) => {
+      const posted: object[] = [];
+      const listed = (id: string, price: number) => {
+        const row = jacket(wallet, id);
+        return { ...row, order: { ...row.order!, id, price: MANA(price) } };
+      };
+      const rows = [listed("old-1", 1), ...more];
+      const first = await trades(wallet);
+      const routes: FakeRoute[] = [
+        { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [rows.at(-1)], total: 1 } }) },
+        { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: rows.map((row) => ({ ...row.order!, marketplaceAddress: MARKET })), total: rows.length } }) },
+        { method: "GET", path: first.path, reply: (request) => {
+          const id = request.url.pathname.split("/").at(-1)!;
+          const body = posted[Number(id.slice(4)) - 2];
+          return body ? { body: { ok: true, data: { ...body, id, contract: MARKET } } } : first.reply(request);
+        } },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => {
+          posted.push(body as object);
+          const id = `old-${posted.length + 1}`;
+          rows.push(listed(id, posted.length === 1 ? 3 : 5));
+          return { status: 201, body: { ok: true, data: { ...(body as object), id, contract: MARKET } } };
+        } },
+      ];
+      return { posted, routes, rows, listed };
+    };
+    const target = (wallet: ReturnType<typeof fakeWallet>, id: string) =>
+      cancellationTarget({ owner: wallet.address, chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "105312" }, { kind: "trade", id });
+    const hash = `0x${"e".repeat(64)}`;
+
+    it("should change the price again after a reload", async () => {
+      const wallet = fakeWallet();
+      const { posted, routes } = await lagging(wallet);
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      cleanup();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await waitFor(() => expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("3"));
+      await sell("5");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(relayedCalls()).toEqual(["cancelSignature", "cancelSignature"]);
+      expect(relayed[0]).not.toBe(relayed[1]);
+      expect(posted).toHaveLength(2);
+    });
+
+    it.each([
+      ["its cancellation was sent and the network hasn't confirmed it", false],
+      ["another one is on sale", true],
+    ])("should ask to remove the extra listings while %s", async (_what, confirmed) => {
+      const wallet = fakeWallet();
+      const { posted, routes, rows, listed } = await lagging(wallet);
+      if (confirmed) rows.push(listed("old-7", 2));
+      rows.push(listed("old-9", 3));
+      const { key, lock } = target(wallet, "old-1");
+      await withCancellation(key, async ({ submitted }) => {
+        submitted(hash);
+        if (!confirmed) throw new Error("no receipt yet");
+        return hash;
+      }, lock).catch(() => {});
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      const blocked = await screen.findByTestId("shop-sell-blocked");
+      await waitFor(() => expect(blocked).toHaveTextContent("Remove the extra listings before changing the price."));
+      expect(within(blocked).getAllByText("Signed listing")).toHaveLength(2);
+      expect(dialog().queryByRole("textbox", { name: "Price" })).toBeNull();
+      expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+    });
+
+    it("should say that the listing was removed while the item still names it", async () => {
+      const wallet = fakeWallet();
+      const { posted, routes } = await lagging(wallet);
+      const { key, lock } = target(wallet, "old-1");
+      await withCancellation(key, async () => hash, lock);
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("The old listing was removed.");
+      expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+    });
+  });
+
   describe("and the listing on sale is priced in dollars", () => {
     const DOLLARS = 125n * 10n ** 17n;
     const row = (wallet: ReturnType<typeof fakeWallet>) => {
