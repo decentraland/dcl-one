@@ -2,7 +2,7 @@ import { friendlyError } from "../lib/errors";
 import { encodeFunctionData, parseAbi } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deployedOffChainMarketplaces, LEGACY_BID, MARKETPLACE_ABI } from "../../market/lib/contracts";
+import { deployedOffChainMarketplaces, COUPON_MANAGER_ABI, COUPON_MANAGERS, LEGACY_BID, MANA_TOKEN, MARKETPLACE_ABI } from "../../market/lib/contracts";
 import { reviewAttempt } from "../../model/review";
 import { AttemptBusyError, AttemptEndedError, AttemptGrantOpenError, AttemptOpenError, AttemptStaleError, AttemptsUnreadableError, callSubject, type AttemptReads, createAttempts, type Exit, mayRepeat, type Route, subjectOf, type Turn, turnsOff } from "./attempts";
 
@@ -376,12 +376,65 @@ describe("trying again after a warning", () => {
 
   it.each([
     ["another recipient", send(B), send(NFT)],
-    ["another amount", approve(B, 5n), approve(B, 7n)],
+    ["another amount of what isn't MANA", approve(B, 5n), approve(B, 7n)],
   ])("never sends %s, nor offers to", async (_, first, edited) => {
     await press(first, { route: "wallet" });
     const exit = await warned(first);
     for (const route of ["relay", "wallet"] as const) await expect(press(edited, { route, review: chosen(exit) })).rejects.toMatchObject({ name: "AttemptOpenError", exit: undefined });
     expect(open(first)).toHaveLength(1);
+  });
+
+  describe("allowing another amount of MANA", () => {
+    const MAX = 2n ** 256n - 1n;
+    const allows = (amount: bigint, route: Route, exit?: Exit, answer: "lost" | "refused" = "lost", spender = B) =>
+      inTurn({ ...call(approve(spender, amount)), to: MANA_TOKEN[137]!.address }, route, { review: reviewAttempt(seenNow(), undefined, exit), reads: chain(4n) }, async (turn) => {
+        const record = turn.open(route === "relay" ? (turn.nonce ?? 4n) : undefined);
+        if (answer === "refused") record.refused();
+        return turn;
+      });
+    const stopped = (sent: Promise<unknown>) => sent.catch((e: unknown) => e) as Promise<AttemptOpenError>;
+
+    it("takes a warning of its own for each amount: one left open on another sends nothing", async () => {
+      await allows(5n, "wallet");
+      const seven = (await stopped(allows(7n, "relay"))).exit;
+      expect(seven).toMatchObject({ other: true, pays: false });
+      // Edited with the warning on screen.
+      const nine = await stopped(allows(9n, "relay", seven));
+      expect(nine).toMatchObject({ name: "AttemptOpenError", exit: { other: true } });
+      await expect(allows(7n, "relay", seven)).resolves.toMatchObject({ earlier: true });
+      // Every earlier one is still there, and each is told of.
+      expect((await stopped(allows(9n, "relay", nine.exit))).exit?.open).toHaveLength(2);
+    });
+
+    it.each([
+      ["the same amount", 5n, 5n, false],
+      ["no limit twice", MAX, MAX, false],
+      ["no limit after an amount", 5n, MAX, true],
+      ["an amount after no limit", MAX, 5n, true],
+    ])("says whether it is another: %s", async (_, first, then, other) => {
+      await allows(first, "wallet");
+      expect((await stopped(allows(then, "relay"))).exit).toMatchObject({ other });
+    });
+
+    it("says that it is paid for only where the wallet sends it, with none the relay may still run", async () => {
+      await allows(5n, "wallet");
+      expect((await stopped(allows(5n, "wallet"))).exit).toMatchObject({ pays: true });
+      const relayed = (await stopped(allows(5n, "relay"))).exit;
+      await allows(5n, "relay", relayed);
+      const { exit } = await stopped(allows(5n, "wallet"));
+      expect(exit).toMatchObject({ pays: false });
+      await expect(allows(5n, "wallet", exit)).rejects.toThrow(AttemptOpenError);
+    });
+
+    it("never goes over one that takes the permission away, nor for another spender's warning", async () => {
+      await allows(5n, "wallet");
+      const { exit } = await stopped(allows(5n, "relay"));
+      await allows(5n, "wallet", undefined, "lost", NFT);
+      await expect(allows(5n, "relay", exit, "lost", NFT)).rejects.toThrow(AttemptOpenError);
+      resetForTests();
+      await allows(0n, "wallet");
+      expect((await stopped(allows(5n, "relay"))).exit).toBeUndefined();
+    });
   });
 
   it("ends with another sign-in, another request or a newer revision", async () => {
@@ -445,6 +498,28 @@ describe("trying again after a warning", () => {
     const toOffer = encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]), functionName: "safeTransferFrom", args: [A, B, 1n, "0x12"] });
     expect([order, issue(A), approve(B, 0n), allow(false), toOffer, "0x12345678" as Hex].map((data) => mayRepeat(call(data), "0xaa"))).toEqual(Array(6).fill(false));
     expect([send(B), approve(B, 1n), allow(true)].map((data) => mayRepeat(call(data)))).toEqual([true, true, true]);
+  });
+
+  describe("ending a discount", () => {
+    const zero = `0x${"0".repeat(64)}` as Hex;
+    const coupon = (expiration: bigint) => ({
+      signature: "0x12" as Hex,
+      checks: { uses: 1n, expiration, effective: 1n, salt: zero, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: zero, allowedProof: [], externalChecks: [] },
+      couponAddress: B,
+      data: "0x12" as Hex,
+      callerData: "0x" as Hex,
+    });
+    const end = (...coupons: ReturnType<typeof coupon>[]) => encodeFunctionData({ abi: COUPON_MANAGER_ABI, functionName: "cancelSignature", args: [coupons] } as never);
+
+    it.each([
+      ["the one of today", COUPON_MANAGERS.v3[137]!.address, 137, 1, true],
+      ["an older one", COUPON_MANAGERS.v2[137]!.address, 137, 1, true],
+      ["two at a time", COUPON_MANAGERS.v3[137]!.address, 137, 2, false],
+      ["another contract", B, 137, 1, false],
+      ["the contract of another network", COUPON_MANAGERS.v3[137]!.address, 80002, 1, false],
+    ])("goes again on %s: %s", (_, to, chainId, count, goes) => {
+      expect(mayRepeat({ ...call(end(...Array.from({ length: count }, () => coupon(9n)))), to, chainId })).toBe(goes);
+    });
   });
 
   describe("accepting an offer", () => {

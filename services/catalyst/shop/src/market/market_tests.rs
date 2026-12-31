@@ -4989,7 +4989,7 @@ async fn an_open_nft_order_blocks_only_its_signers_second_order() {
     let check = |trade: listings::TradeCreation| {
         let pool = pool.clone();
         async move {
-            let tx = listings::begin_trade(&pool, None, &trade, "MATIC", None, now).await?;
+            let (tx, _) = listings::begin_trade(&pool, None, &trade, "MATIC", None, now).await?;
             tx.rollback().await.unwrap();
             Ok::<_, listings::TradeCreationError>(())
         }
@@ -7507,6 +7507,100 @@ async fn the_waitlist_sees_an_item_its_creator_lists_by_a_trade() {
     assert_eq!(on_sale().await, Vec::<String>::new(), "a resale of item 0");
     item_listing(&pool, "MATIC", 137, &contract, "0", "1000000000000000000").await;
     assert_eq!(on_sale().await, ["0"]);
+    pool.close().await;
+}
+
+/// With `SHOP_ITEM_IMAGE_BASE_URL` set, every route answers the same bytes but
+/// for the stored item pictures, which name that catalyst; unset, or for
+/// another host's picture, nothing changes.
+#[tokio::test]
+async fn item_pictures_are_answered_from_the_configured_catalyst() {
+    use super::collections_fold::IMAGE_BASE;
+    let up = FakeGraph::new();
+    let Some((pool, fixture, contract)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    item_listing(&pool, "MATIC", 137, &contract, "0", "1000000000000000000").await;
+    backed_resale(&pool, "matic", 137, &contract, "1").await;
+    // Token 1 is the item's first copy; its sale in the store pays its creator.
+    for statement in [
+        "UPDATE shop.nft SET item_id = 0, issued_id = 1".to_string(),
+        format!("UPDATE shop.sale_asset SET seller = '{CREATOR}' WHERE seller IS NULL"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    super::owned_items::test_support::publish(
+        &pool,
+        &[super::chain_walk::ChainNet::Matic],
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    let app = |base: Option<&str>| {
+        let mut settings = super::owned_items::test_support::walking(fixture.settings.clone());
+        settings.item_image_base_url = base.map(str::to_string);
+        let state = Arc::new(super::MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        state.test_allow_loopback.store(true, Ordering::Relaxed);
+        market_router(state)
+    };
+    let item = format!("contractAddress={contract}");
+    let routes = [
+        format!("/v1/catalog?{item}"),
+        format!("/v2/catalog?{item}"),
+        format!("/v1/items?{item}&itemId=0"),
+        format!("/v3/catalog/items?{item}"),
+        format!("/v3/catalog/shop?{item}"),
+        format!("/v3/catalog/unified?{item}&includeLegacySecondary=true"),
+        format!("/v3/catalog/unified?groupBy=item&{item}"),
+        format!("/v3/catalog/unified?groupBy=item&items={contract}-0"),
+        format!("/v1/nfts?{item}"),
+        format!("/v1/nfts?owner={WALLET_A}&category=wearable"),
+        format!("/v1/stores/{CREATOR}/stats"),
+    ];
+    let node = "https://node.example.org";
+    let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+    let foreign = "https://pictures.example.org/hat.png".to_string();
+    let mut wrong = Vec::new();
+    for (stored, moved) in [
+        (
+            format!("{IMAGE_BASE}/{urn}/thumbnail"),
+            format!("{node}/lambdas/collections/contents/{urn}/thumbnail"),
+        ),
+        (foreign.clone(), foreign),
+    ] {
+        sqlx::query("UPDATE shop.items SET image = $2 WHERE contract_address = $1")
+            .bind(&contract)
+            .bind(&stored)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for route in &routes {
+            let (status, unset) = get(app(None), route).await;
+            if status != StatusCode::OK || !unset.to_string().contains(&stored) {
+                wrong.push(format!("{route} names no {stored}: {status} {unset}"));
+                continue;
+            }
+            let (_, mut set) = get(app(Some(node)), route).await;
+            let mut expected: Value =
+                serde_json::from_str(&unset.to_string().replace(&stored, &moved)).unwrap();
+            for body in [&mut expected, &mut set] {
+                if let Some(body) = body.as_object_mut() {
+                    body.remove("as_of"); // The time of each read.
+                }
+            }
+            if set != expected {
+                wrong.push(format!("{route}: {set} is not {expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     pool.close().await;
 }
 
@@ -19004,6 +19098,79 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
             "v{version}"
         );
     }
+    // The same seller relisted before the confirmed cancellation reached the book.
+    let mut next = head.clone();
+    next.id = uuid::Uuid::new_v4().to_string();
+    next.signature = format!("0x{}", "ab".repeat(65));
+    next.hashed_signature = format!("0x{}", "ab".repeat(32));
+    next.created_at += chrono::Duration::milliseconds(5);
+    detail["received"][0]["amount"] = json!("3000000000000000000");
+    let assets = super::trades::parse_detail_assets(&detail).unwrap();
+    assert!(
+        super::trades::insert_trade(pool, &next, &assets, "test")
+            .await
+            .unwrap()
+    );
+    crate::test_db::open_trade_verdict(pool, &next.id).await;
+    republish_nft(pool).await;
+    super::trade_listing::drain_all(pool).await.unwrap();
+    let check = async |expected: &str, total: i64| {
+        let (_, chosen) = get(market_router(state.clone()), &buy).await;
+        assert_eq!(chosen["tradeId"], expected, "{chosen}");
+        let (_, page) = get(market_router(state.clone()), &list).await;
+        assert_eq!(page["total"], total, "{page}");
+        assert_eq!(page["data"][0]["listingId"], expected);
+    };
+    check(&head.id, 3).await;
+    sqlx::query("INSERT INTO shop.trade_replacement
+                 SELECT id, hashed_signature, $2::uuid, timezone('UTC', now()) + interval '10 minutes', expires_at
+                   FROM shop.trades WHERE id = $1::uuid")
+        .bind(&head.id).bind(&next.id).execute(pool).await.unwrap();
+    for legs in [false, true] {
+        let _reads = super::trade_listing::test_support::reads_on(legs);
+        check(&next.id, 2).await;
+        assert_eq!(orders("tokenId=48127").await.as_array().unwrap().len(), 2);
+    }
+    let change = async |field: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.trades SET {field} WHERE id=$1::uuid"
+        )))
+        .bind(&next.id)
+        .execute(pool)
+        .await
+        .unwrap();
+        super::trade_listing::drain_all(pool).await.unwrap();
+    };
+    // A marker for a different signature cannot change this book.
+    sqlx::query("UPDATE shop.trade_replacement SET old_signature_hash='mismatch'")
+        .execute(pool)
+        .await
+        .unwrap();
+    check(&head.id, 3).await;
+    sqlx::query("UPDATE shop.trade_replacement SET old_signature_hash=$1")
+        .bind(&head.hashed_signature)
+        .execute(pool)
+        .await
+        .unwrap();
+    change("created_at = (SELECT created_at FROM shop.trade_replacement r JOIN shop.trades t ON t.id = r.old_id)").await;
+    check(&head.id, 3).await;
+    change("created_at = created_at + interval '5 milliseconds', effective_since = expires_at")
+        .await;
+    check(&head.id, 2).await;
+    change("effective_since = created_at - interval '1 minute'").await;
+    check(&next.id, 2).await;
+    sqlx::query("UPDATE shop.trade_replacement SET hide_until = timezone('UTC', now())")
+        .execute(pool)
+        .await
+        .unwrap();
+    check(&head.id, 3).await;
+    sqlx::query("DELETE FROM shop.trades WHERE id=$1::uuid")
+        .bind(&next.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    check(&head.id, 2).await;
+
     sqlx::query("DELETE FROM shop.legacy_order WHERE order_id = 'legacy'")
         .execute(pool)
         .await

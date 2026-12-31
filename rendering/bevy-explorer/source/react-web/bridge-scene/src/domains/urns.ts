@@ -44,6 +44,13 @@ export function tokenUrnOf(el: { urn: string; individualData?: Array<{ id?: stri
 // rest (the collections-v2 contract's encodeTokenId), so the issue number is its low 216 bits.
 const ISSUE_MASK = (1n << 216n) - 1n
 
+/** When the player's oldest and newest copy of an item came to them (each copy's `transferredAt`, in seconds); a copy
+ *  with none, or not a positive number, says nothing. */
+export function acquired(el: { individualData?: Array<{ transferredAt?: unknown }> }): { firstAcquiredAt?: number; lastAcquiredAt?: number } {
+  const times = (el.individualData ?? []).map((copy) => Number(copy.transferredAt)).filter((t) => Number.isFinite(t) && t > 0)
+  return times.length === 0 ? {} : { firstAcquiredAt: Math.min(...times), lastAcquiredAt: Math.max(...times) }
+}
+
 /** What the owned catalog says about the player's copies of an item: how many, and the issue number of the
  *  lowest-numbered one when it is a Polygon collectible. A missing or unreadable count or token is left out. */
 export function ownedCopies(el: {

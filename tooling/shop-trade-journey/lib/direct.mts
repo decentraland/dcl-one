@@ -1,7 +1,7 @@
 // What the tests do on chain by themselves, from a wallet and with no page: the state a use case starts from when it sends
 // for real, and the tidying after it.
 import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, parseEventLogs, type Hex } from "viem";
-import { allSent, timeoutHash } from "./actor.mts";
+import { allSent } from "./actor.mts";
 import { CALLS, contractName, COUPON_CALLS } from "./asked.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
 import { placeOf, SEPOLIA } from "./places.mts";
@@ -202,6 +202,14 @@ function terminal(input: Hex, cancellation: Hex, accept: boolean) {
   if (!accept) return false;
   try {
     const decoded = decodeFunctionData({ abi: CALLS, data: input });
+    if (decoded.functionName === "cancelSignature") {
+      // Create fills the unsigned outgoing beneficiary with zero when cancelling.
+      const [trade] = decoded.args[0];
+      if (!trade || decoded.args[0].length !== 1 || !trade.sent.every(a => BigInt(a.beneficiary) === 0n)) return false;
+      const sent = trade.sent.map(a => ({ ...a, beneficiary: trade.signer }));
+      return encodeFunctionData({ abi: CALLS, functionName: "cancelSignature",
+        args: [[{ ...trade, sent }]] }).toLowerCase() === cancellation.toLowerCase();
+    }
     if (decoded.functionName !== "accept") return false;
     return decoded.args[0].some(trade => {
       // The taker supplies the beneficiary of the outgoing assets. Restore the signer's
@@ -221,7 +229,7 @@ async function callsMade(c: Context, note: (text: string) => void) {
     for (const hash of x.wallet.sent) if (!hashes.has(hash)) hashes.set(hash, false);
     for (const reply of x.relay) {
       const timeout = reply.status === 504;
-      const hash = reply.hash ?? reply.unconfirmed ?? timeoutHash(reply.status, reply.message);
+      const hash = reply.hash ?? reply.unconfirmed;
       if (hash) hashes.set(hash, timeout || !!hashes.get(hash));
     }
   }
@@ -241,6 +249,11 @@ async function callsMade(c: Context, note: (text: string) => void) {
   }));
   return made.flat();
 }
+
+/** The only send in these store cases is the cancellation. Cleanup can take over until a submission is possible. */
+const storeCancellations = new WeakSet<Person>();
+export function oneStoreCancellation(x: Person) { storeCancellations.add(x); }
+
 /** Cancels each listing, offer and discount that `x` signed in the run and that nobody took or cancelled in it, whether or not the
  * Shop has it. A listing of a token that moved is no longer shown, and would be good again if the token came back. `left`:
  * the ones it couldn't cancel. */
@@ -260,6 +273,11 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
       terminal(input, cancellation, !trade.usageKey && trade.message.sent !== undefined));
     if (previous) {
       if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
+      continue;
+    }
+    // A definite RPC refusal retracts the hash, but still consumes the single direct attempt.
+    if (storeCancellations.has(x) && (x.wallet.submissions || (await allSent(x, 0)).length)) {
+      left.push("Reconcile " + x.name + "’s store cancellation before trying again. It may still be open. No second payment was requested.");
       continue;
     }
     // Another buyer's receipt is absent from both wallets. A transfer alone does not consume the listing.

@@ -4,8 +4,8 @@
 // locks are the page's, which its host hands over (`@dcl/one-ui/apps/shop/checkout/chain/attempts`).
 import { decodeFunctionData, keccak256, parseAbi, stringToHex } from "viem";
 
-import { LEGACY_BID, MARKETPLACE_ABI, marketplaceVersion } from "../../market/lib/contracts";
-import { CHAIN } from "../../model/chain";
+import { COUPON_MANAGER_ABI, COUPON_MANAGERS, LEGACY_BID, MANA_TOKEN, MARKETPLACE_ABI, marketplaceVersion } from "../../market/lib/contracts";
+import { CHAIN, type ChainId } from "../../model/chain";
 import { type ReviewToken } from "../../model/review";
 import type { RefusedCall } from "../lib/relay-refusal";
 
@@ -104,10 +104,21 @@ function takesOfferOnce({ chainId, to, data }: RefusedCall): boolean {
   }
 }
 
+/** Whether `call` ends one discount: it names that one, so a second time only costs its fee again. */
+function endsDiscount({ chainId, to, data }: RefusedCall): boolean {
+  if (!Object.values(COUPON_MANAGERS).some((managers) => managers[chainId as ChainId]?.address === to.toLowerCase())) return false;
+  try {
+    const { functionName, args } = decodeFunctionData({ abi: COUPON_MANAGER_ABI, data });
+    return functionName === "cancelSignature" && args[0].length === 1;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether `call` may go once more after its owner read that an earlier one may still run. Only what does no more harm twice
- * than a second fee, or than what its warning says: giving a permission, a transfer, taking a listing or an offer down,
- * an offer its contract takes once. A call of any other kind never does.
+ * than a second fee, or than what its warning says: giving a permission, a transfer, taking a listing, an offer or a
+ * discount down, an offer its contract takes once. A call of any other kind never does.
  */
 export function mayRepeat(call: RefusedCall, reviewed?: string): boolean {
   const { data } = call;
@@ -116,7 +127,7 @@ export function mayRepeat(call: RefusedCall, reviewed?: string): boolean {
   if (/^(approve|setapprovalforall):/i.test(callSubject(data)) || callSubject(data) === "setMinters") return true;
   // With data, it hands the token over to an offer.
   if (callSubject(data).startsWith("transfer:")) return decodeFunctionData({ abi: SUBJECTS, data }).args.length === 3 || takesOfferOnce(call);
-  if (takesOfferOnce(call)) return true;
+  if (takesOfferOnce(call) || endsDiscount(call)) return true;
   try {
     return decodeFunctionData({ abi: MARKETPLACE_ABI, data }).functionName === "cancelSignature";
   } catch {
@@ -127,6 +138,9 @@ export function mayRepeat(call: RefusedCall, reviewed?: string): boolean {
 /** What has to be the same for a call to go again. An allowance may be of another amount: at one nonce only one of them runs. */
 const operationOf = (data: `0x${string}`, reviewed = ""): string =>
   callSubject(data).startsWith("approve:") && !turnsOff(data) ? "approve" : reviewed ? `${keccak256(data)}:${reviewed.toLowerCase()}` : keccak256(data);
+
+/** Whether `call` allows an amount of MANA: the last one to run is the one that stays, whatever the amounts. */
+const allowsMana = ({ chainId, to, data }: RefusedCall): boolean => operationOf(data) === "approve" && MANA_TOKEN[chainId as ChainId]?.address === to.toLowerCase();
 
 /** The thing `call` acts on, for its account on its contract and network. */
 export const subjectOf = (call: RefusedCall): string =>
@@ -237,9 +251,10 @@ export type Seen = {
 /**
  * One retry its owner chose after reading that `open`, the earlier requests, may still run: of this call, byte for byte, by
  * this sign-in, while its thing's revision is this one. Any other call, or a request more or less, takes a new warning.
- * For the warning's words: `hashes`, the transactions known of those, and `other`, that one of them is for another order.
+ * For the warning's words: `hashes`, the transactions known of those, and `other`, that one of them is for another order, or
+ * allows another amount of MANA. `pays`: it was held back on its way to the wallet, which sends it for its network fee.
  */
-export type Exit = { readonly call: string; readonly open: readonly string[]; readonly revision: string | null; readonly signIn?: number; readonly hashes?: readonly string[]; readonly other?: boolean };
+export type Exit = { readonly call: string; readonly open: readonly string[]; readonly revision: string | null; readonly signIn?: number; readonly hashes?: readonly string[]; readonly other?: boolean; readonly pays?: boolean };
 
 /** How the chain tells that a request is over. A read that fails throws, or answers false: the request stays open. */
 export type AttemptReads = {
@@ -470,11 +485,13 @@ export function createAttempts(host: AttemptHost) {
       // Over an open one only the relay goes, at the nonce that one signed. Taking a permission away also goes over a wallet's.
       const again = route === "relay" && nonces.size <= 1 && (off || (earlier.every((attempt) => attempt.route === "relay" && attempt.call === operation) && (takesOrderDown(call.data) ? !!reviewed : !buysOrder(call.data))));
       const check = () => stillOpen(subject, reads, seen);
-      // What a warning is of: this call, by this sign-in, over these requests. Those are of the same one, or an order's removal.
-      const same = earlier.every((attempt) => attempt.exact === exact) || takesOrderDown(call.data);
+      // What a warning is of: this call, by this sign-in, over these requests. Those are of the same one, an order's removal, or
+      // allow the same contract another amount of MANA.
+      const allows = allowsMana(call);
+      const same = earlier.every((attempt) => attempt.exact === exact || (allows && attempt.call === operation)) || takesOrderDown(call.data);
       const exitNow = (): Exit | undefined =>
         nonces.size <= 1 && same && mayRepeat(call, reviewed)
-          ? { call: keccak256(stringToHex(`${call.chainId}:${call.to}:${call.from}:${call.data}:${reviewed ?? ""}`.toLowerCase())), open: earlier.map(({ id }) => id).sort(), revision: revisionOf(subject), signIn: review.signIn, hashes: earlier.flatMap(({ hash }) => hash ?? []), other: earlier.some((attempt) => attempt.call !== operation) }
+          ? { call: keccak256(stringToHex(`${call.chainId}:${call.to}:${call.from}:${call.data}:${reviewed ?? ""}`.toLowerCase())), open: earlier.map(({ id }) => id).sort(), revision: revisionOf(subject), signIn: review.signIn, hashes: earlier.flatMap(({ hash }) => hash ?? []), other: earlier.some((attempt) => attempt.call !== operation || (allows && attempt.exact !== exact)), pays: route === "wallet" && nonces.size === 0 }
           : undefined;
       const exit = again ? undefined : exitNow();
       // The relay's pins the nonce, so that at most one of the two runs: none is paid for beside it.

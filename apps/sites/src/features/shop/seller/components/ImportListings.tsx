@@ -24,9 +24,13 @@ import { signedInAs } from "@/data/lib/auth/typed-data";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { relayRefused } from "../../market/purchase/outcome";
 import { GaslessCancelFailedError, onChainTrade, primaryListingUses, randomSalt, usdCentsToUsdWei, type Trade } from "../../market/lib/trades";
+import { useSignInNow } from "@dcl/one-ui/apps/shop/checkout/sign-in-turn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { PayFeeAlert, payOffer, type PayOffer } from "../../market/components/payFee";
+import { retryOf, warningText } from "../../market/components/tryAgain";
+import type { Exit } from "@shop/checkout/chain/attempts";
+import { answersWarning } from "@shop/checkout/lib/last-try";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import {
@@ -64,7 +68,7 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
 /** The step of a row that the wallet sends, once its creator chose to pay. */
 type Paid = { step: "cancellation" | "approval" };
 
-type Outcome = { state: "done" } | { state: "failed"; message: string; /** Its creator can pay for this step: the relay sent nothing. */ pays?: Paid & { offer: PayOffer } } | { state: "working"; phase: string };
+type Outcome = { state: "done" } | { state: "failed"; message: string; /** Its creator can pay for this step: the relay sent nothing. */ pays?: Paid & { offer: PayOffer }; /** An earlier try to send it from the wallet may still go through: the one retry its creator may choose. */ warned?: { exit: Exit; since: number } } | { state: "working"; phase: string };
 
 /** An email account's old listing for a row, as read when the dialog opened (`prepareImportRow`). */
 type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kind: "unread" } | { kind: "changed" };
@@ -129,6 +133,9 @@ function usePreparedRows(on: boolean, creations: readonly ImportItem[], account:
   }, [on, account, creations, again, reread]);
   return on ? state : null;
 }
+
+/** A row's warning that an earlier try may still go through: only its own button does it again. */
+const warnedOf = (outcome: Outcome | undefined) => (outcome?.state === "failed" ? outcome.warned : undefined);
 
 /**
  * The import dialog, the Shop's purchase modal: the creations to price in its body, Cancel and List in its actions, and
@@ -197,7 +204,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const prepared = usePreparedRows(inApp, creations, account, again);
 
   const chosen = useMemo(
-    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !holds.get(c.oldTradeId)),
+    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !holds.get(c.oldTradeId) && !warnedOf(outcomes[c.oldTradeId])),
     [creations, selected, outcomes, holds],
   );
   // An email account lists only rows whose old listing was read and matched (or is known to be down already).
@@ -221,9 +228,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     };
   }, [account, chosen]);
 
-  /** `one`: that row alone, with the step its creator chose to pay for. */
-  async function run(one?: { item: ImportItem; from: Eip1193Provider } & Paid) {
-    const attempt = attempts.begin();
+  /** `one`: that row alone, with the step its creator chose to pay for, or the retry they chose after its warning. */
+  async function run(one?: { item: ImportItem; from?: Eip1193Provider; step?: Paid["step"]; exit?: Exit }) {
+    const attempt = attempts.begin(one?.exit);
     const paying = one?.from ?? provider;
     if (!paying || !account) return;
     // An email account's run takes the sign-in its rows were read under: once it ends, nothing more is signed or sent.
@@ -312,8 +319,10 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         // A cancellation that may have gone out, now or before, is never paid for: it could be charged twice.
         const step = e instanceof GaslessCancelFailedError ? "cancellation" : "approval";
         const cause = e instanceof RelistFailedError || e instanceof GaslessCancelFailedError ? e.original : e;
-        const offer = relayOnly || (step === "cancellation" && maybeSent.current.has(item.oldTradeId)) ? null : payOffer(cause);
-        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: offer && step === "cancellation" ? UNSENT_ROW : message, pays: offer ? { step, offer } : undefined } }));
+        const payable = payOffer(cause);
+        const offer = relayOnly || (step === "cancellation" && maybeSent.current.has(item.oldTradeId) && !payable?.call.exit) ? null : payable;
+        const exit = relayOnly ? null : retryOf(cause);
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: offer && step === "cancellation" ? UNSENT_ROW : message, pays: offer ? { step, offer } : undefined, warned: exit ? { exit, since: Date.now() } : undefined } }));
         void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
     }
@@ -383,9 +392,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                   <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
                     <label className={styles.importItem}>
                       <Checkbox
-                        // A held row is left out, whatever was chosen for it.
-                        checked={!!selected[c.oldTradeId] && !held(c)}
-                        disabled={running || outcome?.state === "done" || held(c)}
+                        // A held or a warned row is left out, whatever was chosen for it.
+                        checked={!!selected[c.oldTradeId] && !held(c) && !warnedOf(outcome)}
+                        disabled={running || outcome?.state === "done" || held(c) || !!warnedOf(outcome)}
                         onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
                         aria-label={`Include ${c.name}`}
                       />
@@ -435,7 +444,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                             onFails={(error) => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: removed[c.oldTradeId] ? RELIST_FAILED_MESSAGE : rowFailureText(error, inApp, false) } }))}
                             onLater={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
                             onEnds={() => setOutcomes((o) => ({ ...o, [c.oldTradeId]: { state: "failed", message: pays.message } }))}
-                            send={(from) => void run({ item: c, step, from })}
+                            send={(from) => void run({ item: c, step, from, exit: offer.call.exit })}
                           />
                         );
                       }
@@ -443,6 +452,23 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                         return (
                           <Alert tone="warning" role="alert" className={styles.importNotice}>
                             {OLD_LISTING_CHANGED_MESSAGE}
+                          </Alert>
+                        );
+                      const warned = held(c) ? undefined : warnedOf(outcome);
+                      if (warned)
+                        return (
+                          <Alert
+                            tone="warning"
+                            role="alert"
+                            className={styles.importNotice}
+                            actions={
+                              <Button size="sm" variant="secondary" disabled={!provider || !!block || running || priceOf(c) === null} onClick={() => answersWarning(warned.since) && void run({ item: c, exit: warned.exit })}>
+                                Try again
+                              </Button>
+                            }
+                          >
+                            {removed[c.oldTradeId] ? "Its old listing was removed. " : ""}
+                            {warningText(warned.exit, false, "wait")}
                           </Alert>
                         );
                       return (
@@ -512,20 +538,22 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
  * it, and so can the Activity page's listings section.
  */
 export default function ImportListings() {
-  const { account } = useShopWallet();
+  const { account, session: signedIn } = useShopWallet();
+  const signIn = useSignInNow();
   const marketplace = useMarketplace("web3");
   const query = useImportable(account);
   // The dialog works on what it opened with, until it is closed: a refresh after a run (an import changes the listings
   // it read) may update the panel, but must not take away a row, its outcome or the warning of an item left unlisted.
-  const [session, setSession] = useState<{ account: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
-  // Another account, or none, ends the session for good: only the launcher opens a dialog, with that account's rows.
-  const current = account?.toLowerCase() ?? null;
-  const [sessionAccount, setSessionAccount] = useState(current);
-  if (sessionAccount !== current) {
-    setSessionAccount(current);
+  const [session, setSession] = useState<{ by: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
+  // Another sign-in, or none, ends the session for good, also at the same address: only the launcher opens a dialog, with
+  // that sign-in's rows, and what the one before still waits for is shown to nobody.
+  const current = account ? `${account.toLowerCase()}:${signedIn.kind}:${signIn}` : null;
+  const [sessionBy, setSessionBy] = useState(current);
+  if (sessionBy !== current) {
+    setSessionBy(current);
     setSession(null);
   }
-  const open = session && session.account === current ? session : null;
+  const open = session && session.by === current ? session : null;
   const qc = useQueryClient();
   // A dialog closed over a row read as changed reads the list again: until that read ends, the launcher opens nothing, so
   // the next dialog opens with the list as it is now. A failed read shows its own retry.
@@ -550,7 +578,7 @@ export default function ImportListings() {
   return (
     <>
       {dialog ? null : <LeftUnlisted account={account} moving={moving.filter((m) => !m.told)} query={query} />}
-      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} rereading={rereading} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
+      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} rereading={rereading} onOpen={(creations, owned) => current && setSession({ by: current, creations, owned })} />
       {dialog}
     </>
   );

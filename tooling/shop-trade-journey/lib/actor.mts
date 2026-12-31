@@ -54,7 +54,18 @@ function result(status: number, body: unknown): RelayAnswer {
     if (unconfirmed) return { status, hash: null, unconfirmed };
   }
   if (hash) return { status, hash };
-  const notSent = not_sent === true || (status === 429 && code === "rate_limited" && not_sent === undefined);
+  // A throttle can precede lookup of an earlier submission. Only an explicit failure without
+  // conflicting transaction evidence can release a wallet fallback or a cleanup payment.
+  const fields = Object.entries((body ?? {}) as Record<string, unknown>);
+  const notSent = status >= 400 && status < 600 && not_sent === true && fields.every(([key, value]) => {
+    if (key === "ok") return value === false;
+    if (key === "not_sent") return true;
+    if (!["code", "error", "reason", "message", "expectedNonce", "signedNonce", "quota", "retryAt"].includes(key)) return false;
+    if (typeof value === "number") return key === "quota" || key === "retryAt" || key.endsWith("Nonce");
+    if (typeof value !== "string" || /0x[\da-f]{64}|relay_(?:in_flight|unknown)/i.test(value)) return false;
+    const words = value.replace(/[_-]/g, " ").replace(/\bnot sent\b/gi, "");
+    return !/\b(?:sent|pending|submitted|broadcast|in flight|mined|confirmed|success|succeeded|accepted)\b/i.test(words);
+  });
   return { status, hash: null, ...(notSent ? { notSent } : {}), ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) };
 }
 

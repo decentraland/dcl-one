@@ -46,7 +46,7 @@ test("nine cases require both existing listings without preparing them, also wit
     readContract: async ({ functionName }: { functionName: string }) => functionName === "name" ? HATS : functionName === "creator" ? owner : allowed,
   } } as unknown as Context;
   const why = (id: string) => hatsBlocked(id, c.sites, c.a.address, c.chain);
-  for (const id of ["UC-23a", "UC-23b"]) assert.match((await why(id))!, /dapps-offchain-public-item-orders/);
+  for (const id of ["UC-22b", "UC-23a", "UC-23b"]) assert.match((await why(id))!, /dapps-offchain-public-item-orders/);
   flag = true;
   for (const gas of [false, true]) for (const scenario of cases) {
     const first = scenario.steps({ ...c, gas })[0]!;

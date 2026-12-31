@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
-import { stringToHex } from "viem";
+import { concatHex, encodeFunctionData, padHex, stringToHex, toHex, zeroHash, type Hex } from "viem";
+import { CALLS } from "./asked.mts";
+import { AMOY } from "./places.mts";
+import { cancelCall, cancelLeftOpen } from "./direct.mts";
+import type { Context, Person } from "./scenarios.mts";
 import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
 import { untraced } from "./evidence.mts";
 import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
@@ -90,11 +94,21 @@ it("saves a named relay timeout for reconciliation without confirming a console 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "transactions.json");
   const { actor, relays } = await opened(false);
-  const journey = recordJourney(file, [actor]);
+  const other = (await opened(false)).actor;
+  other.name = "B";
+  const logs: string[] = [];
+  t.mock.method(console, "error", (line: string) => logs.push(line));
+  const journey = recordJourney(file, [actor, other]);
   const hash = "0x" + "4a".repeat(32);
   relays().answers(504, { message: "transaction " + hash + " may have been broadcast: private details" });
   await new Promise(resolve => setImmediate(resolve));
   const saved = () => JSON.parse(readFileSync(file, "utf8"));
+  for (const { wallet } of [actor, other]) {
+    await assert.rejects(wallet.beforePayment!(), new RegExp(hash));
+    assert.throws(() => wallet.allows!({} as never), new RegExp(hash));
+  }
+  assert.ok(logs.some(line => /reconcile/i.test(line) && line.includes(hash)));
+  assert.doesNotMatch(logs.join(" "), /private details/);
   assert.deepEqual(saved().unconfirmed, [{ hash, by: "the relay, for A" }]);
   assert.deepEqual(await allSent(actor, 10), [null]);
   assert.equal(actor.relay[0]!.hash, null);
@@ -517,8 +531,8 @@ describe("what a window sent", () => {
     relays().answers(429, { ok: false, code: "rate_limited" });
     relays("/shop-api/v1/trades").answers(200, { ok: true });
     relays("/transactions", "GET").answers(200, {});
-    assert.deepEqual(await allSent(actor, 1000), [mine, theirs]);
-    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed", notSent: true }, { status: 429, hash: null, code: "rate_limited", notSent: true }]);
+    assert.deepEqual(await allSent(actor, 1000), [mine, theirs, null]);
+    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed", notSent: true }, { status: 429, hash: null, code: "rate_limited" }]);
   });
   it("waits for an answer on its way", async () => {
     const { actor, relays } = await opened(false);
@@ -704,4 +718,186 @@ describe("relayFull", () => {
     assert.match(relayFull([{ name: "A", relay: relay("expectation_failed") }, { name: "B", relay: relay("quota_reached") }])!, /no more calls from B/);
     assert.match(relayFull([{ name: "A", relay: relay("relay_budget_spent") }])!, /no more free calls from anybody/);
   });
+});
+
+describe("a removal through Manage", () => {
+  const hash = toHex(71, { size: 32 });
+  const from = toHex(45, { size: 20 });
+  const collection = toHex(42, { size: 20 });
+  const sig = ("0x" + "00".repeat(64) + "1b") as Hex;
+  const to = AMOY.marketplace;
+  const listing = { what: "list", contract: to, signature: sig, message: {
+    checks: { uses: "10", expiration: "123", effective: "1", salt: hash, contractSignatureIndex: "0", signerSignatureIndex: "0",
+      allowedRoot: zeroHash, externalChecks: [] },
+    sent: [{ assetType: "4", contractAddress: collection, value: "2", extra: "0x" }],
+    received: [{ assetType: "1", contractAddress: AMOY.mana, value: "10", beneficiary: from, extra: "0x" }],
+  } };
+  const call = cancelCall(from, listing);
+  // Create writes the call bytes immediately followed by the length of the signature.
+  const word = (n: number) => toHex(n, { size: 32 });
+  const data = concatHex(["0xd8ed1acc", padHex(from), word(96), word(128 + (call.length - 2) / 2),
+    word((call.length - 2) / 2), call, word(65), padHex(sig, { size: 96, dir: "right" })]);
+  async function setup() {
+    const { guardRemoval, mayPayRemoval } = await import("./creator.mts");
+    const { actor, routes } = await opened(false);
+    const a = Object.assign(actor, { address: from }) as Person;
+    a.wallet.signed.push(listing);
+    let forwards = 0, direct = 0, aborts = 0;
+    a.wallet.sendOwn = async () => { direct++; a.wallet.sent.push(hash); return hash; };
+    const c = { a, b: {}, gas: true, sites: SITE, chain: {
+      chain: { id: 80002 },
+      waitForTransactionReceipt: async () => ({ status: "success" }),
+      getTransaction: async () => ({ to, input: direct ? call : data }),
+    } } as unknown as Context;
+    const url = SITE + "/create/collections/fixture";
+    const main = {};
+    const gate = await guardRemoval(c, url);
+    gate.bind({ mainFrame: () => main, url: () => url } as never);
+    const sign = () => a.wallet.signedMeta!(to, call, sig, 0n, false);
+    const post = async (status: number, reply: object, body: unknown = { transactionData: { from, params: [to, data] } }) => {
+      const req = { frame: () => main, method: () => "POST", url: () => SITE + "/transactions-api/v1/transactions",
+        redirectedFrom: () => null, postDataJSON: () => body, postData: () => JSON.stringify(body) };
+      await routes.at(-1)!.handler({
+        request: () => req,
+        fetch: async (opts: { postData: string; maxRetries: number; maxRedirects: number }) => {
+          assert.deepEqual(opts, { postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0 });
+          forwards++;
+          if (!status) throw new Error("lost");
+          return { status: () => status, json: async () => reply };
+        },
+        fulfill: async () => {}, abort: async () => { aborts++; },
+      } as never);
+    };
+    return { a, sign, post, counts: () => [forwards, direct, aborts], mayPay: () => mayPayRemoval(a),
+      cleanup: () => cancelLeftOpen(c, a) };
+  }
+  for (const [name, status, reply] of [
+    ["bare throttle", 429, { ok: false, code: "rate_limited" }],
+    ["success without hash", 200, { not_sent: true }],
+    ["contradiction", 503, { ok: true, not_sent: true }],
+    ["pending", 409, { ok: false, code: "relay_in_flight", not_sent: true }],
+    ["lost", 0, {}],
+    ["hash", 200, { ok: true, txHash: hash }],
+    ["refusal with hash", 500, { not_sent: true, txHash: hash }],
+    ["sent", 500, { not_sent: true, message: "transaction sent" }],
+    ["success code", 500, { not_sent: true, code: "success" }],
+    ["message with hash", 500, { not_sent: true, message: "transaction " + hash }],
+    ["refusal", 503, { ok: false, code: "high_congestion", not_sent: true }],
+  ] as const) {
+    it("carries " + name + " through the response listener, wallet gate and cleanup", async () => {
+      const f = await setup();
+      f.sign();
+      await f.post(status, reply);
+      assert.equal(f.mayPay(), name === "refusal");
+      const cleanup = await f.cleanup();
+      if (name === "hash" || name === "refusal with hash") assert.deepEqual(cleanup, { cancelled: 0, left: [] });
+      else if (name !== "refusal") assert.match(cleanup.left.join(" "), /Reconcile/);
+      await f.cleanup();
+      assert.equal(f.counts()[0], 1);
+      assert.equal(f.counts()[1], Number(name === "refusal"));
+    });
+  }
+  it("never retries a direct submission even if the RPC refused it and its hash was retracted", async () => {
+    const f = await setup();
+    f.sign();
+    await f.post(503, { ok: false, not_sent: true });
+    assert.ok(f.mayPay());
+    f.a.wallet.submissions++;
+    assert.ok(!f.mayPay());
+    assert.match((await f.cleanup()).left.join(" "), /Reconcile/);
+    assert.equal(f.counts()[1], 0);
+  });
+  it("never pays again after a direct fallback", async () => {
+    const f = await setup();
+    f.sign();
+    await f.post(503, { ok: false, not_sent: true });
+    assert.ok(f.mayPay());
+    await f.a.wallet.sendOwn({ to, data: call }, 80002);
+    await f.cleanup();
+    assert.equal(f.counts()[1], 1);
+  });
+  for (const mode of ["early", "sender", "destination", "call", "signature", "extra", "again"]) {
+    it("stops a removal request with " + mode + " before forwarding", async () => {
+      const f = await setup();
+      if (mode !== "early") f.sign();
+      if (mode === "again") await f.post(200, { txHash: hash });
+      const stale = mode === "signature" ? data.slice(0, -64) + "1c" + data.slice(-62) :
+        mode === "call" ? data.replace(call.slice(2), "00000000" + call.slice(10)) : data;
+      await f.post(200, { txHash: hash }, { transactionData: { from: mode === "sender" ? collection : from,
+        params: [mode === "destination" ? collection : to, stale] }, ...(mode === "extra" ? { other: true } : {}) });
+      assert.deepEqual(f.counts(), [Number(mode === "again"), 0, 1]);
+      assert.ok(f.a.cut.length);
+      assert.ok(!f.mayPay());
+    });
+  }
+});
+
+describe("restoring the first sale permission", () => {
+  for (const mode of ["already on", "unreadable", "wrong collection", "no signature", "unmatched post", "lost", "pending", "wrong call", "confirmed"]) {
+    it("restores only a confirmed enable from this run when " + mode, async t => {
+      const { CASES } = await import("./cases.mts");
+      const { KEPT, NEVER } = await import("./creator.mts");
+      const { envelope } = await import("./polygon-relay.mts");
+      const { actor, relays } = await opened(false);
+      const from = toHex(31, { size: 20 }), address = toHex(32, { size: 20 });
+      const sig = ("0x" + "12".repeat(64) + "1b") as Hex;
+      const hash = toHex(33, { size: 32 }), blockHash = toHex(34, { size: 32 });
+      const set = (on: boolean) => encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [on]] });
+      const a = Object.assign(actor, { address: from }) as Person;
+      t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+        { name: NEVER, contractAddress: address, itemId: "0", available: 2 },
+      ] }));
+      let on = mode === "already on", sends = 0, reads = 0;
+      const chain = {
+        chain: { id: 80002 },
+        readContract: async (q: { functionName: string; address: string }) => {
+          assert.equal(q.address, address);
+          if (q.functionName === "creator") return from;
+          if (q.functionName === "name") return mode === "wrong collection" ? "Other" : KEPT;
+          if (++reads === 1 && mode === "unreadable") throw new Error("offline");
+          return on;
+        },
+        waitForTransactionReceipt: async () => {
+          if (mode === "pending") throw new Error("still pending");
+          return { transactionHash: hash, status: "success", blockNumber: 8n, blockHash, to: address };
+        },
+        getBlockNumber: async () => 9n,
+        getTransaction: async () => ({ hash, to: address, blockNumber: 8n, blockHash, chainId: 80002,
+          value: 0n, input: envelope(from, set(mode !== "wrong call"), sig, true) }),
+      };
+      a.wallet.sendOwn = async (tx, id) => {
+        assert.equal(id, 80002);
+        assert.equal(tx.to, address);
+        assert.equal(tx.data, set(false));
+        sends++;
+        on = false;
+        return hash;
+      };
+      const steps = CASES.find(s => s.id === "UC-22a")!.steps({ a, gas: true, sites: SITE, chain } as unknown as Context);
+      await steps[0]!.run({} as never);
+      const check = () => steps[1]!.run({} as never);
+      const restore = () => steps.find(s => s.always)!.run({} as never);
+      if (["already on", "unreadable", "wrong collection"].includes(mode)) {
+        await assert.rejects(check());
+        on = true;
+        await restore();
+      } else {
+        await check();
+        if (mode !== "no signature") {
+          if (mode !== "unmatched post") a.wallet.signedMeta?.(address, set(true), sig, 0n, true);
+          const relay = relays();
+          if (mode === "lost") relay.fails();
+          else relay.answers(200, { ok: true, txHash: hash });
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        on = mode !== "pending" && mode !== "lost";
+        if (["unmatched post", "lost", "pending", "wrong call"].includes(mode)) await assert.rejects(restore(), /reconcile/i);
+        else {
+          await restore();
+          await restore();
+        }
+      }
+      assert.equal(sends, Number(mode === "confirmed"));
+    });
+  }
 });

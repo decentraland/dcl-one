@@ -168,7 +168,7 @@ describe("TransferDialog", () => {
     const answer = wallet.request.bind(wallet);
     wallet.request = (args) => (args.method === "eth_sendTransaction" ? new Promise((_, reject) => (lost = reject)) : answer(args));
     await confirm();
-    expect(await screen.findByText("Confirm the transfer in your wallet…", { selector: "p, span, div" })).toBeInTheDocument();
+    expect(await screen.findByRole("progressbar", { name: "Confirm the transfer in your wallet…" })).toBeInTheDocument();
     await waitFor(() => expect(lost).toBeDefined());
     signInAs(BOOK.reseller, "managed");
     const dialog = screen.getByRole("dialog");

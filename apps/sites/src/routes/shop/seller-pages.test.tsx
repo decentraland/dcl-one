@@ -15,7 +15,7 @@ import { MANA, sale } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, COUPON_MANAGER_ABI, COUPON_MANAGERS } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
-import { payTheFee } from "../../features/shop/market/components/payFee.testing";
+import { payTheFee } from "@/features/shop/market/components/payFee.testing";
 import { CurrencyTips } from "@dcl/one-ui";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ManaAmount } from "@/features/shop/market/components/kit";
@@ -43,6 +43,11 @@ vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
   reportShopFailure: vi.fn(async () => {}),
 }));
+
+vi.mock("@/features/shop/market/lib/confirmed-sales", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/shop/market/lib/confirmed-sales")>();
+  return { ...actual, confirmItemListed: vi.fn(actual.confirmItemListed) };
+});
 
 const MY_STORE_FLAG = "dapps-shop-my-store";
 
@@ -1223,6 +1228,35 @@ describe("My store", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it("warns after a try the wallet never answered, and sends one more only when it is pressed again", async () => {
+      const wallet = fakeWallet();
+      const request = wallet.request.bind(wallet);
+      let asked = 0;
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_sendTransaction" && asked++ === 0) throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+        return request(args as never);
+      }) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      const press = async () => {
+        await waitFor(() => expect(screen.getByTestId("creator-sale-end-confirm")).toBeEnabled());
+        fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      };
+      await press();
+      await screen.findByTestId("creator-sale-end-error");
+      expect([asked, wallet.sent.length]).toEqual([1, 0]);
+      await press();
+      await waitFor(() => expect(screen.getByTestId("creator-sale-end-error")).toHaveTextContent("We couldn't confirm your last try. It may still go through, so wait a few minutes before you try again. If it's pending in your wallet, cancel it there first. If your last try also goes through, you may pay the network fee twice."));
+      expect(screen.getByTestId("creator-sale-end-confirm")).toHaveTextContent("Try again");
+      // The second click of the press that brought it.
+      await press();
+      expect(asked).toBe(1);
+      await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+      await press();
+      await waitFor(() => expect(screen.getByTestId("creator-sale")).toHaveAttribute("data-status", "cancelled"));
+      expect([asked, wallet.sent.length]).toEqual([2, 1]);
+    });
+
     it("asks the wallet for nothing when it is on another account, and says so", async () => {
       vi.mocked(reportShopFailure).mockClear();
       const wallet = fakeWallet();
@@ -2180,14 +2214,16 @@ describe("Discounts, issuance and the listing import", () => {
     /** The dialog with a wallet on Ethereum, and what the relay answers it. */
     async function open(node: React.ReactNode, answer: () => Promise<Response>, { minter = true, who = "web3" as "web3" | "web2" } = {}) {
       const wallet = fakeWallet({ chainId: 1 });
+      const relay = { posts: 0, took: false };
       restoreChain?.();
-      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? minter || wallet.sent.length > 0 : 0n) }, [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
-      const relay = { posts: 0 };
+      restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? minter || wallet.sent.length > 0 || relay.took : 0n) }, [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
       const before = globalThis.fetch;
       globalThis.fetch = (async (url: string, init?: RequestInit) => {
         if (!String(url).endsWith("/v1/transactions")) return before(url, init);
         relay.posts++;
-        return answer();
+        const said = await answer();
+        relay.took ||= said.ok;
+        return said;
       }) as typeof fetch;
       render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -2325,6 +2361,41 @@ describe("Discounts, issuance and the listing import", () => {
       await waitFor(() => expect(wallet.signed).toHaveLength(signed + 1));
       expect((wallet.signed.at(-1) as { primaryType: string }).primaryType).toBe("Trade");
       expect([relay.posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    const takes = async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` }));
+    const lostThenAgain = async (wallet: ReturnType<typeof fakeWallet>) => {
+      wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+      await payTheFee(await screen.findByTestId("shop-primary-pays"));
+      await waitFor(() => expect(screen.queryByTestId("shop-primary-pays")).toBeNull());
+      await press("Enable & put on sale");
+      fireEvent.click(within(await screen.findByTestId("shop-primary-warned")).getByRole("button", { name: "Try again" }));
+    };
+    it.each<[string, (() => Promise<Response>)[], (wallet: ReturnType<typeof fakeWallet>) => Promise<void>]>([
+      ["with no fee", [takes], async () => {}],
+      ["with the fee paid", [busy], async () => payTheFee(await screen.findByTestId("shop-primary-pays"))],
+      ["on a warned try", [busy, takes], lostThenAgain],
+    ])("tells My Store of the listing once, when the Shop has taken it, after enabling the collection %s", async (_, answers, goOn) => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { fakeShop } = await import("@/features/shop/market/testing");
+      onTestFinished(() => setShopClient(null));
+      const told = vi.mocked(confirmItemListed);
+      told.mockClear();
+      let accept!: () => void;
+      const accepted = new Promise<void>((resolve) => (accept = resolve));
+      let posted = 0;
+      setShopClient(
+        fakeShop([{ method: "POST", path: /^\/v1\/trades$/, reply: async ({ body }) => (posted++, await accepted, { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) }]).client,
+      );
+      const { wallet } = await open(<PrimaryListModal item={publishable} onClose={() => {}} />, () => answers.shift()!(), { minter: false });
+      fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+      await press("Enable & put on sale");
+      await goOn(wallet);
+      await waitFor(() => expect(posted).toBe(1));
+      expect(told).not.toHaveBeenCalled();
+      await act(async () => accept());
+      await screen.findByTestId("shop-primary-listed");
+      expect(told.mock.calls).toEqual([[{ account: wallet.address, contractAddress: BOOK.collection, itemId: publishable.blockchainItemId, priceCredits: 15, tradeId: "p-1" }]]);
     });
   });
 

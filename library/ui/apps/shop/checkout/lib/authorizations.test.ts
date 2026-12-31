@@ -3,9 +3,11 @@
 // credits + MANA split pays through), a revoke is always zero, and an exact amount is only ever a positive allowance.
 
 import { subjectOf } from "@shop/checkout/chain/attempts";
-import { openAttempts } from "../chain/attempts";
+import { inTurn, openAttempts } from "../chain/attempts";
+import { tryingAgain } from "../useReviewAttempts";
+import type { ReviewToken } from "@shop/model/review";
 import { freshReview } from "../fresh-review";
-import { AttemptBusyError, AttemptOpenError, AttemptsUnreadableError } from "@shop/checkout/chain/attempts";
+import { AttemptBusyError, AttemptOpenError, AttemptsUnreadableError, type Exit } from "@shop/checkout/chain/attempts";
 import { resetAttemptsForTests } from "../chain/attempts";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -22,6 +24,7 @@ import { NoSenderError } from "../chain/sender";
 import { RefusedBeforeWallet, TxRevertedError } from "../chain/wallet";
 import { refusedBeforeWallet } from "@shop/checkout/chain/wallet-network";
 import {
+  GrantReviewError,
   AuthorizationKind,
   AuthorizationPendingError,
   encodeAuthorizationCall,
@@ -137,6 +140,129 @@ describe("an exact grant that may still land", () => {
     return { provider, sign, asked: () => asked };
   }
 
+  describe("beside one the wallet never answered for", () => {
+    /** Asked of the wallet from another page, with no word of whether it went. */
+    const lost = (amount?: bigint) =>
+      inTurn({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true, amount) }, "wallet", { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async (turn) => void turn.open());
+    /** Every press of one purchase goes with the review it was confirmed on. */
+    let review: ReviewToken | undefined;
+    afterEach(() => void (review = undefined));
+    const grant = (ctx: ReturnType<typeof rail>["ctx"], amount?: bigint, exit?: Exit) => setAuthorization({ ...ctx, review: tryingAgain((review ??= freshReview()), exit), auth: allowance, active: true, amount });
+    const stopped = async (sent: Promise<void>) => (await sent.catch((e: unknown) => e)) as AttemptOpenError;
+
+    it.each([
+      ["the same amount", GAP, false],
+      ["another amount", 7n, true],
+      ["no limit", undefined, true],
+    ])("sends nothing until its owner chooses to, then goes through the relay once: %s", async (_case, amount, other) => {
+      const { relay, ctx, signatures } = rail("ok");
+      await lost(GAP);
+      const { exit, routes } = await stopped(grant(ctx, amount));
+      expect([exit?.other, routes, signatures(), relay.posts.length]).toEqual([other, ["wallet"], 0, 0]);
+      await grant(ctx, amount, exit);
+      expect([signatures(), relay.posts.length]).toEqual([1, 1]);
+    });
+
+    it("isn't chosen for another gap: the choice of one sends nothing for the other", async () => {
+      const { relay, ctx, signatures } = rail("ok");
+      await lost(5n);
+      const { exit } = await stopped(grant(ctx, 7n));
+      expect(await stopped(grant(ctx, 9n, exit))).toBeInstanceOf(AttemptOpenError);
+      expect([signatures(), relay.posts.length]).toEqual([0, 0]);
+    });
+
+    it("the relay turning it down pays for nothing: only another choice, which says it is paid, has the wallet send it", async () => {
+      const { relay, ctx, sent } = rail("refuse");
+      await lost();
+      const first = await stopped(grant(ctx));
+      expect(first.exit).toMatchObject({ pays: false });
+      const second = await stopped(grant(ctx, undefined, first.exit));
+      expect(second.exit).toMatchObject({ pays: true });
+      expect([relay.posts.length, sent()]).toEqual([1, []]);
+      await grant(ctx, undefined, second.exit);
+      expect([relay.posts.length, sent()]).toEqual([1, [maxUint256]]);
+    });
+
+    it("a choice that said nothing of a fee never opens the wallet, though the relay turns the account down before anything moves", async () => {
+      const { chain, relay, ctx, sent } = rail("ok");
+      await lost();
+      const code = vi.spyOn(chain, "code").mockRejectedValueOnce(new Error("rpc down"));
+      const first = await stopped(grant(ctx));
+      expect(first.exit).toMatchObject({ pays: false });
+      code.mockResolvedValue("0x60806040");
+      const second = await stopped(grant(ctx, undefined, first.exit));
+      // Nothing was asked for in between: only the fee tells the two warnings apart.
+      expect(second.exit).toMatchObject({ pays: true, revision: first.exit!.revision, open: first.exit!.open });
+      expect([relay.posts.length, sent()]).toEqual([0, []]);
+      await grant(ctx, undefined, second.exit);
+      expect([relay.posts.length, sent()]).toEqual([0, [maxUint256]]);
+    });
+
+    it("a choice that said nothing of a fee isn't paid for either once the earlier one is found over: the relay's refusal is what it says", async () => {
+      const { relay, ctx, sent } = rail("refuse");
+      await lost();
+      const { exit } = await stopped(grant(ctx));
+      const subject = subjectOf({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true) });
+      const [earlier] = openAttempts(subject);
+      const fetchImpl: typeof fetch = async (...asked) => {
+        localStorage.removeItem(`dcl-shop-attempt:v1:${subject}:${earlier!.id}`);
+        return relay.fetchImpl(...asked);
+      };
+      await expect(grant({ ...ctx, fetchImpl }, undefined, exit)).rejects.toBeInstanceOf(GaslessUnavailableError);
+      expect([relay.posts.length, sent(), openAttempts(subject)]).toEqual([1, [], []]);
+    });
+
+    it("a choice whose answer the relay lost is never paid for: the next press asks for the same nonce", async () => {
+      const { relay, ctx, sent, signed } = rail("fail-after-send");
+      await lost();
+      const { exit } = await stopped(grant(ctx));
+      const after = await stopped(grant(ctx, undefined, exit));
+      expect(after.exit).toMatchObject({ pays: false });
+      relay.state.mode = "ok";
+      await grant(ctx, undefined, (await stopped(grant(ctx))).exit);
+      expect(signed()).toEqual(["0", "0"]);
+      expect(sent()).toEqual([]);
+    });
+
+    it("an exact one is the relay's alone, whatever was chosen", async () => {
+      const { ctx, sent } = rail("refuse");
+      await lost(GAP);
+      const { exit } = await stopped(grant(ctx, GAP));
+      await expect(grant(ctx, GAP, exit)).rejects.toBeInstanceOf(GaslessUnavailableError);
+      await expect(grant(ctx, GAP, { ...exit!, pays: true })).rejects.toBeInstanceOf(AttemptOpenError);
+      expect(sent()).toEqual([]);
+      expect(readPendingGrant(allowance, BOOK.buyer)).toBeNull();
+    });
+
+    it("a recorded approve goes again as signed only once chosen, and keeps its record and its hold", async () => {
+      const { relay, ctx, signatures } = rail("fail-after-send");
+      await expect(grant(ctx, GAP)).rejects.toBeInstanceOf(AuthorizationPendingError);
+      const { exit: other } = await stopped(inTurn({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true, GAP) }, "wallet", { review: freshReview(), reads: { nonce: async () => 0n, over: async () => false } }, async () => {}));
+      expect(other).toMatchObject({ pays: false });
+      const recorded = readPendingGrant(allowance, BOOK.buyer);
+      // One more of the wallet's, left by a page of before.
+      const subject = subjectOf({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true, GAP) });
+      const [first] = openAttempts(subject);
+      const { id, ...rest } = first!;
+      localStorage.setItem(`dcl-shop-attempt:v1:${subject}:${id}-w`, JSON.stringify({ ...rest, route: "wallet", nonce: undefined }));
+      relay.state.mode = "ok";
+      // Within its hold nothing goes, chosen or not.
+      await expect(grant(ctx, GAP)).rejects.toBeInstanceOf(AuthorizationPendingError);
+      const clock = later(PENDING_GRANT_HOLD_MS + 1);
+      try {
+        const { exit } = await stopped(grant(ctx, GAP));
+        expect(exit).toBeDefined();
+        expect([relay.posts.length, readPendingGrant(allowance, BOOK.buyer)]).toEqual([1, recorded]);
+        await grant(ctx, GAP, exit);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(relay.posts).toHaveLength(2);
+      expect(relay.posts[1]).toEqual(relay.posts[0]);
+      expect(signatures()).toBe(1);
+    });
+  });
+
   it("a lost answer is recorded with the call it signed, its nonce and its amount; while it can run, a covered allowance does not retire it", async () => {
     const { chain, relay, ctx, sent } = rail("fail-after-send");
     await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(AuthorizationPendingError);
@@ -241,6 +367,24 @@ describe("an exact grant that may still land", () => {
     expect(relay.posts[1]).toEqual(relay.posts[0]);
     expect(relayedApproval(relay.posts[1])?.amount).toBe(100n);
     expect(sent()).toEqual([]);
+  });
+
+  it("a recorded approve isn't sent again from a form that another tab made old, which is told to review again", async () => {
+    const { relay, ctx } = rail("fail-after-send");
+    await expect(setAuthorization({ review: freshReview(), ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(AuthorizationPendingError);
+    const recorded = readPendingGrant(allowance, BOOK.buyer);
+    const review = freshReview();
+    const subject = subjectOf({ chainId: CHAIN.POLYGON, from: BOOK.buyer, to: allowance.contractAddress, data: encodeAuthorizationCall(allowance, true, GAP) });
+    localStorage.setItem(`dcl-shop-attempt-revision:v1:${subject}`, "another-tab");
+    relay.state.mode = "ok";
+    const clock = later(PENDING_GRANT_HOLD_MS + 1);
+    try {
+      await expect(setAuthorization({ review, ...ctx, auth: allowance, active: true, amount: GAP })).rejects.toBeInstanceOf(GrantReviewError);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(relay.posts).toHaveLength(1);
+    expect(readPendingGrant(allowance, BOOK.buyer)).toEqual(recorded);
   });
 
   it("a lost approve of 100 never keeps a gap of 1 waiting: past the hold, an approve of 1 is signed at the very same nonce, never the 100 again", async () => {

@@ -8,7 +8,8 @@ import { MetaTransactionError } from "../lib/metaTx";
 import { TxPendingError, TxRevertedError } from "../lib/tx";
 import { fakeWallet } from "../testing";
 import { LoadFailure, useWrite, WriteStatus } from "./kit";
-import { StoryShell } from "@/routes/shop/market-test-harness";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 
 const HASH = `0x${"a".repeat(64)}`;
 /** The notice with the text, as it is drawn and read out. */
@@ -60,11 +61,12 @@ describe("a write whose account signed in another way meanwhile", () => {
       );
     }
     const wallet = fakeWallet();
-    const page = (who: "web3" | "web2") => <StoryShell who={who} wallet={wallet}><Page /></StoryShell>;
+    const identity = { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] } as ShopWalletHost["identity"];
+    const page = (walletKind: "web3" | "managed") => <ShopWalletProvider host={{ identity, walletKind, provider: walletKind === "web3" ? () => wallet : null }}><Page /></ShopWalletProvider>;
     const view = render(page("web3"));
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(screen.getByRole("status")).toHaveTextContent("Confirm in your wallet…");
-    view.rerender(page("web2"));
+    view.rerender(page("managed"));
     expect(screen.getByRole("status")).toHaveTextContent("Finishing the last request…");
     expect(screen.getByText("busy")).toBeInTheDocument();
     await act(async () => settle());

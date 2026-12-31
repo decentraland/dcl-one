@@ -16,7 +16,7 @@ import type { ManaWei } from "@shop/model/money";
 import type { CartLineDisplay, GroupProgress } from "@shop/model/purchase";
 import { manaNetworkOf } from "../../market/components/kit";
 import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, ProcessingBody, useLeaveHold } from "./CheckoutDialog";
-import { PURCHASE_STEPS_TITLE, PurchaseStepsBody, type PurchaseSteps } from "./PurchaseSteps";
+import { PurchaseStepsBody, stepsTitle, type PurchaseSteps } from "./PurchaseSteps";
 
 const TEXT = {
   titleBuy: "Buy Items",
@@ -75,7 +75,7 @@ export default function CartCheckoutModal(props: {
   useLeaveHold(phase.kind === "processing" || steps?.at === "buy");
   const packs = useReviewAttempts();
   if (typeof document === "undefined") return null;
-  const title = phase.kind === "error" ? TEXT.titleError : phase.kind === "nofunds" ? TEXT.titleNoFunds : steps ? PURCHASE_STEPS_TITLE : TEXT.titleBuy;
+  const title = phase.kind === "error" ? TEXT.titleError : phase.kind === "nofunds" ? TEXT.titleNoFunds : steps ? stepsTitle(steps) : TEXT.titleBuy;
   const units = props.lines.reduce((n, l) => n + l.quantity, 0);
   const processingText = phase.kind === "processing" ? (phase.stage === "preparing" ? TEXT.preparing : TEXT.completing) : "";
   const payment = phase.kind === "processing" ? phase.payment : null;
