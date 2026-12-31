@@ -11970,8 +11970,9 @@ is refolded (`folded_block = -1`). A trade that cannot get one is marked
 
 The verdict fold touches:
 - the trades with no folded verdict;
-- the trades a traded or cancelled signature past the cursor names, by hash
-  or digest;
+- the network's trades that a traded or cancelled signature past the cursor
+  names, by hash or digest. A log can name a trade of the other network, since
+  anyone can cancel any signature on a marketplace; it touches no verdict;
 - every trade of a signer or contract whose signature index moved past the
   cursor;
 - on a rebuild, every trade of the network.
@@ -12006,6 +12007,8 @@ folded.
 
 Invariants:
 
+- `folded_block` is the block a fold of the trade's own network reached, or
+  `-1`. The listing reads compare it with that network's cursor.
 - A digest in `trade_chain_state` recovers the trade's signer. A verified
   digest is never overwritten (`WHERE digest IS NULL`).
 - `digest_failed_at` is set only while `digest` is NULL (a CHECK). A database
