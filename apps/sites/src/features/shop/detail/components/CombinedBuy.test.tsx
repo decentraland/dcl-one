@@ -512,14 +512,17 @@ describe("buying with Credits and MANA", () => {
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
   });
 
-  it("a declined signature releases the credit and says nothing was charged", async () => {
+  it("a declined signature releases the credit, says nothing was charged and has the page read its Credits again", async () => {
     const { demo } = setup();
+    const balance = [SHOP_QUERY_KEYS.balance, BOOK.buyer.toLowerCase()];
+    act(() => void pageQueries!.setQueryData(balance, { balanceCents: 50, credits: 5 }));
     const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
     demo.chain.allowances.set(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${manager}`, 10n ** 21n);
     demo.wallet.next = "reject";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     expect(await screen.findByText("The request was cancelled. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    expect(pageQueries!.getQueryState(balance)?.isInvalidated).toBe(true);
   });
 
   it("refuses a credit signed for a manager the Shop does not know, before approving or relaying anything", async () => {
