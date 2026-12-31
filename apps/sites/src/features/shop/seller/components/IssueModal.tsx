@@ -22,12 +22,14 @@ export function IssueModal({
   item,
   chainId = settlementChainId(),
   initialRecipients,
+  onIssued,
   onClose,
 }: {
   item: PublishableItem;
   chainId?: ChainId;
   /** One copy each, as the store's "reward your top owners" hands them over; the rows stay editable. */
   initialRecipients?: string[];
+  onIssued?: () => void;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -100,6 +102,7 @@ export function IssueModal({
           if (!valid || write.busy) return;
           void write.run(inApp ? "Issuing the copies…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
             const hash = await issueTokens({ provider, review, account: account ?? undefined, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, relayOnly });
+            onIssued?.();
             await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
             return hash;
           });

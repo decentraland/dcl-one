@@ -262,6 +262,8 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   // Taking one's own listing down: for an email account, the trade read on the press and matched to the listing its list
   // shows, bound to the removal it reviewed (`resaleAuthority.ts`).
   [`${SHOP}/seller/components/RemoveListingModal.tsx`]: { binds: `${SHOP}/seller/components/RemoveListingModal.tsx` },
+  // Taking one's own item off sale, on its page: the trade read and matched to that item as the dialog opened, and no other.
+  [`${SHOP}/seller/components/RemoveItemListing.tsx`]: { binds: `${SHOP}/seller/components/RemoveItemListing.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   // Cancelling one's own offer: the trade read and matched to the row as the dialog opened, and no other.
   [`${SHOP}/market/components/CancelOfferDialog.tsx`]: { binds: `${SHOP}/market/components/CancelOfferDialog.tsx` },
@@ -311,7 +313,13 @@ const SIGNERS: { name: string; definedIn: string | string[]; users: string[] }[]
   {
     name: "cancelTrade",
     definedIn: `${SHOP}/market/lib/trades.ts`,
-    users: [`${SHOP}/market/purchase/bids.ts`, `${SHOP}/seller/components/RemoveListingModal.tsx`, `${SHOP}/seller/lib/import.ts`, `${SHOP}/seller/pages/TokenSell.tsx`],
+    users: [
+      `${SHOP}/market/purchase/bids.ts`,
+      `${SHOP}/seller/components/RemoveItemListing.tsx`,
+      `${SHOP}/seller/components/RemoveListingModal.tsx`,
+      `${SHOP}/seller/lib/import.ts`,
+      `${SHOP}/seller/pages/TokenSell.tsx`,
+    ],
   },
   // An on-chain order's cancellation through the relay (`orderCancel`): only as a step of the removal or the price change
   // its screen reviewed.

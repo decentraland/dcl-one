@@ -86,7 +86,7 @@ export type PaymentPanelProps = {
    * An email account pays this MANA on Ethereum from its own address: Buy opens that purchase. `underWay`: one is on its way, and Buy shows it.
    */
   onEthereum?: { open(): void; underWay: boolean } | null;
-  /** The creator's own sale: the page shows its price and says so, with nothing to buy. */
+  /** The creator's own sale: its price and stock, with nothing to buy. */
   own?: boolean;
   /** The page still follows a purchase of this that another sign-in sent here: Buy waits for it. */
   buyWaits?: boolean;
@@ -350,11 +350,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         ) : null}
       </div>
 
-      {own ? (
-        <Alert tone="info" data-testid="own-item">
-          This is your own item, so you can&apos;t buy it.
-        </Alert>
-      ) : inDialog ? null : (
+      {own || inDialog ? null : (
         <>
           {outage ? (
             <Alert tone="warning" data-testid="payment-outage" actions={retryPrice}>
