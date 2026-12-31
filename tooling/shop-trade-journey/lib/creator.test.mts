@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseEther } from "viem";
+import { encodeFunctionData, parseEther, toHex, type Hex } from "viem";
+import { CALLS } from "./asked.mts";
+import { envelope } from "./polygon-relay.mts";
 import { CASES } from "./cases.mts";
 import { onPaper, type Context } from "./scenarios.mts";
-import { creatorCollections, listingAction, hatsBlocked, hatsSelection, PREPARE_HATS, usesHats, HATS, type Made } from "./creator.mts";
+import { creatorCollections, firstSale, KEPT, listingAction, hatsBlocked, hatsSelection, PREPARE_HATS, usesHats, HATS, type Made } from "./creator.mts";
 import { Waiting } from "./evidence.mts";
 import { AMOY } from "./places.mts";
 
@@ -86,4 +88,40 @@ test("a missing or differently priced discount seed never waits for a price or r
     assert.throws(() => discountListing({ ...live, currency: "MANA" }, gas), Waiting);
   }
   assert.throws(() => discountListing({ ...hat, trade: "existing" }, true), Waiting);
+});
+
+test("a permission named only by the relay's 504 is turned off again, once its transaction is confirmed", async () => {
+  const enable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [true]] });
+  const disable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [false]] });
+  const signature = ("0x" + "23".repeat(64) + "1b") as Hex;
+  const [from, collection] = [toHex(5, { size: 20 }), toHex(6, { size: 20 })];
+  const [hash, own, blockHash] = [71, 72, 73].map(n => toHex(n, { size: 32 })) as [Hex, Hex, Hex];
+  for (const mode of ["confirmed", "other call", "reverted", "no hash", "two replies"]) {
+    let enabled = false;
+    const sends: Hex[] = [];
+    const a = { address: from, relayed: [] as Promise<Hex | null>[], relay: [] as object[], wallet: {
+      sent: [], submissions: 0, sendOwn: async (tx: { data: Hex }) => { sends.push(tx.data); enabled = false; return own; },
+    } as Record<string, unknown> };
+    const input = envelope(from, enable, signature, true);
+    const chain = {
+      chain: AMOY.chain, getChainId: async () => AMOY.chain.id, getBlockNumber: async () => 9n,
+      readContract: async ({ functionName }: { functionName: string }) => functionName === "name" ? KEPT : functionName === "creator" ? from : enabled,
+      waitForTransactionReceipt: async (q: { hash: Hex }) => ({ transactionHash: q.hash, to: collection, blockHash, blockNumber: 8n,
+        status: mode === "reverted" ? "reverted" : "success" }),
+      getTransaction: async () => ({ hash, chainId: AMOY.chain.id, value: 0n, blockHash, blockNumber: 8n, to: collection,
+        input: mode === "other call" ? "0x1234" : input }),
+    };
+    const { check, restore } = firstSale({ a, chain, gas: true } as unknown as Context);
+    await check({ contract: collection } as Made).catch((error: Error) => { throw new Error(mode + ": " + error.message); });
+    (a.wallet.signedMeta as (...args: unknown[]) => void)(collection, enable, signature, 0n, true);
+    enabled = true;
+    a.relayed.push(Promise.resolve(null));
+    a.relay.push({ status: 504, hash: null, ...(mode === "no hash" ? {} : { unconfirmed: hash }) });
+    if (mode === "two replies") a.relay.push({ status: 504, hash: null, unconfirmed: own });
+    const done = restore.run({} as never);
+    if (mode === "confirmed") assert.equal(await done, "The creator's wallet turned it off");
+    else if (mode === "reverted") assert.equal(await done, "The enable reverted");
+    else await assert.rejects(done, /Reconcile the enable/, mode);
+    assert.deepEqual(sends, mode === "confirmed" ? [disable] : [], mode);
+  }
 });

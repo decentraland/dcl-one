@@ -1,4 +1,5 @@
 import { maxUint256, parseEther, type Hex } from "viem";
+import { RELAY_MS } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { guarded } from "./browser.mts";
 import { cents, issued, type Issued } from "./credits.mts";
@@ -141,7 +142,7 @@ export async function protectWorldBuy(a: Person, origin: string) {
       const body = req.postDataJSON();
       const kind = gate.take(req.url(), body);
       const received = kind === "relay" ? a.relayReply!(req) : undefined;
-      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS });
       if (response.status() >= 300 && response.status() < 400) throw new Error();
       if (response.ok() && kind === "hold") {
         hold = issued(body, await response.json());

@@ -1,6 +1,7 @@
 // What a creator does with its own collections in My store and in Create, and what a buyer sees of it. The use cases find the
 // collections by the wallet of their creator and by the names that `collections.mts` gives them.
 import { concatHex, encodeFunctionData, padHex, parseEther, parseAbi, size, toHex, type Hex } from "viem";
+import { RELAY_MS } from "./actor.mts";
 import { CALLS } from "./asked.mts";
 import { checkPost, envelope } from "./polygon-relay.mts";
 import type { Request } from "playwright-core";
@@ -232,7 +233,7 @@ export const PREPARE_HATS: Scenario = {
 
 /** Remember only the dedicated collection that this run found disabled and then enabled. */
 export function firstSale(c: Context) {
-  let off: Hex | undefined, signed: Hex | undefined, first = 0;
+  let off: Hex | undefined, signed: Hex | undefined, first = 0, replies = 0;
   let restoring = false;
   const { a, chain } = c;
   const check = async (item: Made) => {
@@ -248,6 +249,7 @@ export function firstSale(c: Context) {
     if (a.wallet.signedMeta || chain.chain.id !== AMOY.chain.id) throw new Error("Expected an isolated Amoy wallet");
     off = address;
     first = a.relayed.length;
+    replies = a.relay.length;
     a.wallet.signedMeta = (to, call, signature, _nonce, split) => {
       const enable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [true]] });
       if (!split || signed || to.toLowerCase() !== address.toLowerCase() || call.toLowerCase() !== enable)
@@ -264,9 +266,11 @@ export function firstSale(c: Context) {
       const reconcile = new Error("Reconcile the enable of the collection before changing its permission");
       if (!signed || a.relayed.length !== first + 1) throw reconcile;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const hash = await Promise.race([a.relayed[first]!, new Promise<null>(resolve => {
-        timer = setTimeout(resolve, LATE_MS, null);
+      const answered = await Promise.race([a.relayed[first]!, new Promise<null>(resolve => {
+        timer = setTimeout(resolve, RELAY_MS, null);
       })]).finally(() => clearTimeout(timer));
+      // A 504 can name the transaction. It is only a candidate for the checks below.
+      const hash = answered ?? (a.relay.length === replies + 1 ? a.relay[replies]!.unconfirmed : undefined);
       if (hash === "none") return "The relay refused the enable";
       if (!hash) throw reconcile;
       try {
@@ -628,7 +632,7 @@ export async function guardRemoval(c: Context, url?: string, reprice = false) {
       return stop();
     }
     try {
-      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, postData });
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS, postData });
       record(response.status(), await response.json().catch(() => null));
       await route.fulfill({ response });
     } catch {

@@ -8,7 +8,7 @@ import { askedToSend, askedToSign, CALLS } from "./asked.mts";
 import { AMOY } from "./places.mts";
 import { cancelCall, cancelLeftOpen } from "./direct.mts";
 import type { Context, Person } from "./scenarios.mts";
-import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
+import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, RELAY_MS, signIn, relayFull, switchAccount } from "./actor.mts";
 import { untraced } from "./evidence.mts";
 import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
 
@@ -24,7 +24,7 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
   };
   forwarding(actor);
   forwarding(actor)(504, {});
-  forwarding(actor)(500, { not_sent: true });
+  forwarding(actor)(500, { ok: false, not_sent: true });
   forwarding(actor)(429, { code: "rate_limited", not_sent: false });
   const reply = forwarding(actor);
   assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
@@ -173,7 +173,7 @@ for (const kind of ["lost reply", "late hash", "ordinary error"]) it("checks the
       await journal.during(async () => {
         reply = buyer.relays("/transactions-api/v1/transactions");
         if (kind === "lost reply") reply.fails();
-        if (kind === "ordinary error") reply.answers(400, { not_sent: true });
+        if (kind === "ordinary error") reply.answers(400, { ok: false, not_sent: true });
         throw error;
       });
     } finally {
@@ -789,8 +789,8 @@ describe("a cancellation in Create or through Manage", () => {
         { redirectedFrom: () => null, postData: () => JSON.stringify(body) });
       await routes.at(-1)!.handler({
         request: () => req,
-        fetch: async (opts: { postData: string; maxRetries: number; maxRedirects: number }) => {
-          assert.deepEqual(opts, { postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0 });
+        fetch: async (opts: { postData: string; maxRetries: number; maxRedirects: number; timeout: number }) => {
+          assert.deepEqual(opts, { postData: JSON.stringify(body), maxRedirects: 0, maxRetries: 0, timeout: RELAY_MS });
           forwards++;
           if (!status) throw new Error("lost");
           return { status: () => status, json: async () => reply };
@@ -899,19 +899,27 @@ describe("a cancellation in Create or through Manage", () => {
     ["sent", 500, { not_sent: true, message: "transaction sent" }],
     ["success code", 500, { not_sent: true, code: "success" }],
     ["message with hash", 500, { not_sent: true, message: "transaction " + hash }],
+    ["a refusal without its ok field", 503, { code: "high_congestion", not_sent: true }],
+    ["unknown fate", 409, { ok: false, code: "relay_unknown", not_sent: true }],
+    ["an extra field", 503, { ok: false, not_sent: true, transactionId: "queued" }],
     ["refusal", 503, { ok: false, code: "high_congestion", not_sent: true }],
+    ["refusal over a nonce", 409, { ok: false, code: "nonce_mismatch", not_sent: true, expectedNonce: "2", signedNonce: "1",
+      message: "The meta-transaction was signed with nonce 1. If another transaction is in flight, wait for it to finish." }],
+    ["refusal while paused", 503, { ok: false, code: "relayer_disabled", not_sent: true, error: "relayer_disabled",
+      message: "Sales are not broadcast while paused." }],
   ] as const) {
     it("carries " + name + " through the response listener, wallet gate and cleanup", async () => {
       const f = await setup();
       f.sign();
       await f.post(status, reply);
-      assert.equal(f.mayPay(), name === "refusal");
+      const refused = name === "refusal" || name.startsWith("refusal over") || name.startsWith("refusal while");
+      assert.equal(f.mayPay(), refused);
       const cleanup = await f.cleanup();
       if (name === "hash" || name === "refusal with hash") assert.deepEqual(cleanup, { cancelled: 0, left: [] });
-      else if (name !== "refusal") assert.match(cleanup.left.join(" "), /Reconcile/);
+      else if (!refused) assert.match(cleanup.left.join(" "), /Reconcile/);
       await f.cleanup();
       assert.equal(f.counts()[0], 1);
-      assert.equal(f.counts()[1], Number(name === "refusal"));
+      assert.equal(f.counts()[1], Number(refused));
     });
   }
   it("never retries a direct submission even if the RPC refused it and its hash was retracted", async () => {
