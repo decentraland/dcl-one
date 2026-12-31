@@ -77,33 +77,78 @@ describe("B's item notification", () => {
     assert.equal(calls.mock.callCount(), 3);
   });
 
-  it("clears the same item on both sides of a failed request and requires the form after reload", async t => {
-    const { CASES } = await import("./cases.mts");
-    const { OFF_SALE } = await import("./creator.mts");
-    const events: string[] = [];
-    const notes: string[] = [];
-    t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
-      { contractAddress: contract, itemId: "0", name: OFF_SALE, available: 2 },
-    ] }));
-    const page = { addInitScript: async () => {}, goto: async () => { events.push("open"); },
-      reload: async () => { events.push("reload"); },
-      getByTestId: (name: string) => ({
-        waitFor: async () => { events.push(name); throw new Error("no form"); },
-      }),
-    };
-    const steps = CASES.find(s => s.id === "UC-05f")!.steps({ gas: true, sites: origin, a: { address: contract }, b: { page },
-      clearNotify: async (target: typeof item) => {
-        assert.equal(target.contract, contract);
-        assert.equal(target.itemId, "0");
-        events.push("clear");
-        return 1;
-      },
-    } as never);
-    const tools = { note: (note: string) => notes.push(note) } as never;
-    await steps[1]!.run(tools);
-    await assert.rejects(steps.find(step => step.actor === "B" && step.part === "when")!.run(tools), /no form/);
-    await steps.find(step => step.actor === "B" && step.always)!.run(tools);
-    assert.deepEqual(events, ["open", "clear", "reload", "notify", "clear"]);
-    assert.match(notes.join(" "), /cleared/i);
-  });
+  for (const mode of ["wrong collection", "already subscribed", "nonempty", "before click", "lost reply", "wrong reply",
+    "after confirmation", "already notified", "another inbox", "lost delete"]) {
+    it("UC-05f limits cleanup to its own confirmed request with " + mode, async t => {
+      const { CASES } = await import("./cases.mts");
+      const { HATS, ON_SALE, FOR_DISCOUNTS, OFF_SALE } = await import("./creator.mts");
+      const { readItemNotice, clearItemNotice } = await import("./signed.mts");
+      const email = "test+notify@example.invalid";
+      let clicks = 0, deletes = 0, reads = 0;
+      const path = origin + "/shop-api/v1/notify-requests";
+      t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+        if (String(url).startsWith(origin + "/shop-api/v1/items?")) return Response.json({ data: [
+          { contractAddress: mode === "wrong collection" ? buyer : contract, itemId: "0", name: OFF_SALE,
+            category: "wearable", isOnSale: false, available: 2 },
+          ...[ON_SALE, FOR_DISCOUNTS].map((name, i) => ({ contractAddress: contract, itemId: String(i + 1), name,
+            available: 2, isOnSale: true, tradeId: name, priceCurrency: "USD", price: String(BigInt(i ? 10 : 1) * 10n ** 17n) })),
+        ] });
+        assert.equal(String(url), path + "?contractAddress=" + contract + "&itemId=0");
+        assert.equal(init?.redirect, "error");
+        if (init?.method === "DELETE") {
+          deletes++;
+          if (mode === "lost delete") throw new Error("offline");
+          return Response.json({ unsubscribed: 1 });
+        }
+        assert.equal(init?.method, "GET");
+        reads++;
+        return Response.json((clicks && mode !== "already notified") || mode === "already subscribed"
+          ? { subscribed: true, email: mode === "another inbox" ? "other@example.invalid" : email } : { subscribed: false });
+      });
+      const main = {};
+      const response = {
+        status: () => 201, url: () => path, json: async () => ({ ok: true }),
+        request: () => ({ frame: () => main, method: () => "POST", redirectedFrom: () => null,
+          postDataJSON: () => ({ contractAddress: contract, itemId: mode === "wrong reply" ? "1" : "0", chainId: 80002, email }) }),
+      };
+      const field = (name: string) => ({
+        getByRole: field, isVisible: async () => name === "notify-subscribed" && mode === "already subscribed",
+        inputValue: async () => mode === "nonempty" ? "existing" : "",
+        waitFor: async () => { if (name === "notify-subscribed") throw new Error("page closed"); },
+        fill: async (value: string) => {
+          assert.equal(value, email);
+          if (mode === "before click") throw new Error("closed");
+        },
+        click: async () => { clicks++; },
+      });
+      const page = { addInitScript: async () => {}, goto: async () => {}, mainFrame: () => main, getByTestId: field,
+        waitForResponse: async (matches: (r: typeof response) => boolean) => {
+          if (mode === "lost reply" || !matches(response)) throw new Error("no response");
+          return response;
+        },
+      };
+      const clear = (target: typeof item) => clearItemNotice(origin, origin, buyer, KEY, target);
+      const steps = CASES.find(s => s.id === "UC-05f")!.steps({ gas: true, sites: origin, a: { address: contract }, b: { page },
+        chain: { chain: { id: 80002 }, getChainId: async () => 80002,
+          readContract: async ({ functionName }: { functionName: string }) =>
+            functionName === "creator" ? contract : functionName === "name" ? HATS : true },
+        notice: { email, read: (target: typeof item) => readItemNotice(origin, origin, buyer, KEY, target, email), clear },
+      } as never);
+      const tools = { shot: async () => {}, note: () => {} } as never;
+      const cleanup = () => steps.find(step => step.actor === "B" && step.always)!.run(tools);
+      const ask = async () => {
+        await steps[1]!.run(tools);
+        await steps.find(step => step.actor === "B" && step.part === "when")!.run(tools);
+      };
+      const before = ["wrong collection", "already subscribed", "nonempty", "before click"].includes(mode);
+      await assert.rejects(ask(), before ? /collection|subscribed|empty|enter the test inbox/i :
+        mode === "lost reply" || mode === "wrong reply" ? /reconcile/i : /page closed/);
+      if (mode === "lost delete" || mode === "another inbox") await assert.rejects(cleanup(), /reconcile/i);
+      else await cleanup();
+      await cleanup();
+      assert.equal(clicks, before ? 0 : 1);
+      assert.equal(deletes, Number(mode === "after confirmation" || mode === "lost delete"));
+      if (mode === "wrong collection") assert.equal(reads, 0);
+    });
+  }
 });

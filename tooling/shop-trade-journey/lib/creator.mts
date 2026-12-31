@@ -107,6 +107,19 @@ export async function readHats(sites: string, creator: Hex, chain: Context["chai
   return { state, own, discount, items };
 }
 
+/** Identify the wearable by the creator's verified collection and its distinct catalogue entry. */
+export async function notificationHat(sites: string, creator: Hex, chain: Context["chain"]) {
+  if (chain.chain.id !== AMOY.chain.id || await chain.getChainId() !== AMOY.chain.id)
+    throw new Error("Expected the Amoy collection");
+  const { items, own, discount } = await readHats(sites, creator, chain, false);
+  const item = called(items, OFF_SALE!);
+  if (item.contract !== own.contract || item.itemId === own.itemId || item.itemId === discount.itemId ||
+      items.filter(i => i.contract === item.contract && i.itemId === item.itemId).length !== 1 ||
+      item.category !== "wearable" || !(item.available > 0) || item.listed !== false || item.trade)
+    throw new Error("Expected the unlisted wearable in the dedicated collection");
+  return item;
+}
+
 export async function hatsBlocked(id: string, sites: string, creator: Hex | undefined, chain: Context["chain"]) {
   if (!usesHats(id) && id !== PREPARE) return null;
   if (id === "UC-22b" || id === "UC-23a" || id === "UC-23b") {
@@ -584,9 +597,9 @@ export async function guardRemoval(c: Context, url?: string, reprice = false) {
   if (!c.gas || wallet.holds || wallet.signedMeta || wallet.signed.length !== 1 || wallet.submissions ||
       !a.relayReply || a.relayed.length || a.cut.length)
     throw new Error("Expected one isolated removal");
-  oneStoreCancellation(a, reprice);
   let tab: Person["page"] | undefined, submitted = false;
   let signed: NonNullable<Parameters<typeof checkPost>[2]> | undefined;
+  oneStoreCancellation(a, reprice ? { chain: c.chain, envelope: () => submitted ? signed?.data : undefined } : undefined);
   const stop = () => {
     a.cut.push("Unexpected removal request");
     throw new Error("Unexpected removal request");

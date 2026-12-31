@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { concatHex, encodeFunctionData, padHex, stringToHex, toHex, zeroHash, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { TYPES } from "./staged.mts";
 import { askedToSend, askedToSign, CALLS } from "./asked.mts";
 import { AMOY } from "./places.mts";
 import { cancelCall, cancelLeftOpen } from "./direct.mts";
@@ -722,7 +724,7 @@ describe("relayFull", () => {
 
 describe("a cancellation in Create or through Manage", () => {
   const hash = toHex(71, { size: 32 });
-  const from = toHex(45, { size: 20 });
+  const from = privateKeyToAccount(KEY).address;
   const collection = toHex(42, { size: 20 });
   const sig = ("0x" + "00".repeat(64) + "1b") as Hex;
   const to = AMOY.marketplace;
@@ -737,7 +739,7 @@ describe("a cancellation in Create or through Manage", () => {
   const word = (n: number) => toHex(n, { size: 32 });
   const data = concatHex(["0xd8ed1acc", padHex(from), word(96), word(128 + (call.length - 2) / 2),
     word((call.length - 2) / 2), call, word(65), padHex(sig, { size: 96, dir: "right" })]);
-  async function setup(create = false) {
+  async function setup(create = false, fault = "") {
     const { guardRemoval, mayPayRemoval } = await import("./creator.mts");
     const { actor, routes, relays, main } = await opened(false);
     const a = Object.assign(actor, { address: from }) as Person;
@@ -751,10 +753,23 @@ describe("a cancellation in Create or through Manage", () => {
       a.wallet.sent.push(directHash);
       return directHash;
     };
+    const blockHash = toHex(99, { size: 32 });
+    const details = (id: Hex) => ({ to, from: id === hash ? collection : from, blockNumber: 8n, blockHash });
     const c = { a, b: {}, gas: true, sites: SITE, chain: {
-      chain: { id: 80002 },
-      waitForTransactionReceipt: async () => ({ status: "success" }),
-      getTransaction: async (q: { hash: Hex }) => ({ to, input: q.hash === hash ? data : sends[Number(BigInt(q.hash)) - 72] }),
+      chain: { id: 80002 }, getChainId: async () => 80002,
+      waitForTransactionReceipt: async (q: { hash: Hex }) => {
+        if (fault === "missing receipt") throw new Error("pending");
+        return { ...details(q.hash), status: fault === "reverted" ? "reverted" : "success",
+          transactionHash: fault === "wrong receipt" ? blockHash : q.hash };
+      },
+      getTransaction: async (q: { hash: Hex }) => ({
+        ...details(q.hash), hash: fault === "wrong hash" ? blockHash : q.hash, value: 0n,
+        blockNumber: fault === "wrong block" ? 9n : 8n, chainId: fault === "wrong chain" ? 1 : 80002,
+        to: fault === "wrong marketplace" ? collection : to,
+        input: q.hash !== hash ? sends[Number(BigInt(q.hash)) - 72] :
+          fault === "unrelated" ? "0x1234" : fault === "no envelope" ? call :
+          fault === "wrong envelope" ? data.slice(0, -64) + "1c" + data.slice(-62) : data,
+      }),
     } } as unknown as Context;
     const url = SITE + "/create/collections/fixture";
     const before = routes.length;
@@ -788,11 +803,13 @@ describe("a cancellation in Create or through Manage", () => {
       cleanup: () => cancelLeftOpen(c, a) };
   }
   for (const id of ["UC-23a", "UC-23b"]) {
-    for (const mode of ["lost", "stale", "refused", "fallback", "missing receipt", "confirmed"]) {
+    const failures = id === "UC-23a" ? ["unrelated", "wrong receipt", "wrong hash", "wrong block", "wrong chain",
+      "wrong marketplace", "no envelope", "wrong envelope", "reverted", "missing receipt"] : [];
+    for (const mode of ["lost", "stale", "refused", "fallback", "confirmed", ...failures]) {
       it(id + " checks the original listing and the relay reply through cleanup when " + mode, async t => {
         const { CASES } = await import("./cases.mts");
         const { OFF_SALE } = await import("./creator.mts");
-        const f = await setup(true);
+        const f = await setup(true, mode);
         const steps = CASES.find(s => s.id === id)!.steps(f.c);
         t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
           { name: OFF_SALE, contractAddress: collection, itemId: "2", available: 10 },
@@ -807,6 +824,12 @@ describe("a cancellation in Create or through Manage", () => {
           message: { functionData }, types: {} }, by);
         const replacement = { ...listing, signature: ("0x" + "11".repeat(64) + "1c") as Hex };
         const other = cancelCall(from, replacement);
+        const replace = () => f.a.wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify({
+          domain: { verifyingContract: to, name: AMOY.signsAs, version: "1.0.0", salt: toHex(80002, { size: 32 }) },
+          types: TYPES, primaryType: "Trade", message: { ...listing.message,
+            checks: { ...listing.message.checks, expiration: "4102444800" },
+            received: [{ ...listing.message.received[0], assetType: "2", value: "300000000000000000" }] },
+        })] });
         const submit = id === "UC-23a" ? "update-price-submit" : "remove-listing-confirm";
         const element = (name: string) => ({
           getByTestId: element, filter() { return this; }, getByText() { return this; },
@@ -828,24 +851,36 @@ describe("a cancellation in Create or through Manage", () => {
               }
             } else if (mode === "lost") await f.post(0, {});
             else await f.post(200, { ok: true, txHash: hash });
+            if (id === "UC-23a" && !["lost", "refused", "stale"].includes(mode)) {
+              assert.ok(typeof asks[2] === "function");
+              f.a.wallet.allows = asks[2];
+              await replace();
+            }
           },
         });
         Object.assign(f.a.page, { url: () => f.url, goto: async () => {}, getByTestId: element, locator: element });
         const attempt = action.run({ shot: async () => {} } as never);
-        const accepted = ["confirmed", "fallback", "missing receipt"].includes(mode);
+        const accepted = ["confirmed", "fallback"].includes(mode);
         if (accepted) await attempt;
-        else await assert.rejects(attempt, /removal request/);
+        else if (failures.includes(mode)) {
+          await assert.rejects(attempt);
+          assert.match(f.a.wallet.wanted.at(-1)?.why ?? "", /reconcile/i);
+        } else await assert.rejects(attempt, /removal request/);
         assert.equal(f.counts()[0], Number(mode !== "stale"));
         assert.equal(f.a.relayed.length, 1);
         if (mode === "stale") assert.ok(f.a.cut.length);
-        assert.throws(() => sign(request(other)), /signed in this run/);
-        if (accepted && id === "UC-23a") f.a.wallet.signed.push(replacement);
-        if (mode === "missing receipt") t.mock.method(f.c.chain, "waitForTransactionReceipt", async () => { throw new Error("pending"); });
+        const changed = accepted && id === "UC-23a";
+        assert.equal(f.a.wallet.signed.length, changed ? 2 : 1);
+        if (!changed) assert.throws(() => sign(request(other)), /signed in this run/);
+        if (changed) {
+          await assert.rejects(replace());
+          assert.equal(f.a.wallet.signed.length, 2);
+        }
         const result = await f.cleanup();
-        if (mode === "lost" || mode === "missing receipt") assert.match(result.left.join(" "), /Reconcile/);
+        if (mode === "lost" || failures.includes(mode)) assert.match(result.left.join(" "), /Reconcile/);
         if (mode === "confirmed" || mode === "fallback") assert.deepEqual(result.left, []);
         const expected = mode === "refused" || mode === "fallback" ? [call] : [];
-        if (id === "UC-23a" && (mode === "confirmed" || mode === "fallback")) expected.push(other);
+        if (changed) expected.push(cancelCall(from, f.a.wallet.signed[1]!));
         assert.deepEqual(f.sends, expected);
         await f.cleanup();
         assert.deepEqual(f.sends, expected);

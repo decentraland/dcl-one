@@ -56,7 +56,8 @@ import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mt
 import { accountOf, pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
-import { clearItemNotice, profileOrigin, publishProfile } from "./lib/signed.mts";
+import { tellsAt } from "./lib/card.mts";
+import { clearItemNotice, profileOrigin, publishProfile, readItemNotice } from "./lib/signed.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -301,7 +302,12 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
     const context: Context = { creatorAddress: scenario.id === "UC-02i" && o.keys.third ? address(o.keys.third) : undefined, worldLocal: o.local, localPurchase, ...purchaseBudget(scenario.id, o.gas ? emailGuard?.budget : undefined), expected: check?.expected, parcels: o.parcels, walletA: address(o.keys.a), grantsPort: o.grantsPort, gas: o.gas, a, b, ...(c ? { third: c } : {}), known, sites: origin, chain, item: o.item, price: o.price, topup: o.topup };
     if (scenario.id === "UC-05f" && o.gas && !o.holds && !b.mail && !b.wallet.holds &&
         b.key === o.keys.b && b.address === address(o.keys.b) && b.wallet.address.toLowerCase() === b.address.toLowerCase()) {
-      context.clearNotify = item => clearItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item);
+      const email = tellsAt();
+      context.notice = {
+        email,
+        read: item => readItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item, email),
+        clear: item => clearItemNotice(origin, o.configuredOrigin, b.address, o.keys.b, item),
+      };
     }
     if (scenario.id === "UC-32h" && o.gas && !o.holds && !a.mail && a.key === o.keys.a && a.address === address(o.keys.a)) {
       profileOrigin(origin, o.configuredOrigin);
