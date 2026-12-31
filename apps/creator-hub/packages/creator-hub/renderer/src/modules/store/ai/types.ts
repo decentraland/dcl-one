@@ -99,6 +99,9 @@ export interface AiState {
   // A session recording (Record button) to attach to the next turn, then cleared. Shown as a
   // composer chip; the transcript is seeded into the input separately.
   recording: AiPendingRecording | null;
+  // The recording of a message that could not be sent, while its scene is not the one open: it
+  // goes back to the composer when that scene is opened again.
+  unsentRecording: { scenePath: string; recording: AiPendingRecording } | null;
   // The Record button's live state, owned by the editor's recorder (useSessionRecorder) and
   // shown in the assistant panel and the detached window.
   recorder: AiRecorderState;

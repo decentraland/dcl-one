@@ -1021,6 +1021,7 @@ export function ChatView(props: ChatViewProps) {
                   tone="neutral"
                   size="sm"
                   className={styles.textButton}
+                  disabled={busy || busyElsewhere}
                   onClick={() => {
                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                     if (lastUser === undefined) return;

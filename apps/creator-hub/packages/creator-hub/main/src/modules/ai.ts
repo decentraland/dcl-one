@@ -1183,6 +1183,10 @@ function killTree(child: ChildProcess): void {
   }
 }
 
+// How many times a stop was asked for. A message can't be stopped by its child while it is still
+// being prepared, so it compares this count instead.
+let stops = 0;
+
 // Is a turn's CLI child running? It edits project files on disk, so the updater refuses
 // to restart the app mid-turn.
 export function aiBusy(): boolean {
@@ -1190,6 +1194,7 @@ export function aiBusy(): boolean {
 }
 
 export function aiStop(): void {
+  stops += 1;
   // Unblock any `ask_user` the (about-to-die) turn is waiting on, so its MCP tool call
   // resolves as dismissed instead of hanging.
   clearPendingAsks();
@@ -1397,18 +1402,19 @@ function failureKind(code: number | null, signal: NodeJS.Signals | null): AiTurn
 
 // Spawn one turn and stream its events through `emit`. Returns as soon as the child is
 // running (with the turn id) — the conversation streams asynchronously; it does NOT
-// wait for the turn to finish.
+// wait for the turn to finish. `stopped`: the user stopped it before it started, so it has no events.
 export async function aiSend(
   params: AiSendParams,
   projectDir: string | null,
   emit: (e: AiEvent) => void,
-): Promise<{ turnId: string }> {
+): Promise<{ turnId: string; stopped?: true }> {
   if (projectDir === null || projectDir === '')
     throw new Error('Open a scene before using the assistant.');
   const def = PROVIDERS[params.provider];
   if (def === undefined) throw new Error(`Unknown assistant "${params.provider}".`);
   const bin = usableBin(findExecutable(def.binNames), params.provider);
   if (bin === null) throw new Error(`${def.label} CLI not found — install it and sign in.`);
+  const stopsBefore = stops;
 
   // Link the Decentraland SDK7 skills into the project so the CLI finds them in its
   // cwd (both providers). Best-effort — a missing/failed cache just means no skills
@@ -1470,7 +1476,12 @@ export async function aiSend(
           return null;
         })
       : null;
-  // Checked after every await above, so two sends can't both get past it.
+  // Both are checked after every await above: a stop that came meanwhile ends this message before
+  // it starts, and two sends can't both get past.
+  if (stops !== stopsBefore) {
+    log.info(`[AI] Stopped turn ${turnId} before it started`);
+    return { turnId, stopped: true };
+  }
   if (current !== null)
     throw new Error(
       'The assistant is still working on your previous message. Wait for it to finish, or stop it first.',

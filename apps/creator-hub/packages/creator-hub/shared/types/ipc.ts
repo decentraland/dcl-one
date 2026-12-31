@@ -342,7 +342,7 @@ export interface Ipc {
   // AI scene assistant. `ai.send` streams its result over AI_STREAM_EVENT (payload
   // AiEvent) to the calling WebContents; the returned turnId correlates the stream.
   'ai.detectProviders': (apiKeyFromEnv?: boolean) => Promise<AiProviderInfo[]>;
-  'ai.send': (path: string, params: AiSendParams) => Promise<{ turnId: string }>;
+  'ai.send': (path: string, params: AiSendParams) => Promise<{ turnId: string; stopped?: true }>;
   'ai.stop': () => Promise<void>;
   'ai.reset': (path?: string) => Promise<void>;
   // Drop one saved session's provider resume ids (deleting it from the scene's history).

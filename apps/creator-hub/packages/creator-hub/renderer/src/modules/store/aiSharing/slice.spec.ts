@@ -1104,7 +1104,7 @@ describe('when a page of shared turns arrives late', () => {
     expect(store.getState().aiSharing.shared.turns).toEqual([]);
   });
 
-  it('should not stay loading if both the page and the deletion fail', async () => {
+  it('should say that it failed if both the page and the deletion do', async () => {
     let answer: (value: unknown) => void = () => {};
     vi.mocked(api.listTurns).mockReturnValue(new Promise(r => (answer = r)) as never);
     vi.mocked(api.eraseAll).mockResolvedValue(fail(503));
@@ -1115,7 +1115,7 @@ describe('when a page of shared turns arrives late', () => {
     answer(fail(503));
     await loading;
 
-    expect(store.getState().aiSharing.shared.status).toBe('idle');
+    expect(store.getState().aiSharing.shared.status).toBe('failed');
   });
 });
 

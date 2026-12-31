@@ -857,6 +857,19 @@ describe('ChatView retry after a failed send', () => {
     });
   });
 
+  describe('when a turn is running, here or in another scene', () => {
+    it.each([{ busy: true }, { busyElsewhere: true }])('should not send it (%o)', running => {
+      const onSend = vi.fn();
+      renderChat({ messages: failedTurn, onSend, ...running });
+
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      fireEvent.click(retry);
+
+      expect(retry).toHaveProperty('disabled', true);
+      expect(onSend).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when the creator typed something else after the failure', () => {
     it('should keep what they typed', () => {
       const onSend = vi.fn();

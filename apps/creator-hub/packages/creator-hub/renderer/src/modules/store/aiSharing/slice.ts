@@ -169,11 +169,7 @@ const slice = createSlice({
       .addCase(deleteEverything.pending, state => {
         state.deleteStatus = 'deleting';
         state.deletedCount = null;
-        for (const list of [state.shared, state.digests]) {
-          list.generation += 1;
-          // The answer still on its way is dropped, so it ends no loading state.
-          if (list.status === 'loading') list.status = 'idle';
-        }
+        for (const list of [state.shared, state.digests]) list.generation += 1;
       })
       .addCase(deleteEverything.fulfilled, (state, { payload }) => {
         state.deleteStatus = 'deleted';
@@ -181,6 +177,10 @@ const slice = createSlice({
       })
       .addCase(deleteEverything.rejected, state => {
         state.deleteStatus = 'failed';
+        // Its answer was dropped when the deletion started, so nothing else ends its loading.
+        for (const list of [state.shared, state.digests]) {
+          if (list.status === 'loading') list.status = 'failed';
+        }
       })
       .addCase(loadSharedTurns.pending, (state, { meta }) => {
         if (meta.arg.reset) state.shared.generation += 1;

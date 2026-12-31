@@ -519,6 +519,37 @@ describe('when running AI turns', () => {
     });
   });
 
+  describe('and the user stops a message that is still being prepared', () => {
+    let events: AiEvent[];
+    let answer: unknown;
+
+    beforeEach(async () => {
+      events = [];
+      let ready: () => void = () => {};
+      mocks.ensureSkillsLinked.mockReturnValueOnce(new Promise<void>(r => (ready = r)));
+      const sending = send(projectDir, e => events.push(e));
+      aiStop();
+      ready();
+      answer = await sending;
+    });
+
+    it('should not start it', () => {
+      expect(mocks.crossSpawn).not.toHaveBeenCalled();
+      expect(aiBusy()).toBe(false);
+      expect(events).toEqual([]);
+    });
+
+    it('should tell the caller, since no event will', () => {
+      expect(answer).toMatchObject({ stopped: true });
+    });
+
+    it('should start the next message', async () => {
+      await send(projectDir);
+
+      expect(mocks.crossSpawn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('and the CLI reports its model and token usage', () => {
     beforeEach(async () => {
       await send(projectDir);

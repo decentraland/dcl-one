@@ -24,9 +24,9 @@ export type AiSessionHandlers = {
   onSendRecording?: () => void;
 };
 
-/** What the detached window shows: the chat on screen, without the one put aside. */
+/** What the detached window shows: the chat on screen, without what waits for another scene. */
 function mirrorState({
-  aiState: { aside, ...shown },
+  aiState: { aside, unsentRecording: _, ...shown },
   projectTitle,
   sharing,
 }: {

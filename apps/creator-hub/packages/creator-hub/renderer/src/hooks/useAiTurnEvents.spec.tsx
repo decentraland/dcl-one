@@ -48,6 +48,7 @@ function setup({ detached = false, turnRunning = false } = {}) {
   };
   let sent = '';
   let refuse: (error: Error) => void = () => {};
+  let settle: (answer: { turnId: string; stopped?: true }) => void = () => {};
   let running = turnRunning;
   vi.mocked(ai.subscribeAiStream).mockImplementation(on(channels.stream) as never);
   vi.mocked(ai.onAskRequest).mockImplementation(on(channels.ask) as never);
@@ -59,7 +60,10 @@ function setup({ detached = false, turnRunning = false } = {}) {
   vi.mocked(ai.isBusy).mockImplementation(async () => running);
   vi.mocked(ai.send).mockImplementation((_path, { sessionId }) => {
     sent = sessionId ?? '';
-    return new Promise((_resolve, reject) => (refuse = reject));
+    return new Promise((resolve, reject) => {
+      settle = resolve;
+      refuse = reject;
+    });
   });
 
   const store = createTestStore();
@@ -104,6 +108,7 @@ function setup({ detached = false, turnRunning = false } = {}) {
       emit(channels.stream, { kind: 'done', turnId, ok: true, mutations });
     },
     refuse: (message: string) => act(async () => refuse(new Error(message))),
+    stopBeforeStart: () => act(async () => settle({ turnId: TURN, stopped: true })),
     ask: (id: string) =>
       emit(channels.ask, {
         id,
@@ -306,19 +311,98 @@ describe('when another scene is opened before the turn has started', () => {
   });
 });
 
-describe('when a message with a recording could not be sent after another scene was opened', () => {
-  it('should give the recording back', async () => {
-    const app = setup();
+describe('when a message with a recording could not be sent after its scene was left', () => {
+  let app: App;
+
+  beforeEach(async () => {
+    app = setup();
     app.open(A);
     act(() => void app.store.dispatch(actions.addRecording(RECORDING)));
     await app.send('a window');
     app.leave();
-    app.open(B);
-    expect(app.chat().recording).toBeNull();
+  });
 
+  it('should give the recording back in its own scene, and not in the open one', async () => {
+    app.open(B);
     await app.refuse('CLI not found');
 
+    expect(app.chat().recording).toBeNull();
+
+    app.leave();
+    app.open(A);
+
     expect(app.chat().recording?.sessions).toEqual([RECORDING]);
+  });
+
+  it('should keep it out of the next scene when it failed with none open', async () => {
+    await app.refuse('CLI not found');
+    app.open(B);
+
+    expect(app.chat().recording).toBeNull();
+
+    app.leave();
+    app.open(A);
+
+    expect(app.chat().recording?.sessions).toEqual([RECORDING]);
+  });
+});
+
+describe('when an older chat is deleted while a turn runs in the open one', () => {
+  it('should leave the open chat busy, with its turn going on', async () => {
+    const app = setup();
+    await chatIn(app, A, 'a door');
+    app.open(A);
+    const [older] = app.chat().sessions;
+    act(() => void app.store.dispatch(actions.newChat()));
+    await app.send('a window');
+    app.start();
+
+    await act(async () => void (await app.store.dispatch(actions.deleteSession(older.id))));
+
+    expect(app.chat().busy).toBe(true);
+
+    app.say('Added a window');
+    app.finish();
+
+    expect(shown(app)).toEqual(['a window', 'Added a window']);
+    expect(saved(A)).toEqual({ titles: ['a window'], messages: ['a window', 'Added a window'] });
+  });
+});
+
+describe('when a message is stopped while main still prepares it', () => {
+  let app: App;
+
+  beforeEach(async () => {
+    app = setup();
+    app.open(A);
+    await app.send('a window');
+  });
+
+  it('should save it in its chat', async () => {
+    act(() => void app.store.dispatch(actions.stopped()));
+    await app.stopBeforeStart();
+
+    expect(app.chat().busy).toBe(false);
+    expect(saved(A).messages).toEqual(['a window']);
+  });
+
+  it('should let the open scene send again when its chat was put aside', async () => {
+    app.leave();
+    app.open(B);
+    await app.stopBeforeStart();
+
+    expect(app.chat().aside).toBeNull();
+    expect(saved(A).messages).toEqual(['a window']);
+    expect(shown(app)).toEqual([]);
+  });
+
+  it('should leave the open chat alone when its own is not there any more', async () => {
+    act(() => void app.store.dispatch(actions.stopped()));
+    app.leave();
+    app.open(B);
+    await app.stopBeforeStart();
+
+    expect(saved(B).messages).toEqual([]);
   });
 });
 

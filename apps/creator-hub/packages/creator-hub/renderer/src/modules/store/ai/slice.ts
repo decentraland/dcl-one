@@ -50,6 +50,7 @@ const initialState: AiState = {
   selection: [],
   assetMentions: [],
   recording: null,
+  unsentRecording: null,
   recorder: {
     status: 'idle',
     startedAt: null,
@@ -145,6 +146,7 @@ export const send = createAsyncThunk<
     attachmentMeta.unshift({ name: recordingLabel, kind: 'audio' });
   }
   dispatch(actions.pushUserMessage({ text: trimmed, attachments: attachmentMeta }));
+  const messageId = getState().ai.messages.at(-1)?.id;
   const context = editorContext(selection, assetMentions, timelines);
   dispatch(actions.clearAssetMentions());
   dispatch(actions.setRecording(null));
@@ -159,7 +161,7 @@ export const send = createAsyncThunk<
       }
     : undefined;
   try {
-    await ai.send(path, {
+    const { stopped } = await ai.send(path, {
       provider,
       model,
       text: trimmed,
@@ -169,8 +171,16 @@ export const send = createAsyncThunk<
       sessionId,
       share,
     });
+    const { aside: waiting, currentSessionId: open } = getState().ai;
+    // No event will end it: its chat is saved here, and no longer waits if it was put aside.
+    if (stopped === true && [waiting?.currentSessionId, open].includes(sessionId)) {
+      void dispatch(persistConversation(messageId));
+    }
   } catch (error) {
-    if (recording !== null) {
+    if (recording !== null && getState().ai.scenePath !== path) {
+      // Its scene is not the one on screen: it waits for that one.
+      dispatch(actions.setUnsentRecording({ scenePath: path, recording }));
+    } else if (recording !== null) {
       const arrivedMeanwhile = getState().ai.recording?.sessions ?? [];
       dispatch(actions.setRecording(null));
       for (const one of [...recording.sessions, ...arrivedMeanwhile]) {
@@ -374,29 +384,28 @@ export const deleteSession = createAsyncThunk<void, string>(
   'ai/deleteSession',
   async (id, { getState, dispatch }) => {
     const { ai: aiState, editor } = getState();
-    const path = editor.project?.path;
-    if (path !== undefined && path !== '') {
-      deleteSessionStorage(path, id);
-      await ai.deleteSession(path, id);
-    }
-    let sessions = savedSessions(aiState.sessions).filter(s => s.id !== id);
+    const path = editor.project?.path ?? '';
+    let sessions = aiState.sessions.filter(s => s.id !== id);
     let currentSessionId = aiState.currentSessionId;
-    let messages = aiState.messages;
-    if (currentSessionId === id) {
+    if (currentSessionId !== id) {
+      // The chat on screen stays as it is, with the turn that may be running in it.
+      dispatch(actions.setSessions({ sessions, currentSessionId }));
+    } else {
+      sessions = savedSessions(sessions);
+      let messages: AiMessage[] = [];
       if (sessions.length > 0) {
         currentSessionId = sessions[0].id;
-        messages =
-          path !== undefined && path !== '' ? readSessionMessages(path, currentSessionId) : [];
+        if (path !== '') messages = readSessionMessages(path, currentSessionId);
       } else {
         currentSessionId = crypto.randomUUID();
         sessions = [{ id: currentSessionId, title: '', updatedAt: Date.now() }];
-        messages = [];
       }
+      dispatch(actions.setSessionState({ sessions, currentSessionId, messages }));
     }
-    dispatch(actions.setSessionState({ sessions, currentSessionId, messages }));
-    if (path !== undefined && path !== '') {
-      writeSessionIndex(path, { current: currentSessionId, sessions: savedSessions(sessions) });
-    }
+    if (path === '') return;
+    deleteSessionStorage(path, id);
+    writeSessionIndex(path, { current: currentSessionId, sessions: savedSessions(sessions) });
+    await ai.deleteSession(path, id);
   },
 );
 
@@ -564,6 +573,9 @@ const slice = createSlice({
         }),
       };
     },
+    setUnsentRecording: (state, { payload }: PayloadAction<AiState['unsentRecording']>) => {
+      state.unsentRecording = payload;
+    },
     setRecorderState: (state, { payload }: PayloadAction<AiRecorderState>) => {
       state.recorder = payload;
     },
@@ -730,6 +742,15 @@ const slice = createSlice({
       Object.assign(state, isBack ? running : payload);
       state.aside = isBack ? null : running;
       state.busy = isBack;
+      // The recording of a message that failed comes back with its scene, and stays out of another one.
+      if (state.recording !== null && scenePath !== '' && scenePath !== payload.scenePath) {
+        state.unsentRecording = { scenePath, recording: state.recording };
+        state.recording = null;
+      }
+      if (state.unsentRecording?.scenePath === payload.scenePath) {
+        state.recording = state.unsentRecording.recording;
+        state.unsentRecording = null;
+      }
     },
     dropAside: state => {
       state.aside = null;
