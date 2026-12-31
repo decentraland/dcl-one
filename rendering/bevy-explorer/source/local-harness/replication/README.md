@@ -45,8 +45,8 @@ speed over `ms`, or at once when `ms` is 0. `start` is where a script that needs
 `layers` names what a case is meant for: `ci` (the rig), `self-replica`, `live` (every live run) and
 `on-request` (a live run that names it). `ci` is not yet coverage: the rig's cells run the networks `n0` to
 `n4`, `long-path`, `n6` to `n10`, `weak-sender`, `drifting-sender`, `u150-up` and `gap-2s`, and their own
-scenarios of the scripts' movements but `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`, `cold-start`,
-`turn-into-jump`, `teleport-run` and `ledge`. Of every other `ci` case, CI checks only that it maps to the
+scenarios of the scripts' movements but `s62`, `j4p`, `aoi-exit`, `shuttle`, `shuttle-6`, `turn-stop`,
+`cold-start`, `turn-into-jump`, `teleport-run` and `ledge`. Of every other `ci` case, CI checks only that it maps to the
 link model or names its `model_gap`. `references` are the recorded sessions the layers compare with:
 `local`, our own server on the measuring machine, and `production`, a deployed one. `path_ms` there is the
 one-way delay to that server. It belongs to the reference, so no case has it, and only a comparison with
@@ -156,7 +156,7 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    `uv run local-harness/replication/self-replica-table.py sr-after --before sr-before`.
 
 Scenarios (`--scenarios`) are the key scripts of `cases.json`, plain key input relative to the camera.
-Without the option it plays the single manoeuvres above: `startstop`, `reverse`, `turn90`, `zigzag`,
+Without the option it plays the single manoeuvres: `startstop`, `reverse`, `turn90`, `zigzag`,
 `turn-stop` and `cold-start`. `aoi-exit` waits for the observer at a distance, which the ghost never is, so
 the recorder refuses it.
 

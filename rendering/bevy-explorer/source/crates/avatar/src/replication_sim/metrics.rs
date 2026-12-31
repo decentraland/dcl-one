@@ -145,6 +145,9 @@ pub struct Metrics {
     pub missed_changes: usize,
     /// Clip changes of the observer that match none of the reference's: a clip that flickers.
     pub extra_changes: usize,
+    /// The parts of the source's movement the run never found: a cell counts them, since a recording
+    /// does not say what its movement has.
+    pub parts_lost: usize,
     /// What an observer notices of the path, M1 to M13 ([`perception`](super::perception)).
     pub perception: Perception,
 }
@@ -753,6 +756,7 @@ pub fn measure_from(recording: &Recording, from: f64) -> Metrics {
         anim_offset_at_latency_ms,
         missed_changes,
         extra_changes,
+        parts_lost: 0,
         perception: perceive(source, &recording.observer, settled, at, &frame_jumps),
     }
 }

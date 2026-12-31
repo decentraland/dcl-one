@@ -531,7 +531,7 @@ struct Run {
     /// The movement scene's clips by urn, named by their files, from the player's requests.
     clip_names: HashMap<String, String>,
     counts: Counts,
-    /// The conditions as they took effect, the observer's stall moved to when they did.
+    /// The conditions as they took effect, a stall of either hop moved to when they did.
     net: Net,
     /// The loopback runs [`Self::net`] without its losses: they wait for Shift
     /// ([`ShiftLossMode::Fields`]).
