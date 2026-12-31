@@ -700,7 +700,8 @@ export function BackpackPage({
   useEffect(() => {
     if (!backpack.open) return
     // The drops above take effect at the next render: a press whose conditions changed in the same update that lists its
-    // item is checked here again, and dropped.
+    // item is checked here again, and dropped. So is one kept under another category than the item lists in (a purchase
+    // that named only a generic one): the look it kept is not the one the item would change.
     // Every press listed now goes on in one look: one by one, each would start from the look before the others.
     let look: readonly Wearable[] | null = null
     for (const [category, press] of wearablePresses) {
@@ -712,7 +713,7 @@ export function BackpackPage({
         next.delete(category)
         return next
       })
-      const unchanged = press.look === categoryLook(backpack.equipped, category, backpack.bodyShape)
+      const unchanged = listed?.category === category && press.look === categoryLook(backpack.equipped, category, backpack.bodyShape)
       if (listed != null && unchanged && !listed.equipped && isCompatible(listed, backpack.bodyShape)) {
         look = [...(look ?? backpack.equipped).filter((x) => x.category !== listed.category), listed]
       }

@@ -400,6 +400,34 @@ describe("the player's later choice wins over a kept press", () => {
     expect(backpack.equip).not.toHaveBeenCalled()
   })
 
+  describe('when the purchase named only a generic category and the item lists in its own', () => {
+    const genericHat: JustBought = { ...hatBought, item: { ...hatBought.item!, category: 'wearable' } }
+    const otherHat = wearable(5, { urn: 'urn:other-hat', name: 'Cap', category: 'hat', equipped: true })
+
+    it('drops it, leaving the listed card its plain EQUIP: the look it kept was not of that category', async () => {
+      const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [genericHat] })
+      await press('Top Hat')
+      rerender({ list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+      expect(backpack.equip).not.toHaveBeenCalled()
+      expect(equipOf(card('Top Hat'))).toBe('ready')
+    })
+
+    it('keeps the hat chosen after the press', async () => {
+      const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [genericHat] })
+      await press('Top Hat')
+      rerender({ equipped: [otherHat] })
+      rerender({ equipped: [otherHat], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+      expect(backpack.equip).not.toHaveBeenCalled()
+    })
+
+    it('keeps it too when the later choice and the listing come in one update', async () => {
+      const { backpack, rerender } = renderBackpack({ list: [wearable(1)], total: 1, equipped: [], justBought: [genericHat] })
+      await press('Top Hat')
+      rerender({ equipped: [otherHat], list: [hatListed(), wearable(1)], total: 2, justBought: [] })
+      expect(backpack.equip).not.toHaveBeenCalled()
+    })
+  })
+
   it('an outfit put on drops it', async () => {
     const grey = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
     const outfit = { bodyShape: '', eyes: { color: grey }, hair: { color: grey }, skin: { color: grey }, wearables: ['urn:item:1'], forceRender: [] }
