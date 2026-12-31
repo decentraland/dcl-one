@@ -15,6 +15,7 @@ import { WalletRefusal } from '../shell/shop/walletGuard'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
+import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { UsdBalance } from '@shop/credits/credits'
@@ -1255,6 +1256,8 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('reads a hash it found to be another transaction no more: its next check goes to the node\'s record of its credit', async () => {
+      const spent = vi.fn()
+      onTestFinished(subscribeSpentCredits(spent))
       on()
       const w = world()
       splitShop(w)
@@ -1276,6 +1279,8 @@ describe('the in-world purchase with MANA', () => {
       const foreign = [...w.txs.keys()][0]!
       expect(reads.filter((h) => h === foreign)).toHaveLength(1)
       expect(p.events.some((e) => e.state === 'succeeded' || e.state === 'failed')).toBe(false)
+      // The web Shop goes on showing its Credits as on hold.
+      expect(spent).not.toHaveBeenCalled()
     })
 
     it('finds a sale whose answer was lost by the transaction the node indexed its credit in, and completes it', async () => {

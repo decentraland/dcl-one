@@ -22,7 +22,7 @@ import { useNavigate } from "react-router";
 import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
-import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { createCartStore, noteSpent, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   CompleteBody,
   DialogAsset,
@@ -168,7 +168,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)), onSpent: noteSpent });
     cart.scopeTo(account);
     stores.set(key, cart);
   }

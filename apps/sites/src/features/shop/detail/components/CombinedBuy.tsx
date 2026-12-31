@@ -23,6 +23,8 @@ import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { noteSpentCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { isSignatureDeclined } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { isPendingTxError, isRevertedTxError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
@@ -286,7 +288,9 @@ export function useCombinedBuy({
   // after its own purchases. The item's page reads itself again once the dialog is gone (BuyModal's `onSent`), and once more
   // here when the purchase is only found done after that.
   // `hash`: the sale's, when this dialog sent it. Of one found done, what it bought may have been sold since.
-  const finished = (buyer: string | null, hash: string | null) => {
+  // `creditId`: the credit it spent, no longer shown as on hold.
+  const finished = (buyer: string | null, hash: string | null, creditId: string | null) => {
+    if (buyer && creditId) noteSpentCredits(pageLocalStorage(), buyer, [creditId]);
     invalidateAfterPurchase(qc);
     const { chainId, contract, token } = line.asset;
     if (buyer && token.kind === "item" && confirmBought({ kind: "copies", contractAddress: contract, itemId: token.itemId, copies: 1 }, buyer, chainId) && hash) {
@@ -675,7 +679,7 @@ export function useCombinedBuy({
       setSent(null);
       if (settled.kind === "spent") {
         setPhase({ kind: "success", txHash: settled.txHash });
-        finished(ctx.buyer, settled.txHash);
+        finished(ctx.buyer, settled.txHash, record.creditId);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
       return true;
     };
@@ -875,7 +879,7 @@ export function useCombinedBuy({
     setSent(null);
     if (settled.kind === "spent") {
       setPhase({ kind: "success", txHash: settled.txHash });
-      finished(account, sentHere.current !== null && sentHere.current === record.attempt ? settled.txHash : null);
+      finished(account, sentHere.current !== null && sentHere.current === record.attempt ? settled.txHash : null, record.creditId);
     } else if (settled.kind === "elsewhere") {
       // Its credit paid for something else: nothing was bought here, and there is no credit left to give back.
       setPhase({ kind: "error", message: SPENT_ELSEWHERE });
