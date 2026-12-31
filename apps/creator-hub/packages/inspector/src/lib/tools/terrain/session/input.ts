@@ -12,15 +12,13 @@ import {
   MIN_BRUSH_STRENGTH,
   RADIUS_STEP,
   STRENGTH_STEP,
+  NO_TERRAIN_HINT,
 } from './state';
 import type { Shared } from './shared';
 
 /** The terrain session's pointer and keyboard input. */
 export function installInput(shared: Shared): void {
   const { ctx } = shared;
-  const NO_TERRAIN_HINT =
-    'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.';
-
   /** Whether `point` is over a parcel the scene gained since the terrain was made. */
   const bareParcelAt = (point: { x: number; z: number }) => {
     if (!shared.field || !shared.state.layoutChanged) return false;
@@ -31,8 +29,24 @@ export function installInput(shared: Shared): void {
     return !shared.chunks.has(parcelKey(parcel));
   };
 
+  /** Masks follow the ground as the stroke found it, so a stroke can't fight itself. */
+  const readStrokeMasks = () => {
+    if (!shared.field) return;
+    const tab = shared.strokeMode as MaskTab;
+    const mask = shared.strokeLocks ? NO_MASK : (shared.state.masks[tab] ?? NO_MASK);
+    shared.strokeMasks = strokeMask(
+      shared.field,
+      mask,
+      mask.layers ? shared.bakedNow().paint : shared.field.paint,
+    );
+  };
+
   const onPointer = (event: ToolPointerEvent) => {
-    if (!shared.field || shared.state.status !== 'ready') return;
+    if (!shared.field || shared.state.status !== 'ready') {
+      // A button let go while the ground can't be read must not leave the brush drawing after.
+      if (event.phase === 'up' || event.phase === 'leave') shared.endStroke();
+      return;
+    }
     shared.modifiers = event.modifiers;
     const point = raycastTerrain(shared.field, event.ray);
     if (shared.adjust) {
@@ -137,14 +151,8 @@ export function installInput(shared: Shared): void {
       shared.strokeLocks = locks;
       shared.strokeStart = null;
       shared.lastStamp = null;
-      // Masks follow the ground as the stroke found it, so a stroke can't fight itself.
-      const tab = shared.state.mode as MaskTab;
-      const mask = locks ? NO_MASK : (shared.state.masks[tab] ?? NO_MASK);
-      shared.strokeMasks = strokeMask(
-        shared.field,
-        mask,
-        mask.layers ? shared.bakedNow().paint : shared.field.paint,
-      );
+      readStrokeMasks();
+      shared.heldEdit = shared.beginEdit();
       shared.strokeWet = null;
       shared.lastApplied = null;
       shared.flattenTarget = undefined;
@@ -274,5 +282,10 @@ export function installInput(shared: Shared): void {
     return true;
   };
 
-  Object.assign(shared, { onPointer, onKey } satisfies Partial<Shared>);
+  Object.assign(shared, {
+    bareParcelAt,
+    onPointer,
+    onKey,
+    readStrokeMasks,
+  } satisfies Partial<Shared>);
 }

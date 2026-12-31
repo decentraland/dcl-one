@@ -25,6 +25,7 @@ use super::wire::{
 };
 use super::{SharedState, calls, error, verify};
 use crate::checkout::trade::{TradeAssetIn, TradeIn};
+use crate::market::moderation;
 use crate::rentals::calls as rentals_calls;
 use crate::types::{AssetId, EvmAddress, TokenRef};
 
@@ -170,6 +171,22 @@ async fn build(
                             &refusal.to_string(),
                         ),
                     })?;
+                let assets = trade.sent.iter().chain(&trade.received);
+                moderation::refuse_on_pool(
+                    &state.pool,
+                    assets.filter_map(|a| a.asset(chain.chain_id)),
+                )
+                .await
+                .map_err(|refusal| match refusal {
+                    moderation::Refusal::Flagged => {
+                        error(StatusCode::FORBIDDEN, "Forbidden", &refusal.to_string())
+                    }
+                    moderation::Refusal::Unchecked(_) => error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Service Unavailable",
+                        &refusal.to_string(),
+                    ),
+                })?;
                 checks.push(owner_check(reader, contract, token_id, actor).await);
                 checks.push(verify::paid_in_mana_check(&trade, chain));
                 if let Some(net) = chain.net {
@@ -481,7 +498,7 @@ pub async fn post_action(
             }
         },
     };
-    let Some(chain) = state.venues.chain(chain_id).cloned() else {
+    let Some(chain) = state.venues.market_chain(chain_id).cloned() else {
         return error(
             StatusCode::BAD_REQUEST,
             "Bad Request",

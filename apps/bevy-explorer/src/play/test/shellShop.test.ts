@@ -2,7 +2,8 @@
 // it signs, for whom, what it tells the HUD, and how it follows a purchase that outlives its dialog. The
 // Shop's reads, the executor and its watcher are fakes here (shellShopRails runs the real ones); the cart
 // partition, review and the per-operation ledger are the real ones.
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { subscribeSpentCredits } from '@shop/credits/spentCredits'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { CartGroup } from '@shop/cart/partition'
 import { createFakeLocks, createFakeShop, createFakeWallet, creatorTrade, type FakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
@@ -66,7 +67,6 @@ const LISTING = {
   thumbnail: 'https://peer.example/thumb.png',
   category: 'wearable',
   wearableCategory: 'upper_body',
-  urn: 'urn:decentraland:matic:collections-v2:x:7',
   available: 10
 } as unknown as CatalogItem
 
@@ -413,7 +413,8 @@ describe('the shell purchase', () => {
     ;(await t.until('confirm')).handlers.onConfirm?.()
     ;(await t.until('success')).handlers.onBackpack?.()
     expect(t.deps.ui.hide).toHaveBeenCalled()
-    expect(t.events[t.events.length - 1]).toMatchObject({ state: 'succeeded', next: 'backpack' })
+    // a wearable: on the Wearables tab
+    expect(t.events[t.events.length - 1]).toMatchObject({ state: 'succeeded', next: 'backpack', backpackTab: 'wearables' })
     // one operation: no parts to name
     expect(t.events[t.events.length - 1]).not.toHaveProperty('parts')
   })
@@ -1601,6 +1602,25 @@ describe('a purchase of several items (the cart)', () => {
     expect(t.events.at(-1)).not.toHaveProperty('cart')
   })
 
+  it('says what it bought, line by line and for display, only once it succeeded', async () => {
+    const urnOf = (itemId: string) => `urn:decentraland:matic:collections-v2:${CONTRACT}:${itemId}`
+    // As the feed sells them: no urn of their own.
+    const items = { '7': listing('7', 'Golden Armour'), '8': listing('8', 'Silver Boots', { wearableCategory: 'feet', isSmart: true }) }
+    const t = setup({ items, offers: mints })
+    // Two of the first line: the second line's display comes after both of its units.
+    const op = await t.checkout('8x2', '7')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(t.events.filter((event) => event.state !== 'succeeded').every((event) => !('shown' in event))).toBe(true)
+    const shown = [
+      { contract: CONTRACT, itemId: '8', urn: urnOf('8'), name: 'Silver Boots', category: 'feet', rarity: 'epic', smart: true },
+      { contract: CONTRACT, itemId: '7', urn: urnOf('7'), name: 'Golden Armour', category: 'upper_body', rarity: 'epic' }
+    ]
+    expect(t.events.at(-1)).toMatchObject({ operation: op.operation, state: 'succeeded', shown })
+    // So does its status, read again (a reloaded HUD).
+    expect(await t.shop.request('shop.status', { operation: op.operation })).toMatchObject({ shown })
+  })
+
   it('counts the units in the dialog’s title and asks for what is missing across them all', async () => {
     // Enough for one of them, not for the three.
     const t = setup({ items: ITEMS, offers: mints, balanceCents: 10 })
@@ -1640,6 +1660,69 @@ describe('a purchase of several items (the cart)', () => {
     // Each leaves the cart by its own receipt (exactly its lines), never as the whole cart's.
     expect(settled.every((e) => e.cart === undefined && 'cartReceipt' in e)).toBe(true)
     expect(settled.map((e) => ('cartReceipt' in e ? e.cartReceipt?.items.map((i) => i.itemId) : null))).toEqual([['7'], ['8']])
+  })
+
+  it('says which way the rest failed when an item was no longer available', async () => {
+    const t = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: trades,
+      run: async (_deps, group) =>
+        group.key.call.kind === 'accept'
+          ? { status: 'confirmed', txHash: TX }
+          : { status: 'failed', failure: { kind: 'refused', message: 'This item is no longer available, so nothing was bought.', final: true, gone: true }, released: [] }
+    })
+    await t.checkout('7', '8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    expect((await t.until('failed')).view).toMatchObject({
+      message: 'Part of your purchase went through. One of the items is no longer available, so it wasn’t bought. What wasn’t bought is still in your cart.'
+    })
+  })
+
+  it('says that an earlier try may have gone through, in a part no longer available and to the purchase started again', async () => {
+    const message = 'This item is no longer available. Your earlier try may have gone through, so check My Items before you try again.'
+    const part = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: trades,
+      run: async (_deps, group) =>
+        group.key.call.kind === 'accept' ? { status: 'confirmed', txHash: TX } : { status: 'failed', failure: { kind: 'refused', message, final: true, gone: true, creditsHeld: true, maybeSent: true }, released: [] }
+    })
+    await part.checkout('7', '8')
+    ;(await part.until('confirm')).handlers.onConfirm?.()
+    expect((await part.until('failed')).view).toMatchObject({
+      message:
+        'Part of your purchase went through. One of the items is no longer available. Your earlier try may have gone through, so check My Items before you try again. The Credits it held come back on their own. What wasn’t bought is still in your cart.'
+    })
+
+    const before: (boolean | undefined)[] = []
+    const t = setup({
+      run: async (deps, group) => {
+        before.push(deps.maybeSentBefore)
+        const lost: GroupResult = { status: 'failed', failure: { kind: 'rejected', message: 'It may have gone through.', maybeSent: true }, released: [] }
+        if (before.length === 1 || before.length === 2) {
+          deps.store.dispatch(group.keyId, { type: 'authorize' })
+          deps.store.dispatch(group.keyId, { type: 'failed', failure: lost.failure })
+          return lost
+        }
+        return { status: 'confirmed', txHash: TX }
+      }
+    })
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('failed')).handlers.onRetry?.()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('failed')).handlers.onClose()
+    // Closed and bought anew from the item: the same buyer's earlier tries still count.
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(before).toEqual([false, true, true])
+    // Bought at last: a later purchase of the same item starts clean.
+    await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(before[3]).toBe(false)
   })
 
   it('stops at a group that fails after another went out: what went stands, and the rest stays in the cart', async () => {
@@ -1823,6 +1906,8 @@ describe('a purchase of several items (the cart)', () => {
     }
 
     it('never takes its checkout’s confirmed step as bought when the hash it was answered is another credit’s purchase', async () => {
+      const spent = vi.fn()
+      onTestFinished(subscribeSpentCredits(spent))
       const node = recordOf()
       const t = setup({
         items: ITEMS,
@@ -1837,6 +1922,8 @@ describe('a purchase of several items (the cart)', () => {
       // The watch looks again and again; none of those looks is a success on the confirmed step alone.
       await vi.waitFor(() => expect(t.sleeps.length).toBeGreaterThan(3))
       expect(t.events.some((e) => e.state === 'succeeded')).toBe(false)
+      // The web Shop goes on showing its Credits as on hold.
+      expect(spent).not.toHaveBeenCalled()
       expect(t.run).toHaveBeenCalledTimes(1)
       // The node then indexes the credit's consumption under another hash, which is this group's own call: bought, once.
       node.settle(OWN)
@@ -2249,6 +2336,19 @@ describe('a purchase of several items (the cart)', () => {
     expect(t.run).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['cancelled', 'sold'] as const)('a listing %s before it is paid with Credits refuses the checkout with nothing asked for', async (status) => {
+    const t = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: () => ({ trade: async () => creatorTrade({ status }), store: async () => ({ priceWei: '2300000000000000000', available: 10 }) })
+    })
+    await t.checkout('7', '8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const { view } = await t.until('failed')
+    expect(view).toMatchObject({ message: "Golden Armour can't be bought right now.", retry: false })
+    expect(t.run).not.toHaveBeenCalled()
+  })
+
   it('reviews every group before any runs: one that can’t be bought refuses the checkout with nothing spent', async () => {
     const t = setup({
       items: ITEMS,
@@ -2308,6 +2408,22 @@ describe('a purchase of several items (the cart)', () => {
     expect(parseOperationEvent({ ...said, type: SHOP_EVENT })).toMatchObject({ operation: bought[1], next: 'backpack', parts: bought })
     // said once: the first part's events never carry the step
     expect(t.events.filter((e) => e.operation === bought[0]).some((e) => 'next' in e || 'parts' in e)).toBe(false)
+  })
+
+  it.each([
+    ['an emote first: Emotes', ['7', '8'], 'emotes'],
+    ['a wearable first: Wearables', ['8', '7'], 'wearables']
+  ] as const)('says on its Go to backpack the Backpack tab of the first item its success shows, %s', async (_name, order, tab) => {
+    const items = { ...ITEMS, '7': listing('7', 'Bow', { category: 'emote', wearableCategory: undefined } as Partial<CatalogItem>) }
+    const t = setup({ items, offers: mints })
+    await t.checkout(...order)
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('success')).handlers.onBackpack?.()
+    const said = t.events.at(-1)!
+    expect(said).toMatchObject({ state: 'succeeded', next: 'backpack', backpackTab: tab })
+    expect(parseOperationEvent({ ...said, type: SHOP_EVENT })).toMatchObject({ next: 'backpack', backpackTab: tab })
+    // only on the step: no other event says a tab
+    expect(t.events.slice(0, -1).some((e) => 'backpackTab' in e)).toBe(false)
   })
 
   it('names no parts on the Go to backpack of a checkout of one part, which the HUD still reads', async () => {

@@ -26,7 +26,7 @@ import { tokenKind, tokenName } from "../components/tokenDialog";
 import { useAcceptingEnds } from "../components/useAcceptingEnds";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
 import { REPORTED_LINE, useReportedToken } from "../../detail/reportedToken";
-import { useEmailTrading, useTradesOnEthereum } from "../emailTrading";
+import { useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../emailTrading";
 import { acceptablePrice, bidPrice, isBidExpired, isBidTrade, relayedAccept } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
@@ -111,8 +111,11 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const relaysOnly = useRelaysOnly();
   const trades = useEmailTrading(token) === "on";
   const navigate = useNavigate();
-  // An email account sells it from its own address. Which of the two it is stays as the review opened.
-  const sends = useTradesOnEthereum(token);
+  // An email account sells it from its own address, or will once it signs in again. Which of the two it is stays as the review
+  // opened.
+  const sendsNow = useTradesOnEthereum(token);
+  const sendsLater = useTradesAfterSignIn(token);
+  const sends = sendsNow || sendsLater;
   const [reviewing, open] = useState<{ bid: Bid; sends: boolean } | null>(null);
   const setReviewing = (bid: Bid) => open({ bid, sends });
   // A token reported as stolen isn't sold, by an offer either: its bidders still cancel theirs here.

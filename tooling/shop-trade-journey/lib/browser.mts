@@ -1,7 +1,8 @@
 // The journey's Chromium. CHROMIUM_BIN overrides; otherwise the newest /nix/store chromium, else
 // playwright-core's own download (`npx playwright-core install chromium`).
 import { existsSync, readdirSync } from "node:fs";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { StepTools } from "./evidence.mts";
+import { chromium, type Browser, type JSHandle, type Page, type Route } from "playwright-core";
 import { waitUntil } from "../../../library/async/index.ts";
 
 function nixChromium(): string | undefined {
@@ -21,6 +22,66 @@ function nixChromium(): string | undefined {
 export function launch(): Promise<Browser> {
   return chromium.launch({ executablePath: process.env.CHROMIUM_BIN || nixChromium(), headless: true });
 }
+
+/**
+ * The same, drawing with a Mac's own graphics. Software drawing, which headless Chromium does otherwise, can hold a page
+ * with a 3D preview for half a minute before it leaves for the next one.
+ */
+export function launchWithGraphics(inWorld = false): Promise<Browser> {
+  if (inWorld) return chromium.launch({
+    channel: "chrome", headless: true,
+    args: ["--force-high-performance-gpu", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--disable-background-networking"],
+  });
+  return process.platform === "darwin" && !process.env.CHROMIUM_BIN ? chromium.launch({ channel: "chromium", args: ["--use-angle=metal"], headless: true }) : launch();
+}
+
+/** A popup visit that ends by closing the new tab. Headless pages can both stay visible. */
+export async function visitTab<T>(from: Page, tab: Page, s: Pick<StepTools, "note">, visit: () => Promise<T>, returning?: () => void) {
+  let resume: JSHandle<() => void> | undefined;
+  try {
+    resume = await from.evaluateHandle(() => {
+      if (document.hidden) return () => {}; // The browser is handling the switch itself.
+      const keys = ["hidden", "visibilityState"] as const;
+      const previous = keys.map(key => Object.getOwnPropertyDescriptor(document, key));
+      const changed = () => document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      Object.defineProperties(document, {
+        hidden: { configurable: true, value: true },
+        visibilityState: { configurable: true, value: "hidden" },
+      });
+      changed();
+      return () => {
+        keys.forEach((key, i) => {
+          if (previous[i]) Object.defineProperty(document, key, previous[i]);
+          else Reflect.deleteProperty(document, key);
+        });
+        changed();
+      };
+    });
+    s.note("Tab visibility is simulated when the browser keeps both tabs visible.");
+    return await visit();
+  } finally {
+    try {
+      await tab.close();
+      returning?.();
+      await from.bringToFront();
+    } finally {
+      if (resume) {
+        try { await resume.evaluate(show => show()); }
+        finally { await resume.dispose(); }
+      }
+    }
+  }
+}
+
+/** A handler of a page's requests whose failure stays in that page, whose request fails with it. Playwright would end the
+ * whole process, with every other run in it: a page that closes with a request on its way is enough. */
+export const guarded = (handler: (route: Route) => unknown) => async (route: Route): Promise<void> => {
+  try {
+    await handler(route);
+  } catch {
+    await route.abort().catch(() => {});
+  }
+};
 
 const DISCOUNT_PRICE_TIMEOUT_MS = 3 * 60_000;
 const PAGE_ACTION_TIMEOUT_MS = 30_000;

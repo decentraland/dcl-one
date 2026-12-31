@@ -368,6 +368,8 @@ export interface ChatViewProps extends SharingProps {
   provider: AiProvider;
   messages: AiMessage[];
   busy: boolean;
+  /** A turn runs in another scene's chat: the composer keeps the message until it ends. */
+  busyElsewhere?: boolean;
   detecting: boolean;
   selection: { id: number; name: string }[];
   // Local asset paths mentioned for the next prompt (double-clicked in the Local Assets panel).
@@ -475,6 +477,7 @@ export function ChatView(props: ChatViewProps) {
     provider,
     messages,
     busy,
+    busyElsewhere = false,
     detecting,
     selection,
     assetMentions,
@@ -765,7 +768,7 @@ export function ChatView(props: ChatViewProps) {
   }, []);
 
   const handleSend = useCallback(() => {
-    if (busy) return;
+    if (busy || busyElsewhere) return;
     const text = input.trim();
     if (text === '' && attachments.length === 0 && recording === null) return;
     const command = text.toLowerCase();
@@ -781,13 +784,13 @@ export function ChatView(props: ChatViewProps) {
     onSend(text, attachments.length > 0 ? attachments : undefined);
     setInput('');
     setAttachments([]);
-  }, [busy, input, attachments, recording, onSend, currentProvider, signOut]);
+  }, [busy, busyElsewhere, input, attachments, recording, onSend, currentProvider, signOut]);
 
   useEffect(() => {
-    if (!autoSend || busy) return;
+    if (!autoSend || busy || busyElsewhere) return;
     setAutoSend(false);
     handleSend();
-  }, [autoSend, busy, handleSend]);
+  }, [autoSend, busy, busyElsewhere, handleSend]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -1060,6 +1063,7 @@ export function ChatView(props: ChatViewProps) {
                   tone="neutral"
                   size="sm"
                   className={styles.textButton}
+                  disabled={busy || busyElsewhere}
                   onClick={() => {
                     const lastUser = [...messages].reverse().find(m => m.role === 'user');
                     if (lastUser === undefined) return;
@@ -1104,7 +1108,7 @@ export function ChatView(props: ChatViewProps) {
       <>
         <div className={styles.introMessage}>{t('editor.ai.empty')}</div>
         {transcript}
-        {busy && !isAwaitingAnswer(messages.at(-1)) && (
+        {(busyElsewhere || (busy && !isAwaitingAnswer(messages.at(-1)))) && (
           <div
             className={styles.thinkingRow}
             role="status"
@@ -1114,7 +1118,7 @@ export function ChatView(props: ChatViewProps) {
               size={12}
               role="progressbar"
             />
-            {t('editor.ai.thinking')}
+            {t(busyElsewhere ? 'editor.ai.busy_elsewhere' : 'editor.ai.thinking')}
           </div>
         )}
       </>
@@ -1158,6 +1162,7 @@ export function ChatView(props: ChatViewProps) {
               label={t('editor.ai.pop_out')}
               side="bottom"
               portal
+              keepInViewport
             >
               <IconButton
                 className={styles.headerButton}
@@ -1173,6 +1178,7 @@ export function ChatView(props: ChatViewProps) {
             label={t('editor.ai.close')}
             side="bottom"
             portal
+            keepInViewport
           >
             <IconButton
               className={cx(styles.headerButton, styles.closeButton)}
@@ -1278,7 +1284,7 @@ export function ChatView(props: ChatViewProps) {
                 <MenuSeparator />
                 <MenuItem
                   className={cx(styles.menuItem, styles.signOutItem)}
-                  disabled={busy || account?.kind === 'signing_out'}
+                  disabled={busy || busyElsewhere || account?.kind === 'signing_out'}
                   onClick={() => {
                     setChatMenuAnchor(null);
                     void signOut('chat_menu', false);
@@ -1685,6 +1691,7 @@ export function ChatView(props: ChatViewProps) {
                           aria-label={t('editor.ai.send')}
                           disabled={
                             !available ||
+                            busyElsewhere ||
                             (input.trim() === '' && attachments.length === 0 && recording === null)
                           }
                           onClick={handleSend}

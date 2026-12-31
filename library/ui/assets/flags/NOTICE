@@ -4,3 +4,11 @@ The flag images in this directory are copied byte for byte from twitter/twemoji
 files source Sites loads from that repository at runtime. Twemoji graphics are
 Copyright 2020 Twitter, Inc and other contributors, licensed under CC-BY 4.0
 (LICENSE in this directory, from LICENSE-GRAPHICS).
+
+TwemojiCountryFlags.woff2 is copied byte for byte from the npm package
+country-flag-emoji-polyfill 0.1.10 (dist/TwemojiCountryFlags.woff2,
+https://github.com/talkjs/country-flag-emoji-polyfill, SHA-256
+9f04f14429bb6a9f415c7a4dd902a918d7e81a4f7526c415496fdb063954e3b8): the country
+and subdivision flags of Twemoji Mozilla
+(https://github.com/mozilla/twemoji-colr), a color font of the Twemoji
+graphics. The graphics are licensed under CC-BY 4.0, as above.

@@ -605,6 +605,8 @@ struct ReplayJournal {
     writer: Option<std::thread::JoinHandle<()>>,
     issued: u64,
     records: usize,
+    /// While records wait: `durable_through` when [`Self::wait`] last saw it move, and when.
+    waiting: Option<(u64, tokio::time::Instant)>,
 }
 
 impl ReplayJournal {
@@ -624,6 +626,7 @@ impl ReplayJournal {
             writer: Some(writer),
             issued: 0,
             records,
+            waiting: None,
         })
     }
 
@@ -660,6 +663,23 @@ impl ReplayJournal {
         // The writer stops only on a failed write or when this side is dropped.
         progress.failed |= self.progress.has_changed().is_err();
         progress
+    }
+
+    fn wait(&mut self) -> std::time::Duration {
+        let progress = self.progress();
+        if progress.failed || progress.durable_through == self.issued {
+            self.waiting = None;
+            return std::time::Duration::ZERO;
+        }
+        match self.waiting {
+            Some((durable_through, since)) if durable_through == progress.durable_through => {
+                since.elapsed()
+            }
+            _ => {
+                self.waiting = Some((progress.durable_through, tokio::time::Instant::now()));
+                std::time::Duration::ZERO
+            }
+        }
     }
 }
 
@@ -948,6 +968,14 @@ impl HandshakeReplayPolicy {
         self.journal
             .as_ref()
             .map_or_else(JournalProgress::default, ReplayJournal::progress)
+    }
+
+    /// How long records have waited without the journal writer finishing a batch, measured between
+    /// calls; zero while none waits, after a failure and without a journal.
+    pub fn journal_wait(&mut self) -> std::time::Duration {
+        self.journal
+            .as_mut()
+            .map_or(std::time::Duration::ZERO, ReplayJournal::wait)
     }
 
     /// Resolves when the journal writer reports progress, including its last report after it

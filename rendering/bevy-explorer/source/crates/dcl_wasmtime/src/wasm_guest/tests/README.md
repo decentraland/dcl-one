@@ -299,7 +299,9 @@ they are written in shows in the order `onChange` callbacks are called in.
   components with a `get`, `has` or `iterator` of the scene's own; and what is no query.
 - `store-by-name`: `getEntityOrNullByName` with a name two entities have, the empty name and
   what is no name; a name changed where it is, replaced, removed and put back; and look-ups
-  made in a loop that changes names as it goes.
+  made in a loop that changes names as it goes. The case also checks that a getter can remove the
+  current entity's name and change a later name during a search, and that replacing
+  `Object.freeze` with a getter takes effect on the next search.
 - `store-odd-keys`: entities that are not entity numbers (a string, a fraction, `undefined`,
   `null`, NaN, -0, an object and more) through every accessor.
 - `store-values`: which object each accessor hands back (`create` the one it stored, `get` a

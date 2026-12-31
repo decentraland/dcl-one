@@ -1,4 +1,4 @@
-/* The Credits page: the hero with its packs, the buyer's recent orders, the questions, and what a checkout ended on.
+/* The Credits page: the hero with its packs, the questions, and what a checkout ended on.
    Figma: "Stock up on Credits" and its Buy Credits states (SHOP WEB DCL1). The packs, the buttons and the messages are
    the shared library's; these rules only place them. Every one hangs off .shop-credits, this page's root. */
 
@@ -64,16 +64,6 @@
   font-weight: 600;
 }
 
-.shop-credits__note {
-  padding: 10px 16px;
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-transparencies-black-40);
-  color: var(--dcl-text-secondary);
-  font-size: 14px;
-  line-height: 1.6;
-  text-align: center;
-}
-
 .shop-credits__grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 352px));
@@ -82,14 +72,57 @@
   width: 100%;
 }
 
+/* As wide as the packs' own columns. */
+.shop-credits__note {
+  max-width: 1480px;
+}
+
 .shop-credits__pack {
   display: grid;
   cursor: pointer;
 }
 
-.shop-credits__skeleton {
+.shop-credits__place {
+  position: relative;
+  display: grid;
+  container: shop-credits-place / inline-size;
+}
+
+/* A pack's place while the packs load, the size of its card (CreditsCard, `lg`) at each width. It shows once the packs
+   have been awaited a moment: ones that arrive at once never flash it. */
+.shop-credits__wait {
+  display: grid;
   height: 436px;
-  border-radius: var(--dcl-radius-lg);
+  transition: opacity 150ms ease 200ms;
+}
+
+.shop-credits__skeleton {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--dcl-radius-xl);
+}
+
+/* The card has taken its place: the skeleton goes under it as the card fades in. */
+.shop-credits__wait[data-over] {
+  position: absolute;
+  inset: 0;
+  height: auto;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 250ms ease,
+    visibility 0s 250ms;
+}
+
+.shop-credits__grid[data-waited] .shop-credits__pack {
+  transition: opacity 250ms ease;
+}
+
+@starting-style {
+  .shop-credits__wait,
+  .shop-credits__grid[data-waited] .shop-credits__pack {
+    opacity: 0;
+  }
 }
 
 .shop-credits__redirect {
@@ -115,7 +148,6 @@
   animation: shop-credits-pulse 1.2s ease-in-out infinite;
 }
 
-.shop-credits__orders,
 .shop-credits__faq {
   box-sizing: border-box;
   width: 100%;
@@ -124,59 +156,9 @@
   padding: 0 var(--shop-gutter, 54px);
 }
 
-.shop-credits__orders {
-  display: grid;
-  gap: 12px;
-}
-
-.shop-credits__orders h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-}
-
-.shop-credits__orders ul {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.shop-credits__orders li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  padding: 12px 24px;
-  border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-transparencies-black-40);
-  font-size: 14px;
-}
-
-.shop-credits__pill {
-  padding: 2px 8px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-white-10);
-  font-size: 12px;
-}
-
-.shop-credits__pill[data-status="SETTLED"] {
-  color: var(--dcl-feedback-success);
-}
-
-.shop-credits__pill[data-status="FAILED"] {
-  color: var(--dcl-feedback-error);
-}
-
-.shop-credits__pill[data-status="PENDING"],
-.shop-credits__pill[data-status="UNFINISHED"] {
-  color: var(--dcl-feedback-warning);
-}
-
 .shop-credits__link {
-  color: inherit;
-  font-size: 14px;
+  color: var(--dcl-text-primary);
+  text-decoration: underline;
 }
 
 .shop-credits__faq:focus {
@@ -283,6 +265,9 @@
     grid-template-columns: repeat(2, minmax(0, 352px));
     row-gap: 40px;
   }
+  .shop-credits__note {
+    max-width: 728px;
+  }
 }
 
 @media (max-width: 767px) {
@@ -302,10 +287,9 @@
     grid-template-columns: minmax(0, 358px);
     gap: 20px;
   }
-  .shop-credits__skeleton {
-    height: 88px;
+  .shop-credits__note {
+    max-width: 358px;
   }
-  .shop-credits__orders,
   .shop-credits__faq {
     margin-top: 32px;
     padding: 0 16px;
@@ -328,7 +312,31 @@
   }
 }
 
+/* The card's own phone layout, which a touch screen takes at any width. */
+@media (max-width: 767px), (pointer: coarse) {
+  .shop-credits__wait {
+    height: 88px;
+  }
+  .shop-credits__skeleton {
+    border-radius: var(--dcl-radius-lg);
+  }
+  /* Where the card's price goes under its amount. */
+  @container shop-credits-place (max-width: 324px) {
+    .shop-credits__wait {
+      height: 144px;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  /* No fade: the skeleton shows after the same moment, and the cards replace it. */
+  .shop-credits__wait {
+    transition: opacity 0s 200ms;
+  }
+  .shop-credits__wait[data-over],
+  .shop-credits__grid[data-waited] .shop-credits__pack {
+    transition: none;
+  }
   .shop-credits__logo {
     animation: none;
   }

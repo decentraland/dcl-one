@@ -12,8 +12,9 @@ import { accountLabel, accountName, shortAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
-import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useShopProvider } from "./kit";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody, ProcessingBody } from "../../checkout/components/CheckoutDialog";
+import { useSignerAway } from "../signerAway";
+import { LAST_REQUEST, useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -87,7 +88,7 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
 }
 
 /** `title`: the dialog's own meanwhile, in place of what it was opened for. */
-export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; action?: ReactNode; closeLabel?: "Close" };
+export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; /** It takes the place of a screen in use, by itself: read out at once. */ interrupts?: boolean; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -96,6 +97,8 @@ export type Block = { title?: string; text: ReactNode; /** It only says how some
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
+  const { byEmail, signsIn, action } = useNoSigner(managed);
+  const away = useSignerAway();
   const { host } = wallet;
   if (!wallet.account)
     return {
@@ -106,12 +109,12 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
         </DialogButton>
       ) : undefined,
     };
-  if (!provider)
+  if (!provider || (wallet.signInUnknown && wallet.accountMismatch))
     return {
-      text: <>{what} needs a web3 wallet.</>,
-      action: host?.onConnectWallet ? (
-        <DialogButton variant="primary" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
+      text: signsIn ? <>Sign in again to continue.</> : byEmail ? <>{what} isn&apos;t available from this account.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
+      action: action ? (
+        <DialogButton variant="primary" onClick={action.run}>
+          {action.label}
         </DialogButton>
       ) : undefined,
     };
@@ -145,7 +148,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   return (
     <DialogBody testId={testId}>
       {asset}
-      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning>{block.text}</DialogWarning>}
+      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning alert={block.interrupts}>{block.text}</DialogWarning>}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
           {block.closeLabel ?? (block.action ? "Cancel" : "Close")}
@@ -268,6 +271,27 @@ export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boole
 }
 
 /**
+ * Whether what a dialog says of its last press is for whoever is signed in now. Another account reads none of it, nor does an
+ * email account what its own address pressed with a wallet, also one the host only guessed (`OthersWriteDialog`). It is still
+ * there for the one that pressed.
+ */
+export function useOwnWrite(): { mine: boolean; press: () => void } {
+  const { account, session } = useShopWallet();
+  const { kind } = session;
+  const [by, setBy] = useState({ account, kind });
+  return { mine: by.account === account && (by.kind === kind || by.kind === "web2"), press: () => setBy({ account, kind }) };
+}
+
+/** A dialog whose last press was another sign-in's: that it still goes on, and then why this one can't act here (`block`). */
+export function OthersWriteDialog({ title, titled, subject, testId, busy, asset, block, onClose }: { title: string; titled?: boolean; subject: string; testId: string; busy: boolean; asset: ReactNode; block: Block | null; onClose: () => void }) {
+  return (
+    <DialogShell title={title} titled={titled} subject={subject} testId={testId} busy={busy} onClose={onClose} tall={busy} phase={busy ? "working" : "review"} status={busy ? LAST_REQUEST : ""}>
+      {busy ? <ProcessingBody text={LAST_REQUEST} /> : block ? <BlockedBody asset={asset} block={block} onClose={onClose} testId={`${testId}-blocked`} /> : null}
+    </DialogShell>
+  );
+}
+
+/**
  * Which of a dialog's two screens an account gets, the one of its own Ethereum address (`here`) or the other, settled as it
  * opens. The first may still take over once the page can tell, but never from a write under way or from how one ended.
  */
@@ -283,6 +307,19 @@ export function useEthereumScreen(here: boolean, hold: TokenDialogSlot["keep"]):
   );
   if (here && !onEthereum && !held) setOnEthereum(true);
   return { onEthereum, keep };
+}
+
+/** What an email account whose signer is gone is told where its own Ethereum address would act (`signerAway.ts`). */
+export function useSignInBlock(): Block {
+  const { action } = useNoSigner(true);
+  return {
+    text: "Sign in again to continue.",
+    action: action ? (
+      <DialogButton variant="primary" onClick={action.run}>
+        {action.label}
+      </DialogButton>
+    ) : undefined,
+  };
 }
 
 /** A dialog over a token's page, once the token is read. Another token starts over, and so does another account (`useKeptScreen`). */

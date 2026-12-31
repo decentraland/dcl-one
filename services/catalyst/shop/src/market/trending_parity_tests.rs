@@ -682,7 +682,7 @@ async fn a_listing_on_one_network_never_shadows_the_others_item() {
         return;
     };
     let (contract, _, _) = shared_address(&pool).await;
-    super::market_tests::backed_resale(&pool, "ethereum", 1, &contract, "123").await;
+    super::market_tests::backed_ethereum_wearable(&pool, &contract, "123", &wearable_id("0")).await;
     let state = serving(&pool, 2).await;
     for store in [false, true] {
         sqlx::query(
@@ -1076,7 +1076,7 @@ async fn the_unified_feed_keeps_each_networks_item() {
         return;
     };
     let (contract, _, _) = shared_address(&pool).await;
-    super::market_tests::backed_resale(&pool, "ethereum", 1, &contract, "123").await;
+    super::market_tests::backed_ethereum_wearable(&pool, &contract, "123", &wearable_id("0")).await;
     let state = serving(&pool, 2).await;
     let uri = format!("/v3/catalog/unified?groupBy=item&contractAddress={contract}&first=50");
     let (status, body) = route(&state, &uri).await;

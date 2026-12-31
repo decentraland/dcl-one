@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { toFunctionSelector, type Abi, type AbiFunction } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { spentCredits, subscribeSpentCredits } from "@shop/credits/spentCredits";
 
 import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { reviewAttempt } from "@shop/model/review";
@@ -13,10 +14,12 @@ import { parseNameLabel } from "@shop/model/asset";
 import { presentPayment } from "@shop/payment/present";
 import { RATE, web2, web3, SIGNED_OUT, BOOK } from "@shop/payment/fixtures";
 import { LAND_NETWORKS } from "@shop/land/contracts";
+import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import {
   buildNameUseCreditsArgs,
   checkNameAvailability,
   controllerAbi,
+  CreditsManagerMismatchError,
   creditsChainFor,
   fetchNameCreditRoute,
   idToSalt,
@@ -144,7 +147,7 @@ describe("Across fill", () => {
 });
 
 const ROUTE = { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0xdd", expiresAt: 5, salt: "0x02" }, customExternalCallSignature: "0xc5", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", provider: "across" as const };
-const CREDIT = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1700000000, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
+const CREDIT = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1700000000, signature: "0x5151", contract: requireContracts(CHAIN.POLYGON).creditsManager!.address as string };
 
 const { signature: _withheld, ...UNSIGNED } = CREDIT;
 
@@ -209,6 +212,8 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   });
 
   it("authorizes the quote for the NAME, submits useCredits to the credit's manager, reports it and follows the fill", async () => {
+    // Whoever hears its Credits were spent changes nothing of how it ended.
+    onTestFinished(subscribeSpentCredits(() => { throw new Error("listener"); }));
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
     const client = creditsServer();
     const stages: string[] = [];
@@ -234,6 +239,7 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(wallet.sent[0]).toMatchObject({ to: CREDIT.contract, fn: "useCredits" });
     await vi.waitFor(() => expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/submitted"))).toBe(true), { timeout: 10_000 });
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
+    expect(spentCredits(localStorage, BUYER)).toBe(JSON.stringify([CREDIT.id.toLowerCase()]));
   });
 
   it("releases the reservation when the wallet refuses before anything was sent", async () => {
@@ -258,9 +264,14 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   ])("keeps the reservation and reports pending once the origin transaction confirmed and the bridge %s", async (_, across) => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
     const client = creditsServer();
+    const spent = vi.fn();
+    const off = subscribeSpentCredits(spent);
     const out = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, acrossPoll: fill(across), wait: pollCountedWait(20) });
     expect(out.status).toBe("pending");
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
+    off();
+    // Not decided yet: its Credits stay shown as on hold.
+    expect(spent).not.toHaveBeenCalled();
   });
 
   it("never releases a consumed credit when the bridge refunded: NameNotRegisteredError", async () => {
@@ -317,6 +328,21 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     ).rejects.toMatchObject({ name: "TxPendingError" });
     expect(slow.sent.map((t) => t.fn)).toEqual(["approve"]);
     expect(waiting.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
+  });
+
+  it.each([
+    ["credits alone", 5000, "102000000000000000000"],
+    ["credits and MANA", 3000, "60000000000000000000"],
+  ])("asks nothing of the wallet for a credit of another manager than the Shop's, paying with %s", async (_, cents, amount) => {
+    const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [useCreditsAbi] });
+    const other = { ...CREDIT, amount, availableAmount: amount, contract: "0x000000000000000000000000000000000000c0de" };
+    const { signature: _otherWithheld, ...otherUnsigned } = other;
+    const client = creditsServer({ authorize: { body: { credit: otherUnsigned, maxCreditedValue: amount, usdCents: cents, oracleRate: "1" } }, route: { ...ROUTE, credit: other } });
+    await expect(
+      registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(cents), quotedCents: usdCents(5000), maxManaWei: 40n * 10n ** 18n, provider: wallet, client, wait: pollCountedWait(20) }),
+    ).rejects.toBeInstanceOf(CreditsManagerMismatchError);
+    expect(wallet.sent).toEqual([]);
+    expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
   });
 });
 
@@ -729,7 +755,7 @@ describe("the offer seam", () => {
     }, 1)!;
     const offer = await source(label, web3(), new AbortController().signal);
     expect(offer.sale).toBe("primaryNameRegistration");
-    expect(asked[0]).toMatchObject({ listing: { name: "Nacho" }, asset: { chainId: 1, contract: MAINNET.nameRegistrar, token: { kind: "token", tokenId: nameTokenIdOf("Nacho") } } });
+    expect(asked[0]).toMatchObject({ nullOnlyFor: "nameTaken", listing: { name: "Nacho" }, asset: { chainId: 1, contract: MAINNET.nameRegistrar, token: { kind: "token", tokenId: nameTokenIdOf("Nacho") } } });
     const taken = seamNameOffer(async (queries) => ({ [queries[0]!.key]: null }), 1)!;
     await expect(taken(label, web3(), new AbortController().signal)).rejects.toBeInstanceOf(NameAlreadyRegisteredError);
   });

@@ -43,9 +43,8 @@ import {
   clearPendingAsks,
   ensureSceneMcpServer,
   getTurnMutations,
-  resetTurnMutations,
   type SceneMcpInfo,
-  setSceneMcpProject,
+  startSceneTurn,
   writeSceneMcpConfigFile,
 } from './scene-mcp';
 import { ensureGitignored, upsertMcpServer } from './project-config-files';
@@ -1191,6 +1190,10 @@ function killTree(child: ChildProcess): void {
   }
 }
 
+// How many times a stop was asked for. A message can't be stopped by its child while it is still
+// being prepared, so it compares this count instead.
+let stops = 0;
+
 // Is a turn's CLI child running? It edits project files on disk, so the updater refuses
 // to restart the app mid-turn.
 export function aiBusy(): boolean {
@@ -1198,6 +1201,7 @@ export function aiBusy(): boolean {
 }
 
 export function aiStop(): void {
+  stops += 1;
   // Unblock any `ask_user` the (about-to-die) turn is waiting on, so its MCP tool call
   // resolves as dismissed instead of hanging.
   clearPendingAsks();
@@ -1405,18 +1409,19 @@ function failureKind(code: number | null, signal: NodeJS.Signals | null): AiTurn
 
 // Spawn one turn and stream its events through `emit`. Returns as soon as the child is
 // running (with the turn id) — the conversation streams asynchronously; it does NOT
-// wait for the turn to finish.
+// wait for the turn to finish. `stopped`: the user stopped it before it started, so it has no events.
 export async function aiSend(
   params: AiSendParams,
   projectDir: string | null,
   emit: (e: AiEvent) => void,
-): Promise<{ turnId: string }> {
+): Promise<{ turnId: string; stopped?: true }> {
   if (projectDir === null || projectDir === '')
     throw new Error('Open a scene before using the assistant.');
   const def = PROVIDERS[params.provider];
   if (def === undefined) throw new Error(`Unknown assistant "${params.provider}".`);
   const bin = usableBin(findExecutable(def.binNames), params.provider);
   if (bin === null) throw new Error(`${def.label} CLI not found — install it and sign in.`);
+  const stopsBefore = stops;
 
   // Link the Decentraland SDK7 skills into the project so the CLI finds them in its
   // cwd (both providers). Best-effort — a missing/failed cache just means no skills
@@ -1428,10 +1433,10 @@ export async function aiSend(
     log.warn('[AI] could not link SDK skills:', e);
   }
 
-  // Point the CH MCP server at this project and hand it to the CLI (both providers get the
-  // scene + Explorer-gateway tools; each wires the server its own way in buildArgs). If the
-  // server can't start, degrade gracefully — the turn still runs without the tools (the CLI
-  // can still read files directly).
+  // Start the CH MCP server and hand it to the CLI (both providers get the scene +
+  // Explorer-gateway tools; each wires the server its own way in buildArgs). If the server
+  // can't start, degrade gracefully — the turn still runs without the tools (the CLI can still
+  // read files directly).
   let mcp: SceneMcpInfo | undefined;
   try {
     mcp = await ensureSceneMcpServer();
@@ -1478,13 +1483,18 @@ export async function aiSend(
           return null;
         })
       : null;
-  // Checked after every await above, so two sends can't both get past it.
+  // Both are checked after every await above: a stop that came meanwhile ends this message before
+  // it starts, and two sends can't both get past.
+  if (stops !== stopsBefore) {
+    log.info(`[AI] Stopped turn ${turnId} before it started`);
+    return { turnId, stopped: true };
+  }
   if (current !== null)
     throw new Error(
       'The assistant is still working on your previous message. Wait for it to finish, or stop it first.',
     );
-  if (mcp !== undefined) setSceneMcpProject(projectDir);
-  resetTurnMutations(); // start counting this turn's scene-graph changes for "revert turn"
+  // The turn's tools stay with this scene, and its changes to it are counted for "revert turn".
+  startSceneTurn(projectDir);
   // Prepend editor context (when present) to the prompt so the assistant sees editor
   // state without the user retyping it. Not shown in the chat bubble.
   let prompt =
@@ -1550,7 +1560,7 @@ export async function aiSend(
 
   const turn = { child, turnId, done: false, cancel: () => finish(false, undefined, 'cancelled') };
   current = turn;
-  emit({ kind: 'started', turnId });
+  emit({ kind: 'started', turnId, sessionId });
 
   // Usage analytics (fire-and-forget, never blocks the turn; no prompt/scene content, only
   // the anonymous project id + provider/model + turn outcome). Resolve the project id once

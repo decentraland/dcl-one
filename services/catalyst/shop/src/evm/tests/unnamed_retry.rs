@@ -71,6 +71,7 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         COLLECTION,
         now(),
         Some(&key),
+        &[],
     )
     .await
     .unwrap();
@@ -83,7 +84,8 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
             137,
             COLLECTION,
             now(),
-            Some(&key)
+            Some(&key),
+            &[],
         )
         .await
         .is_err()
@@ -111,6 +113,7 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         COLLECTION,
         now(),
         Some(&key),
+        &[],
     )
     .await
     .unwrap();
@@ -140,6 +143,7 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         COLLECTION,
         now(),
         Some(&key),
+        &[],
     )
     .await
     .unwrap();
@@ -309,6 +313,10 @@ async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservatio
     let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
         return;
     };
+    let mut hints = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    hints.listen("catalyst_jobs").await.unwrap();
     let forwards = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = forwards.clone();
     let upstream = axum::Router::new().route(
@@ -425,6 +433,7 @@ async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservatio
     .await
     .unwrap();
     assert_eq!(settled, 6);
+    crate::jobs::assert_no_hint(&pool, &mut hints, crate::market::chain_jobs::PURCHASE).await;
 }
 
 #[tokio::test]
@@ -448,9 +457,19 @@ async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertain
     let Admission::Validate(first) = begin().await.unwrap() else {
         panic!()
     };
-    tc.reserve(10, None, &sender, "queued", 137, MANA, now(), Some(&first))
-        .await
-        .unwrap();
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "queued",
+        137,
+        MANA,
+        now(),
+        Some(&first),
+        &[],
+    )
+    .await
+    .unwrap();
     let old: i64 = sqlx::query_scalar(
         "UPDATE economy.relay_requests SET retry_after=timezone('UTC',now()) - interval '1 second'
          RETURNING transaction_id",
@@ -469,9 +488,19 @@ async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertain
     let Admission::Validate(retry) = begin().await.unwrap() else {
         panic!()
     };
-    tc.reserve(10, None, &sender, "retry", 137, MANA, now(), Some(&retry))
-        .await
-        .unwrap();
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "retry",
+        137,
+        MANA,
+        now(),
+        Some(&retry),
+        &[],
+    )
+    .await
+    .unwrap();
     let result =
         super::super::replay::before_direct_send(&mut pool.acquire().await.unwrap(), old).await;
     assert!(matches!(result, Err(sqlx::Error::RowNotFound)));
@@ -482,4 +511,85 @@ async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertain
     ));
     assert!(!tc.release_reservation("queued").await.unwrap());
     assert_eq!(row_count(&pool, sender.as_str()).await, 0);
+}
+
+#[tokio::test]
+async fn a_paid_local_send_hints_once_and_answers_even_without_a_listener() {
+    use super::super::abi::{ItemToBuy, buyCall};
+    use crate::market::chain_jobs::PURCHASE;
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    seed_item(&pool, COLLECTION, 1, "wearable_v2", VICTIM).await;
+    let target = format!(
+        "{:#x}",
+        crate::policy_entry::manager_routes(crate::types::ChainId::POLYGON)
+            .unwrap()
+            .collection_store
+    );
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (chain, _) = spawn_fake_chain().await;
+    let sent: Vec<_>=(1..=3).map(|id|json!({"success":true,"data":{"id":format!("oz-{id}"),"hash":format!("0x{id:064x}"),"status":"submitted"}})).collect();
+    let (relay, count) = spawn_oz_scripted(sent.clone(), sent[2].clone()).await;
+    let st = state(
+        pool.clone(),
+        Settings {
+            oz_relayer_url: Some(relay),
+            oz_relayer_id: Some("relay".into()),
+            oz_relayer_api_key: Some("test".into()),
+            polygon_rpc_url: Some(chain),
+            oz_max_status_checks: 1,
+            ..Settings::for_tests()
+        },
+    );
+    let app = router(st);
+    for id in 1..=3 {
+        if id == 3 {
+            listener.unlisten_all().await.unwrap();
+        }
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let buy = buyCall {
+            itemsToBuy: vec![ItemToBuy {
+                collection: COLLECTION.parse().unwrap(),
+                ids: vec![U256::ONE],
+                prices: vec![U256::from(5_000_000_000_000_000_000u128)],
+                beneficiaries: vec![key.address()],
+            }],
+        }
+        .abi_encode();
+        let call = signed_split_calldata(&key, &buy);
+        for replay in [false, true] {
+            let (code, body) = tokio::time::timeout(
+                crate::shared::test_wait::HANG_GUARD,
+                post_transaction(&app, &user, &target, &call),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(body["txHash"], format!("0x{id:064x}"));
+            assert_eq!(body["deduplicated"] == true, replay);
+            assert_eq!(count.load(Ordering::SeqCst), id);
+            if id < 3 && !replay {
+                tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, async {
+                    while listener.recv().await.unwrap().payload() != PURCHASE {}
+                })
+                .await
+                .unwrap();
+            } else if id < 3 {
+                crate::jobs::assert_no_hint(&pool, &mut listener, PURCHASE).await;
+            }
+        }
+        let stored: String =
+            sqlx::query_scalar("SELECT tx_hash FROM economy.transactions WHERE user_address=$1")
+                .bind(&user)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, format!("0x{id:064x}"));
+    }
 }

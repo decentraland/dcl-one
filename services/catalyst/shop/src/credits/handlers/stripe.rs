@@ -270,7 +270,10 @@ pub(crate) fn session_payment_settled(session: &JsonValue) -> bool {
 /// marked paid and credited only once the session is settled. An unpaid
 /// completion marks it processing instead (pending, with the session's
 /// payment intent), so nothing but the async outcome retires it. Whichever
-/// settled event lands first flips it; any later one finds it paid.
+/// settled event lands first flips it; any later one finds it paid. One
+/// charged another amount or currency is marked processing too: its buyer
+/// paid, so it is not one to go back to, and `stale_processing_orders`
+/// reports it.
 async fn settle_session(
     state: &SharedState,
     tx: &mut Tx<'_>,
@@ -319,6 +322,12 @@ async fn settle_session(
             .credits
             .mark_order_paid_by_session_in_tx(tx, session_id, event_id, charged, payment_intent)
             .await?;
+    }
+    if let MarkPaidOutcome::AmountMismatch { .. } | MarkPaidOutcome::CurrencyMismatch { .. } =
+        &outcome
+        && let Some(payment_intent) = payment_intent
+    {
+        Credits::mark_order_processing_by_session_in_tx(tx, session_id, payment_intent).await?;
     }
     let settled = Settled {
         event_id,
@@ -455,6 +464,10 @@ async fn credit_settled(
             // one: Stripe delivers both, in no set order.
             tracing::info!(event_id = %event_id, event_type = %event_type, matched_by, matched = %matched, order_status = %status, "settled payment already credited by an earlier event; no grant");
         }
+        MarkPaidOutcome::AlreadyRefunded => {
+            facts.purchase(PurchaseOutcome::AlreadyRefunded);
+            tracing::info!(event_id = %event_id, event_type = %event_type, matched_by, matched = %matched, "settled payment for an order whose whole charge had already gone back; no grant");
+        }
         MarkPaidOutcome::NoPurchase => {
             facts.purchase(PurchaseOutcome::NoPurchase);
             match by {
@@ -537,10 +550,16 @@ async fn apply_partial_refund(
         .and_then(|v| v.as_i64())
         .ok_or_else(|| ApiError::bad_request("charge.refunded missing amount_refunded"))?;
 
-    let outcome = state
+    let mut outcome = state
         .credits
         .record_charge_refund_in_tx(tx, pi_id, cumulative_refunded_cents, event_id)
         .await?;
+    if matches!(outcome, ReversalOutcome::NoPaidPurchase)
+        && object.get("refunded").and_then(|v| v.as_bool()) == Some(true)
+        && Credits::end_uncredited_refund_in_tx(tx, pi_id).await?
+    {
+        outcome = ReversalOutcome::OrderEnded;
+    }
     log_reversal(&outcome, event_id, pi_id, "charge.refunded", facts);
     facts.alert_queued |= alerts::record_reversal(tx, &outcome, event_id, pi_id, "refund").await?;
     Ok(())
@@ -663,6 +682,9 @@ fn log_reversal(
         }
         ReversalOutcome::NoPaidPurchase => {
             tracing::warn!(event_id = %event_id, payment_intent = %pi_id, kind = %kind, "reversal matched no paid purchase; recorded, and applied if the purchase is credited later");
+        }
+        ReversalOutcome::OrderEnded => {
+            tracing::info!(event_id = %event_id, payment_intent = %pi_id, kind = %kind, "the whole charge went back before it credited anything; its order ended as failed");
         }
     }
 }

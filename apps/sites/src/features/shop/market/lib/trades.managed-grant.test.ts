@@ -3,6 +3,7 @@
 // runs (the confirmed intent, guardStep, ensureApproval, the meta-transaction and the relay), with its real signers: the
 // thirdweb session's proxy and Magic's client. Only the chain, the relay, the proxy and Magic's frame are stand-ins.
 
+import { freshReview } from "@dcl/one-ui/apps/shop/checkout/fresh-review";
 import "../../test-setup";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -135,7 +136,7 @@ function givePermission(
 ) {
   const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories(opts.during)), undefined, undefined, webShopWord);
   // `signerAlone`: a confirmation not held to the sign-in, so the wallet's own hold is what stops it.
-  const attempt = opts.review ?? reviewAttempt();
+  const attempt = opts.review ?? freshReview();
   const review = opts.signerAlone ? attempt : liveWhile(attempt, signedInAs(ACCOUNT));
   const confirmed = opts.intent ?? confirmIntent(grant(opts.operator));
   const operator = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address === (opts.operator ?? MARKET.address));
@@ -164,7 +165,7 @@ describe.each([
     signIn();
     const provider = managedShopProvider(ACCOUNT, undefined, managedTypedDataCheck(factories()), undefined, undefined, webShopWord);
     await expect(
-      guardStep(provider, (to) => ensureApproval({ ...to, review: reviewAttempt(), contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: ACCOUNT })),
+      guardStep(provider, (to) => ensureApproval({ ...to, review: freshReview(), contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: ACCOUNT })),
     ).rejects.toMatchObject({ code: 4100 });
     const older = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address !== MARKET.address)!;
     await expect(givePermission({ operator: older.address })).rejects.toMatchObject({ code: 4100 });
@@ -174,7 +175,7 @@ describe.each([
 
   it("signs nothing once the review ended while the collection was looked up", async () => {
     signIn();
-    const review = reviewAttempt();
+    const review = freshReview();
     await expect(givePermission({ review, during: () => review.revoke() })).rejects.toBeInstanceOf(ReviewEndedError);
     expect([asked().length, relayed.length]).toEqual([0, 0]);
   });
@@ -208,7 +209,7 @@ describe("the in-app wallet's signer", () => {
 
   it("asks Magic nothing once the review ended during its proof", async () => {
     signedInWithMagic();
-    const review = reviewAttempt();
+    const review = freshReview();
     magic.request.mockImplementationOnce(async () => {
       review.revoke();
       return [ACCOUNT];

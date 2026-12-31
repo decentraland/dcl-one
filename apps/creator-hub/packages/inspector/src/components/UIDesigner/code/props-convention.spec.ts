@@ -45,7 +45,7 @@ describe('addPropsProperty', () => {
       NO_PROPS,
       addPropsProperty(program(NO_PROPS), NO_PROPS, 'Card', 'title', 'string'),
     );
-    expect(next).toContain('function Card(props: { title?: string })');
+    expect(next).toContain('function Card(props: { title?: string } = {})');
     expect(parseSync('Card.tsx', next).errors).toHaveLength(0);
     expect(readPropsVariables(program(next), 'Card')).toEqual([{ name: 'title', type: 'string' }]);
   });

@@ -72,7 +72,12 @@ pub enum MarkPaidOutcome {
     NotSettleable {
         status: String,
     },
+    /// The whole charge went back before this event, which ended the order ([`Credits::end_uncredited_refund_in_tx`]).
+    AlreadyRefunded,
 }
+
+/// The `failure_reason` of an order that [`Credits::end_uncredited_refund_in_tx`] ended.
+const REFUNDED_UNCREDITED: &str = "refunded before it was credited";
 
 /// A reversal returns the buyer's money, so our side must REMOVE the credits
 /// that purchase granted. This used to be modelled as a "refund" and executed
@@ -97,6 +102,8 @@ pub enum ReversalOutcome {
     },
     NothingToReverse,
     NoPaidPurchase,
+    /// The whole charge went back before it credited anything, and its order ended.
+    OrderEnded,
 }
 
 /// What a won dispute's closure did ([`Credits::record_dispute_won_in_tx`]).
@@ -474,10 +481,10 @@ impl Credits {
     }
 
     /// The session completed but its payment is still processing (a bank
-    /// debit takes days): the order records the session's payment intent,
+    /// debit takes days), or was not what the order asks: the order records the session's payment intent,
     /// which marks it as awaiting that payment's outcome, and stays (or, if
     /// a sweep or cancel retired it meanwhile, is again) `pending`, shown as
-    /// `processing`. Nothing but the outcome moves it from there.
+    /// `processing`. Nothing but the outcome, or a full refund, moves it from there.
     pub(crate) async fn mark_order_processing_by_session_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         session_id: &str,
@@ -493,6 +500,27 @@ impl Credits {
         .bind(session_id)
         .bind(payment_intent)
         .bind(&SETTLEABLE_STATUSES[..])
+        .execute(&mut **tx)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// A Checkout order whose whole charge went back to the buyer before it
+    /// credited anything ends as `failed`, so nothing credits it later. Not
+    /// as `refunded`, which says that Credits were granted.
+    pub(crate) async fn end_uncredited_refund_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+    ) -> Result<bool, ApiError> {
+        let res = sqlx::query(
+            "UPDATE credits.purchases \
+             SET status = 'failed', failure_reason = $2, \
+                 updated_at = timezone('UTC', now()) \
+             WHERE stripe_payment_intent = $1 AND status = 'pending' \
+               AND stripe_checkout_session IS NOT NULL",
+        )
+        .bind(payment_intent)
+        .bind(REFUNDED_UNCREDITED)
         .execute(&mut **tx)
         .await?;
         Ok(res.rows_affected() > 0)
@@ -582,6 +610,10 @@ impl Credits {
             }));
         }
         if !SETTLEABLE_STATUSES.contains(&status.as_str()) {
+            let reason: Option<String> = row.get("failure_reason");
+            if status == "failed" && reason.as_deref() == Some(REFUNDED_UNCREDITED) {
+                return Ok(MarkPaidOutcome::AlreadyRefunded);
+            }
             return Ok(MarkPaidOutcome::NotSettleable { status });
         }
         if !currency.eq_ignore_ascii_case(charged.currency) {
@@ -1065,7 +1097,7 @@ macro_rules! mark_paid_sql {
     ($column:literal) => {
         concat!(
             "WITH cur AS ( \
-                 SELECT id, address, credits::text AS credits, amount_cents, quantity, currency, status, stripe_event_id, \
+                 SELECT id, address, credits::text AS credits, amount_cents, quantity, currency, status, failure_reason, stripe_event_id, \
                         sku, order_id, stripe_checkout_session, stripe_payment_intent \
                  FROM credits.purchases WHERE ",
             $column,
@@ -1078,7 +1110,7 @@ macro_rules! mark_paid_sql {
                      AND cur.amount_cents = $3 AND lower(cur.currency) = lower($5::text) \
                  RETURNING p.id \
              ) \
-             SELECT cur.id, cur.address, cur.credits, cur.amount_cents, cur.quantity, cur.currency, cur.status, cur.stripe_event_id, \
+             SELECT cur.id, cur.address, cur.credits, cur.amount_cents, cur.quantity, cur.currency, cur.status, cur.failure_reason, cur.stripe_event_id, \
                     cur.sku, cur.order_id, cur.stripe_checkout_session, \
                     COALESCE(cur.stripe_payment_intent, $4::text) AS payment_intent, \
                     EXISTS (SELECT 1 FROM upd) AS updated \

@@ -2,11 +2,12 @@
 //       app/src/components/CreatorBadge/CreatorBadge.tsx;
 //       shop@2d3bf62:app/src/hooks/useFavoriteCount.ts, app/src/components/CreatorName/CreatorName.tsx
 
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, Skeleton, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
+import { initialPreviewDecision } from "../../detail/lib/previewDevice";
 import { CardLink, DetailItem } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { cartLineId } from "@shop/cart/store";
@@ -22,6 +23,7 @@ import { cardPrice, type CardPrice } from "@shop/discovery/cardPrice";
 import { useAfterHydration, useCreatorProfile, useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { useEthereumResalePrice } from "../lib/ethereumResales";
 import { categoryIcon, genderIcon } from "../lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
@@ -37,6 +39,12 @@ import { sameOriginContentUrl } from "@web-core/catalyst/profile";
 import styles from "./AssetCard.module.css";
 import accessibility from "../../ShopAccessibility.module.css";
 
+const CardPreview = lazy(() =>
+  import("../../detail/components/ItemPreview").then(({ CardPreview }) => ({ default: CardPreview }), () => ({ default: () => null })),
+);
+const HOVER_DELAY_MS = 180;
+const pendingPreview = <span hidden data-card-preview="loading" />;
+
 export type CardSource =
   "grid" | "trending" | "deals" | "new_creations" | "suggested" | "related" | "recently_viewed" | "collection" | "creator" | "search" | "campaign";
 
@@ -48,6 +56,8 @@ export type AssetCardProps = {
   creatorName?: string | null;
   /** Why the card is shown (a suggestion's reason): the card's note, under the creator. */
   note?: ReactNode;
+  /** Reading the grid again failed: what the item's row says its owners resell it for isn't shown as today's. */
+  outdated?: boolean;
 };
 
 /** What the cart reads of an item: its asset, its listing and how the cart shows it. */
@@ -152,10 +162,25 @@ export function CardCreator({
   return <ShopCreatorBadge size="card" name={shown} picture={face} fallback={{initial: avatarInitial(name || own, address), color: addressAvatarColor(address)}} accessibleLabel={t("search.byCreator", {name: shown})}/>;
 }
 
-export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note }: AssetCardProps) {
+export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note, outdated }: AssetCardProps) {
   const thumbnailBase = useThumbnailPublicBase();
   const { session } = useShopWallet();
   const lines = useCart((s) => s.lines);
+  const [hover, setHover] = useState<{ id: string; started: boolean } | null>(null);
+  const hoverTimer = useRef<number | undefined>(undefined);
+  const leave = () => {
+    window.clearTimeout(hoverTimer.current);
+    setHover(null);
+  };
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), [item.id]);
+  useEffect(() => {
+    if (!hover) return;
+    const hide = () => {
+      if (document.hidden) setHover(null);
+    };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, [hover]);
   const [thumbFailures, setThumbFailures] = useState(0);
   const thumbSource = item.thumbnail ? (thumbFailures ? item.thumbnail : publicThumbnail(item.thumbnail, 320, thumbnailBase)) : undefined;
   const early = position !== undefined && position < 10;
@@ -163,7 +188,10 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // NOT FOR SALE for a mint with no copies left, as upstream's AssetCard: to a buyer the two mean the same.
   // The outfit pages, which read cardPrice directly, keep upstream's SOLD OUT.
   const fromFeed = cardPrice(item, session);
-  const price: CardPrice = fromFeed.kind === "soldOut" ? { kind: "notForSale" } : fromFeed;
+  // An item on Ethereum is only sold by its owners, one copy each: its card says what the cheapest costs.
+  const unpriced = fromFeed.kind === "soldOut" || fromFeed.kind === "notForSale";
+  const resold = useEthereumResalePrice(item, unpriced, outdated);
+  const price: CardPrice = resold.wei ? { kind: "mana", mana: resold.wei, reasons: ["secondarySale"] } : unpriced ? { kind: "notForSale" } : fromFeed;
   const onSale = useSaleActive({ priceCredits: item.priceCredits, compareAtCredits: item.compareAtCredits, saleEndsAt: item.saleEndsAt });
   const resale = !!item.tokenId || item.listingType === "secondary";
   // A flash sale is a native listing's (upstream applies it to fixed-price listings only). Resales are priced
@@ -198,7 +226,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     else shopCartDrawer.open();
   };
 
-  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout.
+  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout. The one exception is an
+  // item on Ethereum, which only its owners sell: it shows what its cheapest copy costs, in MANA.
   const priceNode =
     price.kind === "credits" ? (
       showSale && price.compareAt ? (
@@ -220,6 +249,9 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
         </span>
       )
+    ) : resold.unknown ? (
+      // Not said to be out of sale until the read of its copies answers, nor when it fails.
+      <span className={styles.price}>&nbsp;</span>
     ) : (
       <PriceTag price={price} network={network} />
     );
@@ -230,6 +262,20 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     <DetailItem.Provider value={item}>
       <ShopCard
         variant="catalogue"
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "mouse" || !detailPath || (item.category !== "wearable" && item.category !== "emote") || outdated) return;
+          if (!["grid", "collection", "creator", "search", "campaign"].includes(source)) return;
+          if (window.dclAvatarPreview || window.dclAvatarPreviewExpected || !window.matchMedia?.("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)").matches) return;
+          if (initialPreviewDecision().renderer !== "full") return;
+          const card = event.currentTarget;
+          setHover({ id: item.id, started: false });
+          window.clearTimeout(hoverTimer.current);
+          hoverTimer.current = window.setTimeout(() => {
+            setHover(!document.hidden && card.matches(":hover") ? { id: item.id, started: true } : null);
+          }, HOVER_DELAY_MS);
+        }}
+        onPointerLeave={leave}
+        onPointerCancel={leave}
         data-testid="card"
         data-mode={mode}
         data-position={position}
@@ -259,19 +305,29 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           </>
         }
         artwork={
-          thumbSource && thumbFailures < 2 ? (
-            <img
-              className={styles.img}
-              src={thumbSource}
-              alt=""
-              loading={early ? "eager" : "lazy"}
-              decoding="async"
-              fetchPriority={early && source === "grid" && position! < 5 ? "high" : undefined}
-              srcSet={thumbFailures ? undefined : publicThumbnailSet(item.thumbnail, [320, 640], thumbnailBase)}
-              sizes="(max-width: 640px) 45vw, 240px"
-              onError={() => setThumbFailures((n) => (thumbSource === item.thumbnail ? 2 : n + 1))}
-            />
-          ) : null
+          <>
+            {thumbSource && thumbFailures < 2 ? (
+              <img
+                className={styles.img}
+                src={thumbSource}
+                alt=""
+                loading={early ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={early && source === "grid" && position! < 5 ? "high" : undefined}
+                srcSet={thumbFailures ? undefined : publicThumbnailSet(item.thumbnail, [320, 640], thumbnailBase)}
+                sizes="(max-width: 640px) 45vw, 240px"
+                onError={() => setThumbFailures((n) => (thumbSource === item.thumbnail ? 2 : n + 1))}
+              />
+            ) : null}
+            {hover?.id === item.id && !outdated && (
+              <>
+                <Suspense fallback={pendingPreview}>
+                  {hover.started ? <CardPreview key={item.id} item={item} pending={pendingPreview} /> : pendingPreview}
+                </Suspense>
+                <Skeleton tone="band" className={styles.previewLoader} data-testid="card-skeleton" />
+              </>
+            )}
+          </>
         }
         subtitle={
           item.issuedId ? (
@@ -302,7 +358,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
                 <Icon name={genderIco} />
               </span>
             ) : null}
-            {item.emoteLoop !== undefined ? (
+            {item.emoteLoop != null ? (
               <span
                 className={styles.chip}
                 data-variant="icon"
@@ -315,6 +371,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
           </>
         }
         price={priceNode}
+        // An amount of MANA may run too long for the tags' row: the cards beside it then keep theirs on the same line.
+        priceAlign={resold.wei ? "bottom" : undefined}
         compactAction={
           buyable ? (
             <Button

@@ -114,6 +114,21 @@ CREATE INDEX idx_trades_created_at ON shop.trades (created_at DESC);
 -- from every trade's received asset.
 CREATE INDEX idx_trades_type_expires ON shop.trades (type, expires_at);
 
+-- A signed replacement can arrive before publication of the previous
+-- signature's cancellation. Only the two item detail reads consult this.
+-- running build: shop.trade_replacement.trade_replacement_old_id_fkey deleting the old trade deletes its hint, and writers never change a trade ID
+-- running build: shop.trade_replacement.trade_replacement_new_id_fkey deleting the replacement clears its nullable reference, and writers never change a trade ID
+CREATE TABLE shop.trade_replacement (
+    old_id uuid PRIMARY KEY REFERENCES shop.trades(id) ON DELETE CASCADE,
+    old_signature_hash text NOT NULL,
+    new_id uuid REFERENCES shop.trades(id) ON DELETE SET NULL,
+    hide_until timestamp without time zone NOT NULL,
+    forget_after timestamp without time zone NOT NULL,
+    CHECK (old_id <> new_id)
+);
+CREATE INDEX trade_replacement_new_idx ON shop.trade_replacement (new_id);
+CREATE INDEX trade_replacement_expiry_idx ON shop.trade_replacement (forget_after);
+
 CREATE TABLE shop.trade_assets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     trade_id uuid NOT NULL REFERENCES shop.trades(id) ON DELETE CASCADE,
@@ -463,8 +478,9 @@ CREATE TABLE shop.picks (
     CONSTRAINT picks_user_lowercase CHECK (user_address = lower(user_address))
 );
 
--- The per-list page (WHERE list_id ORDER BY created_at DESC).
-CREATE INDEX picks_list_id_idx ON shop.picks (list_id, created_at DESC);
+-- One user's picks of a list, and every pick of a list. All users share the
+-- default list.
+CREATE INDEX picks_list_id_idx ON shop.picks (list_id, user_address);
 
 -- The catalog's pick counts: GROUP BY item_id WHERE item_id = ANY($1).
 CREATE INDEX picks_item_idx ON shop.picks (item_id);
@@ -535,6 +551,41 @@ CREATE TABLE shop.moderation_flags (
 
 -- /admin/market/flags?kind= newest first.
 CREATE INDEX moderation_flags_kind_idx ON shop.moderation_flags (target_kind, flagged_at DESC);
+
+-- Operator flags on one asset (shop::market::moderation): a token, or a
+-- collection's item with every copy of it. No read shows an open position on
+-- one and no route helps to buy it; the stored listing summaries keep every
+-- position, so a cleared flag needs no rebuild.
+CREATE TABLE shop.moderated_assets (
+    network text NOT NULL,
+    contract_address character varying(42) NOT NULL,
+    kind text NOT NULL,
+    -- The token id, or the item's id in its collection.
+    asset_id numeric(78,0) NOT NULL,
+    -- An Ethereum item's copies carry this name, not the item's id.
+    wearable_id text,
+    reason text NOT NULL DEFAULT '',
+    flagged_by text NOT NULL,
+    flagged_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT moderated_assets_pkey PRIMARY KEY (network, contract_address, kind, asset_id),
+    CONSTRAINT moderated_assets_network_known CHECK (network IN ('ethereum', 'matic')),
+    CONSTRAINT moderated_assets_contract_known CHECK (contract_address ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT moderated_assets_kind_known CHECK (kind IN ('token', 'item')),
+    CONSTRAINT moderated_assets_wearable_named CHECK ((wearable_id IS NOT NULL) = (kind = 'item' AND network = 'ethereum'))
+);
+
+CREATE TRIGGER moderated_assets_revision_insert
+    AFTER INSERT ON shop.moderated_assets REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_update
+    AFTER UPDATE ON shop.moderated_assets REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_delete
+    AFTER DELETE ON shop.moderated_assets REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
+CREATE TRIGGER moderated_assets_revision_truncate
+    AFTER TRUNCATE ON shop.moderated_assets
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('moderated-assets', 'network,contract_address,kind,asset_id,wearable_id');
 
 CREATE TABLE shop.disputes (
     trade_hash text PRIMARY KEY,

@@ -63,6 +63,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('electron.showOpenDialog', (_event, opts) => electron.showOpenDialog(opts));
   handle('electron.showSaveDialog', (_event, opts) => electron.showSaveDialog(opts));
   handle('electron.openExternal', (_event, url) => electron.openExternal(url));
+  handle('electron.trashItem', (_event, path) => electron.trashItem(path));
   handle('electron.relaunch', () => relaunch());
   handle('electron.fetchAuthIdentity', (_event, url, id, verifier) =>
     electron.fetchAuthIdentity(url, id, verifier),
@@ -97,7 +98,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   );
 
   // bevy realm (headless sdk-commands server feeding the embedded Bevy editor engine)
-  handle('bevyRealm.start', (_event, path) => bevyRealm.start(path));
+  handle('bevyRealm.start', (_event, path, options) => bevyRealm.start(path, options));
   handle('bevyRealm.kill', (_event, path) => bevyRealm.kill(path));
   handle('bevyRealm.ensure', (_event, path) => bevyRealm.ensure(path));
 
@@ -253,6 +254,8 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('console.closeWindow', async () => consoleWindow.closeConsoleWindow());
   handle('console.isWindowOpen', async () => consoleWindow.isConsoleWindowOpen());
   handle('console.mirrorPush', (_event, state) => consoleWindow.pushMirrorState(state));
+  handle('console.pushSceneLogs', (_event, output) => consoleWindow.pushSceneLogs(output));
+  handle('console.getSceneLogs', async () => consoleWindow.getSceneLogs());
   // optimizer (model/texture optimization)
   handle('optimizer.scan', (_event, path) => optimizer.scan(path));
   handle('optimizer.run', (_event, path, options) => optimizer.run(path, options));

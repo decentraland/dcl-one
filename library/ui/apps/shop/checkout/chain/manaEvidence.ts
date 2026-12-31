@@ -148,17 +148,27 @@ export function deadline<T>(promise: Promise<T>, ms: number, what = 'A chain rea
   })
 }
 
+/** Aborted after `ms`, or with `signal` before that. A browser too old to join the two keeps `ms`. */
+function within(ms: number, signal?: AbortSignal): AbortSignal {
+  const limit = AbortSignal.timeout(ms)
+  return signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, limit]) : limit
+}
+
 /**
  * `reader` with each read bounded by `ms`: a read that stalls rejects, and whoever polls (the rails' receipt wait) reads
- * again or gives up on its own deadline, instead of waiting on it forever. The read is also aborted then (its `signal`),
- * so a reader that honours it lets the request go rather than holding it open.
+ * again or gives up on its own deadline, instead of waiting on it forever. The read is also aborted then, or when its
+ * caller's `signal` is, so a reader that honours it lets the request go rather than holding it open. The reads as of a
+ * block are there only when `reader` has them: whoever pins a read asks for them first, and reads at "latest" without.
  */
 export function boundedReader(reader: ChainReader, ms: number): ChainReader {
+  const { blockNumber, callAt } = reader
   return {
-    call: (chainId, to, data) => deadline(reader.call(chainId, to, data, AbortSignal.timeout(ms)), ms),
-    receipt: (chainId, hash) => deadline(reader.receipt(chainId, hash, AbortSignal.timeout(ms)), ms),
-    balance: (chainId, address) => deadline(reader.balance(chainId, address, AbortSignal.timeout(ms)), ms),
-    code: (chainId, address) => deadline(reader.code(chainId, address, AbortSignal.timeout(ms)), ms)
+    ...(blockNumber && { blockNumber: (chainId, signal) => deadline(blockNumber.call(reader, chainId, within(ms, signal)), ms) }),
+    ...(callAt && { callAt: (chainId, to, data, block, signal) => deadline(callAt.call(reader, chainId, to, data, block, within(ms, signal)), ms) }),
+    call: (chainId, to, data, signal) => deadline(reader.call(chainId, to, data, within(ms, signal)), ms),
+    receipt: (chainId, hash, signal) => deadline(reader.receipt(chainId, hash, within(ms, signal)), ms),
+    balance: (chainId, address, signal) => deadline(reader.balance(chainId, address, within(ms, signal)), ms),
+    code: (chainId, address, signal) => deadline(reader.code(chainId, address, within(ms, signal)), ms)
   }
 }
 

@@ -29,6 +29,10 @@ export type DomTrackerOptions = {
 const MENU_SELECTOR =
   '[role="menu"], [role="listbox"], .OptionList, .MoreOptionsContent, .contexify';
 const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="option"], .OptionContainer';
+// An item's name without its secondary text: the ui `Option`'s and `MenuItem`'s label.
+const MENU_ITEM_LABEL_SELECTOR = '.Option, [data-menu-label]';
+// Classes every popup of its kind has, so they do not name one.
+const POPUP_CLASSES = new Set(['OptionList', 'OptionListMenu', 'MoreOptionsContent']);
 const DIALOG_SELECTOR = '[role="dialog"], .Modal';
 const MENU_ITEMS_SHOWN = 6;
 const OPENER_WINDOW_MS = 1500;
@@ -113,9 +117,11 @@ function fieldValue(el: Element): string {
 
 function popupItems(popup: Element): string[] {
   const items = Array.from(popup.querySelectorAll(MENU_ITEM_SELECTOR)).filter(
-    item => !item.classList.contains('header') && !item.classList.contains('disabled'),
+    item => !item.matches('.header, .disabled, [aria-disabled="true"]'),
   );
-  return items.map(item => visibleText(item.querySelector('.Option') ?? item, 40)).filter(Boolean);
+  return items
+    .map(item => visibleText(item.querySelector(MENU_ITEM_LABEL_SELECTOR) ?? item, 40))
+    .filter(Boolean);
 }
 
 function dialogName(dialog: Element): string {
@@ -156,8 +162,10 @@ export function trackDom({
     if (known) return known;
     const recent = recentOpener();
     const ownArea = findArea(popup);
-    const ownClass = Array.from(popup.classList).find(
-      cls => /^[A-Z][A-Za-z]+$/.test(cls) && cls !== 'OptionList' && cls !== 'MoreOptionsContent',
+    // A searchable `Dropdown`'s listbox is only the rows: its class is on the panel around them.
+    const panel = popup.closest('.OptionListMenu') ?? popup;
+    const ownClass = Array.from(panel.classList).find(
+      cls => /^[A-Z][A-Za-z]+$/.test(cls) && !POPUP_CLASSES.has(cls),
     );
     const place = ownArea ? describePlace(describe(popup)) : (recent?.place ?? '');
     const ariaLabel = popup.getAttribute('aria-label');
@@ -179,7 +187,8 @@ export function trackDom({
     const item = popup && target.closest(MENU_ITEM_SELECTOR);
     if (popup && item && e.type === 'click') {
       const info = popupInfo(popup);
-      const label = visibleText(item.querySelector('.Option') ?? item) || labelOf(item);
+      const label =
+        visibleText(item.querySelector(MENU_ITEM_LABEL_SELECTOR) ?? item) || labelOf(item);
       emit({
         kind: 'menu',
         text: `Chose ${quote(label)} in ${info.title}${info.place}`,

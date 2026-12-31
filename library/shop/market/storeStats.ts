@@ -14,14 +14,15 @@ export type StoreItem = {
   left: number
   /** Copies minted, from the item's own supply — not from the sales feed, which only covers the window. */
   minted: number
-  sold: number
+  /** First sales over the window; null when the sales could not be read, which is not zero. */
+  sold: number | null
   /**
    * What those first sales brought in over the window, in MANA wei.
    *
    * Summed from the rows the feed returned, so it carries the same caveat as `sold` and moves with
-   * `breakdownPartial` — the server's exact aggregate answers per collection, never per item.
+   * `breakdownPartial` — the server's exact aggregate answers per collection, never per item. Null as `sold` is.
    */
-  earnedWei: bigint
+  earnedWei: bigint | null
   /** First sales over the item's whole life, when the server can say — not the window's count. */
   lifetimeSold: number | null
   priceCredits: number | null
@@ -43,15 +44,16 @@ export type StoreCollection = {
   listed: number
   classic: number
   soldOut: number
-  sold: number
+  /** Null when neither the sales nor the server's aggregate could be read; the same for the earnings. */
+  sold: number | null
   /** What first sales of this collection brought in over the window, in MANA wei. */
-  earningsWei: bigint
+  earningsWei: bigint | null
   /** The same earnings in dollars at each sale's day rate, when the server prices them. */
   earningsUsd: number | null
   /** The newest item in it, when the source dates them. */
   createdAt: number | null
-  /** Sales across the window, oldest first — the sparkline's series. */
-  trend: number[]
+  /** Sales across the window, oldest first — the sparkline's series. Null when the sales could not be read. */
+  trend: number[] | null
   /**
    * Copies of the whole collection claimed, and the size of the run they came out of.
    *
@@ -73,12 +75,15 @@ export type StoreCollection = {
 
 export type StoreStats = {
   collections: StoreCollection[]
-  /** Sales in the window, by kind — both exact, counted by the feed rather than from the rows fetched. */
-  sold: number
-  mints: number
-  resales: number
+  /**
+   * Sales in the window, by kind — both exact, counted by the feed rather than from the rows fetched. Each is null, as
+   * the earnings are, when no read could tell it: a figure nobody knows is never a zero.
+   */
+  sold: number | null
+  mints: number | null
+  resales: number | null
   /** MANA wei, summed from the rows the cap allowed. */
-  earningsWei: bigint
+  earningsWei: bigint | null
   /** The same earnings in dollars at each sale's day rate, when the server prices them; null otherwise. */
   earningsUsd: number | null
   /** Sales in the window on a day with no stored rate, which the dollar figures leave out. */
@@ -94,8 +99,8 @@ export type StoreStats = {
    * needs it.
    */
   breakdownPartial: boolean
-  /** How many rows the figures summed from — the whole window unless `partial`. */
-  fetched: number
+  /** How many rows the figures summed from — the whole window unless `partial`. Null when they could not be read. */
+  fetched: number | null
   /**
    * Fetched sales that no item in the catalogue accounts for, so the collection rows below add up to less
    * than the headline. A collection unpublished since it sold, or a sale the feed reports without an item.
@@ -142,6 +147,12 @@ export function bucketSales(rows: SaleRow[], days: number, now: number): number[
   return buckets
 }
 
+/** Whether an item's sale status could not be read, so how many of them are listed is not known either. */
+export const listedUnread = (items: StoreItem[]): boolean => items.some(item => item.state === 'unknown')
+
+/** Whether the dollar figures could not be read: only the server's aggregate, which the royalties come with, has them. */
+export const usdUnread = (stats: StoreStats): boolean => stats.royalties == null
+
 /**
  * Everything the store dashboard shows, from one page of sales and the creator's own catalogue.
  *
@@ -153,7 +164,7 @@ export function bucketSales(rows: SaleRow[], days: number, now: number): number[
  * exactly the item the dashboard exists to point at.
  */
 export function buildStoreStats({
-  rows,
+  rows: read,
   total,
   truncated,
   mints,
@@ -164,11 +175,12 @@ export function buildStoreStats({
   days,
   now
 }: {
-  rows: SaleRow[]
-  total: number
+  /** The window's sales, and how many there are; null when they could not be read. */
+  rows: SaleRow[] | null
+  total: number | null
   truncated: boolean
-  /** Exact count of first sales in the window, counted by the feed rather than derived from the rows. */
-  mints: number
+  /** Exact count of first sales in the window, counted by the feed rather than derived from the rows; null when unread. */
+  mints: number | null
   /**
    * The server's own aggregate, when it answers.
    *
@@ -184,6 +196,7 @@ export function buildStoreStats({
   days: number | null
   now: number
 }): StoreStats {
+  const rows = read ?? []
   const soldByItem = new Map<string, number>()
   const earnedByItem = new Map<string, bigint>()
   const rowsByCollection = new Map<string, SaleRow[]>()
@@ -279,15 +292,15 @@ export function buildStoreStats({
       rarity: item.rarity,
       left: item.remainingSupply,
       minted: item.totalSupply,
-      sold,
-      earnedWei: earnedByItem.get(`${ca}-${item.blockchainItemId}`) ?? 0n,
+      sold: read && sold,
+      earnedWei: read && (earnedByItem.get(`${ca}-${item.blockchainItemId}`) ?? 0n),
       lifetimeSold: lifetimeByItem.get(`${ca}-${item.blockchainItemId}`) ?? null,
       priceCredits: sale?.priceCredits ?? null,
       manaWei: sale?.manaWei ?? null,
       createdAt: item.createdAt ?? null,
       state
     })
-    entry.sold += sold
+    entry.sold = (entry.sold ?? 0) + sold
     entry.claimed += item.totalSupply
     entry.runTotal += item.totalSupply + item.remainingSupply
     attributedRows += sold
@@ -300,19 +313,24 @@ export function buildStoreStats({
     byAddress.set(ca, entry)
   }
 
+  // The aggregate lists every collection that sold: one it leaves out sold nothing.
+  const known = !!(read || summary)
   for (const [ca, entry] of byAddress) {
     const own = rowsByCollection.get(ca) ?? []
     // Exact from the server where it answers; otherwise summed from the rows the cap allowed.
     const fromSummary = summaryByCollection.get(ca)
     entry.earningsWei = fromSummary
       ? weiOf(fromSummary.earnedWei)
-      : own.reduce((sum, row) => sum + weiOf(row.price), 0n)
+      : known
+        ? own.reduce((sum, row) => sum + weiOf(row.price), 0n)
+        : null
     entry.earningsUsd = fromSummary?.earnedUsd != null ? Number(fromSummary.earnedUsd) : null
     if (fromSummary) entry.sold = fromSummary.sold
-    entry.trend = bucketSales(own, trendDays, now)
+    else if (!known) entry.sold = null
+    entry.trend = read && bucketSales(own, trendDays, now)
     entry.exhausted = entry.items.length > 0 && entry.soldOut === entry.items.length
     // Best-selling first: a store's own page should open on what is working.
-    entry.items.sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name))
+    entry.items.sort((a, b) => (b.sold ?? 0) - (a.sold ?? 0) || a.name.localeCompare(b.name))
   }
 
   /**
@@ -326,20 +344,22 @@ export function buildStoreStats({
    * unaccounted when it names an item the catalogue does not have. Measuring the capped rows against the
    * server's exact totals instead would subtract a whole window from a page of it and go negative.
    */
-  const attributedSold = [...byAddress.values()].reduce((n, entry) => n + entry.sold, 0)
+  const attributedSold = [...byAddress.values()].reduce((n, entry) => n + (entry.sold ?? 0), 0)
 
   return {
-    collections: [...byAddress.values()].sort((a, b) => b.sold - a.sold || a.name.localeCompare(b.name)),
+    collections: [...byAddress.values()].sort((a, b) => (b.sold ?? 0) - (a.sold ?? 0) || a.name.localeCompare(b.name)),
     sold: summary?.total ?? total,
     mints: summary?.mints ?? mints,
-    resales: summary ? summary.resales : total - mints,
-    earningsWei: summary ? weiOf(summary.earnedWei) : rows.reduce((sum, row) => sum + weiOf(row.price), 0n),
+    resales: summary ? summary.resales : total != null && mints != null ? total - mints : null,
+    earningsWei: summary
+      ? weiOf(summary.earnedWei)
+      : read && read.reduce((sum, row) => sum + weiOf(row.price), 0n),
     earningsUsd: summary?.earnedUsd != null ? Number(summary.earnedUsd) : null,
     unpricedSales: summary?.unpricedSales ?? 0,
     // The server's sum covers the whole window whatever its size; only a client-side one can fall short.
     partial: summary ? false : truncated,
     breakdownPartial: truncated,
-    fetched: rows.length,
+    fetched: read && read.length,
     unattributed: summary ? summary.total - attributedSold : rows.length - attributedRows,
     trendDays,
     unknownCollections: [...byAddress.keys()].filter(ca => unreadable?.has(ca)).length,

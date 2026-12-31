@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { catalogTransport, COLLECTION, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE } from '../../../../sites/src/features/shop/discovery/fixtures'
 import { createShopClient } from '@shop/api/shop'
-import { fetchBuyListing } from '../shell/shop/purchase'
+import { fetchBuyListing, purchaseDisplay, shownOf } from '../shell/shop/purchase'
+import { boughtBy } from '@hud/features/backpack/boughtRefresh'
+import { SHOP_EVENT, SHOP_PROTOCOL } from '@explorer-core/features/shop/shopEvent'
 import { inWorldCartInputFor } from '@shop/cart/inWorld'
 import { unifiedListingToItem } from '@shop/discovery/api'
 
@@ -81,5 +83,31 @@ describe("the in-world cart's lines", () => {
     const polygon = unifiedListingToItem(PRIMARY_WEARABLE, false)
     expect(inWorldCartInputFor(polygon)).toMatchObject({ contract: COLLECTION.toLowerCase(), itemId: ITEM_ID })
     expect(inWorldCartInputFor({ ...polygon, chainId: 1, network: 'ETHEREUM' })).toBeNull()
+  })
+})
+
+describe('what an item bought in-world shows in the Backpack, from the feed row it was sold from', () => {
+  it.each([
+    ['a wearable on Polygon', 137, 'matic', { category: 'wearable', wearableCategory: 'hat' }, 'hat'],
+    ['an emote on Polygon', 137, 'matic', { category: 'emote', wearableCategory: 'dance' }, 'emote'],
+    ['a wearable on Amoy', 80002, 'amoy', { category: 'wearable', wearableCategory: 'hat' }, 'hat'],
+    ['an emote on Amoy', 80002, 'amoy', { category: 'emote', wearableCategory: 'dance' }, 'emote']
+  ] as const)('%s: the urn is made from its contract, item ID and chain, as the Backpack accepts it', async (_name, chainId, net, kind, category) => {
+    // The feed's rows carry no urn.
+    const row = { ...PRIMARY_WEARABLE, chainId, ...kind }
+    expect(row).not.toHaveProperty('urn')
+    const { client } = shop(feed([row]))
+    const listing = await fetchBuyListing(COLLECTION, ITEM_ID, client, OFF, chainId)
+    expect(listing).not.toBeNull()
+    const line = { contract: COLLECTION.toLowerCase(), itemId: ITEM_ID, quantity: 1 }
+    const shown = shownOf({ items: [line], displays: [purchaseDisplay(listing!, { creator: 'Nacho', face: null, credits: 12, key: 'line-1' })] })
+    const heard = boughtBy({ type: SHOP_EVENT, v: SHOP_PROTOCOL, operation: 'op-1', buyer: `0x${'ab'.repeat(20)}`, state: 'succeeded', items: [line], shown })
+    expect(heard?.shown?.get(`${COLLECTION.toLowerCase()}:${ITEM_ID}`)).toEqual({
+      urn: `urn:decentraland:${net}:collections-v2:${COLLECTION.toLowerCase()}:${ITEM_ID}`,
+      name: 'Nacho Hat',
+      category,
+      rarity: 'epic',
+      smart: false
+    })
   })
 })

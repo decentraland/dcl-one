@@ -238,6 +238,12 @@ describe('when a model carries the terrain tool water', () => {
     const swamp = new BABYLON.PBRMaterial('water_swamp', scene);
     fns.dimTerrainWater(swamp);
     expect(swamp.environmentIntensity).toBe(fns.TERRAIN_WATER_ENVIRONMENT);
+    // The ripples over the water are what reflects it now, and the strip along the border.
+    for (const name of ['ripples_swamp', 'ripples_lake_border']) {
+      const ripples = new BABYLON.PBRMaterial(name, scene);
+      fns.dimTerrainWater(ripples);
+      expect(ripples.environmentIntensity).toBe(fns.TERRAIN_WATER_ENVIRONMENT);
+    }
   });
 
   it("should dim only the terrain tool's water models, not a creator's own", () => {

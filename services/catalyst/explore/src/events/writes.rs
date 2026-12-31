@@ -4671,6 +4671,65 @@ mod tests {
         }
     }
 
+    /// The last occurrence of a daily series is live and its `until` has
+    /// passed. An edit and an approval keep every date, so the event is still
+    /// listed as live.
+    #[tokio::test]
+    async fn a_write_during_the_last_occurrence_keeps_the_dates_of_the_series() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let owner = alloy::signers::local::PrivateKeySigner::random();
+        let reviewer = alloy::signers::local::PrivateKeySigner::random();
+        let creator = format!("{:#x}", owner.address());
+        sqlx::query("INSERT INTO explore.event_profile_settings (\"user\",permissions_granted,permissions) VALUES ($1,true,'[\"approve_any_event\",\"edit_any_event\"]')")
+            .bind(format!("{:#x}", reviewer.address())).execute(&pool).await.unwrap();
+        let settings = Settings {
+            user_writes_enabled: true,
+            operator_writes_enabled: true,
+            ..Settings::for_tests()
+        };
+        let input = serde_json::from_value(new_event()).unwrap();
+        let id = moderation::create_as(&pool, &input, &creator, "test", &settings, None)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let last = now - chrono::Duration::minutes(30);
+        let first = last - chrono::Duration::days(7);
+        let dates: Vec<_> = (0..8)
+            .map(|day| (first + chrono::Duration::days(day)).to_rfc3339())
+            .collect();
+        sqlx::query("UPDATE explore.event SET raw = raw || $2 WHERE id=$1")
+            .bind(&id)
+            .bind(json!({"start_at":dates[0], "duration":7_200_000, "recurrent":true,
+                "recurrent_frequency":"DAILY", "recurrent_interval":1, "recurrent_count":null,
+                "recurrent_until":(now - chrono::Duration::minutes(10)).to_rfc3339(), "recurrent_dates":dates}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = router(Arc::new(ExploreState::new(pool.clone(), settings, None)));
+        let path = format!("/api/events/{id}");
+        for (signer, body) in [
+            (&owner, json!({"name":"Nightly"})),
+            (&reviewer, json!({"approved":true})),
+        ] {
+            let (status, written) = call_as(&app, "PATCH", &path, signer, body).await;
+            assert_eq!(status, StatusCode::CREATED, "{written}");
+            let stored: i32 = sqlx::query_scalar(
+                "SELECT cardinality(recurrence_dates) FROM explore.event WHERE id=$1",
+            )
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(stored, 8, "{written}");
+        }
+        let live = format!("/api/events?list=live&creator={creator}");
+        let (status, live) = call(&app, "GET", &live, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{live}");
+        assert_eq!(live["data"][0]["id"], id, "{live}");
+    }
+
     #[tokio::test]
     async fn privileged_event_mutations_bind_bodies_and_consume_nonces_only_on_commit() {
         let Some(pool) = crate::db::scratch::pool(2).await else {

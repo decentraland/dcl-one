@@ -39,8 +39,7 @@ vi.mock('../src/modules/scene-mcp', () => ({
   clearPendingAsks: vi.fn(),
   ensureSceneMcpServer: () => Promise.reject(new Error('no MCP in tests')),
   getTurnMutations: () => 0,
-  resetTurnMutations: vi.fn(),
-  setSceneMcpProject: vi.fn(),
+  startSceneTurn: vi.fn(),
   writeSceneMcpConfigFile: vi.fn(),
 }));
 vi.mock('../src/modules/skills', () => ({ ensureSkillsLinked: vi.fn(async () => {}) }));

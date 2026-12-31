@@ -13,13 +13,14 @@ export type MarketplaceAccess = "pending" | "on" | "off";
  * - `everyone`: what only reads (rankings, accounts, shared favorites lists, LAND's page) and transferring what one owns;
  * - `mana`: what shows or spends MANA on Polygon (resales, offers): a web3 wallet session, or a web2 account holding
  *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop. What is
- *   sold on Ethereum (the page of one token or item there) counts an account that can pay for it there, from its own
- *   address, as a holder (`sendsOnEthereum`);
+ *   sold on Ethereum (the page of one token or item there, and an item's card) counts an account that can pay for it
+ *   there, from its own address, as a holder (`sendsOnEthereum`);
  * - `web3`: what a web3 wallet alone can do: anything else on Ethereum, which needs gas a web2 account cannot pay, and
  *   selling, accepting an offer and managing LAND;
  * - `resales` and `ethereumResales`: seeing, and keeping in the cart, what `mana` (resales, offers) and `web3` (NAME
  *   resales) buy. Whoever is in that audience, and a visitor who isn't signed in: they are asked to sign in when they buy
- *   or make an offer, and what they see from then on is their account's.
+ *   or make an offer, and what they see from then on is their account's. A web2 account that can pay on Ethereum
+ *   (`sendsOnEthereum`) sees NAME resales too.
  */
 export type MarketplaceAudience = "everyone" | "mana" | "web3" | "resales" | "ethereumResales";
 
@@ -34,7 +35,7 @@ export function marketplaceAccess(
   // A session that can never qualify is off at once, without waiting for the flag.
   const kind = wallet.session.kind;
   const seen = audience === "resales" || audience === "ethereumResales";
-  const broad = audience === "everyone" || kind === "web3" || (seen && kind === "signedOut");
+  const broad = audience === "everyone" || kind === "web3" || (seen && kind === "signedOut") || (audience === "ethereumResales" && kind === "web2" && wallet.sendsOnEthereum === true);
   const spendsMana = audience === "mana" || audience === "resales";
   const manaHeld = wallet.sendsOnEthereum ? true : wallet.manaHeld;
   if (!broad && (!spendsMana || kind !== "web2" || manaHeld === false)) return "off";

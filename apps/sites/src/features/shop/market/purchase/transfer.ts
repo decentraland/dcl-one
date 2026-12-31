@@ -28,7 +28,7 @@ export class RecipientRefusesError extends Error {
 }
 
 /** Capitals and small letters together carry a checksum (EIP-55); an address all in one case carries none. */
-function mistyped(address: string): boolean {
+export function mistyped(address: string): boolean {
   const digits = address.slice(2);
   return digits !== digits.toLowerCase() && digits !== digits.toUpperCase() && !isAddress(address, { strict: true });
 }
@@ -43,8 +43,8 @@ export function transferProblem(to: string, from: string | null): TransferProble
 
 /**
  * Sends a token with its contract's own `safeTransferFrom`, which a contract that can't receive it turns down, so the token
- * stays. One is told before anything is signed (`RecipientRefusesError`). A Polygon collection's goes through the relay, with no fee; if the relay refuses it, the wallet is asked to
- * send it and pay the fee, unless `relayOnly`. Resolves once the network confirmed it. `OutcomeUnknownError`: it may have
+ * stays. One is told before anything is signed (`RecipientRefusesError`). A Polygon collection's goes through the relay alone, with
+ * no fee, unless its owner chose to pay it (`gasless` false): then the wallet sends it. Resolves once the network confirmed it. `OutcomeUnknownError`: it may have
  * gone out, and nothing says whether it did.
  */
 export async function transferItem(opts: {
@@ -59,8 +59,6 @@ export async function transferItem(opts: {
   to: string;
   collection?: boolean;
   gasless?: boolean;
-  /** A signer that sends nothing itself: the relay's refusal is the answer. */
-  relayOnly?: boolean;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
@@ -80,7 +78,7 @@ export async function transferItem(opts: {
 
   if (isPolygon(opts.chainId) && (opts.collection ?? true) && opts.gasless !== false) {
     let posted = false;
-    let relayed: string | null = null;
+    let relayed: string;
     try {
       relayed = await sendMetaTransaction({
         provider: opts.provider,
@@ -96,10 +94,10 @@ export async function transferItem(opts: {
         },
       });
     } catch (e) {
-      if (posted && !relayRefused(e)) throw new OutcomeUnknownError(relayWaitText(e));
-      if (!posted || opts.relayOnly || relayWaitText(e)) throw e;
+      if (posted && !relayRefused(e)) throw new OutcomeUnknownError(relayWaitText(e), true);
+      throw e;
     }
-    if (relayed) return confirmed(relayed);
+    return confirmed(relayed);
   }
 
   const watched = watchSends(opts.provider);

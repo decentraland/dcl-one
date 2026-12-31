@@ -38,6 +38,7 @@ export const isValidContact = ({ method, value }: FeedbackContact) =>
 
 /** Where every "Create Event" entry points: What's On's new-hangout page. */
 export const CREATE_EVENT_URL = config.get('CREATE_EVENT_URL');
+export const CLAIM_NAME_URL = 'https://decentraland.org/shop/items?category=names';
 
 /** Whether the app runs against a single gateway, which the desktop client doesn't know by `dclenv`. */
 const isOneGateway = () => env.getEnv() === Env.DCL_ONE || env.getEnv() === Env.DCL2;

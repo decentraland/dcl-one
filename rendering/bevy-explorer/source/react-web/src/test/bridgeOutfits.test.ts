@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished, type MockInstance } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import type { OutfitsData } from '@explorer-core/engine/generated'
@@ -465,6 +465,48 @@ describe('the bridge outfits domain', () => {
         expect(failures()).toEqual([
           { kind: 'outfitSaveFailed', slot: 0, action: 'delete', message: 'Error: HTTP 503: unavailable' }
         ])
+      })
+    })
+
+    describe('and the page asks for the outfits', () => {
+      let logged: MockInstance<typeof console.error>
+
+      beforeEach(() => {
+        logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      })
+
+      afterEach(() => {
+        logged.mockRestore()
+      })
+
+      it('should send no outfits, marked as failed', async () => {
+        const { request, settled } = await bridge()
+        await request({ kind: 'getOutfits' })
+        expect(logged).toHaveBeenCalledExactlyOnceWith('[outfits] read failed', expect.objectContaining({ status: 503 }))
+        expect(settled()).toEqual([{ kind: 'outfits', metadata: { outfits: [], namesForExtraSlots: [] }, failed: true }])
+      })
+
+      it('should send the ones that another read brought meanwhile', async () => {
+        const { request, settled } = await bridge()
+        let fail = (_error: Error): void => {}
+        getJson.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+        const slow = request({ kind: 'getOutfits' })
+        await vi.waitFor(() => expect(getJson).toHaveBeenCalledTimes(1))
+        getJson.mockResolvedValue({ metadata: stored })
+        await request({ kind: 'getOutfits' })
+
+        fail(new Error('down'))
+        await slow
+        const answer = { kind: 'outfits', metadata: shown(stored) }
+        expect(settled()).toEqual([answer, answer])
+      })
+
+      it('should read them again when asked again', async () => {
+        const { request, settled } = await bridge()
+        await request({ kind: 'getOutfits' })
+        getJson.mockResolvedValue({ metadata: stored })
+        await request({ kind: 'getOutfits' })
+        expect(settled().at(-1)).toEqual({ kind: 'outfits', metadata: shown(stored) })
       })
     })
 
@@ -953,6 +995,29 @@ describe('the bridge outfits domain', () => {
       expect(pictures).toEqual([undefined, PICTURE])
     })
 
+    describe('and the first read failed', () => {
+      let logged: MockInstance<typeof console.error>
+
+      beforeEach(() => {
+        storage.clear()
+        getJson.mockRejectedValueOnce(new Error('down'))
+        logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      })
+
+      afterEach(() => {
+        logged.mockRestore()
+      })
+
+      it('should show the outfits it reads then, though none has a picture', async () => {
+        const { request, settled } = await bridge()
+        await request({ kind: 'getOutfits' })
+        expect(settled()).toEqual([
+          { kind: 'outfits', metadata: { outfits: [], namesForExtraSlots: [] }, failed: true },
+          { kind: 'outfits', metadata: shown(stored) }
+        ])
+      })
+    })
+
     describe('and the player saves an outfit before it has opened', () => {
       it('should show the saved outfit with the pictures', async () => {
         const { request, lastOutfits } = await bridge()
@@ -1296,6 +1361,15 @@ describe('the bridge outfits domain', () => {
     })
   })
 
+  describe('when the page asks for the outfits with no player yet', () => {
+    it('should send no outfits, marked as failed: they were never read', async () => {
+      const { request, settled } = await bridge()
+      await request({ kind: 'getOutfits' })
+      expect(getJson).not.toHaveBeenCalled()
+      expect(settled()).toEqual([{ kind: 'outfits', metadata: { outfits: [], namesForExtraSlots: [] }, failed: true }])
+    })
+  })
+
   describe('when an outfit is saved with no player', () => {
     it('should end the busy state it started', async () => {
       const { request, sent } = await bridge()
@@ -1461,11 +1535,67 @@ describe('the bridge outfits domain', () => {
     })
 
     describe('and the look is saved into an empty slot meanwhile', () => {
-      it('should save the previewed look', async () => {
+      const saved = (slot: number) => deployOutfits.mock.calls.at(-1)?.[1].outfits.find((o) => o.slot === slot)?.outfit
+
+      it("should save the player's own look and leave it on the avatar", async () => {
         const { request } = await bridge()
         await request({ kind: 'previewOutfit', slot: 0 })
+        await request({ kind: 'previewOutfit', slot: 1 })
         await request({ kind: 'saveOutfit', slot: 2 })
-        expect(deployOutfits.mock.calls.at(-1)?.[1].outfits.find((o) => o.slot === 2)?.outfit.wearables).toEqual(['urn:old'])
+        expect(saved(2)).toMatchObject({ bodyShape: FEMALE, wearables: ['urn:mine'], forceRender: ['hat'] })
+        expect(look).toEqual({ ...before, emotes: ['urn:wave'] })
+      })
+
+      it('should picture that look once the avatar shows it', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        const steps: string[] = []
+        lookShown.mockImplementationOnce(async () => {
+          steps.push(`shown ${look?.wearables.join()}`)
+        })
+        captureAvatarThumbnail.mockImplementationOnce(async () => {
+          steps.push(`pictured ${look?.wearables.join()}`)
+          return PICTURE
+        })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(steps).toEqual(['shown urn:mine', 'pictured urn:mine'])
+      })
+
+      it('should save a look put on over the preview', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        editLook({ wearables: ['urn:rolled'] })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:rolled'])
+      })
+
+      it('should save a look put on between two previews', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        editLook({ wearables: ['urn:rolled'] })
+        await request({ kind: 'previewOutfit', slot: 1 })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:rolled'])
+      })
+
+      it('should keep no picture when the look changes before it is taken', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        pictureWrites.length = 0
+        lookShown.mockImplementationOnce(async () => {
+          editLook({ wearables: ['urn:rolled'] })
+        })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:mine'])
+        expect(pictureWrites).not.toContainEqual(['outfit-thumb:0xa:2', PICTURE])
+      })
+
+      it('should save an equipped outfit', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        await request({ kind: 'equipOutfit', slot: 0 })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:old'])
       })
     })
 

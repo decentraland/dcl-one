@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as components from '@dcl/ecs/dist/components';
 
+import { createStageContainer } from '../../sdk/stage';
+import type { Stage } from '../types';
 import { BevySceneContext } from './BevySceneContext';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -64,6 +66,23 @@ describe('createAvatarHitboxesBridge', () => {
     expect(lastHitboxes()).toEqual([
       { entity, position: { x: 4, y: 0, z: 6 }, rotation: ROTATION, scale: SCALE },
     ]);
+  });
+
+  it('should only mark what is in view', async () => {
+    const { generateEntity } = createStageContainer(() => {});
+    const gate = generateEntity();
+    ctx.engine.entityContainer.updateUsedEntity(gate);
+    const npc = await addNpc();
+    ctx.Transform.create(gate);
+    components.AvatarShape(ctx.engine).create(gate, { id: '', wearables: [], emotes: [] });
+    await ctx.engine.update(1);
+    const marked = () => lastHitboxes()?.map(({ entity }) => entity);
+
+    expect(marked()).toEqual([npc]);
+    ctx.setStage({ root: gate } as Stage);
+    expect(marked()).toEqual([gate]);
+    ctx.setStage(null);
+    expect(marked()).toEqual([npc]);
   });
 
   describe('when the NPC is under a scaled and turned parent', () => {

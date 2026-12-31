@@ -6,9 +6,12 @@
 // authorized for it yet authorizes and signs in two steps, each its own press; an email account, which is asked nothing
 // more, sends it all in one. The page that opens it owns the item; this owns the offer's reads and its write.
 
+import type { Exit } from "@shop/checkout/chain/attempts";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { AllowanceClearedError, AuthorizationUnreadError, CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLinkClickHandler } from "react-router";
 
 import { Alert, Button, cardRarity, ShopContractLink, ShopCreditsAmount, ShopManaAmount, ShopManaText, ShopSendOffer, type ShopSendOfferApproval, type ShopSendOfferSendStep, type ShopSendOfferStep } from "@dcl/one-ui";
@@ -25,15 +28,19 @@ import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { latestOffChainMarketplace, marketplaceName } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { DialogShell } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { approvalPending, parseTypedMana, readManaAllowance, readManaBalance, typedManaProblem } from "../lib/mana";
 import { bounded, declined, isTxPending, READ_TIMEOUT_MS, WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../lib/tx";
 import { approveBid, DEFAULT_BID_DAYS, isBidExpired, isBidTrade, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OffersUnreadError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, type OfferTerms } from "../purchase/offerAllowance";
-import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput, manaNetwork } from "../pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../pages/tokenActionUi";
 import { CancelOfferDialog } from "./CancelOfferDialog";
-import { LoadFailure, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
+import { LoadFailure, manaNetworkOf, NetworkNotice, shortAddr, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, writeFailureText, WriteStatus } from "./kit";
 import { OpenOffer } from "./OpenOffer";
+import { PayFeeBody, payOffer } from "./payFee";
+import { retryOf, TryAgainBody } from "./tryAgain";
+import { DialogHint, TokenAsset } from "./tokenDialog";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -222,6 +229,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const approves = needed !== null && allowed !== null && allowed < needed ? needed : null;
   const beyond = total !== null && balance.isSuccess && total > balance.data ? total : null;
   const ready = needed !== null && allowed !== null && estate.ready;
+  /** The authorization under way is the wallet's to send, and pays a fee. */
+  const [paying, setPaying] = useState(false);
   const [sendingNow, setSendingNow] = useState<Sending>({ phase: null, approves: null });
   // The approval as it was when it was asked for: the reads behind the one on screen may move while it confirms.
   const [asked, setAsked] = useState<ShopSendOfferApproval | undefined>();
@@ -248,6 +257,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   });
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
+  /** The open offers the last authorization was for: paying for it once refused is for these, whatever was read since. */
+  const refusedFor = useRef<OfferTerms | null>(null);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
   const openMyOffers = useLinkClickHandler<HTMLAnchorElement>(myOffersHref);
 
@@ -261,16 +272,20 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
 
   /**
    * Sends the approval alone (`authorize`), the offer whose MANA is authorized (`sign`), or both in one press (`all`), each
-   * after the same checks.
+   * after the same checks. `paying`: the wallet whose owner chose to send the approval and pay the fee, for the offers it was refused with.
+   * `exit`: the buyer was warned of an earlier approval, and tries this one again.
    */
-  const send = (part: "authorize" | "sign" | "all") => {
+  const send = (part: "authorize" | "sign" | "all", paying?: Eip1193Provider, exit?: Exit) => {
+    const paid = !!paying;
+    const wallet = paying ?? provider;
     const authorized = part === "sign" ? (completing?.authorized ?? null) : null;
     // What was authorized is known, whatever a read since then says.
-    if (!amount || !(authorized ? estate.ready : ready) || busy || sending.current || !provider) return;
+    if (!amount || !(authorized ? estate.ready : ready) || busy || sending.current || !wallet) return;
     if (dayPassed()) return askAnotherDate();
     const target = subject.target;
     // The offers, the allowance and the total on screen as the buyer sends it: the approval is for these or nothing.
-    const shown = authorized ? authorized.terms : offers;
+    const shown = authorized ? authorized.terms : paid || exit ? refusedFor.current : offers;
+    if (part !== "sign") refusedFor.current = shown;
     const all = shown ? offerTotal(shown, amount) : null;
     const warned = completing ? completing.warned : beyond !== null;
     const mana = approves === null ? null : formatMana(approves, { group: true });
@@ -285,6 +300,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     };
     sending.current = true;
     setSendingNow({ phase: null, approves: part === "sign" ? null : mana });
+    setPaying(paid);
     if (part === "authorize") setAsked(approval);
     else permit.reset();
     const run = part === "authorize" ? permit.run : write.run;
@@ -299,7 +315,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       });
       if (held < amount) throw inForm(new Error(`You don't have enough MANA for this offer. ${unsent}`));
       // The warning that the open offers add up to more than the balance comes before the offer, never after it.
-      if (all !== null && !warned && held < all) throw inForm(new Error(`Your MANA balance changed, so ${went ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
+      if (all !== null && !warned && held < all) throw inForm(new Error(`Your open offers now add up to more than your MANA, so ${went ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
       if (openOfferOn(target, (await own).data?.results, now())) throw inForm(new Error(HAS_OFFER));
       if (!(expiresAtMs > now())) throw inForm(new Error(`The expiration date has already passed. ${unsent}`));
       const fingerprint = await estate.fingerprint().catch((e: unknown) => {
@@ -319,7 +335,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         priceWei: amount,
         expiresAtMs,
       });
-      const bound = intentProvider(provider, confirmed, () => review.live());
+      const bound = intentProvider(wallet, confirmed, () => review.live());
       const phases: BidPhase[] = [];
       const onPhase = (phase: BidPhase) => {
         phases.push(phase);
@@ -343,7 +359,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
         // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
         const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
-        if (declined(e) && stays) throw new Error("You declined the offer in your wallet, so it wasn't sent. The authorization stays.", { cause: e });
+        if (declined(e) && stays) throw new Error("You didn't sign the offer, so it wasn't sent. The authorization stays.", { cause: e });
         if (part === "authorize") {
           // Whatever stopped this press, the one sent before is over only when its record is.
           const out = isTxPending(e) ? e : account && approvalPending(chainId, account, marketplace) ? pending : null;
@@ -360,7 +376,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         throw e;
       };
       if (part === "authorize") {
-        await approveBid(bid).catch(failed);
+        await approveBid({ ...bid, paid }).catch(failed);
         return null;
       }
       const trade = await placeBid({ ...bid, expiresAtMs, fingerprint, approved: part === "sign" || approves === null }).catch(failed);
@@ -373,7 +389,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       invalidateShopQueries('["activity-offers"');
       invalidateShopQueries('["land-bids"');
       return trade.id;
-    });
+    }, exit);
     void sent
       .then((done) => {
         if (!done || part !== "authorize" || approves === null || mana === null) return;
@@ -421,6 +437,10 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const rereading = at === "authorize" && !busy && !ready && unread.some((read) => read.fetchStatus !== "idle");
   // An authorization's failure ends with its step: Sign offer comes once the MANA is authorized, whatever its wait said.
   const failure = permit.state.kind === "failed" && at !== "sign" ? permit.state : write.state.kind === "failed" ? write.state : null;
+  // The relay didn't cover the authorization, and sent nothing: a wallet's owner can pay for it.
+  const pays = at === "authorize" && !busy && !rereading && !completing?.pending && permit.state.kind === "failed" && !relaysOnly ? payOffer(permit.state.error) : null;
+  /** An earlier approval may still run: the same one goes again only if the buyer chooses to. */
+  const exit = busy || rereading || completing?.pending ? null : failure ? retryOf((failure as { error: unknown }).error) : null;
   const step: ShopSendOfferStep =
     write.state.kind === "done"
       ? { kind: "sent", myOffers: { href: myOffersHref, onClick: openMyOffers }, onContinue: onClose }
@@ -444,7 +464,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   </Alert>
                 ) : (
                   <Alert tone="info" data-testid="shop-offer-needs-wallet">
-                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetwork(chainId)} /> from a web3 wallet, which also pays the network fee.
+                    Offers on {chainLabel(chainId)} are made in <ShopManaText network={manaNetworkOf(chainId)} /> from a web3 wallet, which also pays the network fee.
                   </Alert>
                 ),
               action: session.kind !== "web2" && host?.onConnectWallet ? { label: "Connect a wallet", onClick: () => host.onConnectWallet?.() } : undefined,
@@ -479,19 +499,19 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
             : at !== null
             ? {
                 kind: "complete",
-                network: manaNetwork(chainId),
+                network: manaNetworkOf(chainId),
                 settingsHref: shopPath("settings"),
                 busy: busy ? sendingLead(sendingNow, asks, chainLabel(chainId)) : rereading ? "Checking your MANA authorization…" : undefined,
                 reading: rereading,
-                status: failure && !busy && !rereading ? <Alert tone="error">{writeFailureText(failure.error)}</Alert> : null,
+                status: failure && !busy && !rereading ? <Alert tone="error">{writeFailureText(failure.error, relaysOnly)}</Alert> : null,
                 onNext: () => (at === "authorize" && !ready ? reread() : send(at)),
                 ...(at === "sign"
                   ? { at, amount: formatMana(amount ?? (0n as ManaWei), { group: true }) }
-                  : { at, approval: { ...(permit.busy || !approval ? asked : approval)!, contract: { ...contract, name: "Decentraland Marketplace" } }, networkFee: !relayed }),
+                  : { at, approval: { ...(permit.busy || !approval ? asked : approval)!, contract: { ...contract, name: "Decentraland Marketplace" } }, networkFee: !relayed || paying }),
               }
             : {
                 kind: "form",
-                network: manaNetwork(chainId),
+                network: manaNetworkOf(chainId),
                 price,
                 priceInUsd: manaInUsd(amount, rate),
                 onPrice: (typed) => {
@@ -507,12 +527,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   setExpiresAt(day);
                 },
                 expiresAtError: invalidDate,
+                failed: !!failure,
                 status: (
                   <>
-                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId)) } : failure} /> : null}
+                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId), { cause: (failure.error as { cause: unknown }).cause }) } : failure} /> : null}
                     {balance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void balance.refetch()}>
                             Try again
@@ -523,7 +545,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : terms.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void terms.refetch()}>
                             Try again
@@ -534,7 +557,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : allowance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void allowance.refetch()}>
                             Try again
@@ -545,7 +569,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : estate.retry ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={estate.retry}>
                             Try again
@@ -596,6 +621,47 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           invalidateShopQueries('["land-bids"');
         }}
       />
+    );
+
+  if (exit && !block)
+    return createPortal(
+      <DialogShell title="Check your last try" titled subject={subject.name} testId="shop-offer" busy={false} onClose={onClose} phase="warned">
+        <TryAgainBody
+          testId="shop-offer-warned"
+          check="wait"
+          exit={exit}
+          chainId={chainId}
+          onClose={onClose}
+          onRetry={() => send(failure === permit.state ? "authorize" : "all", undefined, exit)}
+          onEnds={() => {
+            permit.reset();
+            write.reset();
+          }}
+        >
+          <TokenAsset token={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }} price={amount === null ? null : <ShopManaAmount wei={amount} chainId={chainId} size={20} unit="hidden" />} />
+        </TryAgainBody>
+      </DialogShell>,
+      document.body,
+    );
+
+  if (pays && step.kind === "complete")
+    return createPortal(
+      <DialogShell title="Make an offer" titled subject={subject.name} testId="shop-offer" busy={false} onClose={onClose} phase="pays">
+        <PayFeeBody
+          testId="shop-offer-pays"
+          chainId={chainId}
+          offer={pays}
+          unavailable="Authorizing your MANA with no network fee isn't available right now, and nothing was sent."
+          onLater={onClose}
+          onFails={permit.fail}
+          onEnds={permit.reset}
+          send={(from) => send("authorize", from, pays.call.exit)}
+          after={<DialogHint>This only authorizes your MANA. You sign the offer in the next step.</DialogHint>}
+        >
+          <TokenAsset token={{ category: subject.category ?? "", name: subject.name, image: subject.image, rarity: subject.rarity }} price={amount === null ? null : <ShopManaAmount wei={amount} chainId={chainId} size={20} unit="hidden" />} />
+        </PayFeeBody>
+      </DialogShell>,
+      document.body,
     );
 
   const creatorName = subject.creator ? creator?.name?.trim() || shortAddr(subject.creator) : null;

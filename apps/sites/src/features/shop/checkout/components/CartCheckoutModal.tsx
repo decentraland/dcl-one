@@ -4,14 +4,19 @@
 // The cart page decides when it shows and what it says; the dialog holds no purchase logic of its own:
 //   - "Buy Credits and Items" when the Credits fall short: the shortfall, the cart's lines, the packs that finish the
 //     purchase and the Stripe hand-off, which comes back to the cart;
+//   - Authorize and Buy, for a payment whose contract may not take the MANA yet (PurchaseSteps.tsx);
 //   - "Buy Items" while the purchase runs: preparing it, then completing it once it is sent;
 //   - the failure panel, with a retry.
 // Purchase complete is the success page the cart navigates to, as upstream's.
 import { createPortal } from "react-dom";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import type { CartLineDisplay } from "@shop/model/purchase";
+import { groupInFlight } from "@shop/cart/machine";
+import type { ManaWei } from "@shop/model/money";
+import type { CartLineDisplay, GroupProgress } from "@shop/model/purchase";
+import { manaNetworkOf } from "../../market/components/kit";
 import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, ProcessingBody, useLeaveHold } from "./CheckoutDialog";
+import { PurchaseStepsBody, stepsTitle, type PurchaseSteps } from "./PurchaseSteps";
 
 const TEXT = {
   titleBuy: "Buy Items",
@@ -24,11 +29,25 @@ const TEXT = {
 /** A cart line as the dialog lists it: what it shows, its whole-credit price per unit and how many units. */
 export type CheckoutLine = { id: string; display: CartLineDisplay; priceCredits: number; quantity: number };
 
+/** The payment under way, of all the checkout has: "2/3". */
+export type PaymentCount = { number: number; total: number };
+
+/** Which payment of the checkout is under way, or starts next, those already confirmed counted first; null with a single one. */
+export function paymentUnderWay(payments: readonly GroupProgress[]): PaymentCount | null {
+  if (payments.length < 2) return null;
+  const left = payments.filter((p) => p.status !== "confirmed");
+  const running = left.findIndex((p) => p.status === "authorizing" || groupInFlight(p));
+  const at = running >= 0 ? running : left.findIndex((p) => p.status === "idle");
+  return { number: Math.min(payments.length, payments.length - left.length + Math.max(0, at) + 1), total: payments.length };
+}
+
 export type CartCheckoutPhase =
   /** The Credits fall short by `shortfall` whole credits. */
   | { kind: "nofunds"; shortfall: number }
+  /** The payment under way takes MANA that has to be authorized first, or has just been. `mana`: the buyer's, null unread. */
+  | { kind: "steps"; steps: PurchaseSteps; sent: boolean; managed: boolean; mana: ManaWei | null }
   /** Preparing (the Credits reserved, the purchase signed) or completing (sent, being confirmed). */
-  | { kind: "processing"; stage: "preparing" | "completing" }
+  | { kind: "processing"; stage: "preparing" | "completing"; payment: PaymentCount | null }
   | { kind: "error"; message: string | null };
 
 export default function CartCheckoutModal(props: {
@@ -46,18 +65,36 @@ export default function CartCheckoutModal(props: {
   onCheckout(session: { orderId: string; url?: string }): void;
 }) {
   const { phase } = props;
-  const busy = phase.kind === "processing";
+  const steps = phase.kind === "steps" ? phase.steps : null;
+  const busy = phase.kind === "processing" || !!steps?.busy;
   const close = () => {
-    if (!busy) props.onClose();
+    if (busy) return;
+    if (steps) steps.asked.onCancel();
+    else props.onClose();
   };
-  useLeaveHold(busy);
+  useLeaveHold(phase.kind === "processing" || steps?.at === "buy");
   const packs = useReviewAttempts();
   if (typeof document === "undefined") return null;
-  const title = phase.kind === "error" ? TEXT.titleError : phase.kind === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
+  const title = phase.kind === "error" ? TEXT.titleError : phase.kind === "nofunds" ? TEXT.titleNoFunds : steps ? stepsTitle(steps) : TEXT.titleBuy;
   const units = props.lines.reduce((n, l) => n + l.quantity, 0);
   const processingText = phase.kind === "processing" ? (phase.stage === "preparing" ? TEXT.preparing : TEXT.completing) : "";
+  const payment = phase.kind === "processing" ? phase.payment : null;
   return createPortal(
-    <DialogShell title={title} balance={{ credits: props.balance }} testId="cart-checkout" busy={busy} onClose={close} tall={busy} wide={phase.kind === "nofunds"} phase={phase.kind} status={processingText}>
+    <DialogShell
+      title={title}
+      titled={!!steps}
+      balance={phase.kind === "steps" ? { mana: phase.mana, network: manaNetworkOf(phase.steps.asked.auth.chainId) } : { credits: props.balance }}
+      testId="cart-checkout"
+      busy={busy}
+      onClose={close}
+      closeOnBackdrop={!steps}
+      tall={phase.kind === "processing"}
+      wide={phase.kind === "nofunds"}
+      phase={steps?.at ?? phase.kind}
+      // The steps read out their own.
+      status={payment ? `${processingText} Payment ${payment.number} of ${payment.total}` : processingText}
+    >
+      {phase.kind === "steps" ? <PurchaseStepsBody steps={phase.steps} sent={phase.sent} managed={phase.managed} /> : null}
       {phase.kind === "nofunds" ? (
         <NoFundsBody
           testId="cart-checkout"
@@ -82,7 +119,7 @@ export default function CartCheckoutModal(props: {
         />
       ) : null}
       {phase.kind === "processing" ? (
-        <ProcessingBody text={processingText} />
+        <ProcessingBody text={processingText} count={payment ? `${payment.number}/${payment.total}` : undefined} />
       ) : null}
       {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={props.onRetry} /> : null}
     </DialogShell>,

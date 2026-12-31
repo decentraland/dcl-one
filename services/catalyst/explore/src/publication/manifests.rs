@@ -465,6 +465,9 @@ pub(crate) struct MemoryManifests {
     writes: std::sync::atomic::AtomicUsize,
     /// The ledger whose rows a write holds, as `FOR SHARE` does.
     ledger: std::sync::OnceLock<std::sync::Arc<dyn super::Ledger>>,
+    /// Set, a write that finds a relied bundle with no row waits here twice:
+    /// once it has, and before it answers.
+    pub(crate) unpublished: std::sync::OnceLock<tokio::sync::Barrier>,
 }
 
 #[cfg(test)]
@@ -581,6 +584,11 @@ impl Manifests for MemoryManifests {
                     .hold_present(super::ASSET_BUNDLES, assets.relied)
                     .await;
                 if !present {
+                    drop(held);
+                    if let Some(barrier) = self.unpublished.get() {
+                        barrier.wait().await;
+                        barrier.wait().await;
+                    }
                     return Ok(Put::Unpublished);
                 }
                 held

@@ -189,7 +189,8 @@ export interface AiShareRequest {
 // `tool` marks a file the assistant read/edited or a command it ran; `done` ends the
 // turn.
 export type AiEvent =
-  | { kind: 'started'; turnId: string }
+  // `sessionId` is the chat the turn was sent from.
+  | { kind: 'started'; turnId: string; sessionId: string }
   // All the text so far of one block of the reply; a later event for the same `block` takes its
   // place, and an empty `text` removes it.
   | { kind: 'text'; turnId: string; block: number; text: string }
@@ -307,6 +308,8 @@ export interface AiMirrorState {
   model: string;
   messages: AiMirrorMessage[];
   busy: boolean;
+  /** A turn runs in another scene's chat: no message can be sent until it ends. */
+  busyElsewhere: boolean;
   detecting: boolean;
   selection: { id: number; name: string }[];
   assetMentions: AiAssetMention[];

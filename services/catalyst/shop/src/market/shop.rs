@@ -25,6 +25,11 @@
 //! served by `/v1/coupons` (`coupons`). Listing pages read current proofs
 //! from their own snapshot.
 
+#[path = "item_listings.rs"]
+mod item_listings;
+#[cfg(test)]
+pub(crate) use item_listings::explain_token_resale;
+pub(crate) use item_listings::{get_item_listings, get_token_resale};
 #[path = "shop_queries.rs"]
 mod queries;
 use queries::ReferenceItem;
@@ -706,6 +711,7 @@ pub struct ShopListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
     pub creator: String,
@@ -805,6 +811,7 @@ pub struct UnifiedListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     /// `None` is "not an emote", `false` is "plays once"; the key always reaches the wire.
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
@@ -850,6 +857,7 @@ pub struct UnifiedItem {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
@@ -1007,6 +1015,20 @@ async fn fetch(conn: &mut sqlx::PgConnection, b: Builder) -> Result<Vec<PgRow>, 
         .await?)
 }
 
+/// A listing row with its picture where this node answers it.
+pub(super) fn listing_of(state: &MarketplaceState, r: &PgRow) -> UnifiedListing {
+    let mut listing = map_unified_listing(r);
+    listing.thumbnail = state.settings.item_image(listing.thumbnail);
+    listing
+}
+
+/// [`listing_of`] for a grouped item row.
+fn item_of(state: &MarketplaceState, r: &PgRow) -> UnifiedItem {
+    let mut item = map_unified_item(r);
+    item.thumbnail = state.settings.item_image(item.thumbnail);
+    item
+}
+
 // The count side always returns one row, even when OFFSET exhausts the
 // page. Discard its NULL page before mapping the non-null listing fields.
 fn counted_page(mut rows: Vec<PgRow>) -> (Vec<PgRow>, i64) {
@@ -1030,7 +1052,7 @@ pub async fn shop_listings(
     let data = rows
         .iter()
         .map(|r| {
-            let l = map_unified_listing(r);
+            let l = listing_of(state, r);
             ShopListing {
                 trade_id: l.trade_id.unwrap_or_default(),
                 listing_type: l.listing_type,
@@ -1042,6 +1064,7 @@ pub async fn shop_listings(
                 rarity: l.rarity,
                 category: l.category,
                 wearable_category: l.wearable_category,
+                is_smart: l.is_smart,
                 gender: l.gender,
                 creator: l.creator,
                 seller: l.seller,
@@ -1081,7 +1104,9 @@ pub async fn legacy_listings(
                 contract_address: opt::<String>(r, "contract_address").unwrap_or_default(),
                 item_id: opt(r, "item_id"),
                 name: opt::<String>(r, "name").unwrap_or_default(),
-                thumbnail: opt::<String>(r, "image").unwrap_or_default(),
+                thumbnail: state
+                    .settings
+                    .item_image(opt::<String>(r, "image").unwrap_or_default()),
                 rarity: opt::<String>(r, "rarity")
                     .as_deref()
                     .unwrap_or("common")
@@ -1124,7 +1149,9 @@ pub async fn importable_listings(
                 item_id: opt(r, "item_id"),
                 token_id: opt(r, "token_id"),
                 name: opt::<String>(r, "name").unwrap_or_default(),
-                thumbnail: opt::<String>(r, "image").unwrap_or_default(),
+                thumbnail: state
+                    .settings
+                    .item_image(opt::<String>(r, "image").unwrap_or_default()),
                 rarity: opt::<String>(r, "rarity")
                     .as_deref()
                     .unwrap_or("common")
@@ -1153,7 +1180,7 @@ pub async fn unified_listings(
         )
         .await?,
     );
-    Ok((rows.iter().map(map_unified_listing).collect(), total))
+    Ok((rows.iter().map(|r| listing_of(state, r)).collect(), total))
 }
 
 pub async fn unified_items(
@@ -1169,7 +1196,7 @@ pub async fn unified_items(
     };
     let (rows, total) = counted_page(fetch(&mut read.tx, sql).await?);
     item_offer::count_read(path);
-    Ok((rows.iter().map(map_unified_item).collect(), total))
+    Ok((rows.iter().map(|r| item_of(state, r)).collect(), total))
 }
 
 /// The grouped read on the stored item offers
@@ -1226,7 +1253,7 @@ pub async fn items_by_keys(
         build_items_by_keys_sql(keys, f, rate, FeedClock::of(state, read.now)),
     )
     .await?;
-    Ok(rows.iter().map(map_unified_item).collect())
+    Ok(rows.iter().map(|r| item_of(state, r)).collect())
 }
 
 /// The related rail's anchor: the item at `contract_address` and `item_id`
@@ -1300,7 +1327,7 @@ pub async fn related_items(
         ),
     )
     .await?;
-    Ok(rows.iter().map(map_unified_item).collect())
+    Ok(rows.iter().map(|r| item_of(state, r)).collect())
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1337,7 +1364,7 @@ pub async fn trending_items(
     Ok(rank_trending(items, &signals, first))
 }
 
-/// The trending rounds' rows: [`items_by_keys`] on one catalogue read.
+/// The trending and suggested rounds' rows: [`items_by_keys`] on one catalogue read.
 struct KeysOnRead<'r> {
     state: &'r MarketplaceState,
     read: &'r mut CatalogueRead,
@@ -2767,10 +2794,10 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
-        // Two branches of the feed's own, besides the open-trade CTE's parts.
+        // Native trades split out Ethereum NFTs. Legacy primaries and the store add two more arms.
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts(&grouped),
+            3 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2790,12 +2817,8 @@ mod tests {
             FeedClock::unbounded(),
         );
         assert!(
-            native.sql.matches("UNION ALL").count()
-                == if native.sql.contains("unified_trades AS (") {
-                    trades_parts(&native_filters)
-                } else {
-                    0
-                }
+            native.sql.matches("UNION ALL").count() == 1 + trades_parts(&native_filters)
+                && native.sql.contains("n.wearable_id")
                 && !native.sql.contains("store"),
             "{}",
             native.sql
@@ -2860,6 +2883,7 @@ mod tests {
             rarity: "common".into(),
             category: "wearable".into(),
             wearable_category: None,
+            is_smart: false,
             emote_loop: None,
             gender: None,
             creator: String::new(),
@@ -2980,6 +3004,116 @@ mod tests {
             }
             Ok(rows)
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suggested_batches_stop_on_supply_or_graph_exhaustion() {
+        use super::super::neighbours::Scored;
+        use super::recommendations::{hydrate_suggested, suggested_tail_limit};
+        use tokio::time::Instant;
+
+        assert_eq!(suggested_tail_limit(12, 36, 12, 200), 0);
+        assert_eq!(suggested_tail_limit(12, 35, 0, 200), 0);
+        assert_eq!(suggested_tail_limit(12, 36, 0, 1), 14);
+        assert_eq!(suggested_tail_limit(40, 120, 0, 270), 556);
+        let budget = suggested_tail_limit(12, 36, 0, 200);
+        assert_eq!(budget, 640);
+        // The networks share each contract and item ID. The probe refuses
+        // a second lookup of any full key.
+        let scored: Vec<_> = (0..budget)
+            .map(|i| Scored {
+                network: if i % 2 == 0 { "matic" } else { "ethereum" }.into(),
+                id: format!("0xa-{}", i / 2),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        for (start, calls, count) in [(0, 1, 128), (127, 2, 513), (636, 2, 4), (640, 2, 0)] {
+            let available: HashSet<_> = scored[start..]
+                .iter()
+                .map(|s| {
+                    let (contract, item) = s.id.rsplit_once('-').unwrap();
+                    (s.network.clone(), contract.to_owned(), item.to_owned())
+                })
+                .collect();
+            let mut probe = Masked {
+                available: &available,
+                seen: HashSet::new(),
+                calls: 0,
+            };
+            let now = Instant::now();
+            let rows = hydrate_suggested(&scored, 36, &mut probe, Some(now))
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
+            assert_eq!(probe.calls, 0);
+            let end = now + std::time::Duration::from_millis(250);
+            let rows = hydrate_suggested(&scored, 36, &mut probe, Some(end))
+                .await
+                .unwrap();
+            assert_eq!(probe.calls, calls);
+            assert_eq!(rows.len(), count);
+            for s in &scored[start..start + count] {
+                assert!(rows.contains_key(&format!("{}:{}", s.network, s.id)));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suggested_tail_keeps_matches_at_the_deadline_but_propagates_a_late_error() {
+        use super::super::neighbours::Scored;
+        use super::recommendations::{HydrateKeys, hydrate_suggested};
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        struct Delayed {
+            first: bool,
+            delay: Duration,
+        }
+        impl HydrateKeys for Delayed {
+            type Error = ();
+            async fn hydrate(
+                &mut self,
+                keys: Vec<trending_sales::ItemKey>,
+            ) -> Result<Vec<UnifiedItem>, ()> {
+                if !self.first {
+                    return Err(());
+                }
+                self.first = false;
+                tokio::time::advance(self.delay).await;
+                Ok(vec![unified_item(&keys[0].1, &keys[0].2)])
+            }
+        }
+        let scored: Vec<_> = (0..129)
+            .map(|i| Scored {
+                network: "matic".into(),
+                id: format!("0xa-{i}"),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        let budget = Duration::from_millis(250);
+        let mut probe = Delayed {
+            first: true,
+            delay: budget,
+        };
+        let end = Some(Instant::now() + budget);
+        let rows = hydrate_suggested(&scored, 36, &mut probe, end)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let mut probe = Delayed {
+            first: true,
+            delay: Duration::ZERO,
+        };
+        let end = Some(Instant::now() + budget);
+        assert!(
+            hydrate_suggested(&scored, 36, &mut probe, end)
+                .await
+                .is_err()
+        );
     }
 
     /// Hydrating the trending keys in rounds (`TrendingRounds`) ranks what

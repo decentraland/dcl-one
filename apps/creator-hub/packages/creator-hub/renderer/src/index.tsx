@@ -18,6 +18,7 @@ import { TranslationProvider } from '/@/components/TranslationProvider';
 import { AuthProvider } from '/@/components/AuthProvider';
 import { PageViewTracker } from '/@/components/PageViewTracker';
 import { AiSharingUploader } from '/@/hooks/useAiSharingUploader';
+import { AiTurnEvents } from '/@/hooks/useAiTurnEvents';
 
 import { AiChatWindow } from '/@/components/AiChatWindow';
 import { ConsoleWindow } from '/@/components/ConsoleWindow';
@@ -41,7 +42,7 @@ import { Snackbar } from '/@/components/Snackbar';
 import { ScrollToTop } from '/@/components/ScrollToTop';
 import { AppErrorBoundary, RouteErrorBoundary } from '/@/components/ErrorBoundary';
 
-import { store } from '#store';
+import { startApp, store } from '#store';
 
 import '/@/themes';
 
@@ -113,6 +114,7 @@ if (isAiChatWindow || isConsoleWindow) {
     </React.StrictMode>,
   );
 } else {
+  void startApp();
   root.render(
     <React.StrictMode>
       <AppErrorBoundary name="app">
@@ -125,6 +127,7 @@ if (isAiChatWindow || isConsoleWindow) {
                 <PageViewTracker />
                 <AuthProvider>
                   <AiSharingUploader />
+                  <AiTurnEvents />
                   <RouteErrorBoundary>
                     <Routes>
                       <Route

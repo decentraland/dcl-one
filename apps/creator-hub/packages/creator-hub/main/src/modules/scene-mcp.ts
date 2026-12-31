@@ -60,16 +60,35 @@ export interface SceneMcpInfo {
 // outside access never touches the assistant, and so "revert turn" counts only its own edits.
 export type McpCaller = 'assistant' | 'external';
 
-// The project the tools operate on. Set when the editor opens a scene (and again when a turn
-// starts), cleared when it closes; a single editor window means one open project at a time.
+// The project the tools operate on. Set when the editor opens a scene, cleared when it closes;
+// a single editor window means one open project at a time.
 let currentProjectDir: string | null = null;
+// The scene of the last assistant turn. A turn outlives the editor it was started in, so the
+// assistant's tools work only while this is the open scene.
+let turnProjectDir: string | null = null;
+// That scene was closed after the turn started. The editor's undo history went with it.
+let turnSceneLeft = false;
 export function setSceneMcpProject(projectDir: string | null): void {
   // A running Explorer preview belongs to one scene; if the open project changed, tear the
   // gateway down so a later launch_preview starts fresh against the new scene.
   const running = gatewayProject();
   if (running !== null && running !== projectDir) void stopExplorerGateway();
-  if (projectDir !== currentProjectDir) log.info(`[MCP] scene tools now target ${projectDir}`);
+  if (projectDir !== currentProjectDir) {
+    log.info(`[MCP] scene tools now target ${projectDir}`);
+    if (currentProjectDir === turnProjectDir) turnSceneLeft = true;
+  }
   currentProjectDir = projectDir;
+}
+
+export const TURN_SCENE_CLOSED =
+  "The scene this turn works on isn't open in the editor any more, so nothing was read or changed. The user has to open it again before this tool can be used.";
+export const TURN_SCENE_CLOSED_ASK =
+  "The user has left the scene this turn works on, so they can't be asked now. Put the question in your reply: they will read it when they open the scene again.";
+
+// Whether the assistant's turn is without its scene: another one is open, or none. An agent
+// outside the Hub has no scene of its own and follows the open one.
+function turnSceneClosed(caller: McpCaller, turnScene = turnProjectDir): boolean {
+  return caller === 'assistant' && turnScene !== currentProjectDir;
 }
 
 export const DATA_LAYER_DOWN =
@@ -205,7 +224,9 @@ const MUTATION_UNDO_COST: Record<string, number> = {
 // so once there are any, undoing the turn's N steps would undo theirs instead.
 let turnMutations = 0;
 let externalMutationsSinceTurn = 0;
-export function resetTurnMutations(): void {
+export function startSceneTurn(projectDir: string): void {
+  turnProjectDir = projectDir;
+  turnSceneLeft = false;
   turnMutations = 0;
   externalMutationsSinceTurn = 0;
 }
@@ -225,10 +246,15 @@ function requestSceneOp(
 ): Promise<SceneOpOutcome> {
   // Fail fast instead of sending the op to an editor that has left the scene (it would wait
   // out SCENE_OP_TIMEOUT_MS, or worse, land on whatever the editor shows next).
+  const turnScene = turnProjectDir;
+  if (turnSceneClosed(caller, turnScene))
+    return Promise.resolve({ ok: false, payload: TURN_SCENE_CLOSED });
   if (currentProjectDir === null)
     return Promise.resolve({ ok: false, payload: 'No scene is open.' });
   const run = sceneOpChain
     .then(async () => {
+      // The open scene can change while the op waits its turn.
+      if (turnSceneClosed(caller, turnScene)) return { ok: false, payload: TURN_SCENE_CLOSED };
       // One line per hop outcome, so a QA main.log tells "the editor never answered" (main's
       // timeout) from "the inspector never answered" (the renderer's SceneRpc timeout text).
       const startedAt = Date.now();
@@ -261,11 +287,17 @@ function requestSceneOp(
 
 // Revert an AI turn's scene-graph changes by undoing `count` steps (serialized like any op).
 // Refused ('blocked') once an outside agent has edited since the turn started: its edits sit
-// on the same undo stack, so undoing N steps would remove them instead of the turn's.
+// on the same undo stack, so undoing N steps would remove them instead of the turn's. Refused
+// ('scene_closed') too once the turn's scene was closed: the steps on the stack are not its own.
 export async function revertTurn(count: number): Promise<AiRevertResult> {
+  const turnScene = turnProjectDir;
+  const closed = () => turnSceneLeft || turnSceneClosed('assistant', turnScene);
+  if (closed()) return 'scene_closed';
   if (externalMutationsSinceTurn > 0) return 'blocked';
   for (let i = 0; i < count; i++) {
     const res = await requestSceneOp('undo', {});
+    // The scene can be closed between two steps, or while one waits.
+    if (closed()) return 'scene_closed';
     if (!res.ok) break; // nothing left to undo, or the editor went away
   }
   return 'reverted';
@@ -390,6 +422,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       },
     },
     async ({ question, options, multiSelect, allowOther }) => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED_ASK);
       const opts = options ?? [];
       const answer = await requestUserPrompt({
         question,
@@ -413,6 +446,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       inputSchema: {},
     },
     async () => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       if (currentProjectDir === null) return fail('No scene is open.');
       if (dataLayerDown()) return fail(DATA_LAYER_DOWN);
       try {
@@ -432,6 +466,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       inputSchema: {},
     },
     async () => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       if (currentProjectDir === null) return fail('No scene is open.');
       if (dataLayerDown()) return fail(DATA_LAYER_DOWN);
       try {
@@ -557,6 +592,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       },
     },
     async ({ entity }) => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       if (currentProjectDir === null) return fail('No scene is open.');
       if (dataLayerDown()) return fail(DATA_LAYER_DOWN);
       try {
@@ -581,6 +617,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       },
     },
     async ({ width, height }) => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       if (dataLayerDown()) return fail(DATA_LAYER_DOWN);
       const dataUrl = await requestEditorScreenshot(
         Math.round(width ?? 1280),
@@ -739,6 +776,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       inputSchema: {},
     },
     async () => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       if (currentProjectDir === null) return fail('No scene is open.');
       try {
         return ok(await launchPreview(currentProjectDir));
@@ -757,6 +795,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       inputSchema: {},
     },
     async () => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       try {
         return ok(await previewStatus());
       } catch (e) {
@@ -773,6 +812,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       inputSchema: {},
     },
     async () => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       try {
         await stopPreview();
         return ok({ ok: true });
@@ -797,6 +837,7 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       },
     },
     async ({ tool, arguments: args }) => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       try {
         return formatExplorerResult(await callExplorerTool(tool, args ?? {}));
       } catch (e) {
@@ -863,7 +904,11 @@ function jsonSchemaToZodShape(schema: unknown): ZodRawShape {
   return shape;
 }
 
-function registerOneExplorerTool(server: McpServer, tool: ExplorerTool): RegisteredTool {
+function registerOneExplorerTool(
+  server: McpServer,
+  caller: McpCaller,
+  tool: ExplorerTool,
+): RegisteredTool {
   return server.registerTool(
     `explorer_${tool.name}`,
     {
@@ -872,6 +917,7 @@ function registerOneExplorerTool(server: McpServer, tool: ExplorerTool): Registe
       inputSchema: jsonSchemaToZodShape(tool.inputSchema),
     },
     async (args: Record<string, unknown>) => {
+      if (turnSceneClosed(caller)) return fail(TURN_SCENE_CLOSED);
       try {
         return formatExplorerResult(await callExplorerTool(tool.name, args ?? {}));
       } catch (e) {
@@ -910,7 +956,10 @@ function syncSessionExplorerTools(session: Session): void {
   }
   for (const [name, tool] of desired) {
     if (!session.explorerHandles.has(name)) {
-      session.explorerHandles.set(name, registerOneExplorerTool(session.server, tool));
+      session.explorerHandles.set(
+        name,
+        registerOneExplorerTool(session.server, session.caller, tool),
+      );
     }
   }
 }
@@ -929,6 +978,18 @@ const ASSISTANT_TOKEN = randomBytes(24).toString('hex');
 // and is replaced each time access is granted again, so turning access off revokes every copy
 // that was handed out (on disk, pasted into an agent's config) without touching the assistant.
 let externalToken: string | null = null;
+
+export interface ExternalMcpClient {
+  name: string;
+  version: string;
+}
+
+// A listener, not an import of the analytics module: the assistant manifest script loads this
+// file in plain Node, where analytics cannot run.
+let externalClientListener: ((client: ExternalMcpClient) => void) | null = null;
+export function onExternalMcpClientConnected(listener: (client: ExternalMcpClient) => void): void {
+  externalClientListener = listener;
+}
 
 // Constant-time, so response timing can't be used to guess a token byte by byte.
 function matchesToken(authorization: string, token: string): boolean {
@@ -977,7 +1038,7 @@ function buildSessionServer(caller: McpCaller): {
   registerTools(server, caller);
   const explorerHandles = new Map<string, RegisteredTool>();
   for (const tool of explorerTools()) {
-    explorerHandles.set(tool.name, registerOneExplorerTool(server, tool));
+    explorerHandles.set(tool.name, registerOneExplorerTool(server, caller, tool));
   }
   return { server, explorerHandles };
 }
@@ -1108,6 +1169,7 @@ export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
                   sessions.set(sid, session);
                   // Reconcile against the latest tool set in case a preview started during init.
                   syncSessionExplorerTools(session);
+                  if (caller === 'external') externalClientListener?.(parsed.params.clientInfo);
                 },
               });
               transport.onclose = () => {

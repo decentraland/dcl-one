@@ -184,6 +184,18 @@ describe('AI chat panel account actions', () => {
       expect(props.onSend).not.toHaveBeenCalled();
     });
 
+    it('should not sign out while a turn runs in another scene', () => {
+      const signOut = vi.spyOn(ai, 'signOutCli').mockResolvedValue();
+      const props = renderWith({});
+      rerenderWith({ ...props, busyElsewhere: true });
+
+      type('/logout');
+      fireEvent.click(screen.getByRole('button', { name: 'editor.ai.new_chat' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /editor\.ai\.account\.sign_out/ }));
+
+      expect(signOut).not.toHaveBeenCalled();
+    });
+
     it('should show why the sign-out failed', async () => {
       vi.spyOn(ai, 'signOutCli').mockRejectedValue(new Error('claude sign-out timed out'));
       renderWith({});
