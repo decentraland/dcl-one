@@ -6,6 +6,7 @@
 
   ?mode=...  is passed on to app.html (see there).
   ?fill=1    the frame fills the page, with no border.
+  ?busy=<ms> the page answers nothing for that long before it mounts the frame.
   ?probe=<url>  mounts <url> instead, a frame of another origin: this page then answers the
   console itself and reports what the frame posts, to show that input is refused to it.
 -->
@@ -25,6 +26,8 @@
     const params = new URLSearchParams(location.search)
     const frame = document.getElementById('app')
     const probe = params.get('probe')
+    const free = Date.now() + Number(params.get('busy') ?? 0)
+    while (Date.now() < free);
     if (params.get('fill') === '1') frame.className = 'fill'
     frame.src = probe || `app.html${location.search}`
     // the web client's shell focuses the app when it has loaded

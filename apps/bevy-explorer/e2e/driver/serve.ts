@@ -127,7 +127,7 @@ export interface StaticServer {
   close(): Promise<void>
 }
 
-async function serveFile(root: string, origin: () => string, request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function serveFile(root: string, origin: () => string, onFile: (file: string) => void, request: IncomingMessage, response: ServerResponse): Promise<void> {
   for (const [name, value] of Object.entries(headersFor(request.url ?? '/'))) response.setHeader(name, value)
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD' }).end()
@@ -172,19 +172,20 @@ async function serveFile(root: string, origin: () => string, request: IncomingMe
   // A read that fails (the file gone since the stat, unreadable) or a client that goes away ends
   // both streams, where `pipe` would leave the descriptor open and the error uncaught.
   pipeline(createReadStream(file), response, () => {})
+  onFile(path.relative(root, file).split(path.sep).join('/'))
 }
 
 /** Serve `root` on loopback, at `http://localhost:<port>/` (port 0 picks a free one). The page's
  *  host is `localhost`, not `127.0.0.1`: the services' CORS allowlists (events, places) admit
  *  `http://localhost:<port>` to the preflight of a signed read, and not `127.0.0.1`. It listens on
  *  both loopback addresses `localhost` can resolve to, `127.0.0.1` and `[::1]`, so the browser
- *  cannot reach another process on the other one. */
-export async function serveWebApp(root: string, port: number): Promise<StaticServer> {
+ *  cannot reach another process on the other one. `onFile` hears of each file the page was given. */
+export async function serveWebApp(root: string, port: number, onFile: (file: string) => void = () => {}): Promise<StaticServer> {
   const absoluteRoot = path.resolve(root)
   // the origin the realm document names: known once the server listens, before any request comes
   let origin = ''
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
-    serveFile(absoluteRoot, () => origin, request, response).catch(() => {
+    serveFile(absoluteRoot, () => origin, onFile, request, response).catch(() => {
       if (!response.headersSent) response.writeHead(500)
       response.end()
     })

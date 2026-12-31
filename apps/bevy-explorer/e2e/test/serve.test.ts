@@ -37,6 +37,17 @@ describe('serveWebApp', () => {
     assert.equal((await fetch(server.url)).status, 200)
   })
 
+  test('it tells of each file the page was given, and of none that is not there', async () => {
+    const given: string[] = []
+    const listening = await serveWebApp(dir, 0, (file) => given.push(file))
+    try {
+      for (const url of ['engine/engine.js?v=1', 'engine/none.js']) await (await fetch(new URL(url, listening.url))).arrayBuffer()
+    } finally {
+      await listening.close()
+    }
+    assert.deepEqual(given, ['engine/engine.js'])
+  })
+
   test('both loopback addresses localhost resolves to answer, so no other process takes one', async () => {
     assert.equal((await fetch(`http://127.0.0.1:${server.port}/`)).status, 200)
     const v6 = await fetch(`http://[::1]:${server.port}/`).catch(() => null)

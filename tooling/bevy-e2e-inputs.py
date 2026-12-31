@@ -37,9 +37,9 @@ RUNS_PATH = 'actions/workflows/bevy-explorer-ci.yml/runs'
 SHA = re.compile(r'[0-9a-f]{40}')
 WEB_ARTIFACT = re.compile(r'bevy-explorer-web-[0-9a-f]{40}')
 
-# What the workflow's `pull_request` trigger lists for the suite's own checks: the suite, the
-# workflow and its tooling.
-SUITE_PATHS = ('apps/bevy-explorer/e2e/', '.github/workflows/bevy-explorer-e2e.yml', 'tooling/bevy-e2e-', 'tooling/tests/test_bevy_e2e_')
+# What the workflow's `pull_request` trigger lists for the suite's own checks: the suite, the driver
+# it loads, the workflow and its tooling.
+SUITE_PATHS = ('apps/bevy-explorer/e2e/', 'rendering/bevy-explorer/source/local-harness/web-driver/', '.github/workflows/bevy-explorer-e2e.yml', 'tooling/bevy-e2e-', 'tooling/tests/test_bevy_e2e_')
 # The label a maintainer puts on a pull request whose code may run the scenarios. The workflow's
 # concurrency group names it too.
 RUN_LABEL = 'ci:e2e'

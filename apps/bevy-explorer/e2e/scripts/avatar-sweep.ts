@@ -141,7 +141,7 @@ interface PerformanceReply {
 }
 
 let server: StaticServer | undefined
-const { launch } = await webDriverModule()
+const { isClientGone, launch } = await webDriverModule()
 let base = values.url
 if (base == null) {
   server = await serveWebApp(values['web-app'], appPort)
@@ -167,7 +167,10 @@ async function run<T>(line: string): Promise<T> {
 async function until<T>(what: string, timeoutMs: number, probe: () => Promise<T | undefined>): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const value = await probe().catch(() => undefined)
+    const value = await probe().catch((error: Error) => {
+      if (isClientGone(error.message)) throw error
+      return undefined
+    })
     if (value !== undefined) return value
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await sleep(POLL_MS)

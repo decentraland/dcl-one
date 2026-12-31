@@ -41,6 +41,9 @@ Open and follow the linked instructions when the case applies:
   fixes a connection problem, a decision record, a bug report):
   [validate-multiplayer-claim](.claude/skills/validate-multiplayer-claim/SKILL.md).
 
+To see, reproduce, check or profile something in the running web Explorer, on the live page or
+a build, use [explorer-debug](.claude/skills/explorer-debug/SKILL.md).
+
 ## Design feasibility
 
 - Before planning or implementing runtime features, resource policies or architecture

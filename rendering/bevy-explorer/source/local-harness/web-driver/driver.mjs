@@ -24,7 +24,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -36,6 +36,10 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const CLOSE_TIMEOUT_MS = 5_000;
 const POLL_MS = 100;
 const PRESENT_TIMEOUT_MS = 5_000;
+/** How long after a frame went away the news of a crash may come. */
+const CRASH_NEWS_MS = 2_000;
+/** How long Chrome takes to name the workers that a worker started. */
+const NESTED_WORKERS_MS = 300;
 /** A frame's viewport, as JSON. */
 const VIEWPORT = 'JSON.stringify([window.innerWidth, window.innerHeight])';
 /** Resolves with true once the frame has run two animation frames. */
@@ -51,8 +55,19 @@ const FRAME_TARGETS = new Set(['page', 'iframe']);
 // What a console command fails with when the document it runs in is replaced or closed before it
 // answers, as a click that loads the page again does.
 export const APP_GONE = 'the app frame went away before it answered: its document was replaced or closed';
+/** What a command, or the wait for the page, fails with once the page or the app frame crashed. */
+export const PAGE_CRASHED = 'the page crashed';
+const BROWSER_EXITED = 'Chrome exited';
+const DRIVER_CLOSED = 'the driver is closed';
+/** Whether a command failed with this `message` because the client is gone, so no later one can
+ *  answer: the page crashed, or the browser exited or was closed. */
+export function isClientGone(message) {
+  return message === PAGE_CRASHED || message === DRIVER_CLOSED || message.startsWith(BROWSER_EXITED);
+}
+// What a call fails with when its target goes away first: Chrome leaves such a call unanswered.
+const TARGET_GONE = 'the target went away';
 // How Chrome answers a call into a context that has just been destroyed.
-const CONTEXT_GONE = /context was destroyed|target navigated or closed|cannot find context/i;
+const CONTEXT_GONE = /context was destroyed|target navigated or closed|cannot find context|the target went away/i;
 
 // Chrome as the benchmark runner finds it (local-harness/benchmark/src/chrome.rs `find`).
 function chromeCandidates(env) {
@@ -86,6 +101,15 @@ const CONSOLE_KEEP = 300;
 
 /** A console argument as text: a primitive's value, else what DevTools would show. */
 const argumentText = (arg) => (arg.value !== undefined ? String(arg.value) : (arg.description ?? arg.type));
+
+/** A console call as text, without its colours: each `%c` in the first argument takes the next of
+ *  the others as its style. */
+function consoleText([first, ...others]) {
+  if (first === undefined) return '';
+  const text = argumentText(first);
+  const plain = first.type === 'string' ? text.replace(/%c/g, (mark) => (others.shift() === undefined ? mark : '')) : text;
+  return [plain, ...others.map(argumentText)].join(' ');
+}
 
 /** The Chrome to run: `CHROME_PATH` when set (null when nothing is there, as the benchmark
  *  runner refuses it rather than choosing another), else the first install it knows of. */
@@ -218,6 +242,12 @@ const debug = process.env.DCL_WEB_DRIVER_DEBUG
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Wait for every one of `promises`, then fail as the first that failed. */
+async function all(promises) {
+  const failed = (await Promise.allSettled(promises)).find(({ status }) => status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
 // Whether two [width, height] pairs are equal.
 function sameSize(a, b) {
   return a[0] === b[0] && a[1] === b[1];
@@ -243,6 +273,8 @@ async function within(promise, ms, message) {
 class Pipe {
   #next = 1;
   #pending = new Map();
+  // who waits for an event of the browser itself, by its method
+  #awaited = new Map();
   #failure = null;
 
   constructor(output, input, onEvent) {
@@ -275,8 +307,17 @@ class Pipe {
       if (message.error) call.reject(new Error(`${call.method}: ${message.error.message}`));
       else call.resolve(message.result ?? {});
     } else if (message.method) {
+      const waiter = this.#awaited.get(message.method);
+      this.#awaited.delete(message.method);
+      waiter?.resolve(message.params);
       onEvent(message);
     }
+  }
+
+  /** The next event of that method. */
+  event(method) {
+    if (this.#failure) return Promise.reject(this.#failure);
+    return new Promise((resolve, reject) => this.#awaited.set(method, { resolve, reject }));
   }
 
   send(method, params = {}, sessionId) {
@@ -285,19 +326,30 @@ class Pipe {
     const message = { id, method, params };
     if (sessionId) message.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { method, resolve, reject });
+      this.#pending.set(id, { method, sessionId, resolve, reject });
       this.output.write(`${JSON.stringify(message)}\0`, (error) => {
         if (error && this.#pending.delete(id)) reject(error);
       });
     });
   }
 
+  /** Reject what waits for an answer from one session. */
+  drop(sessionId, reason) {
+    for (const [id, call] of this.#pending) {
+      if (call.sessionId !== sessionId) continue;
+      this.#pending.delete(id);
+      call.reject(new Error(reason));
+    }
+  }
+
   /** Chrome is gone: reject what waits for it, and everything after. */
   fail(error) {
     if (this.#failure) return;
     this.#failure = error;
-    for (const call of this.#pending.values()) call.reject(error);
-    this.#pending.clear();
+    for (const waiting of [this.#pending, this.#awaited]) {
+      for (const call of waiting.values()) call.reject(error);
+      waiting.clear();
+    }
   }
 }
 
@@ -311,6 +363,8 @@ class Driver {
   #stderr = [];
   #sessions = new Map();
   #contexts = new Map();
+  // how many contexts of the page's origin were made so far
+  #documents = 0;
   // what waits for a context to go away, by the context's key
   #ends = new Map();
   #page = null;
@@ -325,10 +379,17 @@ class Driver {
   #secrets = new Set();
   #queue = Promise.resolve();
   #closing = null;
+  #onMessage;
+  #onTraceUsage = () => {};
+  // the workers the frames started, by target: detached once they run
+  #workers = new Set();
+  // the workers that a worker started, by its session, while liveObjects looks for them
+  #nested = new Map();
   /** Chrome's own name and version, once launched, e.g. `Chrome/156.0.8078.48`. */
   product = '';
 
-  constructor(proc, profile, keepProfile, url) {
+  constructor(proc, profile, keepProfile, url, onMessage) {
+    this.#onMessage = onMessage;
     this.#proc = proc;
     this.#profile = profile;
     this.#keepProfile = keepProfile;
@@ -350,6 +411,7 @@ class Driver {
     this.#exit = new Promise((resolve) => {
       const done = (info) => {
         this.#pipe.fail(new Error(this.#goneMessage(info)));
+        if (!this.#closing) this.#log(undefined, 'crash', this.#goneMessage(info));
         resolve(info);
       };
       proc.on('error', (error) => done({ error }));
@@ -357,15 +419,79 @@ class Driver {
     });
   }
 
+  /** Chrome's own process. */
+  get pid() {
+    return this.#proc.pid;
+  }
+
+  /** Chrome's processes, each `{ id, type, cpuTime }`: `browser`, `renderer`, `GPU` and helpers. */
+  async processes() {
+    const { processInfo } = await this.#pipe.send('SystemInfo.getProcessInfo');
+    return processInfo;
+  }
+
+  /** What the page is drawn with: the GPU as Chrome names it, and the page's size and pixel ratio. */
+  async display() {
+    const { gpu } = await this.#pipe.send('SystemInfo.getInfo');
+    const expression = '({ width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio })';
+    const { result } = await this.#send('Runtime.evaluate', { expression, returnByValue: true }, this.#page);
+    return { gpu: gpu.auxAttributes?.glRenderer || gpu.devices[0]?.deviceString || 'unknown', ...result.value };
+  }
+
+  /** Record a Chrome trace of every process. `mark` puts a named moment in it, on its own clock, and
+   *  `end` writes it to `file` as gzipped JSON and tells whether Chrome dropped a part of it. Its
+   *  start holds the page still for about a second. It ends by itself at `endsAt` of its room, of
+   *  which a busy page fills 2 % a second: a later mark is not in it. Chrome needs over a minute to convert 512 MiB, and four
+   *  times as long for twice as much. A trace holds addresses and may hold credentials. */
+  async trace(categories, { roomMiB = 512, endsAt = 0.9 } = {}) {
+    const traceConfig = { includedCategories: categories, excludedCategories: ['*'], recordMode: 'recordUntilFull', traceBufferSizeInKb: roomMiB * 1024 };
+    let ended;
+    const stop = () =>
+      (ended ??= (async () => {
+        const complete = this.#pipe.event('Tracing.tracingComplete');
+        // Chrome gone fails both, and only one is waited for first
+        complete.catch(() => {});
+        await this.#pipe.send('Tracing.end');
+        return complete;
+      })());
+    // a full buffer drops the marks first: their thread hands them over late
+    this.#onTraceUsage = (share) => {
+      if (share > endsAt) stop().catch(() => {});
+    };
+    await this.#pipe.send('Tracing.start', { traceConfig, bufferUsageReportingInterval: 500, transferMode: 'ReturnAsStream', streamCompression: 'gzip' });
+    return {
+      mark: async (name) => {
+        if (!ended) await this.#pipe.send('Tracing.recordClockSyncMarker', { syncId: name });
+      },
+      end: async (file) => {
+        const { stream, dataLossOccurred } = await stop();
+        const output = await open(file, 'w', 0o600);
+        try {
+          for (let eof = false; !eof; ) {
+            const part = await this.#pipe.send('IO.read', { handle: stream, size: 8 * 1024 * 1024 });
+            await output.write(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'));
+            eof = part.eof;
+          }
+        } finally {
+          await output.close();
+          await this.#pipe.send('IO.close', { handle: stream }).catch(() => {});
+        }
+        return { lost: dataLossOccurred };
+      }
+    };
+  }
+
   #goneMessage({ error, code, signal } = {}) {
     if (error) return `could not start Chrome: ${error.message}`;
     const tail = this.#stderr.length ? `\n${this.#stderr.slice(-8).join('\n')}` : '';
-    return `Chrome exited (${signal ?? `code ${code}`}) before it was done${tail}`;
+    return `${BROWSER_EXITED} (${signal ?? `code ${code}`}) before it was done${tail}`;
   }
 
   // --- the browser ---
 
   #send(method, params, session) {
+    // Chrome does not answer a crashed target's calls
+    if (session?.crashed) return Promise.reject(new Error(PAGE_CRASHED));
     return this.#pipe.send(method, params, session?.id);
   }
 
@@ -389,6 +515,93 @@ class Driver {
     if (errorText) throw new Error(`could not open ${this.url}: ${errorText}`);
   }
 
+  /** What `cdp` can ask by its id: the page, frames and workers, nested ones too. */
+  async targets() {
+    const { targetInfos } = await this.#pipe.send('Target.getTargets', { filter: [{}] });
+    const ofThePage = ({ type, url }) => (FRAME_TARGETS.has(type) || type.endsWith('worker')) && !/^chrome/.test(url);
+    return targetInfos.filter(ofThePage).map(({ targetId, type, title, url }) => ({ id: targetId, type, title, url: this.#redactSecrets(url) }));
+  }
+
+  /** One command of the DevTools protocol, and its answer. `target` is `page`, `app` (the frame with the
+   *  console), `browser`, or an id from `targets()`. Settings made on the first three last, while one
+   *  with an id is attached to for this command only. */
+  async cdp(method, params = {}, { target = 'page', timeout = 30_000 } = {}) {
+    const late = () => `${method} did not finish within ${timeout} ms`;
+    if (target === 'browser') return within(this.#pipe.send(method, params), timeout, late);
+    if (target === 'page') return within(this.#send(method, params, this.#page), timeout, late);
+    if (target === 'app') {
+      const app = await within(this.#findApp({ startScreen: true }), timeout, late);
+      if (!app) throw new Error(this.#isCrashed ? PAGE_CRASHED : 'the app frame is not up');
+      // its session can be the page's too
+      const inside = method === 'Runtime.evaluate' ? { contextId: app.id, ...params } : params;
+      return within(this.#send(method, inside, app.session), timeout, late);
+    }
+    const { sessionId } = await this.#pipe.send('Target.attachToTarget', { targetId: target, flatten: true });
+    try {
+      return await within(this.#pipe.send(method, params, sessionId), timeout, late);
+    } finally {
+      await this.#pipe.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    }
+  }
+
+  /** Read every live object of some classes in the page's workers, nested ones too. `reads` gives, by
+   *  class, the source of the function that reads one, and `values` what they returned, by class.
+   *  Chrome collects each worker's garbage first. An object that was destroyed and is still referred
+   *  to is live. A worker that does not answer within `timeout`, as a thread that waits for work does
+   *  not, is counted in `silent`. */
+  async liveObjects(reads, { timeout = 3_000 } = {}) {
+    const values = Object.fromEntries(Object.keys(reads).map((type) => [type, []]));
+    let silent = 0;
+    const visit = async (targetId) => {
+      // a worker that ended can't be attached to
+      const attached = await this.#pipe.send('Target.attachToTarget', { targetId, flatten: true }).catch(() => {});
+      if (!attached) return void this.#workers.delete(targetId);
+      const { sessionId } = attached;
+      const nested = [];
+      this.#nested.set(sessionId, nested);
+      try {
+        // a blocked worker may answer neither this nor the count
+        const naming = this.#pipe.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+        naming.catch(() => {});
+        await sleep(NESTED_WORKERS_MS);
+        const inside = nested.filter(({ targetInfo }) => targetInfo.type === 'worker').map(({ targetInfo }) => visit(targetInfo.targetId));
+        const counting = async () => {
+          const found = this.#liveObjectsIn(sessionId, reads);
+          found.catch(() => {});
+          const answer = await Promise.race([found, sleep(timeout)]);
+          if (!answer) silent++;
+          for (const [type, objects] of answer ?? []) values[type].push(...objects);
+        };
+        await all([...inside, counting()]);
+      } catch (error) {
+        // one that ended while it was read has nothing left to count
+        if (await this.#pipe.send('Target.getTargetInfo', { targetId }).catch(() => {})) throw error;
+      } finally {
+        this.#nested.delete(sessionId);
+        await this.#pipe.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+      }
+    };
+    await all([...this.#workers].map(visit));
+    return { values, silent };
+  }
+
+  async #liveObjectsIn(sessionId, reads) {
+    const send = (method, params) => this.#pipe.send(method, params, sessionId);
+    const found = [];
+    for (const [type, read] of Object.entries(reads)) {
+      const { result } = await send('Runtime.evaluate', { expression: `globalThis.${type}?.prototype` });
+      if (!result.objectId) continue;
+      const { objects } = await send('Runtime.queryObjects', { prototypeObjectId: result.objectId });
+      const functionDeclaration = `function () { return this.map(${read}); }`;
+      const answer = await send('Runtime.callFunctionOn', { objectId: objects.objectId, functionDeclaration, returnByValue: true });
+      if (answer.exceptionDetails) throw new Error(`${read} failed on a ${type}: ${answer.exceptionDetails.exception?.description}`);
+      found.push([type, answer.result.value]);
+      // the list itself would keep them alive
+      await send('Runtime.releaseObject', { objectId: objects.objectId });
+    }
+    return found;
+  }
+
   // What every frame target gets: its execution contexts tracked, the binding installed, the
   // frames it opens attached (and held until they are set up the same way).
   async #setUp(session) {
@@ -407,20 +620,27 @@ class Driver {
 
   #onEvent({ method, params, sessionId }) {
     switch (method) {
+      case 'Tracing.bufferUsage':
+        this.#onTraceUsage(params.percentFull);
+        break;
       case 'Target.attachedToTarget':
         // only the frames' sessions report what they attach; the page's own attach is explicit
-        if (sessionId) this.#attached(sessionId, params);
+        if (this.#nested.has(sessionId)) this.#nested.get(sessionId).push(params);
+        else if (sessionId) this.#attached(sessionId, params);
         break;
       case 'Target.detachedFromTarget':
         this.#sessions.delete(params.sessionId);
-        for (const [key, context] of this.#contexts) {
-          if (context.session.id === params.sessionId) this.#forget(key);
-        }
+        this.#forgetSession(params.sessionId);
+        this.#pipe.drop(params.sessionId, TARGET_GONE);
         break;
       case 'Runtime.executionContextCreated': {
         const session = this.#sessions.get(sessionId);
         const { id, origin, auxData = {} } = params.context;
         if (session) {
+          if (origin === this.#origin) {
+            session.app = true;
+            this.#documents++;
+          }
           this.#contexts.set(`${sessionId}:${id}`, {
             session,
             id,
@@ -435,12 +655,10 @@ class Driver {
         this.#forget(`${sessionId}:${params.executionContextId}`);
         break;
       case 'Runtime.executionContextsCleared':
-        for (const [key, context] of this.#contexts) {
-          if (context.session.id === sessionId) this.#forget(key);
-        }
+        this.#forgetSession(sessionId);
         break;
       case 'Runtime.consoleAPICalled':
-        this.#log(sessionId, params.type, params.args.map(argumentText).join(' '));
+        this.#log(sessionId, params.type, consoleText(params.args));
         break;
       case 'Runtime.exceptionThrown': {
         const details = params.exceptionDetails;
@@ -453,6 +671,8 @@ class Driver {
         break;
       }
       case 'Inspector.targetCrashed':
+        // marked first: who hears of it may ask the client whether it went too
+        this.#crashed(sessionId);
         this.#log(sessionId, 'crash', 'the target crashed');
         break;
       case 'Runtime.bindingCalled': {
@@ -465,6 +685,29 @@ class Driver {
         break;
       }
     }
+  }
+
+  #crashed(sessionId) {
+    const session = this.#sessions.get(sessionId);
+    if (!session) return;
+    session.crashed = true;
+    this.#forgetSession(sessionId, PAGE_CRASHED);
+    this.#pipe.drop(sessionId, PAGE_CRASHED);
+  }
+
+  // Whether the page, or a frame of its origin, is up but crashed. A frame of another origin (a
+  // video's) may crash without taking the client with it.
+  get #isCrashed() {
+    return [...this.#sessions.values()].some((session) => session.crashed && (session === this.#page || session.app));
+  }
+
+  // Whether a frame that has just gone went in a crash: Chrome says so after it says that the
+  // frame went. A new document says that it did not.
+  async #wentInCrash() {
+    const documents = this.#documents;
+    const deadline = Date.now() + CRASH_NEWS_MS;
+    while (!this.#isCrashed && this.#documents === documents && Date.now() < deadline) await sleep(POLL_MS);
+    return this.#isCrashed;
   }
 
   #attached(parentId, { sessionId, targetInfo, waitingForDebugger }) {
@@ -486,6 +729,7 @@ class Driver {
       // a target held at start runs only now, whether or not it was set up
       if (waitingForDebugger) await this.#send('Runtime.runIfWaitingForDebugger', {}, session).catch(() => {});
       if (!frames) {
+        if (session.type === 'worker') this.#workers.add(session.targetId);
         await this.#pipe.send('Target.detachFromTarget', { sessionId }).catch(() => {});
         this.#sessions.delete(sessionId);
       }
@@ -507,8 +751,10 @@ class Driver {
 
   #log(sessionId, kind, text) {
     const target = this.#sessions.get(sessionId)?.type ?? 'page';
-    this.#console.push({ at: Date.now(), target, kind, text: this.#redactSecrets(String(text)).slice(0, 2000) });
+    const message = { at: Date.now(), target, kind, text: this.#redactSecrets(String(text)).slice(0, 2000) };
+    this.#console.push(message);
     if (this.#console.length > CONSOLE_KEEP) this.#console.splice(0, this.#console.length - CONSOLE_KEEP);
+    this.#onMessage?.({ ...message });
   }
 
   /** What the page said so far, every frame's: `console.*` calls, uncaught exceptions and the
@@ -518,9 +764,14 @@ class Driver {
     return this.#console.map((message) => ({ ...message }));
   }
 
-  /** The page as a JPEG, for a boot that does not become ready. */
-  async screenshot() {
-    const { data } = await this.#send('Page.captureScreenshot', { format: 'jpeg', quality: 80 }, this.#page);
+  /** The page as a JPEG, in the screen's pixels or, with `pageSize`, in the page's own. */
+  async screenshot({ pageSize = false } = {}) {
+    let clip;
+    if (pageSize) {
+      const { width, height, pixelRatio } = await this.display();
+      clip = { x: 0, y: 0, width, height, scale: 1 / pixelRatio };
+    }
+    const { data } = await this.#send('Page.captureScreenshot', { format: 'jpeg', quality: 80, clip }, this.#page);
     return Buffer.from(data, 'base64');
   }
 
@@ -576,24 +827,31 @@ class Driver {
 
   // --- the app frame: ready and console commands ---
 
-  #forget(key) {
+  #forget(key, reason = APP_GONE) {
     this.#contexts.delete(key);
     const ends = this.#ends.get(key);
     this.#ends.delete(key);
-    for (const end of ends ?? []) end();
+    for (const end of ends ?? []) end(reason);
   }
 
-  // A rejection with APP_GONE once `context` goes away. Chrome may never answer a call into an
-  // out-of-process frame whose target detaches, so a command must not wait on that answer alone.
+  #forgetSession(sessionId, reason) {
+    for (const [key, context] of this.#contexts) {
+      if (context.session.id === sessionId) this.#forget(key, reason);
+    }
+  }
+
+  // A rejection with APP_GONE, or PAGE_CRASHED, once `context` goes away. Chrome may never answer a
+  // call into an out-of-process frame whose target detaches, so a command must not wait on that
+  // answer alone.
   #gone(context) {
     const key = `${context.session.id}:${context.id}`;
     let end;
     const promise = new Promise((_, reject) => {
-      end = () => reject(new Error(APP_GONE));
+      end = (reason) => reject(new Error(reason));
     });
     promise.catch(() => {});
     if (!this.#contexts.has(key)) {
-      end();
+      end(context.session.crashed ? PAGE_CRASHED : APP_GONE);
       return { promise, cancel: () => {} };
     }
     if (!this.#ends.has(key)) this.#ends.set(key, new Set());
@@ -630,7 +888,7 @@ class Driver {
    *  `window.__dclTrustedInput`, and the page has drawn that document (`#presented`): input
    *  can then be aimed at it. With `startScreen`, the page's own commands
    *  (`window.__dclPageCommands`) do in place of the console, so `/hud_login` can run before the
-   *  engine starts. */
+   *  engine starts. Rejects with PAGE_CRASHED at once when the page has crashed. */
   async ready({ timeout = DEFAULT_TIMEOUT_MS, startScreen = false } = {}) {
     const deadline = Date.now() + timeout;
     const exited = this.#exit.then((info) => {
@@ -638,7 +896,9 @@ class Driver {
     });
     exited.catch(() => {});
     for (;;) {
-      const app = await Promise.race([this.#findApp({ startScreen }), exited]);
+      // a frame that is up but busy, or gone, may not answer in time
+      const found = within(this.#findApp({ startScreen }), Math.max(1, deadline - Date.now()), () => 'no answer').catch(() => null);
+      const app = await Promise.race([found, exited]);
       if (app) {
         const left = Math.max(1, deadline - Date.now());
         await within(
@@ -648,6 +908,7 @@ class Driver {
         );
         return;
       }
+      if (this.#isCrashed) throw new Error(PAGE_CRASHED);
       if (Date.now() >= deadline) {
         const seen = [...this.#contexts.values()]
           .filter((context) => context.isDefault)
@@ -701,6 +962,8 @@ class Driver {
         Math.max(1, timeout - (Date.now() - started)),
         () => `\`${line}\` did not finish within ${timeout} ms`
       );
+    } catch (error) {
+      throw error.message === APP_GONE && (await this.#wentInCrash()) ? new Error(PAGE_CRASHED) : error;
     } finally {
       gone.cancel();
     }
@@ -901,7 +1164,7 @@ class Driver {
         this.#kill();
         await exitedWithin(CLOSE_TIMEOUT_MS);
       }
-      this.#pipe.fail(new Error('the driver is closed'));
+      this.#pipe.fail(new Error(DRIVER_CLOSED));
       for (const stream of this.#proc.stdio) stream?.destroy();
       if (this.#keepProfile) return;
       try {
@@ -928,7 +1191,7 @@ class Driver {
  *  `profile` names a directory for Chrome's profile that is kept when the driver closes, so the
  *  page's storage and caches carry over to the next launch with it; without one, each launch
  *  has a temporary profile of its own. One Chrome at a time uses a profile. */
-export async function launch({ url, chrome, headless = true, args = [], windowSize = [1600, 900], profile: kept } = {}) {
+export async function launch({ url, chrome, headless = true, args = [], windowSize = [1600, 900], profile: kept, onMessage } = {}) {
   if (typeof url !== 'string' || url === '') throw new TypeError('launch needs the url to open');
   const executable = chrome ?? findChrome();
   if (executable == null) throw new Error(noChromeMessage(process.env));
@@ -950,7 +1213,7 @@ export async function launch({ url, chrome, headless = true, args = [], windowSi
     ...args
   ];
   const proc = spawn(executable, flags, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
-  const driver = new Driver(proc, profile, kept != null, url);
+  const driver = new Driver(proc, profile, kept != null, url, onMessage);
   try {
     await driver.open();
   } catch (error) {

@@ -1,0 +1,275 @@
+{
+  "query": "profile=default1&disableBackground=true&disableAutoRotate=true&debug=1",
+  "steps": [
+    {
+      "probe": "(() => { window.__from = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {
+        "profile": "default1",
+        "emote": "dance"
+      }
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const since = window.__messages.slice(window.__from); const seen = since.some((m) => m.type === 'load') && since.some((m) => m.type === 'emote_event' && m.payload?.type === 'animation_play'); if (seen || Date.now() - start > 45000) done(seen); else setTimeout(tick, 100); }; tick(); })"
+    },
+    {
+      "call": [
+        "emote",
+        "pause"
+      ]
+    },
+    {
+      "call": [
+        "emote",
+        "goTo",
+        1
+      ]
+    },
+    {
+      "waitMs": 800
+    },
+    {
+      "call": [
+        "scene",
+        "getScreenshot",
+        512,
+        768
+      ]
+    },
+    {
+      "probe": "(() => { window.__from = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {
+        "profile": "default7",
+        "emote": "wave"
+      }
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const since = window.__messages.slice(window.__from); const seen = since.some((m) => m.type === 'load') && since.some((m) => m.type === 'emote_event' && m.payload?.type === 'animation_play'); if (seen || Date.now() - start > 45000) done(seen); else setTimeout(tick, 100); }; tick(); })"
+    },
+    {
+      "call": [
+        "emote",
+        "pause"
+      ]
+    },
+    {
+      "call": [
+        "emote",
+        "goTo",
+        1
+      ]
+    },
+    {
+      "waitMs": 800
+    },
+    {
+      "call": [
+        "scene",
+        "getScreenshot",
+        512,
+        768
+      ]
+    },
+    {
+      "probe": "(() => { window.__from = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {
+        "profile": "default42",
+        "emote": "clap"
+      }
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const since = window.__messages.slice(window.__from); const seen = since.some((m) => m.type === 'load') && since.some((m) => m.type === 'emote_event' && m.payload?.type === 'animation_play'); if (seen || Date.now() - start > 45000) done(seen); else setTimeout(tick, 100); }; tick(); })"
+    },
+    {
+      "call": [
+        "emote",
+        "pause"
+      ]
+    },
+    {
+      "call": [
+        "emote",
+        "goTo",
+        1
+      ]
+    },
+    {
+      "waitMs": 800
+    },
+    {
+      "call": [
+        "scene",
+        "getScreenshot",
+        512,
+        768
+      ]
+    },
+    {
+      "probe": "(() => { window.__from = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {
+        "profile": "default100",
+        "emote": "fist-pump"
+      }
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const since = window.__messages.slice(window.__from); const seen = since.some((m) => m.type === 'load') && since.some((m) => m.type === 'emote_event' && m.payload?.type === 'animation_play'); if (seen || Date.now() - start > 45000) done(seen); else setTimeout(tick, 100); }; tick(); })"
+    },
+    {
+      "call": [
+        "emote",
+        "pause"
+      ]
+    },
+    {
+      "call": [
+        "emote",
+        "goTo",
+        1
+      ]
+    },
+    {
+      "waitMs": 800
+    },
+    {
+      "call": [
+        "scene",
+        "getScreenshot",
+        512,
+        768
+      ]
+    },
+    {
+      "probe": "(() => { window.__from = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {},
+      "blob": "tooling/creators-e2e/fixtures/files/hat.glb",
+      "category": "hat"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const since = window.__messages.slice(window.__from); const seen = since.some((m) => m.type === 'load'); if (seen || Date.now() - start > 45000) done(seen); else setTimeout(tick, 100); }; tick(); })"
+    },
+    {
+      "waitMs": 800
+    },
+    {
+      "call": [
+        "scene",
+        "getScreenshot",
+        512,
+        768
+      ]
+    },
+    {
+      "probe": "(() => { window.__from = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {},
+      "blob": "tooling/creators-e2e/fixtures/files/tshirt-male.glb",
+      "category": "upper_body"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const since = window.__messages.slice(window.__from); const seen = since.some((m) => m.type === 'load'); if (seen || Date.now() - start > 45000) done(seen); else setTimeout(tick, 100); }; tick(); })"
+    },
+    {
+      "waitMs": 800
+    },
+    {
+      "call": [
+        "scene",
+        "getScreenshot",
+        512,
+        768
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "step": 2,
+      "equals": true
+    },
+    {
+      "step": 3,
+      "resolves": true
+    },
+    {
+      "step": 4,
+      "resolves": true
+    },
+    {
+      "step": 6,
+      "resolves": true
+    },
+    {
+      "step": 9,
+      "equals": true
+    },
+    {
+      "step": 10,
+      "resolves": true
+    },
+    {
+      "step": 11,
+      "resolves": true
+    },
+    {
+      "step": 13,
+      "resolves": true
+    },
+    {
+      "step": 16,
+      "equals": true
+    },
+    {
+      "step": 17,
+      "resolves": true
+    },
+    {
+      "step": 18,
+      "resolves": true
+    },
+    {
+      "step": 20,
+      "resolves": true
+    },
+    {
+      "step": 23,
+      "equals": true
+    },
+    {
+      "step": 24,
+      "resolves": true
+    },
+    {
+      "step": 25,
+      "resolves": true
+    },
+    {
+      "step": 27,
+      "resolves": true
+    },
+    {
+      "step": 30,
+      "equals": true
+    },
+    {
+      "step": 32,
+      "resolves": true
+    },
+    {
+      "step": 35,
+      "equals": true
+    },
+    {
+      "step": 37,
+      "resolves": true
+    }
+  ]
+}

@@ -4,7 +4,15 @@
 // saves the canvas and the screenshot the page returned. Needs `?debug=1` on the url (the page then
 // keeps its host messages in `window.__messages`) and a WebGPU-capable Chrome.
 //
-//   node tools/contract-check.mjs "<url>" [seconds] [outPrefix] [--scenario <file.json>]
+//   node tools/contract-check.mjs "<url>" [seconds] [outPrefix] [--scenario <file.json>] [--node <origin>] [--against <outPrefix>]
+//
+// `--node` sends what the page and the engine ask of production's catalyst and marketplace to that
+// dcl-one node instead (https://dcl.dev). The page's own `peerUrl` moves only its own requests: the
+// engine follows it for a host named `peer.<domain>` alone. The hosts that were asked are printed.
+//
+// `--against` compares each screenshot of a scenario with the one an earlier run saved under that
+// prefix, and fails when they differ (tools/preview-check.mjs has the rule), when one is missing or
+// when either is blank; `<outPrefix>-step<index>-diff.png` shows the differing pixels in red.
 //
 // With `--scenario` the page is driven through the file's steps instead, and the exit code is 0 only
 // when every expectation holds (see tools/scenarios/); a step that returns a PNG data url (a
@@ -45,32 +53,57 @@
 // of the rows), are fully transparent) and `alphaSome` (some of the listed pixels are not:
 // something is drawn there).
 //
-// `CHROME_PATH` names the browser (default: Windows Chrome from WSL). Each console line that
-// mentions a panic, an exception, an error or a command is printed at the end.
+// `CHROME_PATH` names the browser (default: Windows Chrome from WSL, else the installed one). It gets
+// an empty profile and a free port unless `CHROME_PROFILE` and `CDP_PORT` name them, so checks can run
+// at once; Windows Chrome from WSL has one of each. Each console line that mentions a panic, an
+// exception, an error or a command is printed at the end.
 import { spawn, spawnSync } from 'node:child_process';
 import { deepStrictEqual } from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { browserPath, comparePixels, hostsLine, isWindowsFromWsl, LIMITS, onNode, percent, pictureProblem, REDIRECTED } from './preview-check.mjs';
 
 const args = process.argv.slice(2);
-const scenarioAt = args.indexOf('--scenario');
-const scenarioFile = scenarioAt >= 0 ? args.splice(scenarioAt, 2)[1] : null;
-if (scenarioAt >= 0 && !scenarioFile) {
-  console.error('--scenario needs a file');
+const option = (name, needs) => {
+  const at = args.indexOf(name);
+  if (at < 0) return null;
+  const value = args.splice(at, 2)[1];
+  if (value) return value;
+  console.error(`${name} needs ${needs}`);
   process.exit(2);
-}
+};
+const scenarioFile = option('--scenario', 'a file');
+const node = option('--node', 'an origin');
+const against = option('--against', "an earlier run's outPrefix");
+if (node && !URL.canParse(node)) { console.error(`--node: ${node} is no origin`); process.exit(2); }
+if (against && !scenarioFile) { console.error('--against compares the screenshots of a --scenario'); process.exit(2); }
 const scenario = scenarioFile ? JSON.parse(readFileSync(scenarioFile, 'utf8')) : null;
 const [pageUrl, secondsArg, outArg] = args;
 if (!pageUrl) {
-  console.error('usage: contract-check.mjs <url> [seconds] [outPrefix] [--scenario <file.json>]');
+  console.error('usage: contract-check.mjs <url> [seconds] [outPrefix] [--scenario <file.json>] [--node <origin>] [--against <outPrefix>]');
   process.exit(2);
 }
 const url = scenario?.query ? `${pageUrl}${pageUrl.includes('?') ? '&' : '?'}${scenario.query}` : pageUrl;
 const seconds = Number(secondsArg || 30);
 const out = outArg || 'contract-check';
-const chromePath = process.env.CHROME_PATH || '/mnt/c/Program Files/Google/Chrome/Application/chrome.exe';
-const port = Number(process.env.CDP_PORT || 9333);
+if (against === out) { console.error('--against needs another outPrefix than this run\'s'); process.exit(2); }
+const chromePath = browserPath();
+if (!chromePath) { console.error(process.env.CHROME_PATH ? `CHROME_PATH: there is no ${process.env.CHROME_PATH}` : 'Google Chrome is not installed; install it, or point CHROME_PATH at it'); process.exit(2); }
+const fromWsl = isWindowsFromWsl(chromePath);
+const freePort = async () => {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((r) => probe.close(r));
+  return port;
+};
+const port = Number(process.env.CDP_PORT || (fromWsl ? 9333 : await freePort()));
+const ownProfile = process.env.CHROME_PROFILE || fromWsl ? null : mkdtempSync(join(tmpdir(), 'avatar-preview-check-'));
+const profile = ownProfile ?? (process.env.CHROME_PROFILE || 'C:\\Users\\Public\\dcl-preview-chrome-profile');
 
 const chrome = spawn(chromePath, [
   // HEADED=1 opens a real window (what the screen composites), otherwise headless
@@ -83,19 +116,22 @@ const chrome = spawn(chromePath, [
   // SITE_ISOLATION=1 keeps Chrome's default process-per-site instead (compositing then matches a
   // headed browser, but an iframe's console is not captured)
   ...(process.env.SITE_ISOLATION ? [] : ['--disable-features=site-per-process']),
-  `--user-data-dir=${process.env.CHROME_PROFILE || 'C:\\Users\\Public\\dcl-preview-chrome-profile'}`,
+  `--user-data-dir=${profile}`,
   `--remote-debugging-port=${port}`, `--window-size=${process.env.WINDOW || '512,768'}`,
   // CHROME_EXTRA_ARGS: more flags, space-separated (for example a GPU backend selection)
   ...(process.env.CHROME_EXTRA_ARGS ? process.env.CHROME_EXTRA_ARGS.split(' ').filter(Boolean) : []),
   'about:blank',
 ], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const profile = process.env.CHROME_PROFILE || 'C:\\Users\\Public\\dcl-preview-chrome-profile';
 // Windows Chrome launched from WSL outlives the killed launcher: end every process that uses this
 // run's profile (and only those), and wait for it, so no browser keeps running after the check
-const finish = (code) => {
+const finish = async (code) => {
+  const gone = chrome.exitCode !== null || chrome.signalCode !== null || once(chrome, 'exit');
   chrome.kill();
-  if (process.platform === 'linux' && chromePath.startsWith('/mnt/')) {
+  await Promise.race([gone, sleep(5000)]);
+  // Chrome's helpers can still write to the profile for a moment
+  if (ownProfile) rmSync(ownProfile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  if (fromWsl) {
     const dir = profile.split('\\').pop();
     const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${dir}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
     spawnSync('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', ['-NoProfile', '-Command', ps], { stdio: 'ignore' });
@@ -104,26 +140,32 @@ const finish = (code) => {
 };
 process.on('SIGINT', () => finish(130));
 process.on('SIGTERM', () => finish(143));
+// an error of the check's own must not leave the browser open
+process.on('uncaughtException', (error) => { console.error(error); void finish(1); });
 
 let targets;
 for (let i = 0; i < 40 && !targets; i++) {
   try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch { await sleep(250); }
 }
-if (!targets) { console.error('no debugger on', port); finish(1); }
+if (!targets) { console.error('no debugger on', port); await finish(1); }
 const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));
 let id = 0;
 const pending = new Map();
 const logs = [];
+const hosts = {};
 const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
 ws.onmessage = (m) => {
   const d = JSON.parse(m.data);
+  if (d.method === 'Fetch.requestPaused') { send('Fetch.continueRequest', { requestId: d.params.requestId, url: onNode(d.params.request.url, node) }); return; }
+  if (d.method === 'Network.requestWillBeSent' && /^https?:/.test(d.params.request.url)) { const { host } = new URL(node ? onNode(d.params.request.url, node) : d.params.request.url); hosts[host] = (hosts[host] ?? 0) + 1; }
   if (d.id && pending.has(d.id)) { pending.get(d.id)(d.result); pending.delete(d.id); return; }
   if (d.method === 'Runtime.consoleAPICalled') logs.push(`[${d.params.type}] ${d.params.args.map((a) => a.value ?? a.description ?? '').join(' ').replace(/%c/g, '').replace(/ color: whitesmoke.*$/, '')}`);
   if (d.method === 'Runtime.exceptionThrown') logs.push(`[exception] ${d.params.exceptionDetails.text} ${d.params.exceptionDetails.exception?.description ?? ''}`);
 };
 await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
 await send('Network.setCacheDisabled', { cacheDisabled: true });
+if (node) await send('Fetch.enable', { patterns: REDIRECTED.map((urlPattern) => ({ urlPattern })) });
 // a scenario's `deviceScaleFactor` (default 1) is the screen's pixel ratio
 { const [w, h] = (process.env.WINDOW || '512,768').split(',').map(Number); await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: scenario?.deviceScaleFactor ?? 1, mobile: false }); }
 // INIT_JS runs before the page's own scripts in every document (to hide `navigator.gpu`, say)
@@ -295,8 +337,32 @@ async function alphaOf(dataUrl, which) {
   return seen;
 }
 
+// how far a screenshot is from the one an earlier run saved in `file`
+async function comparePictures(file, dataUrl, diffFile) {
+  if (!existsSync(file)) return { problem: `there is no ${file}` };
+  const { diff, ...seen } = await evaluateStrict(`(async () => {
+    const pixelsOf = async (src) => {
+      const img = new Image(); img.src = src; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      return { c, g, image: g.getImageData(0, 0, c.width, c.height), size: img.width + 'x' + img.height };
+    };
+    const before = await pixelsOf(${JSON.stringify(`data:image/png;base64,${readFileSync(file).toString('base64')}`)});
+    const now = await pixelsOf(${JSON.stringify(dataUrl)});
+    const { differing, ...result } = (${comparePixels})(before.image.data, now.image.data, before.c.width, ${LIMITS.channel});
+    now.image.data.forEach((v, i, all) => { all[i] = i % 4 === 3 ? 255 : v * 0.3; });
+    for (const p of differing) now.image.data.set([255, 0, 0, 255], p * 4);
+    now.g.putImageData(now.image, 0, 0);
+    return { ...result, sizes: [before.size, now.size], diff: now.c.toDataURL('image/png') };
+  })()`);
+  const problem = pictureProblem(seen);
+  if (problem) writeFileSync(diffFile, Buffer.from(diff.split(',')[1], 'base64'));
+  return { ...seen, problem };
+}
+
 if (scenario) {
   let failures = 0;
+  let compared = 0;
   if (!loaded) { console.log('FAIL the page never reported load'); failures++; }
   const results = [];
   for (const [i, step] of scenario.steps.entries()) {
@@ -310,8 +376,15 @@ if (scenario) {
     console.log(`step ${i}`, JSON.stringify(step).slice(0, 100), '->', JSON.stringify(results[i]).slice(0, 300));
     // a screenshot a step returned is kept as `<outPrefix>-step<index>.png`
     const png = results[i].value;
-    if (typeof png === 'string' && png.startsWith('data:image/png;base64,')) writeFileSync(`${out}-step${i}.png`, Buffer.from(png.split(',')[1], 'base64'));
+    if (typeof png !== 'string' || !png.startsWith('data:image/png;base64,')) continue;
+    writeFileSync(`${out}-step${i}.png`, Buffer.from(png.split(',')[1], 'base64'));
+    if (!against) continue;
+    compared++;
+    const { problem, share } = await comparePictures(`${against}-step${i}.png`, png, `${out}-step${i}-diff.png`);
+    if (problem) failures++;
+    console.log(problem ? `FAIL picture ${i}: ${problem}` : `PASS picture ${i}: ${percent(share)} of its pixels differ`);
   }
+  if (against && !compared) { failures++; console.log('FAIL no screenshot was compared'); }
   for (const want of scenario.expect || []) {
     const got = results[want.step] || {};
     try {
@@ -343,9 +416,10 @@ if (scenario) {
   }
   const page = await send('Page.captureScreenshot', { format: 'png' });
   if (page?.data) writeFileSync(`${out}-page.png`, Buffer.from(page.data, 'base64'));
+  console.log('REQUESTS', hostsLine(hosts));
   console.log(failures ? `SCENARIO FAILED (${failures})` : 'SCENARIO PASSED');
   ws.close();
-  finish(failures ? 1 : 0);
+  await finish(failures ? 1 : 0);
 }
 
 const requests = [
@@ -376,5 +450,6 @@ if (process.env.PROBE_JS) console.log('PROBE', await (earlyProbe ?? evaluate(pro
 const page = await send('Page.captureScreenshot', { format: 'png' });
 if (page?.data) writeFileSync(`${out}-page.png`, Buffer.from(page.data, 'base64'));
 console.log(logs.filter((l) => /panic|exception|ERROR|WARN|->|<-|emote "/.test(l)).join('\n'));
+console.log('REQUESTS', hostsLine(hosts));
 ws.close();
-finish(0);
+await finish(0);

@@ -178,10 +178,8 @@ function scrubFields(text: string): string {
 function valueSpan(text: string, at: number, nameEnd: number): [number, number] | undefined {
   const quote = quoteBefore(text.slice(0, at))
   let rest = text.slice(nameEnd)
-  if (quote !== '') {
-    if (!rest.startsWith(quote)) return undefined
-    rest = rest.slice(quote.length)
-  }
+  // a quote that does not close after the name opens a text that starts with it
+  if (quote !== '' && rest.startsWith(quote)) rest = rest.slice(quote.length)
   rest = rest.trimStart()
   const separator = rest[0]
   if (separator !== ':' && separator !== '=') return undefined
@@ -280,6 +278,15 @@ export class ConsoleError extends Error {
     this.name = 'ConsoleError'
     this.line = safeLine
     this.output = safeOutput
+  }
+}
+
+/** A command that failed because the client is gone: the page crashed, or the browser exited or was
+ *  closed. No later command can answer, so `until` does not retry one. */
+export class ClientGoneError extends ConsoleError {
+  constructor(line: string, output: string) {
+    super(line, output)
+    this.name = 'ClientGoneError'
   }
 }
 
