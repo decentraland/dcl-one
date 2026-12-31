@@ -5542,8 +5542,9 @@ database connection.
 For a standard collection's creator name, builder reads, never writes,
 `content.active_pointers` (`pointer`, `entity_id`) and `content.deployments`
 (`entity_id`, `entity_type`, `entity_metadata`): the active profile's first
-avatar supplies a nonempty claimed name; otherwise the address is shortened.
-The pointer key and deployment entity index serve this bounded lookup.
+avatar supplies a nonempty claimed name; otherwise, and for a profile the
+process's denylist projection names, the address is shortened. The pointer
+key and deployment entity index serve this bounded lookup.
 
 ## Builder validation requests workload
 
@@ -8414,7 +8415,8 @@ The optional profile lookup seeks the active pointer and deployment for
 the event wallet and, on a single-item sale, the asset recipient. Both
 lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
-match. A missing profile leaves that wallet masked and linked. The payment
+match. A missing profile, or one on the operator's list (`content.denylist.id`),
+leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
 lines link valid labels to their registrar tokens without inferring an
 asset recipient. For shared Credits the card apportions the rounded MANA
@@ -10929,7 +10931,9 @@ one signed later and every tie past a page edge. Its first pass starts at the
 head. A batch seeds baselines and claims first wears (`social.worn_history`)
 and stores their notification obligations in `social.first_wear_outbox`
 in the transaction that advances the cursor. The queue retains the wearer
-name and URN independently of deployment retention. Its batch is
+name and URN independently of deployment retention; a profile the process's
+denylist projection names is stored without a name, and an item creator's is
+read as none, so both show as shortened addresses. Its batch is
 `BADGES_PROCESSOR_BATCH_SIZE` deployments, its gap grace the id cursors'
 (600 s), and it publishes the same lag and gap gauges under its source. A profile the
 node stored more than 24 hours after its entity timestamp is history a
