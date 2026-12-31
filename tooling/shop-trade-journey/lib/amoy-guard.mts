@@ -47,11 +47,16 @@ export function relayReply(reply: Reply): Hex {
 export function amoyGuard(t: Pins, session: string, chain: Chain, record: RecordAction, track: (id?: string) => void, observed: (action: Action) => void,
   verify = verifyTypedData, options: { dry?: boolean; before?: (action: Action, path: string) => Promise<void> } = {}) {
   let rehearsed = false, reason = "";
+  let notifyStop!: () => void, notifyBound!: () => void;
+  const stoppedAt = new Promise<void>(resolve => { notifyStop = resolve; });
+  const checkoutBound = new Promise<void>(resolve => { notifyBound = resolve; });
+  let judging: Promise<void> | undefined;
   let pending: Promise<void> | undefined;
   let complete: (() => void) | undefined;
   const fail = (why: string) => {
     reason ||= why;
     stopped = true;
+    notifyStop();
   };
   const cap = limits[t.id];
   const card = cardCase(t.id);
@@ -168,7 +173,23 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
     reason: () => reason,
     dry: !!options.dry,
     held: () => rehearsed,
-    drain: async () => { await pending; },
+    stoppedAt,
+    drain: async () => { if (judging) await judging; await pending; },
+    bound() {
+      live();
+      need(card && pack && !options.dry);
+      notifyBound();
+    },
+    async waitForCheckout(ms = 120_000) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([checkoutBound, stoppedAt, new Promise<void>(resolve => {
+          timer = setTimeout(() => { fail("test checkout timed out"); resolve(); }, ms);
+        })]);
+        live();
+        need(card && pack && !options.dry);
+      } finally { clearTimeout(timer); }
+    },
     active() { return !stopped; },
     balance(body: unknown) {
       const current = centsIn(body);
@@ -200,13 +221,14 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
       }
     },
     async post(path: string, body: Fields, send: Send, release = () => {}) {
-      let owns = false;
+      let owns = false, judged: (() => void) | undefined;
       try {
         live();
         if (pending) await pending;
         live();
         need(!busy, "overlapping submission");
         busy = owns = true;
+        if (options.dry) judging = new Promise<void>(resolve => { judged = resolve; });
         const action = current();
         if (action && (path === routes.sign || path === routes.reserve || path === routes.pack))
           await options.before?.(action, path);
@@ -226,6 +248,7 @@ export function amoyGuard(t: Pins, session: string, chain: Chain, record: Record
         throw new Error("email-amoy-stopped");
       } finally {
         if (owns) {
+          judged?.();
           busy = false;
           pending = undefined;
           complete?.();

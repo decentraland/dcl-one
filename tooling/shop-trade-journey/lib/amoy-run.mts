@@ -10,7 +10,7 @@ import { tokenUrl } from "./shop.mts";
 import { claimAmoy, Refused, noPending, limits, requireAmoy as need, tagFor, cardCase, type Action } from "./amoy-limits.mts";
 import { amoyGuard, routes, type AmoyGuard, type RecordAction } from "./amoy-guard.mts";
 import { protectAmoy } from "./amoy-routes.mts";
-import { act, checksHeld, hasHeldFix, heldNote, visitor } from "./amoy-pages.mts";
+import { act, checksHeld, hasHeldFix, heldNote, visitor, type PageStage } from "./amoy-pages.mts";
 import { mailFor, type EmailAccount, type Mail } from "./email.mts";
 import { checkMainnets } from "./email-funds.mts";
 import { inboxFrom } from "./inbox.mts";
@@ -34,6 +34,19 @@ export async function settlement(check: () => Promise<void>, finish: () => void,
   await check();
   finish();
   return failure ? viewFailure(true, failure === "visitor") : "passed";
+}
+
+// A held request may leave the Shop waiting for a button. A page error may also precede the judgment.
+export async function rehearsal(acting: Promise<void>, gate: AmoyGuard) {
+  need(gate.dry);
+  await Promise.race([acting.catch(() => {}), gate.stoppedAt]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([gate.drain(), new Promise<void>(resolve => {
+      timer = setTimeout(() => { gate.stop("judgment timed out"); resolve(); }, 120_000);
+    })]);
+  } finally { clearTimeout(timer); }
+  need(gate.held(), "rehearsal ended before judgment");
 }
 
 type Login = (mail: Mail, check: (address: Hex, session: string) => Promise<void>) => Promise<EmailAccount>;
@@ -196,17 +209,18 @@ export async function runAmoy(id: string, env: NodeJS.ProcessEnv, origin: string
         }
         save();
       };
-      const acting = act(page, t, gate, own, photo, ready);
+      let stage: PageStage = "opening the Shop";
+      const acting = act(page, t, gate, own, photo, ready, name => { stage = name; });
       if (dry) {
-        // The rejected route may leave the Shop waiting for a button or a dialog.
-        const held = async () => {
-          while (gate.active()) await page.waitForTimeout(100);
-        };
-        await Promise.race([acting, held()]).catch(() => {});
-        need(gate.held(), "rehearsal ended before judgment");
+        try { await rehearsal(acting, gate); }
+        catch (error) {
+          await history.pageStopped(page, stage);
+          throw error;
+        }
       } else {
         try { await acting; }
         catch (error) {
+          await history.pageStopped(page, stage);
           if (!gate.active() || report.phase !== "Shop action") throw error;
           pageProblem = missing ? "visitor" : "page";
         }

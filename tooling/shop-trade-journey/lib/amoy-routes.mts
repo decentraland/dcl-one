@@ -28,6 +28,23 @@ export function stripeRequest(checkout: URL, url: URL, topNavigation: boolean, p
   return url.protocol === "https:" && !url.port && stripe.has(url.hostname) ? "forward" : "abort";
 }
 
+// Fetch the public thumbnail independently of the signed-in browser and discard all response headers.
+function thumbnail(url: URL) {
+  const match = /^https:\/\/peer\.decentraland\.(zone|org)\/lambdas\/collections\/contents\/urn:decentraland:(amoy|matic):collections-v2:0x[\da-fA-F]{40}:\d{1,78}\/thumbnail$/.exec(url.href);
+  return match && (match[1] === "zone") === (match[2] === "amoy") ||
+    /^https:\/\/peer\.decentraland\.zone\/lambdas\/collections\/contents\/[a-zA-Z0-9]{32,100}\/thumbnail$/.test(url.href);
+}
+
+async function sendImage(route: Route, url: URL) {
+  const image = await fetch(url.href, { method: "GET", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const contentType = image.headers.get("content-type")?.split(";")[0];
+  if (image.status !== 200 || !contentType || !/^image\/(?:png|jpeg|webp|avif|gif)$/i.test(contentType)) {
+    await image.body?.cancel();
+    return route.abort();
+  }
+  return route.fulfill({ status: 200, contentType, body: Buffer.from(await image.arrayBuffer()) });
+}
+
 // The pay page belongs to the single test order returned for this run. No redirect is followed by the driver.
 export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor = false) {
   const { origin } = t;
@@ -75,6 +92,8 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
     if (method === "GET" && !top && url.origin === origin && url.pathname === "/avatar-preview/") return abort();
     if (url.href === "https://c.thirdweb.com/event") return abort();
     need(top && (here.origin === origin || back || here.href === "about:blank" && nav && url.origin === origin));
+    if (method === "GET" && !nav && thumbnail(url))
+      return !closing && req.resourceType() === "image" ? sendImage(route, url).catch(abort) : abort();
     let body: Fields | undefined;
     if (method === "POST") body = JSON.parse(req.postData()!);
     const write = actionPath(origin, url, method);
@@ -92,7 +111,10 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
         delivery = route.fulfill({ response }).catch(() => gate.stop("relay reply delivery"));
       });
       if (delivery) return delivery;
-      if (write === routes.pack) bindTestOrder(page, origin, gate.checkout()!);
+      if (write === routes.pack) {
+        bindTestOrder(page, origin, gate.checkout()!);
+        gate.bound();
+      }
       need(response && gate.active());
       return route.fulfill({ response });
     }

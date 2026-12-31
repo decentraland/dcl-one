@@ -28,7 +28,8 @@ test("only one explicitly named Amoy email case can claim a paid attempt", () =>
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-import { encodeAbiParameters, encodeEventTopics, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
+import { TYPES } from "./staged.mts";
+import { decodeFunctionData, hashTypedData, encodeAbiParameters, encodeEventTopics, erc721Abi, encodeFunctionData, keccak256, maxUint256, toHex, zeroAddress, zeroHash, type Hex } from "viem";
 import { amoyGuard, relayReply, reservation, routes } from "./amoy-guard.mts";
 import { contracts, draft, envelope, exactCall, judge, one, relayData, storeCall } from "./amoy-intent.mts";
 import { monitor, validate, type Pins } from "./amoy-chain.mts";
@@ -502,9 +503,10 @@ test("the report saves only checked Shop pictures and separates a missing view f
     await history.photo(page(shop, false), "A");
     await history.photo(page(shop, true, origin + "/shop/settings"), "A");
     assert.ok(!readdirSync(dir).some(f => f.endsWith(".png")));
-    await history.photo(page(shop, true), "A");
+    await history.pageStopped(page(shop, true), "reading the pack");
     await history.photo(page(shop, true), "Visitor");
     const saved = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    assert.ok(saved.steps[0].notes.includes("Stopped while reading the pack."));
     assert.deepEqual(saved.steps[0].shots.map((s: {window: string}) => s.window), ["A", "Visitor"]);
     assert.ok(saved.planned.length > 1 && readdirSync(dir).includes("report.html"));
     assert.equal(viewFailure(true, true), "visitor result missing");
@@ -696,11 +698,18 @@ test("V3 acceptance, removal and withdrawal bind the stored trade and the benefi
 });
 
 test("reprice waits for the exact cancellation at the receipt block and rechecks it before release", async () => {
-  for (const mode of ["live", "different block", "missing block", "confirmed", "lost later"]) {
+  for (const mode of ["live", "different block", "missing block", "confirmed", "digest", "lost later"]) {
     const t = { ...pins("UC-14c"), orderHash: keccak256(synthetic), operator: true };
     const data = marketCall(t, "remove");
     const input = relayData(account, data, signature, true);
-    const key = keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [account, t.orderHash]));
+    const decoded = decodeFunctionData({ abi: CALLS, data });
+    assert.equal(decoded.functionName, "cancelSignature");
+    const digest = hashTypedData({
+      domain: { name: AMOY.signsAs, version: "1.0.0", verifyingContract: AMOY.marketplace, salt: toHex(80002, { size: 32 }) },
+      types: TYPES, primaryType: "Trade", message: decoded.args[0][0],
+    });
+    const key = keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }],
+      [account, mode === "digest" ? digest : t.orderHash]));
     let mined = false, signatures = 0, open: string | undefined = "original";
     const blocks: bigint[] = [];
     const tx = { from: t.relay, to: AMOY.marketplace, blockNumber: 7n, blockHash: code };
@@ -734,10 +743,10 @@ test("reprice waits for the exact cancellation at the receipt block and rechecks
     await gate.post(routes.sign, request(envelope(t, "market", data, false)), ask);
     const post = gate.post(routes.relay, { transactionData: { from: account, params: [AMOY.marketplace, input] } }, success);
     const next = () => gate.post(routes.sign, request(draft(t, "reprice", String(Math.floor(Date.now() / 1000)), hash).typed), ask);
-    if (mode === "confirmed" || mode === "lost later") {
+    if (mode === "confirmed" || mode === "digest" || mode === "lost later") {
       await post;
       assert.ok(blocks.includes(7n));
-      if (mode === "confirmed") {
+      if (mode !== "lost later") {
         await next();
         await chain.check(false);
         assert.equal(signatures, 2);
@@ -940,5 +949,142 @@ test("Credits settle once for the exact order, held balance and debit, including
     balance(after);
     gate.finish();
     assert.deepEqual(events, ["saved", "receipt"]);
+  }
+});
+
+test("the order click can finish before the reply binds the card page", async () => {
+  const { act } = await import("./amoy-pages.mts");
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  for (const id of ["UC-04e", "UC-07k"]) for (const mode of ["slow", "refused", "held"]) {
+    const cart = id === "UC-07k";
+    const t = { ...pins(id), manaWei: "0", items: cart ? ["0", "1"] : ["0"] };
+    const events: string[] = [];
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const gate = amoyGuard(t, "session", { check: async () => { if (mode !== "slow") await slow; }, mints: [], receipt: async () => assert.fail() },
+      () => {}, () => {}, () => {}, undefined, { dry: mode === "held" });
+    gate.balance({ usd: { balanceCents: 0 } });
+    let handle!: (route: unknown) => Promise<void>;
+    let reply: Promise<void> | undefined;
+    let url = origin + "/shop";
+    const checkout = "https://checkout.stripe.com/c/pay/cs_test_example";
+    const context = { on() {}, routeWebSocket() {}, pages: () => [page],
+      route: (_: string, handler: typeof handle) => { handle = handler; } };
+    const main = { page: () => page };
+    const element = (testId: string) => ({
+      first() { return this; }, nth() { return this; }, count: async () => 2, waitFor: async () => {},
+      innerText: async () => testId.endsWith("insufficient") ? "You need to buy 3 Credits" : "50 Credits",
+      click: async () => {
+        if (testId !== (cart ? "cart-checkout-topup" : "buy-modal-topup")) return;
+        events.push("click");
+        reply = handle({
+          request: () => ({ method: () => "POST", frame: () => main, url: () => origin + routes.pack, isNavigationRequest: () => false,
+            headers: () => ({ "content-type": "application/json" }), postData: () => JSON.stringify({ packId: "credits_usd_5", source: "website" }) }),
+          fetch: async () => {
+            if (mode === "slow") await slow;
+            events.push("reply");
+            return { status: () => mode === "refused" ? 403 : 201, json: async () => ({ orderId: "ord_" + "b".repeat(64), url: checkout }) };
+          },
+          abort: async () => { events.push("abort"); },
+          fulfill: async () => { url = checkout; events.push("delivered"); },
+        });
+      },
+    });
+    const page = {
+      url: () => url, context: () => context, mainFrame: () => main,
+      video: () => { events.push("binding"); return null; },
+      goto: async (target: string) => { url = target; },
+      locator: element, getByRole: element, getByTestId: element,
+      frames: () => { if (!events.includes("card page")) events.push("card page"); throw new Error("stop at the empty test form"); },
+    };
+    await protectAmoy(page as never, t, gate);
+    let ended = false;
+    const stages: string[] = [];
+    const acting = act(page as never, t, gate, async () => {}, async () => {}, async () => {}, name => stages.push(name))
+      .catch(() => {}).finally(() => { ended = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+      assert.deepEqual(events, ["click"]);
+      assert.deepEqual(stages.slice(-3), ["opening the purchase", "reading the pack", "waiting for the test checkout"]);
+      assert.equal(ended, false, "still waiting for the order decision");
+    } finally { release(); }
+    await Promise.all([acting, reply]);
+    assert.deepEqual(events, mode === "slow" ? ["click", "reply", "binding", "delivered", "card page"] :
+      mode === "held" ? ["click", "abort"] : ["click", "reply", "abort"]);
+    assert.equal(gate.held(), mode === "held");
+  }
+});
+
+test("a rehearsal waits for the current judgment even if the page throws first", async () => {
+  const { rehearsal } = await import("./amoy-run.mts");
+  let release!: () => void, sent = false;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const t = pins();
+  const gate = amoyGuard(t, "session", { check: async () => {}, mints: [], receipt: async () => assert.fail() },
+    () => {}, () => {}, () => {}, undefined, { dry: true, before: async () => slow });
+  gate.arm();
+  const judging = gate.post(routes.sign, request(await approval(t)), async () => { sent = true; return signed(); }).catch(() => {});
+  let done = false;
+  const result = rehearsal(Promise.reject(new Error("page ended")), gate).finally(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false);
+  release();
+  await Promise.all([judging, result]);
+  assert.ok(gate.held() && !sent);
+});
+
+test("an order without a checkout binding stops at the deadline", async () => {
+  const { gate } = fixture({ ...pins("UC-04e"), manaWei: "0" });
+  gate.balance({ usd: { balanceCents: 0 } });
+  gate.arm();
+  gate.price(30);
+  await gate.post(routes.pack, { packId: "credits_usd_5", source: "website" }, async () =>
+    ({ status: 201, body: { orderId: "ord_" + "b".repeat(64), url: "https://checkout.stripe.com/c/pay/cs_test_one" } }));
+  await assert.rejects(gate.waitForCheckout(10));
+  assert.equal(gate.reason(), "test checkout timed out");
+  assert.throws(() => gate.bound());
+});
+
+test("both windows load only public item thumbnails without browser headers, cookies or redirects", async t => {
+  const { protectAmoy } = await import("./amoy-routes.mts");
+  const calls: RequestInit[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    calls.push(init);
+    return new Response("image", { headers: { "content-type": "image/png", "set-cookie": "ignore" } });
+  });
+  const image = (zone: string, chain: string) =>
+    `https://peer.decentraland.${zone}/lambdas/collections/contents/urn:decentraland:${chain}:collections-v2:${pins().collection}:0/thumbnail`;
+  const amoy = image("zone", "amoy");
+  for (const visitor of [false, true]) {
+    const { gate } = fixture();
+    let handle!: (route: unknown) => Promise<void>;
+    const context = { on() {}, routeWebSocket() {}, route: (_: string, fn: typeof handle) => { handle = fn; } };
+    const main = { page: () => page };
+    const page = { context: () => context, mainFrame: () => main, url: () => origin + "/shop/overview" };
+    await protectAmoy(page as never, pins(), gate, visitor);
+    let forwards = 0;
+    async function read(url: string, resource = "image") {
+      let result: unknown;
+      await handle({
+        request: () => ({ method: () => "GET", frame: () => main, url: () => url, isNavigationRequest: () => false,
+          resourceType: () => resource, headers: () => ({ authorization: "private", cookie: "private" }) }),
+        abort: async () => {}, fetch: async () => { forwards++; },
+        fulfill: async (value: unknown) => { result = value; },
+      });
+      return result;
+    }
+    for (const url of [amoy, image("org", "matic")])
+      assert.deepEqual(await read(url), { status: 200, contentType: "image/png", body: Buffer.from("image") });
+    for (const url of [amoy + "?id=1", image("org", "amoy"), image("invalid", "amoy"), amoy + "/other"])
+      assert.equal(await read(url), undefined);
+    assert.equal(await read(amoy, "fetch"), undefined);
+    assert.equal(forwards, 0);
+    assert.ok(gate.active());
+  }
+  assert.equal(calls.length, 4);
+  for (const init of calls) {
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers, undefined);
   }
 });

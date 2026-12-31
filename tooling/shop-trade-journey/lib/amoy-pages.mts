@@ -57,27 +57,38 @@ function tools(gate: AmoyGuard, photo: () => Promise<void>): StepTools {
   };
 }
 
-async function orderPack(page: Page, t: Pins, s: StepTools, gate: AmoyGuard) {
+export type PageStage = "opening the Shop" | "checking the balance" | "opening the purchase" | "reading the pack" |
+  "waiting for the test checkout" | "completing the test checkout" | "checking the purchase" | "checking the result" |
+  "changing the listing" | "making the offer" | "canceling the offer" | "accepting the offer" | "transferring the item" |
+  "turning off the permission";
+type Stage = (name: PageStage) => void;
+
+async function orderPack(page: Page, t: Pins, s: StepTools, gate: AmoyGuard, stage: Stage) {
   const cart = t.items.length === 2;
   if (cart) await page.getByTestId("pay-with-credits-topup").click();
   else {
     await page.goto(itemUrl(t.origin, itemsOf(t)[0]));
     await buyButton(page).click();
   }
+  stage("reading the pack");
   const dialog = cart ? "cart-checkout" : "buy-modal";
   const order = page.getByTestId(dialog + "-topup");
   await order.waitFor();
   const missing = (await text(page, dialog + "-insufficient")).match(/need to buy ([\d,]+) Credits/i);
   need(missing && priceIn(await text(page, "topup-total-credits")) === 50 && gate.ready());
   gate.price(cents(priceIn(missing[1])));
+  stage("waiting for the test checkout");
   await order.click();
+  await gate.waitForCheckout();
   await atCardPage({ page }, s);
+  stage("completing the test checkout");
   await paysByCard({ page }, s, "pays", tagFor(t.id));
+  stage("checking the purchase");
   await followPurchase(page, s, cart ? "success-done" : "buy-modal-complete");
 }
 
 export async function act(page: Page, t: Pins, gate: AmoyGuard, observed: (action: Action, credits?: () => Promise<unknown>) => Promise<void>,
-  photo: () => Promise<void>, ready: () => Promise<void>) {
+  photo: () => Promise<void>, ready: () => Promise<void>, stage: Stage = () => {}) {
   const { id, origin } = t;
   const cap = limits[id];
   const s = tools(gate, photo);
@@ -85,45 +96,60 @@ export async function act(page: Page, t: Pins, gate: AmoyGuard, observed: (actio
   const token = tokenOf(t);
   await page.goto(origin + "/shop/overview");
   await page.getByRole("button", { name: /^Account: / }).first().waitFor();
-  if (cap.credits) await s.wait("balance", async () => gate.ready() || undefined, 30_000)
-    .catch(() => need(false, "Credits balance"));
+  if (cap.credits) {
+    stage("checking the balance");
+    await s.wait("balance", async () => gate.ready() || undefined, 30_000).catch(() => need(false, "Credits balance"));
+  }
   await ready();
   gate.arm();
   const final = cap.actions.at(-1)!;
   switch (final) {
     case "credits": case "buy": {
+      stage("opening the purchase");
       const method = cap.credits ? "credits" : "mana";
       const price = (amount: string) => {
         if (cap.credits) gate.price(cents(priceIn(amount)));
         else need(priceIn(amount) === cap.mana);
       };
       if (items.length === 2) await fillCart(page, origin, items, s);
-      if (cardCase(id)) await orderPack(page, t, s, gate);
+      if (cardCase(id)) await orderPack(page, t, s, gate, stage);
       else if (items.length === 2) await payCart(page, method, s, price);
       else await buyItem(page, origin, items[0], method, s, price);
       break;
     }
-    case "resale": await buyTokenWithMana(page, origin, token, "1", s); break;
+    case "resale":
+      stage("opening the purchase");
+      await buyTokenWithMana(page, origin, token, "1", s);
+      break;
     case "list": case "reprice":
+      stage("changing the listing");
       await ownerAction(page, origin, token, final === "list" ? "owner-resell" : "owner-edit-price", s);
       await listToken(page, final === "list" ? "1" : "1.5", s);
       break;
     case "remove":
+      stage("changing the listing");
       await ownerAction(page, origin, token, "owner-remove", s);
       await removeListing(page, s);
       break;
     case "withdraw":
+      stage("making the offer");
       await makeOffer(page, origin, token, "1", s, "tomorrow");
       await observed("offer");
+      stage("canceling the offer");
       await cancelOffer(page, origin, token, s);
       break;
-    case "accept": await acceptOffer(page, origin, token, "1", s); break;
+    case "accept":
+      stage("accepting the offer");
+      await acceptOffer(page, origin, token, "1", s);
+      break;
     case "transfer":
+      stage("transferring the item");
       await ownerAction(page, origin, token, "owner-transfer", s);
       await sendTo(page, t.other, s);
       await finishSending(page, s);
       break;
     case "revoke": {
+      stage("turning off the permission");
       await page.goto(origin + "/shop/settings");
       const row = page.getByTestId("authorization").filter({ has: page.locator(`a[href*="${STORE}" i]`) });
       await row.getByRole("button", { name: /^Turn off .*MANA/i }).click();
@@ -132,6 +158,7 @@ export async function act(page: Page, t: Pins, gate: AmoyGuard, observed: (actio
     }
     default: throw new Error("email-amoy-action");
   }
+  stage("checking the result");
   await observed(final, !cap.credits ? undefined : () => s.wait("settlement", async () => {
     if (gate.settled()) return true;
     await page.reload({ waitUntil: "domcontentloaded" });

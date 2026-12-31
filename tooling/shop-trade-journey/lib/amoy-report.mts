@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { checksHeld } from "./amoy-pages.mts";
+import { checksHeld, type PageStage } from "./amoy-pages.mts";
 import { CASES } from "./cases.mts";
 import { pictured, purchasePictures, safeShopPage, saveRun } from "./evidence.mts";
 import { cardCase, limits, type Action } from "./amoy-limits.mts";
@@ -87,6 +87,10 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     } else if (!step.shots.length && !step.notes.length) step.notes.push("Private or unavailable screen omitted.");
     save();
   }
+  async function pageStopped(page: Page, stage: PageStage) {
+    current.notes.push("Stopped while " + stage + ".");
+    await photo(page, "A");
+  }
   function finish(state: string, reason: string) {
     current.ms = Date.now() - current.at;
     current.ok = state === "passed";
@@ -104,5 +108,5 @@ export function amoyReport(dir: string, id: string, origin: string, dry: boolean
     run.endedAt = new Date().toISOString();
     save();
   }
-  return { run, steps, begin, photo, finish, save, failedWrite: () => failedWrite };
+  return { run, steps, begin, photo, pageStopped, finish, save, failedWrite: () => failedWrite };
 }
