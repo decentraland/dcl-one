@@ -209,6 +209,11 @@ export type MiscEvents = {
     network: "amoy" | "polygon";
     session_id: string;
   };
+  "Delete Account Failure": {
+    error: string;
+  };
+  "Delete Account Request": Record<string, never>;
+  "Delete Account Success": Record<string, never>;
   "Explore all trending wearables": {
     app_env: "dev" | "prod";
     is_signed_in: boolean;
@@ -258,10 +263,10 @@ export type MiscEvents = {
     value: string;
   };
   "Open BUY MANA modal": {
-    app_env: "dev" | "prod";
-    is_signed_in: boolean;
-    network: "amoy" | "polygon";
-    session_id: string;
+    app_env?: "dev" | "prod";
+    is_signed_in?: boolean;
+    network?: "amoy" | "polygon";
+    session_id?: string;
   };
   "Pick Item": {
     app_env: "dev" | "prod";
@@ -321,7 +326,7 @@ export type MiscEvents = {
     gateway: string;
     id: string;
     is_signed_in: boolean;
-    network: "ETHEREUM" | "MATIC";
+    network: string;
     session_id: string;
     status: "complete";
     txHash: null | string;
@@ -331,7 +336,7 @@ export type MiscEvents = {
     gateway: string;
     id: string;
     is_signed_in: boolean;
-    network: "ETHEREUM" | "MATIC";
+    network: string;
     session_id: string;
     status: "pending";
   };
@@ -399,6 +404,20 @@ export type MiscEvents = {
     session_id: string;
     source: string;
   };
+  "Shop Added To Favorites": {
+    app_env: "dev" | "prod";
+    category: null | string;
+    contract_address: string;
+    favorites_size: number;
+    is_primary: boolean;
+    is_signed_in: boolean;
+    item_id: null | string;
+    network: "amoy" | "polygon";
+    price_credits: null | number;
+    price_usd: null | number;
+    session_id: string;
+    source: null | string;
+  };
   "Shop Applied Filter": {
     app_env: "dev" | "prod";
     filters: Record<string, unknown>;
@@ -462,13 +481,16 @@ export type MiscEvents = {
     items: Record<string, unknown>[];
     network: "amoy" | "polygon";
     outfit_ids: null | string[];
+    partial: boolean;
     payment_type: "credits" | "credits_and_mana" | "mana";
     purchase_type: string;
     session_id: string;
+    settlement: "pending" | "registered" | null;
     transaction_hash: null | string;
     units_from_outfit: number;
-    value_credits: number;
-    value_usd: number;
+    value_credits: null | number;
+    value_mana: null | number;
+    value_usd: null | number;
   };
   "Shop Created Sale": {
     app_env: "dev" | "prod";
@@ -486,7 +508,7 @@ export type MiscEvents = {
   "Shop Listed Item": {
     app_env: "dev" | "prod";
     contract_address: string;
-    is_primary: true;
+    is_primary: boolean;
     is_signed_in: boolean;
     item_id: string;
     listing_type: string;
@@ -566,18 +588,18 @@ export type MiscEvents = {
     partial: boolean;
     session_id: string;
     step: string;
-    value_usd: number;
+    value_usd: null | number;
   };
   "Shop Purchase Failed": {
     app_env: "dev" | "prod";
     cart_size: number;
-    error_code: "refused" | "reverted" | "unknown";
+    error_code: "account_changed" | "api_error" | "dropped" | "listing_changed" | "network" | "refused" | "relay_failed" | "relay_refused" | "reverted" | "service_unavailable" | "timeout" | "tx_pending" | "tx_reverted" | "unknown" | "user_rejected" | "wrong_network";
     is_signed_in: boolean;
     network: "amoy" | "polygon";
     partial: boolean;
     session_id: string;
     step: string;
-    value_usd: number;
+    value_usd: null | number;
   };
   "Shop Redirected To Stripe": {
     app_env: "dev" | "prod";
@@ -595,6 +617,15 @@ export type MiscEvents = {
     item_id: null | string;
     network: "amoy" | "polygon";
     session_id: string;
+  };
+  "Shop Removed From Favorites": {
+    app_env: "dev" | "prod";
+    favorites_size: number;
+    is_signed_in: boolean;
+    item_id: null | string;
+    network: "amoy" | "polygon";
+    session_id: string;
+    source: null | string;
   };
   "Shop Reviewed Sale": {
     app_env: "dev" | "prod";
@@ -617,9 +648,9 @@ export type MiscEvents = {
     network: "amoy" | "polygon";
     position: number;
     query: string;
-    section: "collections" | "creators" | "facets" | "items";
+    section: string;
     session_id: string;
-    type: "collection" | "creator" | "facet" | "item";
+    type: string;
     via: "click" | "keyboard";
   };
   "Shop Searched": {
@@ -656,8 +687,8 @@ export type MiscEvents = {
   "Shop Started Checkout": {
     app_env: "dev" | "prod";
     cart_size: number;
-    cart_value_credits: number;
-    cart_value_usd: number;
+    cart_value_credits: null | number;
+    cart_value_usd: null | number;
     checkout_source: "cart" | "item_page";
     has_sufficient_credits?: boolean;
     is_signed_in: boolean;
@@ -715,6 +746,7 @@ export type MiscEvents = {
     page: string;
     session_id: string;
   };
+  "Subscribe Newsletter": Record<string, never>;
   "Transaction Failed": {
     app_env: "dev" | "prod";
     is_signed_in: boolean;
@@ -755,7 +787,7 @@ export type MiscEvents = {
   "Unified Dropdown Menu Balance Click": {
     app_env: "dev" | "prod";
     is_signed_in: boolean;
-    network: "ETHEREUM" | "MATIC";
+    network: string;
     session_id: string;
   };
   "Unified Dropdown Menu Display": {
@@ -818,6 +850,28 @@ export type MiscEvents = {
     error_stack: string;
     ua: string;
     url: string;
+  };
+  download_started: {
+    arch: "amd64" | "arm64";
+    auth_state: "anonymous" | "authenticated";
+    click_id?: string;
+    download_target: "desktop_installer";
+    href: string;
+    mac_arch?: "apple_silicon" | "intel" | "unknown";
+    ms_since_click?: number;
+    os: "Windows" | "macOS";
+    place?: "download-success-footer";
+    revisit: number;
+    started_at: number;
+    track_called_at: number;
+    track_deferred: boolean;
+    track_delivered_at: number;
+    utm_campaign?: string;
+    utm_content?: string;
+    utm_medium?: string;
+    utm_org?: string;
+    utm_source?: string;
+    utm_term?: string;
   };
   ffw_shop_landing: {
     item_id: string;

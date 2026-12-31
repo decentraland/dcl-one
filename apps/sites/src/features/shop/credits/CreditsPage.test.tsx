@@ -113,6 +113,18 @@ describe("the credits page", () => {
     expect(demo.shop.log.filter((r) => r.name === "createPackOrder").map((r) => (r.body as { packId: string }).packId)).toEqual(["pack_25"]);
   });
 
+  it("leaves for the payment page only once its report has left", async () => {
+    let reported: () => void = () => {};
+    vi.mocked(reportRedirectedToStripe).mockImplementationOnce(() => new Promise<void>((resolve) => (reported = resolve)));
+    const { openExternal } = renderCredits();
+    await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[0]!));
+    await waitFor(() => expect(reportRedirectedToStripe).toHaveBeenCalled());
+    await act(async () => {});
+    expect(openExternal).not.toHaveBeenCalled();
+    await act(async () => reported());
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+  });
+
   it("orders once for a press on the card's face", async () => {
     const { openExternal, demo } = renderCredits();
     const pack = (await screen.findAllByTestId("pack"))[0]!;

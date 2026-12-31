@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import { StrictMode, type ComponentProps } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
+import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider, useLoaderData } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DownloadSuccessRoute from "./download_success";
 import { parseReferrer, readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
+import { trackDownloadStarted } from "@/features/download/download-started";
 import { installerSelection } from "@/features/download/installers";
+
+vi.mock("@/features/download/download-started", async (original) => ({
+  ...(await original<typeof import("@/features/download/download-started")>()),
+  trackDownloadStarted: vi.fn(),
+}));
 
 vi.hoisted(() =>
   Object.assign(window, {
@@ -29,24 +36,23 @@ function data(search = "") {
     queryReferrer: parseReferrer(new URLSearchParams(search).get("referrer")),
   };
 }
-function show(search = "") {
+function show(search = "", root?: { sid: string; analyticsUserId?: string }) {
   const loaderData = data(search);
+  const success = {
+    id: "success",
+    path: "*",
+    loader: ({ request }: { request: Request }) => data(new URL(request.url).search),
+    Component: () => (
+      <DownloadSuccessRoute
+        {...({ loaderData: useLoaderData() } as ComponentProps<typeof DownloadSuccessRoute>)}
+      />
+    ),
+  };
   const router = createMemoryRouter(
-    [
-      {
-        id: "success",
-        path: "*",
-        loader: ({ request }) => data(new URL(request.url).search),
-        Component: () => (
-          <DownloadSuccessRoute
-            {...({ loaderData: useLoaderData() } as ComponentProps<typeof DownloadSuccessRoute>)}
-          />
-        ),
-      },
-    ],
+    root ? [{ id: "root", path: "/", loader: () => root, children: [success] }] : [success],
     {
       initialEntries: [`/download_success${search}`],
-      hydrationData: { loaderData: { success: loaderData } },
+      hydrationData: { loaderData: { success: loaderData, ...(root ? { root } : {}) } },
     },
   );
   return render(
@@ -127,6 +133,39 @@ describe("Download success", () => {
       expect(screen.getByText(/Follow the Setup Wizard/)).toBeTruthy();
       expect(requests).toEqual([
         "https://explorer-artifacts.decentraland.org/launcher-rust/Decentraland_installer.exe",
+      ]);
+    });
+  });
+  describe("when the visitor has a session", () => {
+    const installer = "https://explorer-artifacts.decentraland.org/launcher-rust/Decentraland_installer.exe";
+    const session = { sid: "sid-1", userId: "0xabc" };
+    beforeEach(() => vi.mocked(trackDownloadStarted).mockReset());
+
+    it("should report the start once, before handing the installer to the browser, and each retry from the footer", () => {
+      const requestedBefore: number[] = [];
+      vi.mocked(trackDownloadStarted).mockImplementation(() => void requestedBefore.push(requests.length));
+      show("?os=windows&arch=amd64", { sid: "sid-1", analyticsUserId: "0xabc" });
+      expect(requests).toEqual([installer]);
+      expect(requestedBefore).toEqual([0]);
+      expect(vi.mocked(trackDownloadStarted).mock.calls).toEqual([
+        [{ href: installer, os: "windows", arch: "amd64", revisit: 0 }, session],
+      ]);
+      vi.mocked(trackDownloadStarted).mockReset();
+      const retry = screen.getByRole("link", { name: "Try again" });
+      retry.addEventListener("click", (event) => event.preventDefault());
+      fireEvent.click(retry);
+      expect(vi.mocked(trackDownloadStarted).mock.calls).toEqual([
+        [{ href: installer, os: "windows", arch: "amd64", revisit: 0, place: "download-success-footer" }, session],
+      ]);
+    });
+    it("should report the installer without an invite's referrer and count a second visit", () => {
+      storeReferrer("0xabcdef0123456789abcdef0123456789abcdef01");
+      show("?os=windows&arch=amd64", { sid: "sid-1" });
+      cleanup();
+      show("?os=windows&arch=amd64", { sid: "sid-1" });
+      expect(vi.mocked(trackDownloadStarted).mock.calls.map(([start]) => [start.href, start.revisit])).toEqual([
+        [installer, 0],
+        [installer, 1],
       ]);
     });
   });

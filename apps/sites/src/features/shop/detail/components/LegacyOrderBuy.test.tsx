@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
+import { reportPurchaseCompleted, reportPurchaseStopped } from "../../market/lib/funnelEvents";
 
 import { AttemptBusyError, AttemptEndedError } from "@shop/checkout/chain/attempts";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
@@ -42,6 +43,7 @@ vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(awa
 const readProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), reportPurchaseCompleted: vi.fn(async () => {}), reportPurchaseStopped: vi.fn(async () => {}) }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
@@ -154,6 +156,7 @@ describe("LegacyOrderBuy", () => {
     const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
     it("a sale that confirms is a purchase completed", async () => {
+      vi.mocked(reportPurchaseCompleted).mockClear();
       vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
       await buy();
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
@@ -161,6 +164,8 @@ describe("LegacyOrderBuy", () => {
       vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
+      // Reported once, as a sale in MANA at the order's price, with its transaction.
+      expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ lines: [expect.objectContaining({ contract: BOOK.collection.toLowerCase(), tokenId: "42", itemId: null, priceCredits: null, priceMana: Number(PRICE / 10n ** 12n) / 1e6 })], paymentType: "mana", transactionHash: SALE }]]);
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
@@ -351,9 +356,13 @@ describe("LegacyOrderBuy", () => {
   });
 
   it("a declined order spent nothing and reads nothing again", async () => {
+    vi.mocked(reportPurchaseStopped).mockClear();
+    vi.mocked(reportPurchaseCompleted).mockClear();
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
     await buy();
     await screen.findByText(/Nothing was bought/);
+    expect(reportPurchaseStopped).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    expect(reportPurchaseCompleted).not.toHaveBeenCalled();
     expect(invalidated(balance)).toBe(false);
   });
 });

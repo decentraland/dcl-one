@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
+import { reportPurchaseCompleted, reportPurchaseStopped } from "../../market/lib/funnelEvents";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
@@ -42,6 +43,7 @@ vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(awa
 const readProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
+vi.mock("../../market/lib/funnelEvents", async (original) => ({ ...(await original<typeof import("../../market/lib/funnelEvents")>()), reportPurchaseCompleted: vi.fn(async () => {}), reportPurchaseStopped: vi.fn(async () => {}) }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
 vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
@@ -584,8 +586,11 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     await vi.waitFor(() => expect(status).toHaveTextContent("Checking your MANA authorization…"));
     act(() => step("confirming"));
     await vi.waitFor(() => expect(status).toHaveTextContent("Confirm the purchase in your wallet…"));
+    vi.mocked(reportPurchaseCompleted).mockClear();
     await act(async () => wallet.settle(`0x${"e".repeat(64)}`));
     await vi.waitFor(() => expect(status).toHaveTextContent("Purchase complete. Parcel 1,2 is yours. You can find it in My Items."));
+    // Reported once, as a sale in MANA with its transaction.
+    expect(vi.mocked(reportPurchaseCompleted).mock.calls).toEqual([[{ lines: [expect.objectContaining({ itemId: null, priceCredits: null, priceMana: expect.any(Number) })], paymentType: "mana", transactionHash: `0x${"e".repeat(64)}` }]]);
     // The same region the whole time: a screen reader keeps reading the one it was given.
     expect(status.isConnected).toBe(true);
   });

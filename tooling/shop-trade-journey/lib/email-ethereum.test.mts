@@ -548,7 +548,7 @@ describe("one LAND purchase from an email account", () => {
     for (const id of ["UC-28d", "UC-28e"]) {
       const steps = onPaper(CASES.find(s => s.id === id)!, true);
       assert.ok(steps.some(s => s.always && s.name.includes("removes the rental")));
-      assert.equal(steps.some(s => s.name.includes("Edit listing")), id === "UC-28e");
+      assert.equal(steps.some(s => s.name.includes("Edit rent listing")), id === "UC-28e");
       const origin = "https://shop.example";
       const post = (path: string) => requestKind(new URL(path, origin), origin, "POST", {}, id);
       assert.equal(post("/shop-api/v1/rentals-listings"), "rental");

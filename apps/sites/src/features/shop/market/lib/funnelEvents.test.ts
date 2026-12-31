@@ -7,6 +7,7 @@ import { dropTrackedUser, restoreTrackedUser } from "@/core/lib/telemetry/tracke
 import { validateEventAgainst, type TelemetryContract } from "@/core/lib/telemetry/validate";
 
 import { cartLauncher } from "../../detail/purchase";
+import { createFavoritesStore } from "../store/favorites";
 import * as events from "./funnelEvents";
 import type { FunnelLine } from "./funnelEvents";
 
@@ -415,6 +416,106 @@ describe("when a run of payments ends", () => {
     expect(events.paymentTypeOf(["credits"])).toBe("credits");
     expect(events.paymentTypeOf(["mana", "mana"])).toBe("mana");
     expect(events.paymentTypeOf(["credits", "mana"])).toBe("credits_and_mana");
+  });
+});
+
+describe("when a purchase is reported", () => {
+  const sentProperties = async (report: () => Promise<void>) => {
+    stubBrowser();
+    await report();
+    const [body] = sent();
+    expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, body!.event, body!.properties)).toEqual([]);
+    return body!;
+  };
+
+  it("should send a NAME as Shop Completed Purchase with one name item, what each rail charged and its transaction", async () => {
+    const body = await sentProperties(() => events.reportNamePurchased({ rail: "mixed", credits: 30, manaWei: 70n * 10n ** 18n, usd: 3, txHash: "0xname", settlement: "pending" }, session));
+    expect(body.event).toBe("Shop Completed Purchase");
+    expect(body.properties).toMatchObject({
+      items: [{ item_id: null, contract_address: null, token_id: null, price_usd: 3, price_mana: 70, category: "name" }],
+      purchase_type: "name", is_primary: true, payment_type: "credits_and_mana", value_credits: 30, value_usd: 3, value_mana: 70, transaction_hash: "0xname", settlement: "pending", partial: false,
+    });
+  });
+
+  it("should send a sale in MANA with its MANA and its dollars", async () => {
+    const sold = events.tokenLine({ contract: CONTRACT, tokenId: "99", category: "parcel", priceWei: 1500n * 10n ** 18n, usd: 450.5 });
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ lines: [sold], paymentType: "mana", transactionHash: "0xland" }, session));
+    expect(body.properties).toMatchObject({ items: [{ token_id: "99", category: "parcel", price_mana: 1500, price_usd: 450.5 }], value_mana: 1500, value_usd: 450.5, value_credits: null, purchase_type: "nft_resale", payment_type: "mana", transaction_hash: "0xland" });
+  });
+
+  it("should send what is not known of a sale in MANA as null, never as 0", async () => {
+    const sold = events.tokenLine({ contract: CONTRACT, tokenId: "99", category: "estate", priceWei: null });
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ lines: [sold], paymentType: "mana", transactionHash: null }, session));
+    expect(body.properties).toMatchObject({ items: [{ price_mana: null, price_usd: null }], value_mana: null, value_usd: null, value_credits: null });
+  });
+
+  it("should send no MANA amount for a purchase paid with Credits alone", async () => {
+    const body = await sentProperties(() => events.reportPurchaseCompleted({ lines: [line()], paymentType: "credits", transactionHash: "0xhash" }, session));
+    expect(body.properties).toMatchObject({ value_credits: 50, value_usd: 5, value_mana: null, partial: false, settlement: null });
+  });
+
+  it("should price a cart line at the quote its payment settled", () => {
+    const cartLine = { asset: { chainId: 137, contract: CONTRACT, token: { kind: "token" as const, tokenId: "99" } }, listing: {}, display: { name: "Jacket" }, provenance: {}, quantity: 1, seen: null };
+    expect(events.soldLineOf(cartLine as never, { method: "mana", amount: 2_300n * 10n ** 15n, usdCents: 115 } as never)).toMatchObject({ priceCredits: null, priceMana: 2.3, priceUsd: 1.15 });
+    expect(events.soldLineOf(cartLine as never, { method: "mana", amount: 2_300n * 10n ** 15n } as never)).toMatchObject({ priceMana: 2.3, priceUsd: null });
+    expect(events.soldLineOf(cartLine as never, { method: "credits", quoted: 115 } as never)).toMatchObject({ priceCredits: 12 });
+  });
+
+  it("should send an item page's checkout with an empty value while its price is not known", async () => {
+    const body = await sentProperties(() => events.reportCheckoutStarted({ lines: [line({ priceCredits: null })], checkoutSource: "item_page" }, session));
+    expect(body.properties).toMatchObject({ checkout_source: "item_page", cart_size: 1, cart_value_credits: null, cart_value_usd: null });
+  });
+
+  it.each([
+    ["a wallet decline", Object.assign(new Error("declined"), { code: 4001 }), "Shop Purchase Cancelled", "user_rejected"],
+    ["any other failure", Object.assign(new Error("reverted"), { name: "TxRevertedError" }), "Shop Purchase Failed", "tx_reverted"],
+  ])("should send a token's purchase stopped by %s as %s", async (_case, error, event, code) => {
+    const body = await sentProperties(() => events.reportPurchaseStopped(error, session));
+    expect(body).toMatchObject({ event, properties: { step: "submit", error_code: code, value_usd: null, cart_size: 1, partial: false } });
+  });
+});
+
+describe("when a report must leave before the page does", () => {
+  it("should wait for the report, and go on without it after a second", async () => {
+    vi.useFakeTimers();
+    try {
+      let left = false;
+      let late = false;
+      let release: () => void = () => {};
+      void events.sentBeforeLeaving(new Promise<void>((resolve) => (release = resolve))).then(() => (left = true));
+      void events.sentBeforeLeaving(new Promise<void>(() => {})).then(() => (late = true));
+      await vi.advanceTimersByTimeAsync(500);
+      expect([left, late]).toEqual([false, false]);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([left, late]).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(late).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("when the heart of an item is pressed", () => {
+  const item = { id: "i", key: `${CONTRACT.toLowerCase()}-7`, name: "Hat", thumbnail: "", contractAddress: CONTRACT, itemId: "7", rarity: "epic", category: "wearable", chainId: 137, creator: "", isOnSale: true, available: 1, priceCredits: 50 };
+
+  it("should send Shop Added To Favorites and Shop Removed From Favorites on the press, signed out too", async () => {
+    stubBrowser("/shop/items");
+    const calls = stubSessionFetch();
+    const store = createFavoritesStore(() => ({}) as never);
+    store.reloadFor(null);
+    void store.toggle(item, "grid");
+    await settle();
+    await settle();
+    expect(calls.map((c) => c.event)).toEqual(["Shop Added To Favorites"]);
+    expect(calls[0]!.properties).toMatchObject({ item_id: "7", contract_address: CONTRACT.toLowerCase(), price_credits: 50, price_usd: 5, category: "wearable", is_primary: true, source: "grid", favorites_size: 1 });
+    void store.toggle(item);
+    await settle();
+    await settle();
+    expect(calls.map((c) => c.event)).toEqual(["Shop Added To Favorites", "Shop Removed From Favorites"]);
+    expect(calls[1]!.properties).toMatchObject({ item_id: "7", source: null, favorites_size: 0 });
+    for (const call of calls) expect(validateEventAgainst(generatedContract as unknown as TelemetryContract, call.event, call.properties)).toEqual([]);
   });
 });
 

@@ -3,9 +3,12 @@ import "../test-setup";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { storeMint } from "@shop/payment/fixtures";
+import { creatorOrder, storeMint } from "@shop/payment/fixtures";
 
 import CartPage from "./CartPage";
+import { batchAuthorization } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { BOOK } from "@shop/payment/fixtures";
+
 import { createDemo, DemoShell, type DemoLine } from "./demo";
 
 const HAT_LINE: DemoLine = { offer: (s) => storeMint(s), name: "Rainbow Hat" };
@@ -57,6 +60,75 @@ describe("when a buyer pays for the cart on the website's Shop", () => {
     expect(events[0]).toMatchObject({ type: "track", writeKey: "shop-key-example", anonymousId: "sid-example", properties: { checkout_source: "cart", cart_size: 1, cart_value_credits: 12, cart_value_usd: 1.2, has_sufficient_credits: true } });
     expect(events[1]).toMatchObject({ type: "track", writeKey: "shop-key-example", properties: { items: [{ item_id: "7", token_id: null, price_usd: 1.2 }], value_credits: 12, value_usd: 1.2, purchase_type: "item", is_primary: true, payment_type: "credits", transaction_hash: expect.stringMatching(/^0x/) } });
   });
+
+  const ORDER_LINE: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Boots" };
+  const OTHER_HAT: DemoLine = { offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat" };
+  const purchases = (events: Array<Record<string, any>>) => events.filter((e) => e.event === "Shop Completed Purchase").map((e) => e.properties);
+
+  it("should send one Shop Completed Purchase per transaction, each with its own items, value and hash", async () => {
+    const events = collectEvents();
+    const demo = createDemo({ session: "web3", lines: [ORDER_LINE, OTHER_HAT] });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await waitFor(() => {
+      expect(confirmButton()).toBeEnabled();
+      fireEvent.click(confirmButton());
+    });
+    expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
+    await waitFor(() => expect(purchases(events)).toHaveLength(2));
+    const [first, second] = purchases(events).sort((a, b) => String(a.items[0].item_id).localeCompare(String(b.items[0].item_id)));
+    expect(first).toMatchObject({ items: [{ item_id: "7" }], value_credits: 10, value_usd: 1, payment_type: "credits", partial: false, transaction_hash: expect.stringMatching(/^0x/) });
+    expect(second).toMatchObject({ items: [{ item_id: "9" }], value_credits: 12, value_usd: 1.2, payment_type: "credits", partial: false, transaction_hash: expect.stringMatching(/^0x/) });
+    expect(first!.items).toHaveLength(1);
+    expect(second!.items).toHaveLength(1);
+    expect(first!.transaction_hash).not.toBe(second!.transaction_hash);
+    expect(events.filter((e) => e.event === "Shop Started Checkout")).toHaveLength(1);
+  });
+
+  it("should send what was charged with partial true when another payment of the cart did not go through", async () => {
+    const events = collectEvents();
+    let asked = 0;
+    const demo = createDemo({ session: "web3", lines: [ORDER_LINE, OTHER_HAT], handlers: { authorizeCreditBatch: ({ body }) => (++asked === 1 ? batchAuthorization((body as { items: { usdPriceCents: number }[] }).items) : { status: 500, body: { ok: false, error: "down" } }) } });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await waitFor(() => {
+      expect(confirmButton()).toBeEnabled();
+      fireEvent.click(confirmButton());
+    });
+    await waitFor(() => expect(events.some((e) => e.event === "Shop Purchase Failed")).toBe(true));
+    await waitFor(() => expect(purchases(events)).toHaveLength(1));
+    expect(purchases(events)[0]).toMatchObject({ partial: true, payment_type: "credits", transaction_hash: expect.stringMatching(/^0x/) });
+    expect(purchases(events)[0]!.items).toHaveLength(1);
+    expect(events.find((e) => e.event === "Shop Purchase Failed")!.properties).toMatchObject({ partial: true });
+    expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
+  });
+
+  it("should send a line paid in MANA with its MANA amount and its dollars", async () => {
+    const events = collectEvents();
+    const demo = createDemo({ session: "web3", lines: [{ ...ORDER_LINE, method: "mana" }] });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    const pay = () => screen.getByTestId("pay-with-mana");
+    await waitFor(() => expect(pay()).toBeEnabled());
+    fireEvent.click(pay());
+    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
+    await waitFor(() => expect(purchases(events)).toHaveLength(1), { timeout: 5000 });
+    const [sale] = purchases(events);
+    expect(sale).toMatchObject({ payment_type: "mana", partial: false });
+    expect(sale!.value_mana).toBeGreaterThan(0);
+    expect(sale!.items[0].price_mana).toBe(sale!.value_mana);
+    expect(sale!.value_usd).not.toBe(0);
+  }, 15_000);
 
   it("should send Shop Removed From Cart once when a line is taken out on the cart page", async () => {
     const events = collectEvents();

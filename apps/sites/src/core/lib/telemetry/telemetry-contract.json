@@ -1006,6 +1006,23 @@
         }
       }
     },
+    "Delete Account Failure": {
+      "loose": false,
+      "props": {
+        "error": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Delete Account Request": {
+      "loose": false,
+      "props": {}
+    },
+    "Delete Account Success": {
+      "loose": false,
+      "props": {}
+    },
     "Explore all trending wearables": {
       "loose": false,
       "props": {
@@ -1245,11 +1262,11 @@
             "dev",
             "prod"
           ],
-          "optional": false
+          "optional": true
         },
         "is_signed_in": {
           "kind": "boolean",
-          "optional": false
+          "optional": true
         },
         "network": {
           "kind": "enum-string",
@@ -1257,11 +1274,11 @@
             "amoy",
             "polygon"
           ],
-          "optional": false
+          "optional": true
         },
         "session_id": {
           "kind": "string",
-          "optional": false
+          "optional": true
         }
       }
     },
@@ -1531,11 +1548,7 @@
           "optional": false
         },
         "network": {
-          "kind": "enum-string",
-          "values": [
-            "ETHEREUM",
-            "MATIC"
-          ],
+          "kind": "string",
           "optional": false
         },
         "session_id": {
@@ -1579,11 +1592,7 @@
           "optional": false
         },
         "network": {
-          "kind": "enum-string",
-          "values": [
-            "ETHEREUM",
-            "MATIC"
-          ],
+          "kind": "string",
           "optional": false
         },
         "session_id": {
@@ -1896,6 +1905,67 @@
         }
       }
     },
+    "Shop Added To Favorites": {
+      "loose": false,
+      "props": {
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "category": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "contract_address": {
+          "kind": "string",
+          "optional": false
+        },
+        "favorites_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "is_primary": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "amoy",
+            "polygon"
+          ],
+          "optional": false
+        },
+        "price_credits": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "price_usd": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "source": {
+          "kind": "unknown",
+          "optional": false
+        }
+      }
+    },
     "Shop Applied Filter": {
       "loose": false,
       "props": {
@@ -2189,6 +2259,10 @@
           "kind": "unknown",
           "optional": false
         },
+        "partial": {
+          "kind": "boolean",
+          "optional": false
+        },
         "payment_type": {
           "kind": "enum-string",
           "values": [
@@ -2206,6 +2280,10 @@
           "kind": "string",
           "optional": false
         },
+        "settlement": {
+          "kind": "unknown",
+          "optional": false
+        },
         "transaction_hash": {
           "kind": "unknown",
           "optional": false
@@ -2215,11 +2293,15 @@
           "optional": false
         },
         "value_credits": {
-          "kind": "number",
+          "kind": "unknown",
+          "optional": false
+        },
+        "value_mana": {
+          "kind": "unknown",
           "optional": false
         },
         "value_usd": {
-          "kind": "number",
+          "kind": "unknown",
           "optional": false
         }
       }
@@ -2681,7 +2763,7 @@
           "optional": false
         },
         "value_usd": {
-          "kind": "number",
+          "kind": "unknown",
           "optional": false
         }
       }
@@ -2704,9 +2786,22 @@
         "error_code": {
           "kind": "enum-string",
           "values": [
+            "account_changed",
+            "api_error",
+            "dropped",
+            "listing_changed",
+            "network",
             "refused",
+            "relay_failed",
+            "relay_refused",
             "reverted",
-            "unknown"
+            "service_unavailable",
+            "timeout",
+            "tx_pending",
+            "tx_reverted",
+            "unknown",
+            "user_rejected",
+            "wrong_network"
           ],
           "optional": false
         },
@@ -2735,7 +2830,7 @@
           "optional": false
         },
         "value_usd": {
-          "kind": "number",
+          "kind": "unknown",
           "optional": false
         }
       }
@@ -2814,6 +2909,47 @@
         },
         "session_id": {
           "kind": "string",
+          "optional": false
+        }
+      }
+    },
+    "Shop Removed From Favorites": {
+      "loose": false,
+      "props": {
+        "app_env": {
+          "kind": "enum-string",
+          "values": [
+            "dev",
+            "prod"
+          ],
+          "optional": false
+        },
+        "favorites_size": {
+          "kind": "number",
+          "optional": false
+        },
+        "is_signed_in": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "item_id": {
+          "kind": "unknown",
+          "optional": false
+        },
+        "network": {
+          "kind": "enum-string",
+          "values": [
+            "amoy",
+            "polygon"
+          ],
+          "optional": false
+        },
+        "session_id": {
+          "kind": "string",
+          "optional": false
+        },
+        "source": {
+          "kind": "unknown",
           "optional": false
         }
       }
@@ -2915,13 +3051,7 @@
           "optional": false
         },
         "section": {
-          "kind": "enum-string",
-          "values": [
-            "collections",
-            "creators",
-            "facets",
-            "items"
-          ],
+          "kind": "string",
           "optional": false
         },
         "session_id": {
@@ -2929,13 +3059,7 @@
           "optional": false
         },
         "type": {
-          "kind": "enum-string",
-          "values": [
-            "collection",
-            "creator",
-            "facet",
-            "item"
-          ],
+          "kind": "string",
           "optional": false
         },
         "via": {
@@ -3112,11 +3236,11 @@
           "optional": false
         },
         "cart_value_credits": {
-          "kind": "number",
+          "kind": "unknown",
           "optional": false
         },
         "cart_value_usd": {
-          "kind": "number",
+          "kind": "unknown",
           "optional": false
         },
         "checkout_source": {
@@ -3378,6 +3502,10 @@
         }
       }
     },
+    "Subscribe Newsletter": {
+      "loose": false,
+      "props": {}
+    },
     "Transaction Failed": {
       "loose": false,
       "props": {
@@ -3567,11 +3695,7 @@
           "optional": false
         },
         "network": {
-          "kind": "enum-string",
-          "values": [
-            "ETHEREUM",
-            "MATIC"
-          ],
+          "kind": "string",
           "optional": false
         },
         "session_id": {
@@ -6716,6 +6840,114 @@
           "optional": false
         },
         "source_event": {
+          "kind": "string",
+          "optional": true
+        }
+      }
+    },
+    "download_started": {
+      "loose": false,
+      "props": {
+        "arch": {
+          "kind": "enum-string",
+          "values": [
+            "amd64",
+            "arm64"
+          ],
+          "optional": false
+        },
+        "auth_state": {
+          "kind": "enum-string",
+          "values": [
+            "anonymous",
+            "authenticated"
+          ],
+          "optional": false
+        },
+        "click_id": {
+          "kind": "string",
+          "optional": true
+        },
+        "download_target": {
+          "kind": "enum-string",
+          "values": [
+            "desktop_installer"
+          ],
+          "optional": false
+        },
+        "href": {
+          "kind": "string",
+          "optional": false
+        },
+        "mac_arch": {
+          "kind": "enum-string",
+          "values": [
+            "apple_silicon",
+            "intel",
+            "unknown"
+          ],
+          "optional": true
+        },
+        "ms_since_click": {
+          "kind": "number",
+          "optional": true
+        },
+        "os": {
+          "kind": "enum-string",
+          "values": [
+            "Windows",
+            "macOS"
+          ],
+          "optional": false
+        },
+        "place": {
+          "kind": "enum-string",
+          "values": [
+            "download-success-footer"
+          ],
+          "optional": true
+        },
+        "revisit": {
+          "kind": "number",
+          "optional": false
+        },
+        "started_at": {
+          "kind": "number",
+          "optional": false
+        },
+        "track_called_at": {
+          "kind": "number",
+          "optional": false
+        },
+        "track_deferred": {
+          "kind": "boolean",
+          "optional": false
+        },
+        "track_delivered_at": {
+          "kind": "number",
+          "optional": false
+        },
+        "utm_campaign": {
+          "kind": "string",
+          "optional": true
+        },
+        "utm_content": {
+          "kind": "string",
+          "optional": true
+        },
+        "utm_medium": {
+          "kind": "string",
+          "optional": true
+        },
+        "utm_org": {
+          "kind": "string",
+          "optional": true
+        },
+        "utm_source": {
+          "kind": "string",
+          "optional": true
+        },
+        "utm_term": {
           "kind": "string",
           "optional": true
         }
