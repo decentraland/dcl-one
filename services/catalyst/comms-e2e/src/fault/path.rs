@@ -614,6 +614,7 @@ mod tests {
     struct ProfileFrom {
         from_ms: f64,
         profile: LinkProfile,
+    }
 
     #[derive(Deserialize)]
     struct HeldExpected {
