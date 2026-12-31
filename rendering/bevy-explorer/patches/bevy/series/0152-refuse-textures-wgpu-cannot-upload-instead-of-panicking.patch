@@ -543,7 +543,7 @@ index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f
      }
  
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..02069bb8a1ead82160fc557cba618ad756272541 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..07275bb4ea9f8acff70e38ebbb484b07bdfde3cc 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
 @@ -5,9 +5,12 @@ use crate::{
@@ -648,12 +648,12 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..02069bb8a1ead82160fc557cba618ad7
 +    /// A render world on a real device with WebGPU's default limits. An error wgpu reports there
 +    /// panics, as it does in the client.
 +    fn render_world() -> World {
-+        let adapter = block_on(wgpu::Instance::default().request_adapter(
-+            &wgpu::RequestAdapterOptions {
-+                power_preference: wgpu::PowerPreference::HighPerformance,
-+                ..Default::default()
-+            },
-+        ))
++        // `WGPU_BACKEND` picks the backend, as in the Explorer's own GPU tests
++        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
++        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
++            power_preference: wgpu::PowerPreference::HighPerformance,
++            ..Default::default()
++        }))
 +        .expect("needs a GPU");
 +        let (device, queue) = block_on(adapter.request_device(
 +            &wgpu::DeviceDescriptor {
