@@ -2466,7 +2466,7 @@ describe("a listing that ended while its purchase was open", () => {
     }
   });
 
-  it("stops a discounted item whose discount ended", async () => {
+  it.each([false, true])("stops a discounted item whose discount ended, its listing too: %s", async (listingToo) => {
     const h = await harness({ lineMethod: "mana" });
     const manager = getCouponManagerForTrade(creatorTrade())!;
     for (const line of h.resolved.values()) {
@@ -2474,7 +2474,9 @@ describe("a listing that ended while its purchase was open", () => {
     }
     cover(h);
     end(h, manager);
-    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE } });
+    if (listingToo) end(h);
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE, final: true, gone: true } });
+    expect(statusOf(h).failure?.discountEnded).toBe(listingToo ? undefined : true);
     expect(asked(h)).toEqual([]);
     nothingSent(h);
   });
@@ -2496,7 +2498,7 @@ describe("a listing that ended while its purchase was open", () => {
     const signer = encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [BOOK.creator as Hex, keccak256(signatures[gone]!)]);
     h.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, arg: keccak256(signer), result: true });
     const requestApproval = vi.fn(async () => true);
-    expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE } });
+    expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: GONE, final: true, discountEnded: true } });
     expect(requestApproval).not.toHaveBeenCalled();
     expect(asked(h)).toEqual([]);
     nothingSent(h);

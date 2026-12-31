@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import type { CartAddInput } from "@shop/cart/store";
+import { spentCredits } from "@shop/credits/spentCredits";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "../../checkout/demo";
 import { marketplaceOn } from "../../market/testing-flags";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -17,12 +18,13 @@ import { stashCartTopUp, takeBuyNowReturn, takePressedCart, takeTopUpReturn } fr
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { batchAuthorization, creatorTrade, relayedApproval, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
-import { ASSET_TYPE } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
+import { getCouponManagerForTrade } from "@dcl/one-ui/apps/shop/checkout/lib/marketplace";
+import { ASSET_TYPE, type ListingCoupon } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { evmAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { usdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
-import { BOOK, cheapResale, creatorOrder, storeMint, wearableResale } from "@shop/payment/fixtures";
+import { BOOK, CREATOR_COUPON_ADDRESS, cheapResale, creatorOrder, storeMint, wearableResale } from "@shop/payment/fixtures";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import { subscribeShopQueries } from "@shop/discovery/queryCache";
 import BuyModal, { resetBuyNowCarts, splitReason } from "./BuyModal";
@@ -350,6 +352,8 @@ describe("the dialog on a resale, which only MANA pays", () => {
     await pressBuy(await settledDialog());
     fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
     await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    const waiting = renderHook(() => usePurchases()).result.current;
+    expect(waiting).toEqual([expect.objectContaining({ kind: "token", standing: "sent", hash: expect.any(String) })]);
     listing.end();
     first.unmount();
     resetBuyNowCarts();
@@ -1098,10 +1102,11 @@ describe("Buy now's dialog", () => {
     // The region speaks once the dialog has been painted, long before anyone presses Buy.
     await act(async () => void (await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(next))))));
     await pressBuy(dialog);
-    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful! You can find it in My Items.");
+    expect(await within(dialog).findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toHaveTextContent("Your purchase was successful!");
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-complete")).toHaveTextContent("You can find it in My Items."));
     watch.disconnect();
     expect(within(dialog).getByTestId("buy-modal-status")).toBe(status);
-    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful! You can find it in My Items."]);
+    expect(said.filter((t) => t !== "")).toEqual(["Completing transaction...", "Your purchase was successful!"]);
     expect(within(dialog).getAllByRole("status").filter((n) => /successful/.test(n.textContent ?? ""))).toEqual([status]);
     expect(within(dialog).getByRole("heading", { name: /^Purchase complete! — / })).toBeTruthy();
     // The confirmed line, as Figma's purchased item: its card is decorative, read as the item's name.
@@ -1114,6 +1119,8 @@ describe("Buy now's dialog", () => {
     expect(within(dialog).getByRole("link", { name: /^Try in world/ })).toHaveAttribute("target", "_blank");
     fireEvent.click(within(dialog).getByRole("button", { name: "Continue shopping" }));
     expect(closed()).toBe(1);
+    // Its Credits are no longer shown as on hold, here or after a reload.
+    expect(JSON.parse(spentCredits(localStorage, BOOK.buyer))).toHaveLength(1);
   });
 
   it("under StrictMode the item is bought once, one unit", async () => {
@@ -2099,6 +2106,26 @@ it.each([
   expect(!!within(dialog).queryByRole("button", { name: "Try again" })).toBe(again);
   expect(within(dialog).getAllByRole("button", { name: "Close" }).length).toBe(again ? 1 : 2);
   expect(authorizations(demo)).toHaveLength(0);
+});
+
+describe("a discount that ended while the dialog was open", () => {
+  const manager = getCouponManagerForTrade(creatorTrade())!;
+  const item: DemoLine = { offer: (x) => creatorOrder(x, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Rainbow Hat", rarity: "epic", category: "wearable" };
+
+  it.each([
+    ["only the discount", [manager], "This discount has ended, so nothing was bought. Refresh the page to see the current price."],
+    ["its listing too", [manager, BOOK.marketplace.contract], "This item is no longer available, so nothing was bought."],
+  ] as const)("%s: says which, asks for no Credits, and can only be closed", async (_what, contracts, text) => {
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderBuy({ session: "web2" }, { item, tweak: (d) => void (d.services.resolvers!.coupon = async () => coupon) });
+    const dialog = await settledDialog();
+    for (const contract of contracts) demo.chain.signatures.push({ functionName: "cancelledSignatures", contract, result: true });
+    await pressBuy(dialog);
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(text);
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(authorizations(demo)).toHaveLength(0);
+    expect(demo.relay.posts).toHaveLength(0);
+  });
 });
 
 describe("after a try the wallet may have sent", () => {

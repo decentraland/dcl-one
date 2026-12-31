@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { lazy, type ReactElement, type ReactNode } from "react";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
@@ -12,7 +12,7 @@ import { createCartStore } from "@shop/cart/store";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, web3 } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, CREATOR_COUPON_ADDRESS, web3 } from "@shop/payment/fixtures";
 import { shortAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
@@ -22,7 +22,9 @@ import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import SuccessPage from "../history/SuccessPage";
-import { batchAuthorization, createFakeLocks, creatorTrade, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeLocks, creatorTrade, mintLog, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { getCouponManagerForTrade } from "@dcl/one-ui/apps/shop/checkout/lib/marketplace";
+import type { ListingCoupon } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -33,6 +35,7 @@ import { stashCartTopUp, takePressedCart, takeTopUpReturn } from "../credits/ret
 import { stashResumeIntent } from "@web-core/shop-auth-return";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { setShopClient } from "@play/shop/api";
+import { resetConfirmedForTests } from "../market/lib/confirmed-sales";
 import { fakeShop, type FakeRoute } from "../market/testing";
 import { shopFavorites } from "../market/store/favorites";
 
@@ -626,6 +629,90 @@ describe("the cart page", () => {
     expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Rainbow Hat", category: "wearable", wearableCategory: "mask", rarity: "epic" })]);
     const [card] = within(done).getAllByRole("listitem");
     expect(card!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
+  });
+
+  describe("when it buys new copies", () => {
+    const COPIES: DemoLine = { ...HAT_LINE, category: "wearable", rarity: "epic", quantity: 2 };
+    const kept = () => JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1") ?? "[]") as { kind: string; tokenId?: string }[];
+    const receiptPage = (demo: ReturnType<typeof createDemo>) =>
+      render(
+        <DemoShell demo={demo} routes={{ "/shop/success": <SuccessPage /> }}>
+          <CartPage />
+        </DemoShell>,
+      );
+    beforeEach(() => {
+      resetConfirmedForTests();
+      sessionStorage.clear();
+    });
+
+    it("keeps each token its receipt names for My Items, and only then says they are there", async () => {
+      const demo = createDemo({ session: "web3", lines: [COPIES] });
+      const { receipt } = demo.chain;
+      let seen = 0;
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      // The payment's own wait reads it first: what it made is read after.
+      demo.chain.receipt = async (...asked) => {
+        if (++seen > 1) await answered;
+        return receipt.call(demo.chain, ...asked);
+      };
+      receiptPage(demo);
+      await clickWhenEnabled(confirmButton);
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      expect(done).toHaveTextContent("Your purchase was successful!");
+      expect(done).not.toHaveTextContent("My Items tab");
+      await act(async () => answer());
+      await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
+      expect(kept().map(({ kind, tokenId }) => [kind, BigInt(tokenId!) & 0xffffn])).toEqual([["token", 1n], ["token", 2n]]);
+    });
+
+    it("keeps the token of a cart paid in MANA", async () => {
+      const demo = createDemo({ session: "web3", lines: [{ ...COPIES, quantity: 1 }] });
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+      receiptPage(demo);
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+      await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
+      expect(kept()).toEqual([expect.objectContaining({ kind: "token" })]);
+      expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+    });
+
+    it("keeps the token of each payment of a cart that pays one item with Credits and another in MANA", async () => {
+      onTestFinished(marketplaceOn());
+      const demo = createDemo({ session: "web3", lines: MIXED.map((line) => ({ ...line, category: "wearable" })) });
+      receiptPage(demo);
+      await clickWhenEnabled(confirmButton);
+      await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      await waitFor(() => expect(done).toHaveTextContent("You can find your item in the My Items tab."));
+      expect(kept().map(({ kind }) => kind)).toEqual(["token", "token"]);
+      // One copy each: neither payment's receipt names what the other bought.
+      expect([...demo.chain.logs.values()].filter((logs) => logs.length > 1)).toEqual([]);
+      expect(new Set(kept().map(({ tokenId }) => tokenId)).size).toBe(2);
+    });
+
+    it("only waits for the server's word of a payment that was already on its way when the page opened", async () => {
+      const hash = `0x${"a7".repeat(32)}`;
+      const demo = createDemo({
+        session: "web3",
+        lines: [COPIES],
+        checkout: (_lines, cart) => {
+          const [line] = cart.getSnapshot().lines;
+          const state = newCheckout(BOOK.buyer, partitionCart([{ line: line!, offer: storeMint(web3()) }], web3()).groups, Date.now(), "earlier");
+          state.groups[0] = { ...state.groups[0]!, status: "pending", txHash: hash, creditIds: ["0xabc"], attempts: 1 };
+          return state;
+        },
+      });
+      const { token } = demo.cart.getSnapshot().lines[0]!.asset;
+      demo.chain.receipts.set(hash, "success");
+      demo.chain.logs.set(hash, [1, 2].map((issued) => mintLog(BOOK.collection, token.kind === "item" ? token.itemId : "", BOOK.buyer, issued)));
+      receiptPage(demo);
+      const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+      await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+      expect(kept().map(({ kind }) => kind)).toEqual(["copies"]);
+      expect(done).not.toHaveTextContent("My Items tab");
+    });
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {
@@ -2771,6 +2858,45 @@ describe("the cart page", () => {
     await clickWhenEnabled(confirmButton);
     expect(within(await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 })).getByTestId("buy-error")).toHaveTextContent(/The transaction failed on-chain/);
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+  });
+
+  it("says that only the discount ended, in the failure panel and in the cart", async () => {
+    const ENDED = "This discount has ended, so nothing was bought. Refresh the page to see the current price.";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Rainbow Hat" }], resolvers: { coupon: async () => coupon } });
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
+    await clickWhenEnabled(confirmButton);
+    const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(ENDED);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent(ENDED);
+    expect(demo.cart.getSnapshot().lines).toHaveLength(1);
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("keeps the earlier text for a discount that ended once another item of the cart was bought", async () => {
+    const GONE = "This item is no longer available, so nothing was bought.";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const { demo } = renderCart({
+      session: "web3",
+      lines: [
+        { offer: (s) => storeMint(s), name: "Rainbow Hat" },
+        { offer: (s) => creatorOrder(s, "wearable", 100_000), listing: { tradeId: "trade-creator-1" }, name: "Order" },
+      ],
+      resolvers: { coupon: async () => coupon },
+    });
+    demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: manager, result: true });
+    await clickWhenEnabled(confirmButton);
+    const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(GONE);
+    expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Order"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const notice = await screen.findByTestId("cart-unfinished");
+    expect(notice).toHaveTextContent(GONE);
+    expect(notice).toHaveTextContent(/Another payment went through/);
+    expect(notice).not.toHaveTextContent("This discount has ended");
   });
 
   it("the failure panel's Try again runs again only what didn't complete", async () => {

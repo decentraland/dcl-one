@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { useState } from "react";
@@ -21,7 +21,7 @@ import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
-import { resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { purchasesChangeHands, resetConfirmedForTests } from "../../market/lib/confirmed-sales";
 import { setRpcTransport } from "../../market/lib/rpc";
 import { fakeWallet } from "../../market/testing";
 import { marketplaceOn } from "../../market/testing-flags";
@@ -81,13 +81,19 @@ type Listing = "trade" | "legacy order";
 let listing: Listing = "trade";
 /** The seller replaced the listing (another trade or order, another price) since the page was read. */
 let replaced = false;
+/** It was sold, or taken down. */
+let ended = false;
+/** What a read of a LAND waits for. */
+let reading: Promise<void> | null = null;
+/** What the read of its listings answers, once its own read has none. */
+let listings: () => Promise<object[]> = async () => [];
 /** Holds the node's answer that the parcel was reported as stolen; null when nothing was reported. */
 let report: Promise<void> | null = null;
 
 /** A parcel listed by RESELLER, through a signed trade or a legacy on-chain order. */
 const parcel = (tokenId: string) => ({
   nft: { id: `${BOOK.land}-${tokenId}`, activeOrderId: `order-${tokenId}`, category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: tokenId, y: "-4", description: null, estate: null } }, image: "", issuedId: null, itemId: null, name: `Parcel ${tokenId},-4`, network: "ETHEREUM", openRentalId: null, owner: RESELLER, tokenId, soldAt: 0, updatedAt: 0, url: "" },
-  order: { id: `order-${tokenId}${replaced ? "-b" : ""}`, marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId, owner: RESELLER, buyer: null, price: replaced ? `${PRICE}0` : PRICE, status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: listing === "trade" ? `trade-${tokenId}${replaced ? "-b" : ""}` : null },
+  order: ended ? null : { id: `order-${tokenId}${replaced ? "-b" : ""}`, marketplaceAddress: `0x${"8".repeat(40)}`, contractAddress: BOOK.land, tokenId, owner: RESELLER, buyer: null, price: replaced ? `${PRICE}0` : PRICE, status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: listing === "trade" ? `trade-${tokenId}${replaced ? "-b" : ""}` : null },
   rental: null,
 });
 
@@ -102,6 +108,9 @@ beforeEach(() => {
   invalidateShopQueries();
   reads = {};
   replaced = false;
+  ended = false;
+  reading = null;
+  listings = async () => [];
   report = null;
   SOLD.contract = null;
   // The buyer's wallet holds enough MANA for the price, on Ethereum.
@@ -134,14 +143,15 @@ const buyReady = (button: HTMLElement) =>
 let signInAs: (account: EvmAddress, kind: "web2" | "web3" | "signedOut") => void = () => {};
 async function openBuy(opts: { press?: boolean; /** Only the pages, with nothing pressed. */ visit?: boolean; onSignIn?: () => void } = {}) {
   const wallet = fakeWallet({ chainId: 1 });
-  const nfts = (url: URL) => {
+  const nfts = async (url: URL) => {
     const tokenId = url.searchParams.get("tokenId");
     if (!tokenId) return { data: [], total: 0 };
     reads[tokenId] = (reads[tokenId] ?? 0) + 1;
+    await reading;
     return { data: [parcel(tokenId)], total: 1 };
   };
   const reported = async () => (await report, { ok: true, data: { reported: report !== null } });
-  const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
+  const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/orders": async () => ({ data: await listings(), total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
   const host = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
   const queries = new QueryClient();
   const Page = () => {
@@ -369,6 +379,52 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(executor).toHaveBeenCalledOnce();
   });
 
+  it("promises nothing of My items to a buyer who signed out and back in while it confirmed", async () => {
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    await openBuy();
+    const buyer = fakeWallet().address as EvmAddress;
+    act(() => (purchasesChangeHands(null, buyer), signInAs(buyer, "signedOut")));
+    act(() => (purchasesChangeHands(buyer, null), signInAs(buyer, "web3")));
+    await act(async () => settle());
+    const complete = await screen.findByTestId("order-complete");
+    expect(complete).toHaveTextContent("Your purchase was successful!");
+    expect(screen.queryByText(/is yours|My Items\./)).toBeNull();
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
+  it("says whose it is once it confirms, though its dialog was closed", async () => {
+    let owner: string = RESELLER;
+    onTestFinished(
+      setRpcTransport(async (_chain, method) => {
+        if (method === "eth_call") return `0x${owner.slice(2).toLowerCase().padStart(64, "0")}`;
+        if (method === "eth_getTransactionReceipt") return owner === RESELLER ? null : { status: "0x1" };
+        throw new Error("down");
+      }),
+    );
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      throw new TxPendingError(SALE, "The purchase");
+    });
+    await openBuy();
+    await screen.findByTestId("order-pending");
+    close();
+    const page = within(screen.getByTestId("bought"));
+    expect(await page.findByTestId("land-buy")).toBeInTheDocument();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    owner = fakeWallet().address;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
+    expect(await page.findByTestId("token-bought")).toBeInTheDocument();
+    expect(page.queryByTestId("land-buy")).toBeNull();
+    expect(page.queryByTestId("make-offer")).toBeNull();
+  });
+
   it("still leads who signed out meanwhile to sign in, with no wait for that purchase", async () => {
     let settle!: () => void;
     const receipt = new Promise<void>((resolve) => (settle = resolve));
@@ -453,6 +509,80 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(within(screen.getByTestId("bought")).getByTestId("land-buy")).toBeTruthy();
     await act(async () => {});
     expect(reads).toEqual(before);
+  });
+});
+
+describe("a LAND's page its person comes back to", () => {
+  const back = () => act(async () => (focusManager.setFocused(false), focusManager.setFocused(true)));
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  });
+  const wait = () => act(async () => void (await vi.advanceTimersByTimeAsync(6_000)));
+
+  it("reads it once, and shows what changed", async () => {
+    await openBuy({ visit: true });
+    const page = within(screen.getByTestId("bought"));
+    await page.findByTestId("land-buy");
+    const asked = reads[BOUGHT]!;
+    replaced = true;
+    await wait();
+    const before = screen.getByTestId("bought").textContent;
+    await back();
+    await waitFor(() => expect(screen.getByTestId("bought").textContent).not.toBe(before));
+    expect(reads[BOUGHT]).toBe(asked + 1);
+  });
+
+  it.each<Listing>(["trade", "legacy order"])("says it is gone in the dialog of a %s opened while it was read", async (kind) => {
+    listing = kind;
+    await openBuy({ visit: true });
+    const buy = await within(screen.getByTestId("bought")).findByTestId("land-buy");
+    await wait();
+    let answer!: () => void;
+    reading = new Promise((resolve) => (answer = resolve));
+    await back();
+    fireEvent.click(buy);
+    await buyReady(await screen.findByTestId("order-buy"));
+    ended = true;
+    await act(async () => answer());
+    expect(await screen.findByTestId("seller-permission")).toHaveTextContent("This listing is no longer available.");
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(screen.queryByTestId("purchase-changed")).toBeNull();
+    close();
+    await waitFor(() => expect(screen.queryByTestId("seller-permission")).toBeNull());
+    expect(within(screen.getByTestId("bought")).queryByTestId("land-buy")).toBeNull();
+  });
+
+  it.each([
+    ["are still being read", () => new Promise<object[]>(() => {})],
+    ["couldn't be read", () => Promise.reject(new Error("down"))],
+  ])("doesn't say it is gone while its listings %s, and sells nothing", async (_what, answers) => {
+    await openBuy({ visit: true });
+    const buy = await within(screen.getByTestId("bought")).findByTestId("land-buy");
+    await wait();
+    let answer!: () => void;
+    reading = new Promise((resolve) => (answer = resolve));
+    await back();
+    fireEvent.click(buy);
+    await buyReady(await screen.findByTestId("order-buy"));
+    ended = true;
+    listings = vi.fn(answers);
+    await act(async () => answer());
+    await waitFor(() => expect(listings).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeDisabled());
+    expect(screen.queryByTestId("seller-permission")).toBeNull();
+  });
+
+  it("waits while a purchase is open on it", async () => {
+    const before = await openBuy({ press: false });
+    await wait();
+    await back();
+    expect(reads[BOUGHT]).toBe(before[BOUGHT]);
+    close();
+    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
   });
 });
 

@@ -284,7 +284,7 @@ pub(crate) async fn get_token_resale(
     let rows = fetch(&mut read.tx, b)
         .await
         .map_err(readers::index_api_error)?;
-    Ok(Json(rows.first().map(map_unified_listing)).into_response())
+    Ok(Json(rows.first().map(|r| listing_of(&state, r))).into_response())
 }
 
 fn token_resale_query(

@@ -1,11 +1,12 @@
 // Records a scenario run: each step's outcome, both windows at its end, its waits and transactions, a video and a
 // Playwright trace of each window. The report is rewritten after every step, so a run that dies leaves one.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
 import { waitUntil } from "../../../library/async/index.ts";
-import type { Actor } from "./actor.mts";
+import { submissions, type Actor } from "./actor.mts";
+import { cancelledLocal, duplicatePurchase } from "./listing-states.mts";
 import { onlyAt, type Asked } from "./asked.mts";
 import { acts, coins, duration, maskAddresses, plainError, renderReport, spendOf, testnetOf, totalGas, type RunRecord, type StepRecord, type Tx } from "./report.mts";
 import type { Wanted } from "./wallet.mts";
@@ -23,7 +24,7 @@ const MOST_SCREENS = 20;
 /** For a page's init script: covers each address it writes whole, of a wallet or of the tests' inbox, or that someone types in
  * a field, before it is drawn, and the code of a sign-in, so no picture or video shows one. */
 export const COVER_ADDRESSES = `(() => {
-  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@+]{1,64}[+][^\\s@]{1,200}@[^\\s@]/;
+  const whole = /[0-9a-fA-F]{128,}|0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@+]{1,64}[+][^\\s@]{1,200}@[^\\s@]/;
   const field = (node) => node.matches?.("input, textarea") && node.toggleAttribute("data-e2e-address", whole.test(node.value));
   const cover = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -48,7 +49,46 @@ export const COVER_ADDRESSES = `(() => {
 export const untraced = new WeakSet<Page>();
 
 /** Pages that go through a place whose pictures would show what no report may: they are pictured only while this says so. */
-export const pictured = new WeakMap<Page, () => boolean>();
+export const pictured = new WeakMap<Page, () => boolean | Promise<boolean>>();
+
+/** Keep the Shop's screens, never a trace or a screen showing signed bytes. */
+export function purchasePictures(page: Page, site: string) {
+  untraced.add(page);
+  pictured.set(page, async () => {
+    const url = new URL(page.url());
+    if (url.origin !== site || !/^\/(shop|auth\/login)(\/|$)/.test(url.pathname)) return false;
+    const clear = await Promise.all(page.frames().map(frame => frame.evaluate(() => {
+      const signed = /[\da-f]{128,}/i;
+      return !!document.body && !signed.test(document.body.innerText) &&
+        !Array.from(document.querySelectorAll("input,textarea")).some(field =>
+          field.getClientRects().length && signed.test((field as HTMLInputElement).value));
+    }).catch(() => false)));
+    return clear.length > 0 && clear.every(ok => ok === true);
+  });
+}
+
+const shopMessages = new Set([
+  "It was stopped before anything was sent. Nothing was charged.",
+  "The request was cancelled. Nothing was charged.",
+  "We couldn't complete the purchase. Nothing was charged.",
+  "You already have an offer on this. Nothing else was sent.",
+]);
+
+export function shopMessage(text: string) {
+  const message = text.replace(/^the Shop said: /, "");
+  return shopMessages.has(message) ? message : "email-dialog";
+}
+
+export async function safeShopPage(page: Page, site: string) {
+  const url = new URL(page.url());
+  if (url.origin !== site || !/^\/shop(?:\/|$)/.test(url.pathname)) return false;
+  return await page.evaluate(() => {
+    const email = /[^\s@]+@[^\s@]+/;
+    return !document.querySelector('[data-testid="login-page"], [data-testid="email-input"], [data-testid^="otp-input"], [autocomplete="one-time-code"]') &&
+      !email.test(document.body.innerText) && !Array.from(document.querySelectorAll("input,textarea")).some(field =>
+        ((field as HTMLInputElement).type === "email" && !!(field as HTMLInputElement).value) || email.test((field as HTMLInputElement).value));
+  }) === true;
+}
 
 /** The run ends here: a wallet that holds declined what the scenario would have sent. */
 export class Held extends Error {}
@@ -140,17 +180,119 @@ export type StepTools = {
   /** Polls `probe` until it answers, and records how long that took. */
   wait<T>(what: string, probe: () => Promise<T | undefined>, timeoutMs: number): Promise<T>;
   /** The acting window as it is now. At the step's end, both are pictured. */
-  shot(caption: string): Promise<void>;
+  shot(caption: string, settle?: boolean): Promise<void>;
   /** The acting window, if its dialog moved to another screen: called while a dialog is followed. `awaited`: what the
    * step waits for, which it pictures itself. */
   screen(awaited?: Locator): Promise<void>;
   note(text: string): void;
+  dispatched(hash: Hex, by: string): () => void;
   sent(hash: Hex, by: string): void;
   /** The Shop asked the wallet for a permission. */
   permission(): void;
   /** How many it asked for in this step. */
   permissions(): number;
 };
+
+export function saveRecord(file: string, value: unknown) {
+  const next = file + ".tmp";
+  writeFileSync(next, `${maskAddresses(JSON.stringify(value, null, 2))}\n`, { mode: 0o600 });
+  renameSync(next, file);
+}
+
+/** Save synchronously before dispatch. Only a definite refusal may retract the entry. */
+export function recordHash(txs: Tx[], hash: Hex, by: string, save: () => void) {
+  if (txs.some(t => t.hash.toLowerCase() === hash.toLowerCase())) return () => {};
+  const tx = { hash, by };
+  txs.push(tx);
+  try { save(); }
+  catch (error) {
+    txs.pop();
+    throw error;
+  }
+  return () => {
+    const index = txs.indexOf(tx);
+    if (index >= 0) txs.splice(index, 1);
+    save();
+  };
+}
+
+/** The console journey has no scenario steps or report. */
+export function recordJourney(file: string, actors: Actor[]) {
+  const tx: Tx[] = [];
+  let failure: string | undefined;
+  const unconfirmed: Tx[] = [];
+  const save = () => saveRecord(file, { on: "Amoy", tx, ...(unconfirmed.length ? { unconfirmed } : {}) });
+  const check = () => {
+    if (failure) throw new Error(failure);
+  };
+  for (const { name, wallet } of actors) {
+    wallet.allows = check;
+    wallet.beforePayment = async () => check();
+    wallet.onDispatched = (hash, via) => {
+      if (via === "wallet") {
+        check();
+        return recordHash(tx, hash, name, save);
+      }
+      // Retain a possible submission even when the file is unavailable.
+      return recordHash(via === "unconfirmed" ? unconfirmed : tx, hash, "the relay, for " + name, () => {
+        try { save(); }
+        catch {
+          const message = "Could not save the relay hash for " + name + ". Reconcile " + hash + " before another payment.";
+          failure ??= message;
+          console.error(message);
+        }
+      });
+    };
+  }
+  async function settle(mode: "check" | "report" = "check") {
+    const results = await Promise.all(actors.map(a => submissions(a, failure ? 0 : 30_000)));
+    if (!failure && results.some(r => r.relay.includes(null))) {
+      failure = "Reconcile the unanswered relay request before another payment.";
+      console.error(failure);
+    }
+    if (failure) {
+      try { save(); } catch { /* The diagnostic already identifies the payment. */ }
+      if (mode === "check") check();
+    }
+  }
+  async function during<T>(run: () => Promise<T>) {
+    await settle();
+    let value: T;
+    try { value = await run(); }
+    catch (error) {
+      await settle("report");
+      throw error;
+    }
+    await settle();
+    return value;
+  }
+  return {
+    tx,
+    settle,
+    during,
+    async cleanupDiscount(end: () => Promise<void>) {
+      try { await during(end); }
+      catch (error) {
+        console.error("The discount may still be live. Check My Store. " + plainError(error).split("\n")[0]);
+      }
+    },
+    expectRelay(a: Actor) {
+      const direct = a.wallet.sent.length, before = a.relayed.length;
+      return async () => {
+        await settle();
+        const paid = a.wallet.sent.slice(direct);
+        if (paid.length) throw new Error("The wallet paid for the cancellation (" + paid.join(", ") + ")");
+        const replies = await Promise.all(a.relayed.slice(before));
+        if (replies.length !== 1 || !replies[0] || replies[0] === "none") throw new Error("Expected one relay hash for the cancellation");
+      };
+    },
+  };
+}
+
+export function saveRun(dir: string, run: RunRecord) {
+  saveRecord(join(dir, "run.json"), run);
+  writeFileSync(join(dir, "report.html"), renderReport(run));
+}
 
 export class Evidence {
   readonly run: RunRecord;
@@ -177,10 +319,31 @@ export class Evidence {
     await this.#readFees(this.run.steps.flatMap((s) => s.tx).filter((t) => t.fee === undefined)).catch(() => {});
   }
 
-  async film(actors: Actor[]): Promise<void> {
+  async film(actors: Actor[], stopBatch?: (reason: string) => void): Promise<void> {
     this.#actors = actors;
+    if (this.run.emailGuard) for (const a of actors) untraced.add(a.page);
     this.#agreeToNothing();
-    for (const a of actors) this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
+    for (const a of actors) {
+      this.run.windows.find((w) => w.name === a.name)!.filmedFrom = a.filmedFrom;
+      a.wallet.onDispatched = (hash, via) => {
+        try {
+          const step = this.run.steps.at(-1);
+          if (!step) throw new Error("No step for the transaction");
+          if (via === "unconfirmed") {
+            step.notes.push("Unconfirmed transaction named by the relay for " + a.name + " (HTTP 504): " + hash);
+            saveRecord(join(this.dir, "run.json"), this.run);
+            return () => {};
+          }
+          return this.#record(step, hash, via === "wallet" ? `${a.name}'s wallet` : `the relay, for ${a.name}`);
+        } catch (error) {
+          if (via !== "wallet") {
+            this.run.late = [this.run.late, "Could not save the relay hash. Reconcile " + hash + " before another paid run."].filter(Boolean).join(" ");
+            stopBatch?.(this.run.late);
+          }
+          throw error;
+        }
+      };
+    }
     // No film strip: the video has it, and it is nearly all of a trace's size.
     // A trace is on the disk from its start, so one already known not to be kept is never begun. A page that a step
     // adds to them later has its own dropped at the end.
@@ -188,8 +351,13 @@ export class Evidence {
   }
 
   save(): void {
-    writeFileSync(join(this.dir, "run.json"), `${maskAddresses(JSON.stringify(this.run, null, 2))}\n`);
-    writeFileSync(join(this.dir, "report.html"), renderReport(this.run));
+    saveRun(this.dir, this.run);
+  }
+
+  /** The hash must be recoverable while the caller still waits for the node. */
+  #record(step: StepRecord, hash: Hex, by: string) {
+    if (this.run.steps.some(s => s.tx.some(t => t.hash.toLowerCase() === hash.toLowerCase()))) return () => {};
+    return recordHash(step.tx, hash, by, () => saveRecord(join(this.dir, "run.json"), this.run));
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {
@@ -229,17 +397,17 @@ export class Evidence {
       actors.map(async (a) => {
         const file = `${n}-${a.name}.png`;
         try {
-          const may = () => pictured.get(a.page)?.() ?? true;
-          const picture = may() && (await a.page.screenshot({ timeout: SHOT_TIMEOUT_MS }));
+          const may = async () => (await pictured.get(a.page)?.() ?? true) && (!this.run.emailGuard || await safeShopPage(a.page, this.run.site));
+          const picture = await may() && (await a.page.screenshot({ timeout: SHOT_TIMEOUT_MS }));
           // It may have moved on meanwhile, so nothing is written before this.
-          if (!picture || !may()) {
+          if (!picture || !await may()) {
             record.notes.push(`No picture of ${a.name}'s window: it is at a page that shows a private address`);
             return null;
           }
           writeFileSync(join(this.dir, file), picture);
           return { window: a.name, file, ...(caption ? { caption } : {}) };
         } catch (e) {
-          record.notes.push(`No picture of ${a.name}'s window: ${(e as Error).message.split("\n")[0]}`);
+          record.notes.push(this.run.emailGuard ? "email-picture-unavailable" : `No picture of ${a.name}'s window: ${(e as Error).message.split("\n")[0]}`);
           return null;
         }
       }),
@@ -260,6 +428,8 @@ export class Evidence {
     // What a run cleans up is the harness's own work: a page that asks for something meanwhile fails the step, and doesn't stop it.
     const held = () => (cleans ? undefined : this.#news().find(({ w }) => w.declined)?.a);
     const goOn = () => {
+      const stopped = !cleans && this.#actors.find(a => a.cut.length);
+      if (stopped) throw new Error(`${stopped.name}'s page tried to send to ${stopped.cut[0]}, which this run cut off`);
       if (held()) throw new Held("the wallet declined");
     };
     const named = this.#actors.filter((a) => acts(record, a.name));
@@ -289,7 +459,7 @@ export class Evidence {
       a.wallet.onAsked = (what) =>
         timed(async () => {
           await a.page.waitForTimeout(ASKED_MS);
-          await this.#capture(record, [a], `the wallet is asked ${what}`, false);
+          await this.#capture(record, [a], this.run.emailGuard ? "the wallet request" : `the wallet is asked ${what}`, false);
           await looked([a]);
         }).catch(() => {});
     }
@@ -302,9 +472,9 @@ export class Evidence {
           record.waits.push({ what, ms: Date.now() - from });
         }
       },
-      shot: (caption) =>
+      shot: (caption, settle = true) =>
         timed(async () => {
-          await this.#capture(record, acting, caption);
+          await this.#capture(record, acting, caption, settle);
           await looked(acting);
         }),
       screen: (awaited) =>
@@ -320,7 +490,7 @@ export class Evidence {
             if (await awaited?.first().isVisible()) return;
             const from = Date.now();
             const had = record.shots.length;
-            await this.#capture(record, [a], toldFrom(last, now), false);
+            await this.#capture(record, [a], this.run.emailGuard ? shopMessage(now.words.join(" ")) : toldFrom(last, now), false);
             // One that was already gone when its picture was taken can show either: it is no screen's picture.
             if ((await lookAt(a))?.state === now.state) saw(a, now);
             else record.shots.length = had;
@@ -328,7 +498,8 @@ export class Evidence {
           }
         }),
       note: (text) => void record.notes.push(text),
-      sent: (hash, by) => void record.tx.push({ hash, by }),
+      dispatched: (hash, by) => this.#record(record, hash, by),
+      sent: (hash, by) => void this.#record(record, hash, by),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
     };
@@ -342,7 +513,7 @@ export class Evidence {
       record.ok = true;
     } catch (e) {
       failure = e;
-      record.error = plainError(e);
+      record.error = this.run.emailGuard && !(e instanceof Waiting) ? shopMessage(plainError(e)) : plainError(e);
       if (e instanceof Waiting) record.aside = true;
     }
     // What a page asks for until the last picture is taken is still this step's.
@@ -364,7 +535,13 @@ export class Evidence {
       record.error = why;
       failure = new Error(why);
     };
-    if (cut.length) fails(`the page tried to send to ${cut.join(" and ")}, which this run cut off`);
+    if (cut.includes(duplicatePurchase)) fails(duplicatePurchase);
+    else if (cut.length && cancelledLocal(this.run.scenario)) {
+      record.aside = true;
+      record.ok = false;
+      record.error = "Repeat the isolated run. " + cut.join(". ");
+      failure = new Waiting(record.error);
+    } else if (cut.length) fails(`the page tried to send to ${cut.join(" and ")}, which this run cut off`);
     else if (!quiet) fails(`the page asked the wallet ${news.length} times and didn't stop, the last one ${news.at(-1)!.w.asked.what}`);
     else if (declined.length) {
       if (record.error && !(failure instanceof Held)) record.notes.push(`Once the wallet declined: ${record.error}`);
@@ -388,13 +565,21 @@ export class Evidence {
       }
     } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
     else if (record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
-    if (failure instanceof Waiting && record.aside) this.run.blocked = record.error!;
+    if (this.run.emailGuard) {
+      if (record.error && !(failure instanceof Waiting) && !shopMessages.has(record.error)) {
+        record.error = cut.length ? "email-request-refused" : "email-step-failed";
+      }
+      if (record.detail) record.detail = maskAddresses(record.detail);
+      record.notes = record.notes.map(maskAddresses);
+    }
+    if (failure instanceof Waiting && record.aside) this.run.blocked ??= record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
-      for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
+      for (const hash of a.wallet.sent.slice(sent)) this.#record(record, hash, `${a.name}'s wallet`);
       for (const r of a.relay.slice(relay)) {
-        if (r.hash) record.tx.push({ hash: r.hash, by: `the relay, for ${a.name}` });
-        else record.notes.push(`The relay sent nothing for ${a.name} and answered ${r.status}${r.message ? `: ${r.message}` : ""}`);
+        if (r.hash) this.#record(record, r.hash, `the relay, for ${a.name}`);
+        else if (!r.notSent) record.notes.push(`The relay answered ${r.status} for ${a.name}. Whether it sent the transaction is unknown.`);
+        else record.notes.push(`The relay sent nothing for ${a.name} and answered ${r.status}${!this.run.emailGuard && r.message ? `: ${r.message}` : ""}`);
       }
     }
     await this.#price();
@@ -413,11 +598,11 @@ export class Evidence {
 
   /** Runs what a run that broke still has to clean up. One that fails, or that waits for the site, doesn't keep the next from
    * running, nor the run from adding up what it spent: each has said why in its own record. */
-  async cleansUp(steps: readonly { name: string; actor: string; run: (tools: StepTools) => Promise<string | void>; onFailure?: OnFailure }[]): Promise<void> {
-    for (const { name, actor, run, onFailure } of steps) {
+  async cleansUp(steps: readonly { name: string; actor: string; run: (tools: StepTools) => Promise<string | void>; onFailure?: OnFailure; stops?: Stops; asks?: Asks }[]): Promise<void> {
+    for (const { name, actor, run, onFailure, stops, asks } of steps) {
       if (this.run.steps.some((s) => s.name === name)) continue;
       this.goTo(name);
-      await this.step(name, actor, run, onFailure).catch(() => {});
+      await this.step(name, actor, run, onFailure, stops, asks).catch(() => {});
     }
   }
 
@@ -429,7 +614,17 @@ export class Evidence {
       if (untraced.has(a.page)) await a.context.tracing.stop().catch(() => {});
       else await a.context.tracing.stop({ path: join(this.dir, trace) }).then(() => (window.trace = trace), (e: Error) => console.log(`  no trace of ${a.name}: ${e.message.split("\n")[0]}`));
       const video = (a.page as Page).video();
-      await a.context.close();
+      a.finishEmail?.closing?.();
+      try { await a.context.close(); }
+      catch (error) {
+        if (!this.run.emailGuard) throw error;
+        this.run.late = "email-close-failed";
+        await a.page.close().catch(() => {});
+      }
+      if (a.drainPayments) {
+        await a.drainPayments();
+        if (a.cut.length) this.run.late ??= "Unexpected payment request during checkout. " + a.cut.join(". ");
+      }
       if (!video) continue;
       const name = `video-${a.name}.webm`;
       await video.saveAs(join(this.dir, name)).then(() => (window.video = name), (e: Error) => console.log(`  no video of ${a.name}: ${e.message.split("\n")[0]}`));
@@ -437,9 +632,47 @@ export class Evidence {
     }
     // Nothing can ask any more, and what no step was there for is no part of what the scenario says.
     const { news: late } = await this.#settled();
-    if (late.length) this.run.late = late.map(({ a, w }) => `${a.name}'s wallet: ${w.why ?? `it was asked ${w.asked.what}`}`).join("; ");
-    await this.#price();
+    if (late.length) {
+      const requests = late.map(({ a, w }) => `${a.name}'s wallet: ${w.why ?? `it was asked ${w.asked.what}`}`);
+      this.run.late = [this.run.late, ...requests].filter(Boolean).join("; ");
+    }
+    if (!this.run.emailGuard) {
+      // A relay can answer after the last step took its pictures, including while allSent waits.
+      // Count a transaction once even if the relay returned the same hash again.
+      const last = this.run.steps.at(-1);
+      const known = new Set<string>();
+      const fresh = (tx: Tx) => {
+        const key = tx.hash.toLowerCase();
+        if (known.has(key)) return false;
+        known.add(key);
+        return true;
+      };
+      for (const step of this.run.steps) step.tx = step.tx.filter(fresh);
+      if (last) for (const actor of this.#actors) {
+        const { wallet, relay } = await submissions(actor, 0);
+        const record = (by: string, payer: string, sent: (Hex | null)[]) => {
+          for (const hash of sent) {
+            if (!hash) {
+              (last.unresolved ??= []).push(payer);
+              last.notes.push("Submission by " + by + " has no confirmed result. Gas is unknown.");
+            } else if (fresh({ hash, by })) {
+              last.tx.push({ hash, by });
+              last.notes.push("A transaction by " + by + " was recorded outside a step.");
+            }
+          }
+        };
+        record(actor.name + "'s wallet", actor.name, wallet);
+        record("the relay, for " + actor.name, "the relay", [...relay, ...actor.relay.flatMap(r => r.hash ? [r.hash] : [])]);
+      }
+      await this.#price();
+      // A missing receipt leaves the fee unknown regardless of who submitted it.
+      for (const step of this.run.steps) for (const tx of step.tx) tx.fee ??= null;
+    }
     await finish(this.run);
+    if (this.run.emailGuard) {
+      if (this.run.late && this.run.late !== "email-first-page-refused") this.run.late = "email-final-check-failed";
+      if (this.run.unsent?.moved) this.run.unsent.moved = "email-unexpected-change";
+    }
     this.run.endedAt = new Date().toISOString();
     this.save();
   }

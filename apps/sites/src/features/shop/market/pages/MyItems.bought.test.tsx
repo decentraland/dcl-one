@@ -8,8 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters } from "viem";
 
 import { ShopHarness, fixtureHost } from "../../discovery/fixtures";
-import { confirmBought, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
+import { createFakeChain, mintLog } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { chromeKeys } from "@/data/lib/chrome";
+import { findMinted, lookOf } from "../lib/arrivals";
+import { confirmBought, confirmGone, copiesInMyItems, followSent, forgetBought, inMyItems, startBuying, stopBuying, purchasesChangeHands, resetConfirmedForTests } from "../lib/confirmed-sales";
 import { setRpcTransport } from "../lib/rpc";
+import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { evmAddress } from "@shop/model/address";
+import { usePrivateQueryLifecycle } from "../../../components/chrome/usePrivateQueryLifecycle";
 import MyItems from "./MyItems";
 
 type Query = Record<string, unknown>;
@@ -29,15 +36,20 @@ const parcel = nft({ contractAddress: LAND, tokenId: "77", name: "Parcel 1,2", c
 const old = nft({ contractAddress: HAT, tokenId: "1", name: "Old Hat", owner: me });
 
 /** What the server answers: the lists it has (`more`: how many are on their other pages), whether the buyer owns what they bought, and what fails. */
-const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, more: 0, asked: [] as Record<string, unknown>[] }));
+const server = vi.hoisted(() => ({ list: [] as unknown[], arrived: [] as unknown[], down: false, tokenDown: false, byOwner: false, more: 0, asked: [] as Record<string, unknown>[] }));
 vi.mock("@/data/lib/auth/shop-client", () => ({
   sitesShopClient: () => ({
     market: {
       nfts: async (query: Record<string, unknown>) => {
         server.asked.push(query);
-        const answer = (data: unknown[]) => ({ data, total: data.length });
+        // `byOwner`: as the server does, only what the account asked for has.
+        const answer = (rows: unknown[]) => {
+          const data = server.byOwner && query.owner ? rows.filter((row) => (row as typeof hat).nft.owner === String(query.owner).toLowerCase()) : rows;
+          return { data, total: data.length };
+        };
         // One token, whoever holds it.
         if (query.tokenId && !query.owner) return answer([hat, parcel].filter((row) => row.nft.tokenId === query.tokenId));
+        if (query.tokenId && server.tokenDown) throw new Error("down");
         if (query.tokenId || query.itemId || (query.category === "ens" && query.search)) return answer(server.arrived);
         if (server.down) throw new Error("down");
         const list = answer(query.isLand ? server.list.filter((row) => (row as typeof hat).nft.category === "parcel") : query.category === "wearable" ? server.list.filter((row) => (row as typeof hat).nft.category === "wearable") : []);
@@ -55,7 +67,7 @@ let onChain: (method: string) => Promise<void> = async () => {};
 let restore = () => {};
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  Object.assign(server, { list: [old], arrived: [], down: false, more: 0, asked: [] });
+  Object.assign(server, { list: [old], arrived: [], down: false, tokenDown: false, byOwner: false, more: 0, asked: [] });
   receipt = { status: "0x1" };
   holder = null;
   onChain = async () => {};
@@ -76,10 +88,10 @@ afterEach(() => {
 });
 
 const bought = (token = { contractAddress: HAT, tokenId: "7" }, chainId = 137, account = me) => (startBuying({ ...token, chainId }, account), confirmBought({ kind: "token", ...token, hash: HASH, tradeId: "trade-1" }, account, chainId));
-const open = (search = "?section=wearables") =>
+const open = (search = "?section=wearables", client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) =>
   render(
     <ShopHarness path="/shop/my-items" entry={`/shop/my-items${search}`} session="web3" host={fixtureHost("web3")} remoteFlags={{ "dapps-shop-marketplace-features": true }}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         <MyItems />
       </QueryClientProvider>
     </ShopHarness>,
@@ -572,6 +584,160 @@ describe("when a token's purchase is told", () => {
   });
 });
 
+describe("when a purchase was still confirming as its dialog closed", () => {
+  const token = { contractAddress: HAT, tokenId: "7", chainId: 137 };
+  beforeEach(() => {
+    receipt = null;
+    holder = SELLER;
+  });
+
+  it("should show it once the chain says the token is the buyer's, however long that takes", async () => {
+    startBuying(token, me);
+    followSent(token, HASH, me);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+    open();
+    await names();
+    await after(4 * 60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-undone")).toBeNull();
+    receipt = { status: "0x1" };
+    holder = me;
+    await after(30_100);
+    expect(screen.getByText("Just bought")).toBeInTheDocument();
+    server.arrived = [nft({ contractAddress: HAT, tokenId: "7", owner: me })];
+    server.list = [nft({ contractAddress: HAT, tokenId: "7", owner: me }), old];
+    await after(6_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should not take a confirmed transaction for the purchase while the token is its seller's", async () => {
+    receipt = { status: "0x1" };
+    startBuying(token, me);
+    followSent(token, HASH, me);
+    open();
+    await names();
+    await after(60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+
+  it.each([
+    ["it didn't go through", () => void (receipt = { status: "0x0" })],
+    ["its dialog saw it fail", () => stopBuying(token, me)],
+    ["its buyer signed out", () => (purchasesChangeHands(null, me), purchasesChangeHands(me, null))],
+  ])("should ask for nothing more once %s", async (_when, how) => {
+    startBuying(token, me);
+    followSent(token, HASH, me);
+    open();
+    await names();
+    act(() => void how());
+    await after(3_100);
+    holder = me;
+    receipt = { status: "0x1" };
+    await after(60_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(screen.queryByTestId("bought-failed")).toBeNull();
+  });
+
+  it("should not follow one this page didn't send", async () => {
+    followSent(token, HASH, me);
+    holder = me;
+    open();
+    await names();
+    await after(10_000);
+    expect(screen.queryByText("Just bought")).toBeNull();
+  });
+});
+
+describe("when new copies of an item were just bought here", () => {
+  const LOOK = { name: "New Hat", thumbnail: "https://img.example/hat.png", category: "wearable", rarity: "epic" };
+  const tokenOf = (itemId: string, issued: number) => ((BigInt(itemId) << 216n) | BigInt(issued)).toString();
+  const kept = () => JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1") ?? "[]") as { kind: string; tokenId?: string; copies?: number }[];
+  /** Buys `lines` in one transaction, whose receipt logs `logs`. */
+  const buy = async (lines: { itemId: string; copies: number; name?: string }[], logs: ReturnType<typeof mintLog>[], reader = createFakeChain()) => {
+    reader.receipts.set(HASH, "success");
+    reader.logs.set(HASH, logs);
+    for (const { itemId, copies } of lines) confirmBought({ kind: "copies", contractAddress: HAT, itemId, copies }, me, 137);
+    const found = findMinted(reader, lines.map(({ itemId, name }) => ({ contractAddress: HAT, itemId, look: lookOf({ ...LOOK, ...(name ? { name } : {}) }) })), HASH, me, 137);
+    return { reader, found };
+  };
+
+  it("should show one card for each, as the item was sold, until the server has them", async () => {
+    const { found } = await buy([{ itemId: "0", copies: 2 }, { itemId: "3", copies: 1, name: "New Boots" }], [mintLog(HAT, "0", me, 41), mintLog(HAT, "0", me, 42), mintLog(HAT, "3", me, 8)]);
+    await found;
+    open();
+    expect(await screen.findAllByText("Just bought")).toHaveLength(3);
+    expect(await names()).toEqual(["New Boots", "New Hat", "New Hat", "Old Hat"]);
+    expect(screen.getByText("#42")).toBeInTheDocument();
+    expect(screen.getByText(/^4 items$/i)).toBeInTheDocument();
+    expect(screen.getByTestId("bought-note")).toHaveTextContent("What you just bought is yours. It can take a few minutes before you can sell or transfer it.");
+    // The server is never asked how a token it doesn't have looks.
+    expect(server.asked.filter((query) => query.tokenId && !query.owner)).toEqual([]);
+    const [boots, second, first] = [["3", 8, "New Boots"], ["0", 42, "New Hat"], ["0", 41, "New Hat"]].map(([item, issued, name]) => nft({ contractAddress: HAT, tokenId: tokenOf(item as string, issued as number), name, owner: me }));
+    server.arrived = [boots, second, first];
+    server.list = [boots, second, first, old];
+    await after(3_100);
+    expect(screen.queryByText("Just bought")).toBeNull();
+    expect(await names()).toEqual(["New Boots", "New Hat", "New Hat", "Old Hat"]);
+    expect(kept()).toEqual([]);
+    expect(copiesInMyItems([], { contractAddress: HAT, itemId: "3", chainId: 137 }, me)).toBe(true);
+  });
+
+  it("should show none of what the transaction made for someone else, of another item or in another collection", async () => {
+    const { found } = await buy([{ itemId: "0", copies: 1 }], [mintLog(HAT, "0", OTHER, 1), mintLog(HAT, "1", me, 2), mintLog(OTHER, "0", me, 3)]);
+    await found;
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(kept()).toEqual([expect.objectContaining({ kind: "copies", copies: 1 })]);
+  });
+
+  it("should ask again for a receipt a node doesn't have yet, and wait for the server when none does", async () => {
+    const late = createFakeChain();
+    const { receipt } = late;
+    let reads = 0;
+    late.receipt = async (...asked) => (++reads < 3 ? (reads === 1 ? null : Promise.reject(new Error("down"))) : receipt.call(late, ...asked));
+    const { found } = await buy([{ itemId: "0", copies: 1 }], [mintLog(HAT, "0", me, 41)], late);
+    await vi.advanceTimersByTimeAsync(4_100);
+    await found;
+    expect(kept()).toEqual([expect.objectContaining({ kind: "token", tokenId: tokenOf("0", 41) })]);
+    resetConfirmedForTests();
+    const never = createFakeChain();
+    never.receipt = async () => null;
+    const without = await buy([{ itemId: "0", copies: 1 }], [], never);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await without.found;
+    expect(kept()).toEqual([expect.objectContaining({ kind: "copies", copies: 1 })]);
+  });
+
+  it("should go on waiting for the copies of a purchase whose receipt wasn't read, beside those of one that was", async () => {
+    confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137);
+    const { found } = await buy([{ itemId: "0", copies: 1 }], [mintLog(HAT, "0", me, 41)]);
+    await found;
+    expect(kept().map(({ kind, copies }) => [kind, copies])).toEqual([["copies", 1], ["token", undefined]]);
+  });
+
+  it("should keep nothing for an account that left before the receipt was read", async () => {
+    const { found } = await buy([{ itemId: "0", copies: 1 }], [mintLog(HAT, "0", me, 41)]);
+    purchasesChangeHands(OTHER, me);
+    await found;
+    expect(kept()).toEqual([]);
+  });
+
+  it("should show it again after a reload, once the chain says it is still the buyer's", async () => {
+    const { found } = await buy([{ itemId: "0", copies: 1 }], [mintLog(HAT, "0", me, 41)]);
+    await found;
+    const stored = sessionStorage.getItem("dcl-shop-bought:v1")!;
+    resetConfirmedForTests();
+    sessionStorage.setItem("dcl-shop-bought:v1", stored);
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    holder = me;
+    await after(3_100);
+    await after(6_100);
+    expect(await names()).toEqual(["New Hat", "Old Hat"]);
+  });
+});
+
 describe("when what was bought is only told by the server", () => {
   it.each([
     ["new copies of an item", () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137), { contractAddress: HAT, tokenId: "9", owner: me, name: "New Hat" }],
@@ -591,6 +757,23 @@ describe("when what was bought is only told by the server", () => {
     expect(await names()).toEqual([token.name, "Old Hat"]);
   });
 
+  it("should wait for the copies of two purchases together, however far apart", async () => {
+    const copy = (tokenId: string, createdAt: number) => nft({ contractAddress: HAT, tokenId, owner: me, name: `New Hat ${tokenId}`, createdAt });
+    const buy = () => confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137);
+    buy();
+    const first = copy("9", Date.now());
+    await after(15 * 60_000);
+    buy();
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    const both = [copy("10", Date.now()), first];
+    server.arrived = both;
+    server.list = [...both, old];
+    await after(3_100);
+    expect(await names()).toEqual(["New Hat 10", "New Hat 9", "Old Hat"]);
+    expect(sessionStorage.getItem("dcl-shop-bought:v1")).toBeNull();
+  });
+
   it("should not take a copy the buyer already had for the new one", async () => {
     confirmBought({ kind: "copies", contractAddress: HAT, itemId: "0", copies: 1 }, me, 137);
     server.arrived = [nft({ contractAddress: HAT, tokenId: "1", owner: me, createdAt: Date.now() - 86_400_000 })];
@@ -600,5 +783,169 @@ describe("when what was bought is only told by the server", () => {
     const before = lists();
     await after(60_000);
     expect(lists()).toBe(before);
+  });
+});
+
+describe("when the bell says one of its tokens was sold", () => {
+  it("should read the list again", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    const bell = (...ids: string[]) => act(async () => void client.setQueryData(chromeKeys.notifications(me), ids.map((id) => ({ id, type: "item_sold", read: false, timestamp: 0, metadata: {} }))));
+    await bell("a");
+    server.list = [nft({ contractAddress: HAT, tokenId: "2", name: "Other Hat", owner: me }), old];
+    open(undefined, client);
+    expect(await names()).toEqual(["Other Hat", "Old Hat"]);
+    server.list = [old];
+    await after(6_000);
+    expect(await names()).toEqual(["Other Hat", "Old Hat"]);
+    await bell("b", "a");
+    await after(100);
+    expect(await names()).toEqual(["Old Hat"]);
+  });
+});
+
+describe("when a token was sent away here and the server's list still has it", () => {
+  const HAT_7 = { contractAddress: HAT, tokenId: "7", chainId: 137 };
+  const mine = nft({ contractAddress: HAT, tokenId: "7", owner: me });
+  const KEY = "dcl-shop-sent:v1";
+  beforeEach(() => {
+    server.list = [mine, old];
+    server.arrived = [mine];
+    holder = OTHER;
+  });
+  /** What a reload leaves of it. */
+  const reload = (at = Date.now()) => {
+    resetConfirmedForTests();
+    sessionStorage.setItem(KEY, JSON.stringify([{ ...HAT_7, account: me, at }]));
+  };
+
+  it("should leave it out, and out of the number of items, until the server lets it go", async () => {
+    confirmGone(HAT_7, me);
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(screen.getByText(/^1 item$/i)).toBeInTheDocument();
+    await after(10_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(sessionStorage.getItem(KEY)).not.toBeNull();
+    Object.assign(server, { list: [old], arrived: [] });
+    await after(30_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(screen.getByText(/^1 item$/i)).toBeInTheDocument();
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    const asked = server.asked.length;
+    await after(60_000);
+    expect(server.asked).toHaveLength(asked);
+  });
+
+  it("should leave it out while the list that lets it go can't be read again", async () => {
+    confirmGone(HAT_7, me);
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    Object.assign(server, { arrived: [], down: true });
+    await after(10_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(sessionStorage.getItem(KEY)).not.toBeNull();
+  });
+
+  it("should leave out after a reload only one the chain gives to another owner", async () => {
+    reload();
+    holder = null;
+    open();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    await after(10_000);
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    holder = OTHER;
+    await after(30_000);
+    expect(await names()).toEqual(["Old Hat"]);
+  });
+
+  it("should keep one over a node still behind, and show it again once it is the account's again", async () => {
+    confirmGone(HAT_7, me);
+    holder = me;
+    open();
+    await after(60_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    await after(120_000);
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("should show it again once it is bought back here", async () => {
+    confirmGone(HAT_7, me);
+    open();
+    expect(await names()).toEqual(["Old Hat"]);
+    act(() => void bought());
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should go on leaving it out while the server can't say whether it let it go", async () => {
+    confirmGone(HAT_7, me);
+    open();
+    server.tokenDown = true;
+    await after(30_000);
+    expect(await names()).toEqual(["Old Hat"]);
+    expect(sessionStorage.getItem(KEY)).not.toBeNull();
+  });
+
+  it.each([
+    ["another chain's token at its address", { ...HAT_7, chainId: 1 }, me],
+    ["what another account sent", HAT_7, OTHER],
+  ])("should leave the account's own alone over %s", async (_what, token, account) => {
+    confirmGone(token, account);
+    open();
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+  });
+
+  it("should keep nothing of it past a day, or once its account signs out", async () => {
+    reload(Date.now() - 25 * 60 * 60_000);
+    open();
+    await after(5_000);
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    act(() => confirmGone(HAT_7, me));
+    expect(await names()).toEqual(["Old Hat"]);
+    act(() => purchasesChangeHands(null, me));
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("should be the other account's once that one signs in here, and not its sender's any more", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const SignedIn = ({ account }: { account: string }) => (usePrivateQueryLifecycle(account), (<MyItems />));
+    const page = (account: string) => (
+      <ShopHarness path="/shop/my-items" entry="/shop/my-items?section=wearables" session="web3">
+        {/* The harness keeps the account it started with. */}
+        <ShopWalletProvider host={fixtureHost("web3", evmAddress(account))}>
+          <QueryClientProvider client={client}>
+            <SignedIn account={account} />
+          </QueryClientProvider>
+        </ShopWalletProvider>
+      </ShopHarness>
+    );
+    server.byOwner = true;
+    const { rerender } = render(page(me));
+    expect(await names()).toEqual(["Nacho Hat", "Old Hat"]);
+    act(() => patchManageCaches(client, { address: me, ...HAT_7 }, { kind: "gone" }));
+    expect(await names()).toEqual(["Old Hat"]);
+    // The server has it now.
+    const theirs = nft({ contractAddress: HAT, tokenId: "7", owner: OTHER });
+    Object.assign(server, { list: [theirs, old], arrived: [theirs] });
+    rerender(page(OTHER));
+    await after(5_000);
+    await vi.waitFor(async () => expect(await names()).toEqual(["Nacho Hat"]));
+    await after(200_000);
+    expect(await names()).toEqual(["Nacho Hat"]);
+    rerender(page(me));
+    await vi.waitFor(async () => expect(await names()).toEqual(["Old Hat"]));
+    await after(60_000);
+    expect(await names()).toEqual(["Old Hat"]);
+  });
+
+  it("should leave out a LAND too", async () => {
+    server.list = [nft({ ...parcel.nft, owner: me })];
+    server.arrived = server.list;
+    confirmGone({ contractAddress: LAND, tokenId: "77", chainId: 1 }, me);
+    open("?section=land");
+    await after(5_000);
+    expect(screen.queryByText("Parcel 1,2")).toBeNull();
+    act(() => purchasesChangeHands(null, me));
+    expect(await screen.findByText("Parcel 1,2")).toBeInTheDocument();
   });
 });

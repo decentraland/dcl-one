@@ -88,6 +88,7 @@ import {
   type ShopItemOperation,
   type ShopLine,
   type ShopNamesMode,
+  type ShopShownItem,
   type ShopOperationState,
   type ShopWalletKind,
   parseCartAck,
@@ -125,7 +126,7 @@ export interface ShellShopWallet {
 }
 
 /** The dialog's item without its glyph: the overlay draws the category's. */
-export type ShellPurchaseItem = Omit<ShopPurchaseItem, 'categoryIcon'> & { category?: string }
+export type ShellPurchaseItem = Omit<ShopPurchaseItem, 'categoryIcon'> & { category?: string; urn?: string }
 type WithItems<S> = S extends { items: ShopPurchaseItem[] } ? Omit<S, 'items'> & { items: ShellPurchaseItem[] } : S
 export type ShellPurchaseView = WithItems<ShopPurchaseStep>
 
@@ -558,6 +559,23 @@ function cartInput(item: CatalogItem): CartAddInput | null {
   }
 }
 
+/**
+ * What a bought operation shows of each of its lines (ShopShownItem), from its dialog's displays (one per unit, in the
+ * lines' order); a line whose display has no urn or name shows nothing.
+ */
+function shownOf(op: Pick<OperationRecord, 'items' | 'displays'>): ShopShownItem[] {
+  const shown: ShopShownItem[] = []
+  let unit = 0
+  for (const line of op.items) {
+    const display = op.displays?.[unit]
+    unit += line.quantity
+    if (display?.urn && display.name) {
+      shown.push({ contract: line.contract, itemId: line.itemId, urn: display.urn, name: display.name, category: display.category ?? '', rarity: display.rarity, ...(display.smart ? { smart: true as const } : {}) })
+    }
+  }
+  return shown
+}
+
 function shortAddress(address: string): string {
   return address.length > 10 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address
 }
@@ -884,12 +902,14 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
 
   const snapshot = (op: Operation): ShopItemOperation => {
     const receipt = cartReceiptOf(op)
+    // A kept receipt proves the part bought, whatever its record last said (a page that went between the two writes).
+    const state = receipt ? 'succeeded' : op.state
+    const shown = state === 'succeeded' ? shownOf(op) : []
     return {
       v: SHOP_PROTOCOL,
       operation: op.id,
       buyer: op.buyer,
-      // A kept receipt proves the part bought, whatever its record last said (a page that went between the two writes).
-      state: receipt ? 'succeeded' : op.state,
+      state,
       items: op.items,
       // A part of a plan leaves the cart by its receipt alone: never said as a cart purchase, whatever an older copy held.
       ...(op.cart && !op.cartSplit ? { cart: true as const } : {}),
@@ -900,7 +920,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       // another part (the passport's BUY, answered with the part holding its item) takes the step as its own.
       ...(op.next && op.checkout && op.checkout.ops.length > 1 && op.checkout.ops[op.checkout.ops.length - 1] === op ? { parts: op.checkout.ops.map((part) => part.id) } : {}),
       ...(op.txHash !== undefined ? { txHash: op.txHash } : {}),
-      ...(op.restartedAs ? { restartedAs: op.restartedAs } : {})
+      ...(op.restartedAs ? { restartedAs: op.restartedAs } : {}),
+      ...(shown.length > 0 ? { shown } : {})
     }
   }
   /**
@@ -2087,7 +2108,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           ...(listing.isSmart ? { smart: true } : {}),
           category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
           credits: unitCredits.get(line.id) ?? 0,
-          key: line.id
+          key: line.id,
+          ...(listing.urn ? { urn: listing.urn } : {})
         }
       })
     )

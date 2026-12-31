@@ -22,7 +22,7 @@ import { useNavigate } from "react-router";
 import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
-import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { createCartStore, noteSpent, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   CompleteBody,
   DialogAsset,
@@ -45,12 +45,13 @@ import {
 import { authorizationOf, paymentSent, PURCHASE_STEPS_TITLE, PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { stoppedText } from "../../checkout/stoppedText";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
 import { useQueryClient } from "@tanstack/react-query";
 import { manaNetworkOf } from "../../market/components/kit";
 import { readBoughtToken } from "../../market/lib/arrivals";
-import { confirmBought, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
+import { confirmBought, copiesInMyItems, followSent, inMyItems, startBuying, stopBuying, usePurchases } from "../../market/lib/confirmed-sales";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { readSellerPermission } from "@dcl/one-ui/apps/shop/checkout/lib/sellerPermission";
@@ -167,7 +168,7 @@ function buyNowCart(account: string | null, lineId: string): CartStore {
   const key = storeKey(account, lineId);
   let cart = stores.get(key);
   if (!cart) {
-    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)) });
+    cart = createCartStore({ storage: sessionStorageFor(buyNowNamespace(lineId)), onSpent: noteSpent });
     cart.scopeTo(account);
     stores.set(key, cart);
   }
@@ -389,8 +390,11 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const [kept, setKept] = useState<string | null>(null);
   const purchases = usePurchases();
   const token = { chainId: tokenChain, contractAddress: tokenContract, tokenId: tokenId ?? "" };
-  const promised = boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
+  const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : null;
+  const promised = itemId !== null ? !!buyer && copiesInMyItems(purchases, { chainId: tokenChain, contractAddress: tokenContract, itemId }, buyer) : boughtIn === undefined || (boughtIn !== null && kept === boughtIn && !!buyer && inMyItems(purchases, token, buyer));
   const success = promised ? TEXT.success : TEXT.successAlone;
+  // Where new copies are is known a moment after they are bought: it is added to the text, and not read out again.
+  const saidDone = itemId !== null ? TEXT.successAlone : success;
   // Before the finished screen paints, so it is read out once.
   useLayoutEffect(() => {
     if (boughtIn === undefined || !buyer || tokenId === null) return;
@@ -401,6 +405,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   useEffect(() => {
     if (phase === "error" && buyer && tokenId !== null) stopBuying({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, buyer);
   }, [phase, buyer, tokenChain, tokenContract, tokenId]);
+  const pendingIn = phase === "pending" && result?.status === "pending" ? result.txHash : null;
+  useEffect(() => {
+    if (pendingIn && buyer && tokenId !== null) followSent({ chainId: tokenChain, contractAddress: tokenContract, tokenId }, pendingIn, buyer);
+  }, [pendingIn, buyer, tokenChain, tokenContract, tokenId]);
   const tellSent = useRef(onSent);
   tellSent.current = onSent;
   useEffect(() => {
@@ -517,7 +525,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   // The steps read out their own.
-  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? success : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? saidDone : phase === "ready" && seller.reading ? CHECKING_SELLER : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance: DialogBalance =
     steps || manaOnly
@@ -577,7 +585,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
 
         {phase === "error" ? (
           <ErrorBody
-            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? (earlierTry() ? GONE_AFTER_TRY : TEXT.gone) : result?.status === "failed" ? result.failure.message : null}
+            message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? (earlierTry() ? GONE_AFTER_TRY : TEXT.gone) : result?.status === "failed" ? stoppedText(result.failure) : null}
             link={run.kind === "error" && run.held ? { href: run.held.href, label: `Open ${run.held.name}` } : undefined}
             closeLabel={ended ? TEXT.close : undefined}
             onClose={close}
