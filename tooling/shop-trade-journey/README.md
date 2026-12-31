@@ -397,9 +397,12 @@ A use case that sends goes on where it stops without `--spend-gas`:
   A needs two free masks. B needs 1 MANA, no marketplace allowance and no open Ethereum offer. Both need their own gas.
   Each case restores permissions before the next starts. A failure or an unconfirmed cleanup stops the batch.
 
-Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
-it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
-fails: check the permissions by hand.
+For cases that use batch cleanup, the runner records permissions on each chain for the wallets that reach setup
+after sign-in. A blocked case adds no wallets. The first snapshot on that chain applies until the batch ends, even
+if the case fails. Cleanup waits up to 30 seconds for outstanding transactions before restoring permissions.
+It saves each restoration hash with its payer and network in the single run's `run.json`, or in `batch.json`
+for a batch or a case that failed before returning a report. A failed save prevents that send. Check any
+permission the runner reports as outstanding before another run.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
@@ -533,8 +536,15 @@ for Sepolia. They also use these:
 | `E2E_RUNS_DIR` | Where runs are written. The default is `state/shop-trade-journey/runs/`. |
 
 Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, screenshots and, for recorded windows, video and a
-Playwright trace. The runner saves each transaction hash in `run.json` as soon as it knows it, even while the step
-is waiting for a receipt. A saved hash alone does not confirm that the transaction was mined.
+Playwright trace. The scenario and collection runners save wallet and treasury hashes in `run.json` before
+broadcast. The relay determines its own hash. The runner records that hash when it receives it. If the runner
+cannot save a relay hash, reconcile the payment before starting another paid run. A saved hash alone does
+not confirm that the transaction was mined.
+
+The console runner `journey.mts` saves wallet and relay hashes in `state/shop-trade-journey/<date>-<time>-journey/transactions.json`.
+The separate administrator command `grant-credits-signer.mts` prints its transaction hash after submission and has
+no recovery file.
+
 Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:
 

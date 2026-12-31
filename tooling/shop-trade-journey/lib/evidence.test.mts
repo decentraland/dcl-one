@@ -127,6 +127,20 @@ describe("Evidence", () => {
     await evidence.film(actors);
     return { evidence, actors, told: () => run.steps[0]!.shots.map((s) => `${s.window}: ${s.caption ?? "the end"}`) };
   };
+  it("keeps the console journey's two wallets and relay in one private file", async () => {
+    const { recordJourney } = await import("./evidence.mts");
+    const { actors } = await filmed("console", {});
+    const file = join(root, "transactions.json");
+    recordJourney(file, actors);
+    const tx = () => JSON.parse(readFileSync(file, "utf8")).tx;
+    const undo = actors[0]!.wallet.onDispatched!(HASH, "wallet");
+    assert.deepEqual(tx(), [{ hash: HASH, by: "A" }]);
+    undo();
+    assert.deepEqual(tx(), []);
+    actors[1]!.wallet.onDispatched!(HASH, "relay");
+    actors[1]!.wallet.onDispatched!(HASH, "relay");
+    assert.deepEqual(tx(), [{ hash: HASH, by: "the relay, for B" }]);
+  });
   it("saves a hash during the step, retracts a definite refusal and counts a repeated hash once", async () => {
     const { evidence } = await filmed("checkpoint", {});
     const saved = () => (JSON.parse(readFileSync(join(evidence.dir, "run.json"), "utf8")) as RunRecord).steps[0]!.tx;

@@ -193,14 +193,40 @@ export type StepTools = {
   permissions(): number;
 };
 
-function saveJson(dir: string, run: RunRecord) {
-  const next = join(dir, "run.json.tmp");
-  writeFileSync(next, `${maskAddresses(JSON.stringify(run, null, 2))}\n`, { mode: 0o600 });
-  renameSync(next, join(dir, "run.json"));
+export function saveRecord(file: string, value: unknown) {
+  const next = file + ".tmp";
+  writeFileSync(next, `${maskAddresses(JSON.stringify(value, null, 2))}\n`, { mode: 0o600 });
+  renameSync(next, file);
+}
+
+/** Save synchronously before dispatch. Only a definite refusal may retract the entry. */
+export function recordHash(txs: Tx[], hash: Hex, by: string, save: () => void) {
+  if (txs.some(t => t.hash.toLowerCase() === hash.toLowerCase())) return () => {};
+  const tx = { hash, by };
+  txs.push(tx);
+  try { save(); }
+  catch (error) {
+    txs.pop();
+    throw error;
+  }
+  return () => {
+    const index = txs.indexOf(tx);
+    if (index >= 0) txs.splice(index, 1);
+    save();
+  };
+}
+
+/** The console journey has no scenario steps or report. */
+export function recordJourney(file: string, actors: Actor[]) {
+  const tx: Tx[] = [];
+  for (const { name, wallet } of actors) {
+    wallet.onDispatched = (hash, via) => recordHash(tx, hash, via === "wallet" ? name : "the relay, for " + name,
+      () => saveRecord(file, { on: "Amoy", tx }));
+  }
 }
 
 export function saveRun(dir: string, run: RunRecord) {
-  saveJson(dir, run);
+  saveRecord(join(dir, "run.json"), run);
   writeFileSync(join(dir, "report.html"), renderReport(run));
 }
 
@@ -262,17 +288,7 @@ export class Evidence {
   /** The hash must be recoverable while the caller still waits for the node. */
   #record(step: StepRecord, hash: Hex, by: string) {
     if (this.run.steps.some(s => s.tx.some(t => t.hash.toLowerCase() === hash.toLowerCase()))) return () => {};
-    const tx = { hash, by };
-    step.tx.push(tx);
-    try { saveJson(this.dir, this.run); }
-    catch (error) {
-      step.tx.pop();
-      throw error;
-    }
-    return () => {
-      step.tx = step.tx.filter(t => t !== tx);
-      saveJson(this.dir, this.run);
-    };
+    return recordHash(step.tx, hash, by, () => saveRecord(join(this.dir, "run.json"), this.run));
   }
 
   #inTurn<T>(work: () => Promise<T>): Promise<T> {

@@ -23,6 +23,7 @@ import { launch, waitForDiscountedPrice } from "./lib/browser.mts";
 import { openActor, signIn, type Actor } from "./lib/actor.mts";
 import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseDiscount, parseItem, parseToken, parseTopup } from "./lib/env.mts";
+import { newFolder, recordJourney, runFolder } from "./lib/evidence.mts";
 import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { maxGweiIn, tooDear } from "./lib/mode.mts";
 import { signedPost } from "./lib/signed.mts";
@@ -666,7 +667,9 @@ async function main(): Promise<void> {
   try {
     const seller = await openActor(browser, { name: "seller", key: sellerKey, allowedTo: sellerTo, sites, initScript: flags, holds: false });
     const buyer = await openActor(browser, { name: "buyer", key: buyerKey, allowedTo: buyerTo, sites, initScript: flags, holds: false });
-    console.log(`Stack ${sites}, settling on Amoy`);
+    const file = newFolder(OUT + runFolder("journey", new Date())) + "/transactions.json";
+    recordJourney(file, [seller, buyer]);
+    console.log(`Stack ${sites}, settling on Amoy. Transaction hashes go to ${file}`);
     const s = await balances("seller", seller.wallet.address);
     const b = await balances("buyer ", buyer.wallet.address);
 
