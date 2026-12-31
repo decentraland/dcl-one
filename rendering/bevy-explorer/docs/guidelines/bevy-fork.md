@@ -115,8 +115,10 @@ across workers:
   only sizes. A scene material that uses a dropped image keeps its loading stand-in; other
   materials don't draw. After a refused re-upload, `RenderAssets::get` still returns the previous
   texture.
-  CI doesn't run these tests, most of which need a GPU: `cargo test --manifest-path
-  ../bevy/Cargo.toml -p bevy_render --lib gpu_image -- --include-ignored`.
+  Explorer CI runs the ten upload tests on Linux, on Mesa's software Vulkan driver ("Test texture
+  uploads in the patched Bevy"). On a machine with a GPU, run `cargo test --manifest-path
+  ../bevy/Cargo.toml -p bevy_render --lib -- --include-ignored texture::gpu_image::tests::`;
+  `WGPU_BACKEND` picks the backend.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
