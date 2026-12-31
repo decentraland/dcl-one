@@ -69,6 +69,23 @@ describe('bridge catalog page', () => {
     expect(sent).toEqual([{ kind: 'catalogPage', catalog: 'wearables', items: [], total: 0, failed: true, requestId: 3 }])
   })
 
+  it('a wearable says when its oldest and newest copy came, and a copy with no date says nothing', async () => {
+    const HAT = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000aa:0'
+    const BAG = 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000bb:0'
+    http.getJson.mockResolvedValueOnce({
+      elements: [
+        { urn: HAT, name: 'Hat', rarity: 'rare', category: 'hat', individualData: [{ tokenId: '1', transferredAt: '1700000000' }, { tokenId: '2', transferredAt: '1700086400' }] },
+        { urn: BAG, name: 'Bag', rarity: 'rare', category: 'hat', individualData: [{ tokenId: '3' }] }
+      ],
+      totalAmount: 2
+    })
+    const { sent, ask } = start()
+    await ask(query)
+    const items = sent.flatMap((m) => (m.kind === 'catalogPage' ? m.items : []))
+    expect(items.find((w) => w.urn === HAT)).toMatchObject({ firstAcquiredAt: 1700000000, lastAcquiredAt: 1700086400 })
+    expect(items.find((w) => w.urn === BAG)).not.toHaveProperty('lastAcquiredAt')
+  })
+
   it('an empty category that loaded is an empty page that did not fail', async () => {
     http.getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
     const { sent, ask } = start()
