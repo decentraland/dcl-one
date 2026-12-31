@@ -73,12 +73,14 @@ function result(status: number, body: unknown): RelayAnswer {
 
 const outcome = (r: RelayAnswer): Relayed => r.hash ?? (r.notSent ? "none" : null);
 
-/** An isolated page forwards one request itself. A lost response leaves that submission unresolved. */
+/** An isolated page forwards one request itself, and says what came back, or a status of 0 when nothing did. Closing the
+ * windows waits for it. */
 export function forwarding(a: Pick<Actor, "relayed" | "wallet">) {
-  const index = a.relayed.push(Promise.resolve(null)) - 1;
+  let settle!: (became: Relayed) => void;
+  a.relayed.push(new Promise<Relayed>(done => { settle = done; }));
   return (status: number, body: unknown) => {
     const answer = result(status, body);
-    a.relayed[index] = Promise.resolve(outcome(answer));
+    settle(outcome(answer));
     recordReply(a.wallet, answer);
   };
 }

@@ -1534,6 +1534,15 @@ test("a balance read cut by closing the windows leaves the settled purchase alon
   }
 });
 
+test("an empty Credits balance stops the run while its windows are open", async () => {
+  const t = pins();
+  const { gate } = fixture(t);
+  gate.arm();
+  const { ask } = await guardedPage(t, () => origin + "/shop/item/0", gate);
+  assert.ok((await ask(origin + "/shop-api/v1/users/" + account + "/credits", async () => ({ status: () => 200, ok: () => true, json: async () => null }))).aborted);
+  assert.equal(gate.active(), false);
+});
+
 test("an item picture from the site itself passes in both email guards", async () => {
   const { requestKind } = await import("./email-gate.mts");
   const picture = origin + "/lambdas/collections/contents/urn:decentraland:amoy:collections-v2:" + pins().collection + ":0/thumbnail";

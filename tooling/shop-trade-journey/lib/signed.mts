@@ -55,12 +55,12 @@ async function itemNotice(method: "GET" | "DELETE", origin: string, configured: 
 }
 
 export async function readItemNotice(origin: string, configured: string | undefined, buyer: Hex, key: Hex, item: Item,
-  email: string, earlier?: string) {
+  email: string) {
   const result = await itemNotice("GET", origin, configured, buyer, key, item);
   if (result?.subscribed === false && result.email === undefined) return "absent";
   if (result?.subscribed !== true || typeof result.email !== "string" || !result.email)
     throw new Error("Could not verify the notification status");
-  return result.email === email ? "pending" : result.email === earlier ? "earlier" : "other";
+  return result.email === email ? "pending" : "other";
 }
 
 export async function clearItemNotice(origin: string, configured: string | undefined, buyer: Hex, key: Hex, item: Item) {

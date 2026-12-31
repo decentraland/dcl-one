@@ -13,7 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { allSent, leaked, openActor, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
+import { allSent, leaked, openActor, RELAY_MS, relayFull, signIn, openShop, EmailFirstPage } from "./lib/actor.mts";
 import { amoyCase, rehearse } from "./lib/amoy-limits.mts";
 import { amoyPlan, runAmoy } from "./lib/amoy-run.mts";
 import { emailRentalPhase, onePurchase, type Parcels } from "./lib/email-cases.mts";
@@ -41,7 +41,7 @@ import { withRentalClock } from "./lib/cases-ethereum.mts";
 import { AMOY_COUPON_MANAGER } from "./lib/contracts.mts";
 import { hatsBlocked, hatsSelection, madeBy, PREPARE, PREPARE_HATS } from "./lib/creator.mts";
 import { inboxFrom } from "./lib/inbox.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
+import { cancelLeftOpen, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { allowedTo, AMOY, SEPOLIA, type Place } from "./lib/places.mts";
@@ -386,8 +386,8 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, spent:
       if (entered) await evidence.cleansUp(steps.filter((x) => x.always));
     } finally {
       await finishMeasurements(context);
-      // A window that closes takes the relay's answers with it.
-      if (o.gas && !check) await Promise.all(people.map((x) => allSent(x, LATE_MS)));
+      // A window that closes takes the relay's answers with it. This ends as soon as each call has its answer.
+      if (o.gas && !check) await Promise.all(people.map((x) => allSent(x, RELAY_MS)));
       await evidence.close(async (r) => {
         const around = await relayAround(r.steps.flatMap(s => s.tx));
         // Read once the windows are closed, when no page can send anything any more.

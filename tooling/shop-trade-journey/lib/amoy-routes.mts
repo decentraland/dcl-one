@@ -202,9 +202,9 @@ export async function protectAmoy(page: Page, t: Pins, gate: AmoyGuard, visitor 
       const value = await response.json().catch((error: unknown) => {
         if (closing) return;
         throw error;
-      }) as Fields | undefined;
+      }) as Fields;
       // The windows closed over a read that was already allowed.
-      if (!value) return abort();
+      if (closing && !value) return abort();
       if (packOrder) gate.order(url.pathname, value);
       else gate.balance(value);
     }

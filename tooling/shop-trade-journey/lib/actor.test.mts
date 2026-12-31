@@ -34,6 +34,20 @@ it("keeps an isolated forward without a reply unknown and counts a confirmed res
   assert.deepEqual(await allSent(actor, 10), [null, null, null, hash]);
 });
 
+it("waits for the answer of an isolated forward, and no longer once nothing came back", async () => {
+  for (const status of [200, 0]) {
+    const { actor } = await opened(true, { singlePage: true });
+    const reply = forwarding(actor);
+    let known = false;
+    const sent = allSent(actor, 60_000).then(all => { known = true; return all; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(known, false);
+    const hash = "0x" + "12".repeat(32);
+    reply(status, status ? { txHash: hash } : undefined);
+    assert.deepEqual(await sent, [status ? hash : null]);
+  }
+});
+
 /** A window of a browser that opens nothing, and what became of each request its page made. */
 async function opened(holds: boolean, options: { singlePage?: boolean; originalPageOnly?: boolean; inWorld?: boolean } = {}, key: typeof KEY = KEY) {
   type Route = { request: () => { method: () => string; url: () => string }; abort: () => void; fallback: () => void };
@@ -805,7 +819,7 @@ describe("a cancellation in Create or through Manage", () => {
   for (const id of ["UC-23a", "UC-23b"]) {
     const failures = id === "UC-23a" ? ["unrelated", "wrong receipt", "wrong hash", "wrong block", "wrong chain",
       "wrong marketplace", "no envelope", "wrong envelope", "reverted", "missing receipt"] : [];
-    for (const mode of ["lost", "stale", "refused", "fallback", "confirmed", ...failures]) {
+    for (const mode of ["lost", "named in a 504", "stale", "refused", "fallback", "confirmed", ...failures]) {
       it(id + " checks the original listing and the relay reply through cleanup when " + mode, async t => {
         const { CASES } = await import("./cases.mts");
         const { OFF_SALE } = await import("./creator.mts");
@@ -850,8 +864,9 @@ describe("a cancellation in Create or through Manage", () => {
                 await f.a.wallet.sendOwn({ to, data: call }, 80002);
               }
             } else if (mode === "lost") await f.post(0, {});
+            else if (mode === "named in a 504") await f.post(504, { ok: false, message: "transaction " + hash + " may have been sent" });
             else await f.post(200, { ok: true, txHash: hash });
-            if (id === "UC-23a" && !["lost", "refused", "stale"].includes(mode)) {
+            if (id === "UC-23a" && !["lost", "refused", "stale", "named in a 504"].includes(mode)) {
               assert.ok(typeof asks[2] === "function");
               f.a.wallet.allows = asks[2];
               await replace();
@@ -878,7 +893,7 @@ describe("a cancellation in Create or through Manage", () => {
         }
         const result = await f.cleanup();
         if (mode === "lost" || failures.includes(mode)) assert.match(result.left.join(" "), /Reconcile/);
-        if (mode === "confirmed" || mode === "fallback") assert.deepEqual(result.left, []);
+        if (["confirmed", "fallback", "named in a 504"].includes(mode)) assert.deepEqual(result.left, []);
         const expected = mode === "refused" || mode === "fallback" ? [call] : [];
         if (changed) expected.push(cancelCall(from, f.a.wallet.signed[1]!));
         assert.deepEqual(f.sends, expected);
