@@ -317,6 +317,11 @@ export default function PaymentPanel(props: PaymentPanelProps) {
               <span className="shop-pay__stock">
                 {stockText(stock)}
               </span>
+              {own && stock.supply === 0 ? (
+                <span className="shop-pay__caption" data-testid="out-of-stock">
+                  {t("itemDetail.outOfStock")}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>

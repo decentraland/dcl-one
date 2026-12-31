@@ -1394,7 +1394,7 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                 </section>
-              ) : awaitingIdentity || (priced && !outOfStock) ? (
+              ) : awaitingIdentity || (priced && (!outOfStock || ownSale)) ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">
                     <p role="status" data-testid="purchase-refused">

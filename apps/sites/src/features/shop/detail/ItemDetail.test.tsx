@@ -621,6 +621,9 @@ describe("the item route (a collection item, sold by its creator)", () => {
       expect(await screen.findByTestId("own-item-remove")).toBeEnabled();
       await act(async () => {});
       expect(screen.queryByTestId("own-item-issue")).toBeNull();
+      expect(screen.getByTestId("item-price")).toHaveTextContent("12");
+      expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 0/1,000Out of stock");
+      expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
       nothingToBuy();
     });
 
