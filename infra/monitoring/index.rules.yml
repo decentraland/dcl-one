@@ -72,7 +72,7 @@ groups:
         for: 5m
         labels: {team: operators, severity: warning}
         annotations:
-          summary: '{{ $labels.source }} on {{ $labels.network }} read its history with other contracts or topics and needs a rebuild'
+          summary: '{{ $labels.source }} on {{ $labels.network }} has a history read with other contracts or topics, or with ones not recorded'
       # Full history outside a configured stop. Quarantine has its own alert.
       - record: catalyst_index:expects_publication
         expr: |

@@ -11740,12 +11740,35 @@ pass claims the projection again and acts.
   ```
 
 - *A changed filter*. `filter` names the contracts and topics that the
-  history was read with (`chain_walk::filter_id`): a new row and a rebuild
-  write it, and a row from before the column takes the current one. When the
-  index asks for others, `CatalystIndexFilterChanged` fires and the index
-  goes on walking and serving, but the blocks it had already read can lack
-  the logs of the new contracts or topics. Request a rebuild as above, or run
-  the repair that the release names, which writes the new `filter` itself.
+  history was read with (`chain_walk::filter_id`). The index writes it when
+  it starts to read from the first block: for a cursor that has read nothing
+  and in a rebuild. Step
+  `0153_shop_chain_cursor_filter` named the histories that existed before the
+  column. Nothing else writes it. When the index asks for others, or a
+  history has no name, `CatalystIndexFilterChanged` fires and the index goes
+  on walking and serving, but the blocks it had already read can lack logs.
+  The release that changes a filter says which of these applies:
+  - *Rebuild*. Request it as above. It writes the name.
+  - *Repair*. A repair that reads the missing logs does not write the name.
+    The release writes it, as below, once its repairs cover the whole
+    difference: every added contract and topic, over every block already read.
+  - *Only fewer contracts or topics*. The history lacks nothing. Write the
+    name, as below, with no rebuild.
+
+  The error in the log of the index gives both names, `stored` and `filter`.
+  Naming the old one keeps the write from covering another change:
+
+  ```sql
+  UPDATE shop.chain_cursor SET filter = '<new name>'
+   WHERE indexer = '<indexer>' AND network = '<network>' AND filter = '<old name>';
+  ```
+
+  A history has no name when a binary from before the column created its row
+  after the step, or when the step could not tell how it was read: no chain
+  was bound to the cursor, or it was the legacy Sepolia trade cursor, which has
+  its own procedure below. Request a rebuild. If you know that the history was
+  read with the contracts and topics of the running release, write the name
+  with `filter IS NULL` as the condition.
   Contracts found while walking (the collections) are not part of the name.
   The name does not see a rollback: if a release that asks for fewer logs ran
   after the rebuild, request another one once the newer release is back.

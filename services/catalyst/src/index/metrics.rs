@@ -74,7 +74,7 @@ const QUARANTINED: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
 );
 const FILTER_CHANGED: dcl_metrics::GaugeFamily<2> = dcl_metrics::GaugeFamily::new(
     "catalyst_index_filter_changed",
-    "Whether the history was read with other contracts or topics than the index asks for.",
+    "Whether the history was read with other contracts or topics than the index asks for, or with ones not recorded.",
     None,
     &["source", "network"],
 );
@@ -292,6 +292,7 @@ struct Cursor {
     folded_at: Option<NaiveDateTime>,
     quarantined: bool,
     filter: Option<String>,
+    has_history: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -316,9 +317,9 @@ impl Monitor {
         let started = Instant::now();
         let cursors = sqlx::query_as::<_, Cursor>(
             "SELECT indexer AS source, network, last_block, folded_block, folded_at, chain_id, full_history,
-                    quarantined_at IS NOT NULL AS quarantined, filter FROM shop.chain_cursor
+                    quarantined_at IS NOT NULL AS quarantined, filter, last_block >= start_block AS has_history FROM shop.chain_cursor
              UNION ALL SELECT 'land_authz', network, last_block, folded_block, folded_at,
-                    NULL::bigint, full_replay_started, false, NULL::text FROM land_authz.index_cursor WHERE land_registry = $1 AND estate_registry = $2",
+                    NULL::bigint, full_replay_started, false, NULL::text, false FROM land_authz.index_cursor WHERE land_registry = $1 AND estate_registry = $2",
         )
         .bind(&self.land_registry).bind(&self.estate_registry)
         .fetch_all(pool)
@@ -432,10 +433,11 @@ impl CursorTarget {
             row.map_or(f64::NAN, |r| f64::from(r.quarantined)),
         );
         if let Some(filter) = &self.filter {
-            let read = row.and_then(|r| r.filter.as_ref());
             t.set(
                 FILTER_CHANGED,
-                read.map_or(f64::NAN, |read| f64::from(read != filter)),
+                row.map_or(f64::NAN, |r| {
+                    f64::from(r.has_history && r.filter.as_ref() != Some(filter))
+                }),
             );
         }
     }
@@ -640,15 +642,25 @@ mod tests {
         assert_eq!(gauge(&text, "source_observed", "sales", "matic"), 0.0);
         assert!(gauge(&text, "mirror_age_seconds", "items", "ethereum") >= 3600.0);
         assert_eq!(gauge(&text, "mirror_pages", "items", "ethereum"), 7.0);
-        // A cursor with no filter yet, one read with another, one with this one's.
-        assert!(gauge(&text, "filter_changed", "nft", "ethereum").is_nan());
+        // A history read with a filter nobody recorded, with another and with
+        // this one's; then a cursor that has read nothing.
+        assert_eq!(gauge(&text, "filter_changed", "nft", "ethereum"), 1.0);
+        assert!(gauge(&text, "filter_changed", "sales", "matic").is_nan());
         assert!(!text.contains("filter_changed{source=\"land_authz\""));
-        for (filter, changed) in [("another".to_owned(), 1.0), (nft_filter, 0.0)] {
-            sqlx::query("UPDATE shop.chain_cursor SET filter = $1 WHERE indexer = 'nft'")
-                .bind(filter)
-                .execute(&pool)
-                .await
-                .unwrap();
+        for (filter, start, changed) in [
+            (Some("another"), 0_i64, 1.0),
+            (Some(nft_filter.as_str()), 0, 0.0),
+            (None, 89, 0.0),
+            (None, 0, 1.0),
+        ] {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET filter = $1, start_block = $2 WHERE indexer = 'nft'",
+            )
+            .bind(filter)
+            .bind(start)
+            .execute(&pool)
+            .await
+            .unwrap();
             monitor.sample(&pool).await.unwrap();
             let read = gauge(&handle.render(), "filter_changed", "nft", "ethereum");
             assert_eq!(read, changed);

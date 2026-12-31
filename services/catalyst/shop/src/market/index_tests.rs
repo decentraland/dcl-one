@@ -17608,8 +17608,9 @@ mod recovery {
         db.drop().await;
     }
 
-    /// A cursor keeps the filter its history was read with while the index
-    /// goes on serving; only a rebuild, which reads it all again, changes it.
+    /// A cursor keeps the filter its history was read with, or that nobody
+    /// recorded one, while the index goes on serving. A rebuild, which reads
+    /// it all again, changes it.
     #[tokio::test]
     async fn a_cursor_names_the_filter_its_history_was_read_with() {
         let Some(db) = ScratchDb::create().await else {
@@ -17646,10 +17647,46 @@ mod recovery {
         assert!(pass(&st, &url, &MANA).await.rebuilt);
         assert_eq!(filter().await, current);
 
-        // A row from before the filter was kept.
+        assert!(publish(&st, &url, &MANA).await.published);
         set("filter = NULL").await;
         assert!(publish(&st, &url, &MANA).await.published);
-        assert_eq!(filter().await, current);
+        assert_eq!(filter().await, None);
+        db.drop().await;
+    }
+
+    /// Taking a cursor names the current filter only when nothing was read
+    /// with another one, and never for a cursor that starts after the index.
+    #[tokio::test]
+    async fn only_a_cursor_that_read_nothing_takes_the_current_filter() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let current = chain_walk::filter_id(&MANA);
+        for (start, last, stored, expected) in [
+            (0_i64, -1_i64, None, Some(current.as_str())),
+            (0, -1, Some("another"), Some(current.as_str())),
+            (0, 0, None, None),
+            (0, 0, Some("another"), Some("another")),
+            (5, 4, None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, filter) \
+                 VALUES ('mana_transfers', 'matic', $1, $2, true, 137, $3) \
+                 ON CONFLICT (indexer, network) DO UPDATE SET start_block = $1, last_block = $2, filter = $3",
+            )
+            .bind(start)
+            .bind(last)
+            .bind(stored)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            chain_walk::test_owner(&db.pool, &MANA, &IndexSettings::default()).await;
+            let named: Option<String> = sqlx::query_scalar("SELECT filter FROM shop.chain_cursor")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(named.as_deref(), expected, "{start} {last} {stored:?}");
+        }
         db.drop().await;
     }
 

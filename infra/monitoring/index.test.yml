@@ -157,7 +157,7 @@ tests:
           - {labels: '{instance="down"}', value: 1}
           - {labels: '{instance="removed"}', value: 1}
 
-  - name: a history read with another filter warns until a rebuild
+  - name: a history read with another filter warns until its name is written
     interval: 1m
     input_series:
       - series: 'catalyst_index_filter_changed{job="catalyst-index",source="nft",network="matic"}'

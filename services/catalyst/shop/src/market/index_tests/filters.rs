@@ -79,8 +79,9 @@ async fn every_index_declares_the_contracts_and_topics_it_asks_for() {
 
 /// The filter each index reads with. A change here leaves the blocks that
 /// deployed indexes already read without the logs of the new contracts or
-/// topics: say in the pull request how they are read (a rebuild, or a repair
-/// that writes the new name to `shop.chain_cursor.filter`), then update it.
+/// topics. Say in the pull request how they are read (DATABASE.md, "A changed
+/// filter"), and who writes the new name when it is not a rebuild. Then
+/// update this list, never step 0153.
 #[test]
 fn a_changed_filter_needs_a_plan_for_the_blocks_already_read() {
     let mut now: Vec<String> = indexes()
@@ -119,4 +120,151 @@ fn a_changed_filter_needs_a_plan_for_the_blocks_already_read() {
             "trade_events 80002 26f9ea03b833b900",
         ]
     );
+}
+
+/// What step 0153 writes: index, chain and name. Literals, because the step
+/// never changes and the filters will.
+const NAMED_BY_THE_STEP: &str = "
+collections 1 8149d30efa937a95d7b16e439df00b80105f6d8066c6eae911a49156e6dfa0fc
+collections 137 d5b46b46bcdb015bb9ff0972016c74b71af3af1c94b309555883a1febfe3f7ce
+collections 80002 5d3708ee80d253184ddf1daba486832a4d807c9bd713d2272447bd3a6e368a83
+committee 137 f202d7d245056db0b221bf0b76200f3d8f030f39cf24db25198843c9a22ff53d
+committee 80002 05423cf86bab94509d0f6e819cd897315e7fa66be0f60e476680b4d08d433e0b
+mana_transfers 1 077ed59b9281ad578da39069734a6c4ec2c26e7f8f8f2a4f2e7096b1f2f7de87
+mana_transfers 137 02b5fc82c53e5679a3c444b00c7929b43b9cb219401738190023b72fbe464d3d
+nft 1 fc6f435c4b22b8042fb0ac70e82f4b051e367a59bc57c48362406f5b500f4a98
+nft 137 0cb75cce66d945333abbeae13fc2af0c2ec7f7724ee1081b2273891231851a24
+nft 80002 eccdfa1a2148035131e8fe2c333c9ef57290eee3f11847108331c6ea55aac8ef
+nft 11155111 c1f52679942d575291e0c1e8d5211c22b47dfa2bdc8bb7c951ff7ee2284bf40b
+rentals 1 479a25e3047d668d03239983588de9b90d0b315713e45e484e0f39472a38ca01
+rentals_sepolia 11155111 2d2b567624dd305ef578bea52b24c2f69d0e5566a76a84cd63634ef29684b225
+sales 1 6aab980c168c1bb67d4a119231d5ace9c4f07ff7cf71faab8ed867eeb2bbbcce
+sales 137 73dd079a90b6d7a348b75fa6a1684107eccea21ea99d1654bada346565bb65da
+sales 80002 943faa6df02f27a4250ce7321bfee33122a72e785a4d9161f119f5daf9b5edb6
+sales 11155111 36567369121dd7ec122b52bea526863b4f45c6095c22af28706dd2743cab9eae
+third_party_registry 137 48446d428bdedac4edcf0122b390b08b86f3f700bdba4bd8347451c8ed3e09a8
+third_party_registry 80002 055a4c60a2e5507650688b78ac892a04d7794d975c693ab7036a5b493c6a4fcf
+trade_events 1 4b6499cbd14f722108ec656e6e1b4f3a4ac9d247956ad1252ea3406a488a3bb8
+trade_events 137 4ed41b43843ebccb6dacf62fb1d2d3b034ab11385b58cf3d2db60066b3f06c2c
+trade_events 80002 26f9ea03b833b9002978727fd71b8014d4451aceb14be6a3e62a2aa6e9e86491
+trade_events 11155111 37994ce0c4897140ad2b5b41d3d86028aeb0fdac2636a7a31c503d255f8a660f
+";
+
+fn named_by_the_step() -> Vec<(&'static str, i64, &'static str)> {
+    let rows = NAMED_BY_THE_STEP.split_whitespace().collect::<Vec<_>>();
+    rows.chunks(3)
+        .map(|row| (row[0], row[1].parse().unwrap(), row[2]))
+        .collect()
+}
+
+/// Step 0153 names the histories that predate the column, by index and chain.
+/// It leaves unnamed what it cannot tell: a cursor with no chain bound to it,
+/// one on a chain no index had, and a Sepolia trade history read without V1.
+#[tokio::test]
+async fn the_step_names_the_histories_that_predate_the_column() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    const STEP: &str = "0153_shop_chain_cursor_filter";
+    let network = |chain: i64| {
+        if matches!(chain, 1 | 11_155_111) {
+            "ethereum"
+        } else {
+            "matic"
+        }
+    };
+    let upgrade = || async {
+        crate::db::schema_migrate::migrate(
+            &db.pool,
+            crate::db::SCHEMA_SQL,
+            crate::db::MIGRATIONS_SQL,
+        )
+        .await
+        .unwrap()
+        .steps
+    };
+    let mainnets = |chain: i64| matches!(chain, 1 | 137);
+    // One index has one row per network, so each pair of chains takes a turn.
+    for turn in [true, false] {
+        sqlx::raw_sql(
+            "DELETE FROM shop.chain_cursor; ALTER TABLE shop.chain_cursor DROP COLUMN filter; \
+             DELETE FROM meta.schema_steps WHERE step = '0153_shop_chain_cursor_filter'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut expected: Vec<(String, Option<i64>, Option<String>)> = named_by_the_step()
+            .into_iter()
+            .filter(|(_, chain, _)| mainnets(*chain) == turn)
+            .map(|(index, chain, name)| (index.to_owned(), Some(chain), Some(name.to_owned())))
+            .collect();
+        if turn {
+            expected.push(("rentals_sepolia".into(), None, None));
+        } else {
+            expected.push(("rentals".into(), None, None));
+            expected.push(("mana_transfers".into(), Some(80_002), None));
+        }
+        for (index, chain, _) in &expected {
+            sqlx::query(
+                "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, sepolia_trade_v1) \
+                 VALUES ($1, $2, 0, 100, true, $3, true)",
+            )
+            .bind(index)
+            .bind(network(chain.unwrap_or(1)))
+            .bind(chain)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        if !turn {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET sepolia_trade_v1 = false, quarantined_at = timezone('UTC', now()), quarantine_reason = 'V1' \
+                 WHERE indexer = 'trade_events' AND network = 'ethereum'",
+            )
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            for row in &mut expected {
+                if row.0 == "trade_events" && row.1 == Some(11_155_111) {
+                    row.2 = None;
+                }
+            }
+        }
+        assert_eq!(upgrade().await, [STEP]);
+        let mut named: Vec<(String, Option<i64>, Option<String>)> =
+            sqlx::query_as("SELECT indexer, chain_id, filter FROM shop.chain_cursor")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        expected.sort();
+        named.sort();
+        assert_eq!(named, expected);
+    }
+    // The same database once the V1 history is there.
+    sqlx::raw_sql(
+        "UPDATE shop.chain_cursor SET sepolia_trade_v1 = true, quarantined_at = NULL, quarantine_reason = NULL; \
+         UPDATE shop.chain_cursor SET filter = 'another' WHERE indexer = 'nft'; \
+         DELETE FROM meta.schema_steps WHERE step = '0153_shop_chain_cursor_filter'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(upgrade().await, [STEP]);
+    let filter = |index: &'static str| {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT filter FROM shop.chain_cursor WHERE indexer = $1 AND network = 'ethereum'",
+        )
+        .bind(index)
+        .fetch_one(&db.pool)
+    };
+    assert_eq!(filter("nft").await.unwrap().as_deref(), Some("another"));
+    let sepolia_trades = named_by_the_step()
+        .into_iter()
+        .find(|(index, chain, _)| (*index, *chain) == ("trade_events", 11_155_111))
+        .map(|(_, _, name)| name);
+    assert_eq!(
+        filter("trade_events").await.unwrap().as_deref(),
+        sepolia_trades
+    );
+    db.drop().await;
 }

@@ -897,9 +897,10 @@ impl Owner {
 /// Grants the calling job a new generation of the projection (`indexer`,
 /// `net`) and returns it, creating the row when there is none: at
 /// `start_block - 1` and bound to `chain_id`, the chain the source proved.
-/// Returns too the filter the history was read with ([`filter_id`]): `filter`
-/// for a new row, or for one from before the filter was kept. Run it on the
-/// session that holds the job's lease ([`Holdings::owner`]), so the grant
+/// Returns too the filter the history was read with ([`filter_id`]), `None`
+/// when nothing recorded it. A row that has read no block takes `filter`,
+/// unless it starts after this index does; a history keeps its own. Run it on
+/// the session that holds the job's lease ([`Holdings::owner`]), so the grant
 /// belongs to the lease the job holds.
 pub async fn claim(
     conn: &mut PgConnection,
@@ -909,7 +910,7 @@ pub async fn claim(
     full_history: bool,
     chain_id: i64,
     filter: &str,
-) -> sqlx::Result<(i64, String)> {
+) -> sqlx::Result<(i64, Option<String>)> {
     use sqlx::Connection;
     let mut tx = conn.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '2000ms'")
@@ -918,11 +919,13 @@ pub async fn claim(
     sqlx::query("SET LOCAL lock_timeout = '1500ms'")
         .execute(&mut *tx)
         .await?;
-    let claimed: (i64, String) = sqlx::query_as(
+    let claimed: (i64, Option<String>) = sqlx::query_as(
         "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id, owner_generation, sepolia_trade_v1, filter) \
          VALUES ($1, $2, $3, $3 - 1, $4, $5, 1, $1 = 'trade_events' AND $5 = 11155111, $6) \
          ON CONFLICT (indexer, network) DO UPDATE SET owner_generation = shop.chain_cursor.owner_generation + 1, \
-             filter = COALESCE(shop.chain_cursor.filter, EXCLUDED.filter) \
+             filter = CASE WHEN shop.chain_cursor.last_block < shop.chain_cursor.start_block \
+                            AND shop.chain_cursor.start_block <= EXCLUDED.start_block \
+                           THEN EXCLUDED.filter ELSE shop.chain_cursor.filter END \
          RETURNING owner_generation, filter",
     )
     .bind(indexer)
@@ -1007,8 +1010,9 @@ impl Holdings {
                         .await?
                     }
                 };
-                if stored != filter {
-                    tracing::error!(indexer, network = net.db_name(), %stored, %filter, "marketplace index: its contracts or topics changed since its history was read, so its old blocks can lack logs until a rebuild");
+                if stored.as_ref() != Some(&filter) {
+                    let stored = stored.as_deref().unwrap_or("not recorded");
+                    tracing::error!(indexer, network = net.db_name(), stored, %filter, "marketplace index: its history was not read with the contracts and topics it asks for now, so its old blocks can lack logs");
                 }
                 let started = Started::default();
                 self.held

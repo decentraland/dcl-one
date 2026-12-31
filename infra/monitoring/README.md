@@ -101,8 +101,10 @@ in `shop.sale_execution`. Receipt collection precedes the publication transactio
 The counter covers work from cancelled and rolled-back folds.
 
 `CatalystIndexFilterChanged` warns when the running release asks the chain for
-other contracts or topics than the history was read with. The index keeps
-serving, but the blocks it read before can lack logs. Follow
+other contracts or topics than the history was read with, or when the cursor
+does not record what it was read with. The index keeps serving, but the blocks
+it read before can lack logs. A cursor that has read nothing does not warn.
+Follow
 [A changed filter](../../DATABASE.md#market-chain-index-cursors).
 
 An unavailable height or age is `NaN`. A configured source with no row or
