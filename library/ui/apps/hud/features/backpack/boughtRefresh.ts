@@ -104,7 +104,10 @@ export function boughtBy(message: Record<string, unknown>): { operation: string;
 }
 
 /** An item the Backpack shows, with how many copies it holds (one when it says none). */
-type Shown = { urn: string; amount?: number }
+type Shown = { urn: string; amount?: number; lastAcquiredAt?: number }
+
+/** How far a receipt's time may run ahead of its copy's transfer (the block before the shell recorded it, and two clocks). */
+const RECEIPT_SKEW_MS = 30_000
 
 export interface BoughtRefresh {
   /** The signed-in account, lowercase: only its purchases count. */
@@ -170,6 +173,9 @@ export function useBoughtRefresh({ account, open, wearables, emotes, reread, fai
         // The copies it must hold: those it shows, or still awaits, plus those bought (see `bought`).
         const showing = shown.find((item) => boughtKey(item.urn) === key)
         const earlier = bought.current.get(key)
+        // A cart part's receipt said again (this page reloaded within the ten minutes) for a copy the Backpack already shows,
+        // transferred once it was bought or just before: that copy is this purchase's, already counted.
+        if (purchase.boughtAt != null && earlier == null && showing?.lastAcquiredAt != null && showing.lastAcquiredAt * 1000 >= purchase.boughtAt - RECEIPT_SKEW_MS) continue
         const before = earlier?.atLeast ?? (showing != null ? (showing.amount ?? 1) : 0)
         const item = purchase.shown?.get(key) ?? earlier?.item
         bought.current.set(key, { at, atLeast: before + quantity, ...(item ? { item } : {}) })

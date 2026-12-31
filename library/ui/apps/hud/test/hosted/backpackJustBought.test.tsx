@@ -130,6 +130,48 @@ describe('what was just bought in this page, before the server lists it', () => 
     expect(waiting(h)).toEqual([])
   })
 
+  describe('a cart receipt said again after a reload', () => {
+    const listed = (lastAcquiredAt: number): Wearable => ({ ...wearable(`${HAT_URN}:1`, 1), lastAcquiredAt })
+
+    it('waits for nothing when the page shows a copy that came once it was bought, or just before', async () => {
+      const h = await signedIn()
+      const boughtAt = Date.now() - 2 * 60_000
+      open(h, [listed(Math.floor(boughtAt / 1000) - 20)])
+      bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown], cartReceipt: { boughtAt } })
+      expect(waiting(h)).toEqual([])
+    })
+
+    it('still waits for the copy bought when the copy shown came well before it', async () => {
+      const h = await signedIn()
+      const boughtAt = Date.now() - 2 * 60_000
+      open(h, [listed(Math.floor(boughtAt / 1000) - 10 * 60)])
+      bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown], cartReceipt: { boughtAt } })
+      expect(waiting(h)).toEqual([expect.objectContaining({ key: `${HAT}:7`, count: 2 })])
+    })
+
+    it('still waits for a copy that came outside the small margin before it was bought', async () => {
+      const h = await signedIn()
+      const boughtAt = Date.now() - 2 * 60_000
+      open(h, [listed(Math.floor(boughtAt / 1000) - 45)])
+      bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown], cartReceipt: { boughtAt } })
+      expect(waiting(h)).toEqual([expect.objectContaining({ key: `${HAT}:7`, count: 2 })])
+    })
+
+    it('leaves a second copy bought right after the first to be waited for, when its purchase is heard as it happens', async () => {
+      const h = await signedIn()
+      open(h, [listed(Math.floor(Date.now() / 1000) - 5)])
+      bought('op-2', [{ contract: HAT, itemId: '7' }], { shown: [hatShown] })
+      expect(waiting(h)).toEqual([expect.objectContaining({ key: `${HAT}:7`, count: 2 })])
+    })
+
+    it('still waits when the page doesn\'t show the item', async () => {
+      const h = await signedIn()
+      open(h)
+      bought('op-1', [{ contract: HAT, itemId: '7' }], { shown: [hatShown], cartReceipt: { boughtAt: Date.now() - 60_000 } })
+      expect(waiting(h)).toEqual([expect.objectContaining({ key: `${HAT}:7`, count: 1 })])
+    })
+  })
+
   it('is forgotten when another account signs in, with the Backpack open', async () => {
     const h = await signedIn()
     open(h)
