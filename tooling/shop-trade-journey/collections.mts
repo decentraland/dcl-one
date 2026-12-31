@@ -25,7 +25,7 @@ import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { modeOf, tooDear } from "./lib/mode.mts";
 import { AMOY } from "./lib/places.mts";
-import { maskAddresses, outcome, plainError, spendOf, type Part, type RunRecord } from "./lib/report.mts";
+import { maskAddresses, outcome, plainError, spendOf, totalGas, type Part, type RunRecord } from "./lib/report.mts";
 import { seesMana } from "./lib/stage.mts";
 import { either, letsSpendMana, opensSales, publishes, sellsNew } from "./lib/stops.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
@@ -212,6 +212,18 @@ async function isApproved(amoy: ChainClient, contract: string | undefined, creat
   return `Its contract is ${contract}`;
 }
 
+export async function runCollections<T>(collections: readonly T[], gas: boolean, make: (wanted: T) => Promise<RunRecord>) {
+  if (!gas) return Promise.all(collections.map(wanted => make(wanted)));
+  const runs: RunRecord[] = [];
+  for (const wanted of collections) {
+    const run = await make(wanted);
+    if (!run.spend || !Number.isFinite(totalGas(run.spend)))
+      throw new Error("Collection cost unknown. Check the last run before starting another collection.");
+    runs.push(run);
+  }
+  return runs;
+}
+
 async function main(): Promise<boolean> {
   const { gas, maxGwei, names, plan, picks } = modeOf(process.argv.slice(2));
   if (names.length || plan || Object.keys(picks).length) throw new Error("usage: node collections.mts [--spend-gas] [--max-gwei 90]");
@@ -236,28 +248,29 @@ async function main(): Promise<boolean> {
       !await loopbackAnvil(o.amoy, AMOY.chain.id)))
     throw new Error("The local collections need the loopback Shop and its Amoy fork");
   const collections = creatorCollections(local);
-  const runs: RunRecord[] = [];
-  if (!gas) runs.push(...(await Promise.all(collections.map((wanted) => makes(o, wanted)))));
-  else for (const wanted of collections) {
+  const runs = await runCollections(collections, gas, async wanted => {
+    if (!gas) return makes(o, wanted);
     const left = o.site.payTo ? Number(formatEther(await o.amoy.getBalance({ address: o.site.payTo }))) : Infinity;
     if (left < RELAY_POL) throw new Error(`the relay has ${left.toFixed(3)} POL left, and this starts nothing with it under ${RELAY_POL}`);
     const dear = tooDear(await gweiNow(AMOY.chain.id, o.amoy), maxGwei);
     if (dear) throw new Error(dear);
-    runs.push(await makes(o, wanted));
-  }
+    return makes(o, wanted);
+  });
   return runs.every((r) => ["passed", "held", "blocked"].includes(outcome(r)));
 }
 
-process.on("unhandledRejection", (e) => {
-  console.error(`\nA promise that nobody waited for failed: ${maskAddresses(plainError(e))}`);
-  process.exitCode = 1;
-});
-main().then(
-  (ok) => {
-    if (!ok) process.exitCode = 1;
-  },
-  (e: unknown) => {
-    console.error(`\n${maskAddresses(plainError(e))}`);
+if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.on("unhandledRejection", (e) => {
+    console.error(`\nA promise that nobody waited for failed: ${maskAddresses(plainError(e))}`);
     process.exitCode = 1;
-  },
-);
+  });
+  main().then(
+    (ok) => {
+      if (!ok) process.exitCode = 1;
+    },
+    (e: unknown) => {
+      console.error(`\n${maskAddresses(plainError(e))}`);
+      process.exitCode = 1;
+    },
+  );
+}

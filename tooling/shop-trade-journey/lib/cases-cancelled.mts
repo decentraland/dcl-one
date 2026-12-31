@@ -1,3 +1,4 @@
+import { readJson } from "./response.mts";
 import { decodeFunctionData, isAddress, erc20Abi, formatEther, maxUint256, parseEther, type Hex } from "viem";
 import { CALLS } from "./asked.mts";
 import { creditReview } from "./listing-credits.mts";
@@ -18,8 +19,7 @@ const balance = (c: Context) => c.chain.readContract({ address: AMOY.mana, abi: 
 async function listed(c: Context, seed: Seed) {
   async function get<T>(path: string) {
     const response = await fetch(c.sites + "/shop-api/v1/" + path, { redirect: "error", signal: AbortSignal.timeout(8000) });
-    if (!response.ok) throw new Error("The Shop could not confirm the seeded listing");
-    return (await response.json() as { data: T }).data;
+    return (await readJson(response, "The Shop could not confirm the seeded listing") as { data: T }).data;
   }
   const { contract, tokenId, tradeId } = seed;
   const query = "contractAddress=" + contract;

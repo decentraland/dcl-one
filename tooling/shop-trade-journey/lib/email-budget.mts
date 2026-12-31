@@ -1,4 +1,5 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { parseEther } from "viem";
@@ -39,25 +40,52 @@ function configured(value: string | undefined, max: bigint) {
   return parseEther(value);
 }
 
-export function emailBudget(selected: Scenario[], names: string[], single?: string, batch?: string) {
+export function emailCase(selected: Scenario[], names: string[]) {
   if (!selected.some(s => s.email)) return;
   const [s] = selected;
   if (!s || selected.length !== 1 || names.length !== 1 || names[0] !== s.id || s.on !== SEPOLIA ||
       !payableEmail(s.id) || s.creator || s.third || s.secondEmail) throw new Error("email-case-not-payable");
+  return s;
+}
+
+export function emailBudget(selected: Scenario[], names: string[], single?: string, batch?: string) {
+  const s = emailCase(selected, names);
+  if (!s) return;
   const limit = configured(single, caps.get(s.id)!);
   if (configured(batch, 5_400_000_000_000_000n) < limit || (s.id !== "UC-31c" && limit < cancellation + approveGas * ceiling))
     throw new Error("email-budget-insufficient");
   return limit;
 }
 
-export function claimSelection(selected: Scenario[], names: string[], single?: string, batch?: string, dir?: string) {
+const claims = () => join(userInfo().homedir, ".shop-journey-paid");
+
+/** Lock the login before reserving any allowance. Only the run that created the lock may release it. */
+export function claimSelection(selected: Scenario[], names: string[], login: string | undefined, single?: string, batch?: string, dir?: string) {
   const limit = emailBudget(selected, names, single, batch);
-  if (limit !== undefined) claimCase(selected[0]!.id, limit, dir);
-  return limit;
+  if (limit === undefined) return;
+  if (!login?.trim()) throw new Error("the inbox also needs E2E_INBOX_ADDRESS");
+  dir ??= claims();
+  const account = createHash("sha256").update(login.trim().toLowerCase()).digest("hex");
+  const lock = join(dir, account + ".lock");
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    closeSync(openSync(lock, "wx", 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("email-account-locked");
+    throw new Error("email-lock-unavailable");
+  }
+  const release = () => unlinkSync(lock);
+  try {
+    claimCase(selected[0]!.id, limit, dir);
+    return { limit, [Symbol.dispose]: release };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 // Consume the whole allowance once, across processes, worktrees and report folders. Never release it on error.
-export function claimCase(id: string, limit: bigint, dir = join(userInfo().homedir, ".shop-journey-paid")) {
+export function claimCase(id: string, limit: bigint, dir = claims()) {
   if (!payableEmail(id) || limit <= 0n || limit > caps.get(id)!) throw new Error("email-case-not-payable");
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });

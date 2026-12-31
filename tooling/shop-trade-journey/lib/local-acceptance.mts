@@ -1,3 +1,4 @@
+import { readJson } from "./response.mts";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, erc721Abi, isAddress, keccak256, parseAbi, parseEther, toHex, verifyTypedData, zeroHash, type Hex } from "viem";
 import { CALLS } from "./asked.mts";
 import { disposableWallets, proveFork, singlePurchase } from "./cancelled-gate.mts";
@@ -64,8 +65,7 @@ export function acceptanceSeed(env: NodeJS.ProcessEnv, nodes: Nodes, site: Site,
     }));
     const read = async (path: string) => {
       const res = await fetch(origin + "/shop-api/v1/" + path, { redirect: "error", signal: AbortSignal.timeout(8000) });
-      need(res.ok, "Cannot read the local offer seed");
-      return (await res.json()).data;
+      return (await readJson(res, "Cannot read the local offer seed")).data;
     };
     const query = "contractAddress=" + collection + "&tokenId=1";
     const [rows, bids] = await Promise.all([read("nfts?" + query), read("bids?" + query + "&status=open&limit=100")]);

@@ -1,5 +1,6 @@
 // The Shop builds a transaction for the email wallet and broadcasts the signed result itself.
 // Check both requests. Only the exact bytes returned for one approved call can go to the configured node.
+import { readJson } from "./response.mts";
 import { erc20Abi, parseEther, verifyTypedData, decodeFunctionData, encodeFunctionData, isAddress, keccak256, parseGwei, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from "viem";
 import type { APIResponse, BrowserContext, Page, Request, Route } from "playwright-core";
 import { cancellation, offerBudget, payableEmail, receiptCost } from "./email-budget.mts";
@@ -486,8 +487,7 @@ export async function protectEmail(context: BrowserContext, page: Page, sites: s
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_sendRawTransaction", params: [raw] }),
           });
-          if (!answer.ok) throw new Error();
-          return (await answer.json()).result;
+          return (await readJson(answer, "The broadcast failed")).result;
         });
         return await route.fulfill({ json: { jsonrpc: "2.0", id: body.id, result }, headers: { "access-control-allow-origin": origin } });
       }

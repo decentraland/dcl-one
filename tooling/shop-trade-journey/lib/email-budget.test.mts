@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEther } from "viem";
+import { emailFailure } from "./email-failure.mts";
 import { CASES } from "./cases.mts";
 import { emailBudget, claimCase, claimSelection, receiptCost, cancellation } from "./email-budget.mts";
 import { SEPOLIA } from "./places.mts";
@@ -45,12 +46,48 @@ test("an unavailable site consumes the attempt before setup", () => {
   const dir = mkdtempSync(join(tmpdir(), "scenario-"));
   const one = CASES.find(s => s.id === "UC-31c")!;
   const start = () => {
-    claimSelection([one], [one.id], "0.0022", "0.0054", dir);
+    using claim = claimSelection([one], [one.id], "buyer@example.com", "0.0022", "0.0054", dir);
+    assert.equal(claim?.limit, parseEther("0.0022"));
     throw new Error("site unavailable");
   };
   try {
     assert.throws(start, /site unavailable/);
     assert.throws(start, /email-claim-unavailable/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("different paid cases cannot use the same email account concurrently or consume the blocked attempt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  const start = (id: string, login = "buyer@example.com") =>
+    claimSelection([CASES.find(s => s.id === id)!], [id], login, "0.0016", "0.0054", dir);
+  try {
+    {
+      using first = start("UC-43h");
+      assert.ok(first);
+      await Promise.resolve();
+      assert.throws(() => start("UC-27c", "Buyer@EXAMPLE.COM"), /email-account-locked/);
+      assert.ok(!readdirSync(dir).includes("UC-27c"));
+      assert.ok(readdirSync(dir).every(name => !/buyer|@/.test(name)));
+      using other = start("UC-31c", "other@example.com");
+      assert.ok(other);
+    }
+    assert.throws(() => start("UC-43h"), /email-claim-unavailable/);
+    using next = start("UC-27c");
+    assert.ok(next);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a lock left by an interrupted email run stays in place and the report explains why", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scenario-"));
+  const start = (id: string) => claimSelection([CASES.find(s => s.id === id)!], [id], "buyer@example.com", "0.0016", "0.0054", dir);
+  try {
+    start("UC-43h");
+    const before = readdirSync(dir);
+    for (let n = 0; n < 2; n++) assert.throws(() => start("UC-27c"), error => {
+      assert.match(emailFailure(error), /lock.*interrupted/i);
+      return true;
+    });
+    assert.deepEqual(readdirSync(dir), before);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

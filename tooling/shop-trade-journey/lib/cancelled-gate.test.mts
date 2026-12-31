@@ -7,8 +7,8 @@ import { AMOY } from "./places.mts";
 import type { Route } from "playwright-core";
 import type { Person } from "./scenarios.mts";
 import { Waiting } from "./evidence.mts";
-import { listingStopped } from "./cases-cancelled.mts";
-import { requireBehind, protectPurchase, cancellationCall, localSettings, purchaseData, singlePurchase, verifyFork, verifySeed } from "./cancelled-gate.mts";
+import { CANCELLED, listingStopped } from "./cases-cancelled.mts";
+import { requireBehind, protectPurchase, cancellationCall, localSettings, purchaseData, singlePurchase, proveFork, verifyFork, verifySeed } from "./cancelled-gate.mts";
 import { envelope } from "./polygon-relay.mts";
 
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -25,6 +25,24 @@ const price = parseEther("1");
 const seed = { caseId: id, seller, buyer, contract, relay, isolated: true, freshWallets: true, feeCapped: true,
   relayRpc: rpc, tradeId: "test-123", priceWei: price.toString(), itemId: "0", tokenId: "1", pinBlock: 12,
   pinHash: zeroHash, lastBlock: 15, foldedBlock: 15, receipt: null };
+it("releases rejected helper, fork and seeded listing replies", async t => {
+  let opened = 0, released = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    opened++;
+    return new Response(new ReadableStream({ cancel() { released++; } }), { status: 503 });
+  });
+  await assert.rejects(run.helper("seed"), /seed/);
+  assert.equal(released, 1);
+  await assert.rejects(proveFork(run, seed), /refused/);
+  assert.ok(opened > 1);
+  assert.equal(released, opened);
+  const review = CANCELLED.find(s => s.id === id)!.steps({
+    sites: run.origin, item: { contract }, gas: true, localPurchase: { seed },
+  } as never)[0]!;
+  await assert.rejects(review.run({} as never), /seeded listing/);
+  assert.equal(released, opened);
+});
+
 it("requires a checked private list and excludes either deployed wallet before login", () => {
   for (const change of [{ E2E_ENV_FILE: "" }, { E2E_LOCAL_SHOP: "0" }, list(""), list("x"), list(digest(addr(9)) + "\n"),
     list(digest(seller)), list(digest(buyer)), { E2E_LOCAL_DENY_WALLETS: undefined }, { E2E_LOCAL_DENY_WALLETS_SHA256: undefined },

@@ -38,8 +38,10 @@ function fixture(t: TestContext) {
     E2E_LOCAL_OFFER_ID: "bid", E2E_LOCAL_OFFER_HASH: keccak256(signature) };
   const nodes = rpcNodes(env), { chain } = nodes.Amoy;
   const bid = { bidder: b, tradeId: "bid", price: String(money.value), tradeContractAddress: AMOY.marketplace };
-  const info = { version: "anvil/test", offers: [bid] };
+  const info = { version: "anvil/test", offers: [bid], unavailable: false, released: 0 };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (info.unavailable && url.includes("/nfts?"))
+      return new Response(new ReadableStream({ cancel() { info.released++; } }), { status: 503 });
     if (url.includes("/nfts?")) return Response.json({ data: [{ nft: { owner: a } }] });
     if (url.includes("/bids?")) return Response.json({ data: { results: info.offers } });
     const { method, params } = JSON.parse(String(init.body));
@@ -61,6 +63,13 @@ function fixture(t: TestContext) {
   };
   return { env, info, c, seed, sign, wallet };
 }
+
+test("an unavailable local offer reports the status and releases the reply", async t => {
+  const { info, seed } = fixture(t);
+  info.unavailable = true;
+  assert.match((await seed.pending())!, /503/);
+  assert.equal(info.released, 1);
+});
 
 test("the local offer refuses deployed addresses and either remote chain node before signing", async t => {
   const { env, info, c, seed, wallet } = fixture(t);

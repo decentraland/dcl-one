@@ -499,7 +499,7 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
     }],
   },
   needsGas({
-    v: "f", title: "someone asks to be told, and it goes on sale", roles: { a: "sells its collection", b: "asks to be told" }, ...asCreator(OFF_SALE!),
+    v: "f", title: "someone asks to be told, and it goes on sale", unfilmed: true, roles: { a: "sells its collection", b: "asks to be told" }, ...asCreator(OFF_SALE!),
     pending: async (sites, run) => (await asCreator(OFF_SALE!).pending!(sites, run)) ?? (await noReceipts()),
     steps: (c) => {
       let item!: Made;

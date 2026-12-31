@@ -158,9 +158,9 @@ evidence a person can review. **It sends nothing unless it is told to:**
 
 ```sh
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --preflight       # site, sign-ins and balances
-E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # every use case, and one page that links their reports
+E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # web cases eligible for a batch, with a report index
 E2E_ENV_FILE=<file outside the repo> node scenario.mts UC-01 UC-05b      # a whole use case, or one variant of it
-E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the journeys and use cases that send, for real
+E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # journeys and eligible web cases that send, for real
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --plan --flow sell --tier happy   # what those would send, and its cost
 ```
 
@@ -176,8 +176,14 @@ several values with commas between them, and a use case has to match every optio
 | `--network` | `amoy` or `sepolia`. |
 | `--account` | Whose purchase, sale or offer it is: `wallet`, `email`, `social` or `signed-out`. |
 
-They work the same without sending, with `--spend-gas` and with `--plan`, and leave the journeys out. The limits, the
-cleaning and the permissions put back at the end are the same for any selection.
+Filters leave out journeys. Without gas, `all` runs the web cases that can share a batch. With
+`--spend-gas`, it starts with the journeys and includes only eligible web cases that send.
+
+`all`, filters and whole groups such as `UC-20` leave out email accounts and in-world cases.
+For paid runs and their plans they also leave out the mask batches and isolated local purchases
+and relay acceptance. The command lists the IDs it left out and why. Name a case by its full ID
+to request it explicitly. An unsupported combination of named cases still fails. A plan uses the
+same exclusions and lists cases that send nothing separately.
 
 The batch report lists the permission changes made at the end, with their transaction hashes and fees.
 If a submission or its cost remains unknown, the next paid case on that chain waits. Cleanup still runs.
@@ -258,7 +264,8 @@ of Credits for the email account go one by one. A batch that checks an email acc
 
 ### Accounts that sign in by email
 
-`--account=email` picks them. The site holds the key of such an account, and signs for it when its page asks, so there is no
+Name an email case by its full ID. The filter `--account=email` alone cannot start one.
+The site holds the key of such an account and signs for it when its page asks, so there is no
 wallet window. The run stands where the wallet would: it reads each request on its way to the site, judges it as it judges a
 wallet's, and lets it go on only then. For a Sepolia transaction, the run checks the selected enclave account, the exact call,
 nonce, value and gas limits before the signing request leaves the browser. Without gas it stops there.
@@ -305,6 +312,10 @@ With `--spend-gas` an email run accepts only a single case by its exact ID. Set 
 to at most 0.0016 for UC-43h or UC-27c, or 0.0022 for UC-31c. Set `E2E_MAX_BATCH_ETH` to at least
 the case limit and at most 0.0054. A file named for the case in the user's `.shop-journey-paid`
 directory reserves the entire case once, even if it fails or stops before signing. A retry is refused.
+Before claiming a case, the runner locks the email login in the same directory for the paid run.
+A second run using that login stops before making a claim. A normal exit releases the lock even
+on failure. A crash leaves the `.lock` file in place. Check that the run ended and reconcile the
+account's transactions and any open offer before removing its leftover lock. Keep the case claim.
 The claim precedes the site check. Each transaction reserves its maximum cost before signing.
 Offers require at least 0.00146 ETH of budget, with a ceiling of 4 gwei, 165,000 gas for approval and
 200,000 for cancellation. The offer expires at the end of tomorrow. If fees rise after signing,
@@ -418,7 +429,7 @@ wallet of the creator's own. It takes the same settings, and these two:
 | Variable | |
 | --- | --- |
 | `E2E_CREATOR_KEY` | A separate testnet wallet, distinct from the seller, buyer and treasury. It publishes the collections, plays A in creator cases and plays C in the three-wallet cases below. |
-| `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. |
+| `E2E_INBOX_ADDRESS` | The tests' email address. The site asks who publishes for a contact, and gets it with the tag `+creator`. The item notification form uses `+notify`. |
 
 ```sh
 E2E_ENV_FILE=<file outside the repo> node collections.mts               # up to the first signature that costs something
@@ -449,6 +460,8 @@ A run with `--spend-gas` starts no collection while the relay holds under 0.6 PO
 since they are one step.
 
 ### The third wallet
+
+A paid collection run stops before the next collection if any submission or fee remains unknown.
 
 `collections.mts` only uses the relay for the creator's calls. The treasury covers any shortfall in the publishing fee
 in test MANA. The creator needs no POL for that command.
@@ -515,8 +528,8 @@ for Sepolia. They also use these:
 | `E2E_ITEM` | `<collection>:<itemId>`, an Amoy item on sale from its creator for `E2E_PRICE`, cheap and with plenty of stock. The cart takes three items of that collection at that price. |
 | `E2E_RUNS_DIR` | Where runs are written. The default is `state/shop-trade-journey/runs/`. |
 
-Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, the screenshots, and a video and a
-Playwright trace of each window. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
+Each scenario writes `<date>-<time>-<scenario>/` with `report.html`, `run.json`, screenshots and, for recorded windows, video and a
+Playwright trace. Email sign-ins and UC-05f run without video or traces. Running more than one also writes `<date>-<time>-all/index.html`, or `-some` when they were
 named, with every scenario as a use case. A report has, in this order:
 
 - the use case: what must be so first, what A and B do and what must follow, each line with its result;

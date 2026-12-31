@@ -1,5 +1,6 @@
 // The catalogue's areas about looking around: the search, the lists and their filters, the pages about someone, favorites,
 // and one's own pages. None of them sends anything, and what a case saves it takes out again.
+import { readJson } from "./response.mts";
 import { passLogin } from "./actor.mts";
 import { asItem, byEmail, fromStore, INBOX, mustSay, pick, SALES, TRANSAK, variants, waits, type Variant } from "./case.mts";
 import { lower, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
@@ -18,8 +19,7 @@ const main = (x: Person) => x.page.getByRole("main").first();
 export async function filteredCatalogue(sites: string, page: number, rarity = "epic") {
   const q = new URLSearchParams({ category: "wearable", network: "MATIC", rarity, first: "48", skip: String(page * 48), sortBy: "newest", includeSocialEmotes: "false" });
   const result = await fetch(`${sites}/shop-api/v3/catalog/items?${q}`, { signal: AbortSignal.timeout(PAGE_MS), redirect: "error" });
-  if (!result.ok) throw new Error(`the filtered catalogue returned HTTP ${result.status}`);
-  return await result.json() as { data: (ItemRow & { rarity: string; network: string })[]; total: number };
+  return await readJson(result, "The filtered catalogue request failed") as { data: (ItemRow & { rarity: string; network: string })[]; total: number };
 }
 
 export async function browseRarity(sites: string): Promise<string> {

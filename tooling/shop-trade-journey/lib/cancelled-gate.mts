@@ -1,3 +1,4 @@
+import { readJson } from "./response.mts";
 import { forwarding as trackForward } from "./actor.mts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -49,8 +50,7 @@ export function localSettings(id: string, env: NodeJS.ProcessEnv, seller: Hex, b
         body: write ? JSON.stringify({ caseId: id, tradeId }) : undefined,
         redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15_000),
       });
-      requireLocal(res.ok);
-      return await res.json() as Seed;
+      return await readJson(res, "The isolated purchase was refused") as Seed;
     } catch { throw new Error("The isolated seed could not be verified"); }
   } };
 }
@@ -84,8 +84,7 @@ async function view(url: string, pin: number): Promise<View> {
   const read = async <T,>(method: string, params: unknown[] = []) => {
     const res = await fetch(url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
       headers: { "content-type": "application/json" }, body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }) });
-    requireLocal(res.ok);
-    const answer = await res.json() as { result: T; error?: unknown };
+    const answer = await readJson(res, "The isolated purchase was refused") as { result: T; error?: unknown };
     requireLocal(!answer.error && answer.result != null);
     return answer.result;
   };

@@ -1,4 +1,5 @@
 // The catalogue's cart and Credits areas.
+import { readJson } from "./response.mts";
 import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { enterAccount, leaveAccount, passLogin, sentFromNow, signIn } from "./actor.mts";
@@ -56,8 +57,7 @@ export async function cartItems(sites: string, preferred: string, stock: number[
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ lines }),
         redirect: "error", signal: AbortSignal.timeout(PAGE_MS),
       });
-      if (!reply.ok) throw new Error("The Store quote request returned HTTP " + reply.status);
-      const { offers } = await reply.json() as { offers: Quote[] };
+      const { offers } = await readJson(reply, "The Store quote request failed") as { offers: Quote[] };
       for (const [i, row] of batch.entries()) {
         const offer = offers[i];
         const contract = lower(row.contractAddress);

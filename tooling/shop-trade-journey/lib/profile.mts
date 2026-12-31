@@ -1,3 +1,4 @@
+import { readJson } from "./response.mts";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -15,8 +16,7 @@ export async function activeProfile(origin: string, address: string): Promise<Pr
     method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
     headers: { "content-type": "application/json" }, body: JSON.stringify({ pointers: [pointer] }),
   });
-  if (!response.ok) throw new Error(`the site couldn't read the profile (HTTP ${response.status})`);
-  const rows = await response.json() as Profile[];
+  const rows = await readJson(response, "The site could not read the profile") as Profile[];
   if (Array.isArray(rows) && !rows.length) return null;
   const row = rows?.[0];
   const players = row?.metadata?.avatars;

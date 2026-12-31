@@ -19,7 +19,7 @@ const isCheckout = (url: URL): boolean => /^(checkout|buy|billing|invoice|donate
 /** Why these cases can't start, or null. The site mails a receipt to whoever pays, so it has to be someone of the tests. */
 const inbox = () => journeyEnv().E2E_INBOX_ADDRESS;
 /** The address of the tests that the site may write to. */
-export const tellsAt = (): string => inbox()!;
+export const tellsAt = (): string => taggedInbox(inbox(), "notify");
 export const noReceipts = async (): Promise<string | null> => (inbox() ? null : "an address for the receipts: E2E_INBOX_ADDRESS");
 
 /** What a window that orders packs was given to pay: one session of Stripe's, the only page to pay on that it may open.

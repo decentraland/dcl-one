@@ -1,3 +1,4 @@
+import { readJson } from "./response.mts";
 import { formatEther } from "viem";
 import { AMOY } from "./places.mts";
 import type { Frame, Locator } from "playwright-core";
@@ -64,8 +65,7 @@ function listings(sites: string, includeLegacySecondary = false): Listings {
     const response = await fetch(sites + "/shop-api/v3/catalog/unified?" + query, {
       redirect: "error", signal: AbortSignal.timeout(PAGE_MS),
     });
-    if (!response.ok) throw new Error("The node could not list " + type + " wearables");
-    const { data } = await response.json() as { data: Listing[] };
+    const { data } = await readJson(response, "The node could not list " + type + " wearables") as { data: Listing[] };
     return data;
   };
 }

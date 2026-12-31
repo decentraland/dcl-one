@@ -1,3 +1,4 @@
+import { readJson } from "./response.mts";
 import type { Locator, Response } from "playwright-core";
 import { PAGE_MS, type Person } from "./scenarios.mts";
 import type { Item } from "./shop.mts";
@@ -40,15 +41,13 @@ export function resultIndex(tiles: Result[], rows: Row[], item: Target, creators
     price && creators.some(c => c && c.toLowerCase() === tile.creator.toLowerCase()) ? i : -1;
 }
 
-async function creatorLabels(sites: string, creator: string) {
+export async function creatorLabels(sites: string, creator: string) {
   const labels: string[] = [];
   const response = await fetch(sites + "/shop-api/v1/profiles/faces", { method: "POST", redirect: "error",
     headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: [creator] }), signal: AbortSignal.timeout(8000) });
-  if (response.ok) {
-    const profiles = await response.json() as { avatars?: { name?: string; ethAddress?: string }[] }[];
-    for (const profile of profiles) for (const avatar of profile.avatars ?? [])
-      if (avatar.name && avatar.ethAddress?.toLowerCase() === creator.toLowerCase()) labels.push(avatar.name);
-  }
+  const profiles = await readJson(response, "The creator profile request failed") as { avatars?: { name?: string; ethAddress?: string }[] }[];
+  for (const profile of profiles) for (const avatar of profile.avatars ?? [])
+    if (avatar.name && avatar.ethAddress?.toLowerCase() === creator.toLowerCase()) labels.push(avatar.name);
   return labels;
 }
 

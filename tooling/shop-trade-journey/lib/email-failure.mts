@@ -7,6 +7,9 @@ const missing = (names: string[]) => (names.length === 1 ? "Missing setting " : 
 export function emailFailure(error: unknown, nodes?: Mainnets, fallback: "email-run-failed" | "email-setup-failed" = "email-run-failed"): string {
   if (!(error instanceof Error) || typeof error.message !== "string") return fallback;
   const message = error.message;
+  if (message === "email-account-locked")
+    return "The email account is locked by an active or interrupted run. Check the run and its transactions before clearing a leftover lock.";
+  if (message === "email-lock-unavailable") return "Could not lock the email account for this run";
   if (nodes && message === "set E2E_RPC_MAINNET and E2E_RPC_POLYGON to HTTPS endpoints for the two mainnets") {
     const settings = [["E2E_RPC_MAINNET", nodes.ethereum], ["E2E_RPC_POLYGON", nodes.polygon]] as const;
     const absent = settings.filter(([, value]) => !value?.trim()).map(([name]) => name);

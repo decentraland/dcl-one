@@ -1,5 +1,6 @@
 // The catalogue's areas on Ethereum, so on Sepolia here: LAND and Estates, and NAMEs. Each goes as far as it can with the
 // site's own LAND and NAMEs, and what needs money or a LAND of ours on Sepolia waits.
+import { readJson } from "./response.mts";
 import { emailWearable, freeLands, emailLessor, emailRent, emailRentalListing, emailTransfer, emailAccept, emailListing, emailOffer, emailPurchase } from "./email-cases.mts";
 import { prepare } from "./timing.mts";
 import { LAGGING_LAND, cancelledWearable } from "./stale-buy.mts";
@@ -1239,17 +1240,22 @@ const opensNames = async (c: Context, x: Person) => {
 const CREDITS_THERE = "a way to pay with Credits on Sepolia";
 const freeName = () => `e2e${Date.now().toString(36)}`.slice(0, 15);
 /** The site can settle a new registration without settling a resale on the same chain. */
-async function refusesChain(sites: string, { contract, tokenId }: Token, listing: { name: string }) {
-  const lines = [{ asset: { chainId: SEPOLIA.chain.id, contract, token: { kind: "token", tokenId } }, listing, quantity: 1 }];
+const nameToken = (name: string) => ({ contract: SEPOLIA_NAMES, tokenId: String(BigInt(keccak256(toBytes(name.toLowerCase())))) });
+
+async function namesOff(sites: string): Promise<string | null> {
+  const name = freeName();
+  const { contract, tokenId } = nameToken(name);
+  const lines = [{ asset: { chainId: SEPOLIA.chain.id, contract, token: { kind: "token", tokenId } }, listing: { name }, quantity: 1 }];
   const res = await fetch(`${sites}/shop-api/v1/purchase-offers`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ lines }), signal: AbortSignal.timeout(20_000), redirect: "error",
   });
-  const result = await res.json().catch(() => null) as { offers?: { message?: string }[] } | null;
-  return result?.offers?.[0]?.message === `chain ${SEPOLIA.chain.id} is not one the Shop settles on`;
-}
-async function namesOff(sites: string): Promise<string | null> {
-  const token = { contract: SEPOLIA_NAMES, tokenId: "1" };
-  return (await refusesChain(sites, token, { name: freeName() })) ? "the site to settle NAMEs on Sepolia" : null;
+  const result = await readJson(res, "The NAME registration check failed");
+  const offer = Array.isArray(result?.offers) && result.offers.length === 1 ? result.offers[0] : undefined;
+  if (offer?.message === `chain ${SEPOLIA.chain.id} is not one the Shop settles on`) return "the site to settle NAMEs on Sepolia";
+  if (offer?.sale !== "primaryNameRegistration" || offer.error || offer.asset?.chainId !== SEPOLIA.chain.id ||
+      offer.asset.contract !== contract || offer.asset.token?.kind !== "token" || offer.asset.token.tokenId !== tokenId)
+    throw new Error("The Shop did not return a registration offer for the requested NAME");
+  return null;
 }
 /** `x` types a NAME that nobody has, which can be claimed. */
 const typesFreeName = (c: Context, x: Person, got: (name: string) => void): Step => ({
@@ -1297,7 +1303,7 @@ function registersWithMana(c: Context, assign = false): Step[] {
       stops: lets!,
       asks: [lets!, buys!],
       async run(s) {
-        id = { contract: SEPOLIA_NAMES, tokenId: String(BigInt(keccak256(toBytes(name)))) };
+        id = nameToken(name);
         had = (await fundsOf(c.chain, c.a.address)).mana;
         await again(c.a).fill(name);
         const mana = dialog.getByRole("radio", { name: /MANA/ });

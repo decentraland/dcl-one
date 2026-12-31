@@ -655,7 +655,10 @@ const EDIT = [
               if (await confirm.isVisible() || wallet.wanted.length !== requests || cut.length !== posted) throw new Error("A could still submit the old review. " + words);
               const orders = await page.evaluate(async ({ contract, tokenId }) => {
                 const response = await fetch("/shop-api/v1/orders?" + new URLSearchParams({ contractAddress: contract, tokenId, status: "open" }));
-                if (!response.ok) throw new Error("Cannot read open listings");
+                if (!response.ok) {
+                  await response.body?.cancel();
+                  throw new Error("Cannot read open listings");
+                }
                 return (await response.json()).data as { tradeId: string }[];
               }, { contract: token.contract, tokenId: token.tokenId });
               if (other ? orders.length !== 1 || orders[0]?.tradeId !== other.id : orders.length !== 0) throw new Error(`The Shop shows ${orders.length} open listings after the change. ${words}`);
