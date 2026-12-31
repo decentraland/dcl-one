@@ -9881,6 +9881,32 @@ Order lists can include both trades until the cancellation is indexed.
 A reorganization that removes the cancellation can restore the old
 signature alongside the replacement.
 
+### Item detail after an Ethereum price change
+
+The item listing page and a token's resale price can see both signatures
+during the confirmation window. A replacement of a single-use Ethereum
+NFT order can record up to four pairs in `shop.trade_replacement` in the
+listing transaction. Only previous signatures checked at their own venue
+and still present under the second lock qualify. The optional write uses
+a savepoint and a short lock timeout. The previous timeout is restored
+before commit, including for deferred triggers. An error confined to the
+savepoint leaves the listing intact. A failure of the transaction still aborts both.
+
+The item and token queries exclude a previous trade before pricing,
+counting and paging only when the exact signature hash still matches
+and the same snapshot independently lists its strictly newer replacement
+for that seller and token. Publication removes a cancelled trade from the
+eligible set. A reversal can leave an older live price hidden for at most
+ten minutes from the first check. Another price change can update the
+replacement without extending that deadline. Ties and missing or inactive
+replacements leave the usual results. No other reader uses this hint.
+
+The previous trade's primary key limits storage to one hint per order.
+Deleting that trade removes its hint. Deleting a replacement clears its
+indexed reference and retains the deadline. The old order's expiry is
+indexed separately so each write can prune up to 16 obsolete deadlines
+without allowing a repeat to renew one. No worker or additional RPC runs.
+
 ## Trades mirror status counts
 
 Workload: `GET /v1/trades-mirror`, which the Shop's discovery pages call on
