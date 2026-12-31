@@ -127,6 +127,9 @@ fn expand(
                     .into(),
             );
         }
+        if step.until_clock.is_some() {
+            return Err("a step that waits for a moment of a scene, and the rig runs none".into());
+        }
         let outer = keys.len();
         for code in &step._keys {
             keys.push(key(code)?);
@@ -522,10 +525,17 @@ mod tests {
                 assert!(case._model_gap.is_some(), "{}: {why}", case.name);
             }
         }
-        for (name, why) in [("teleport-run", "teleport"), ("ledge", "flat")] {
+        for (name, why) in [
+            ("teleport-run", "teleport"),
+            ("ledge", "flat"),
+            ("stairs", "flat"),
+            ("platform-ride", "flat"),
+        ] {
             let error = scenario(link_cases::find(name).unwrap(), None, local()).err();
             assert!(error.is_some_and(|error| error.contains(why)), "{name}");
         }
+        let error = timeline("platform-ride").err();
+        assert!(error.is_some_and(|error| error.contains("moment of a scene")));
         let mid = link_cases::find("clean-mid").unwrap();
         assert_eq!(scenario(mid, None, local()).unwrap().0.tier, Tier::Mid);
     }
