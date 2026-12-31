@@ -6,7 +6,7 @@
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
 //     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (any key script of cases.json)
-//     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40] [--start x,z]
+//     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40]
 //     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
 //     [--pulse 127.0.0.1:7743] [--cert <sha-256 of a self-signed Pulse certificate>]
 //
@@ -18,9 +18,7 @@
 // of the scenario on the recording's clock, errors); then `matrix.json` and, unless `--no-table`,
 // `table.md` from `uv run self-replica-table.py <out>`. Exit 0 when every cell is complete.
 //
-// `--start` is the world position, metres east and north, where each cell's player must stand
-// after the teleport to `--position`, within 1 m; a cell that starts elsewhere is refused. Every
-// cell's meta records where the player started (`replies.startPosition`).
+// Every cell's meta records where the player started (`replies.startPosition`).
 //
 // `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
 // `pulseCertificateHash`), as the live sessions do; the recorder answers the page's launch gate for
@@ -160,7 +158,7 @@ export function parseArgs(argv) {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
     scenarios: DEFAULT_SCENARIOS, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
     position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
-    impair: '', pulse: null, cert: null, start: null,
+    impair: '', pulse: null, cert: null,
   }
   const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
   for (let i = 0; i < argv.length; i++) {
@@ -174,7 +172,6 @@ export function parseArgs(argv) {
       case '--realm': o.realm = v(); break
       case '--base-domain': o.baseDomain = v(); break
       case '--position': o.position = v().split(',').map(Number); break
-      case '--start': o.start = v().split(',').map(Number); break
       case '--seed': o.seed = Number(v()); break
       case '--offset': o.offset = Number(v()); break
       case '--fps': o.fps = Number(v()); break
@@ -200,7 +197,6 @@ export function parseArgs(argv) {
     if (held) throw new Error(`profile ${held}: its hold needs a script with a hold step, and ${s} has none (its case plays ${caseOf(held).script})`)
   }
   if (o.position.length !== 2 || !o.position.every(Number.isInteger)) throw new Error('--position takes a parcel x,y')
-  if (o.start && (o.start.length !== 2 || !o.start.every(Number.isFinite))) throw new Error('--start takes a world x,z in metres')
   if (!Number.isInteger(o.seed) || o.seed < 0) throw new Error('--seed takes a non-negative integer')
   if (!Number.isFinite(o.offset) || Math.abs(o.offset) > 100) throw new Error('--offset takes metres within 100')
   if (!Number.isFinite(o.fps) || o.fps < 10 || o.fps > 240) throw new Error('--fps takes 10 to 240')
@@ -347,14 +343,6 @@ export async function runCell(driver, o, cell) {
   if (world.keyboardClaimed === true) await con('/press_key Escape')
   // /world_state's position: x east, y up, z north
   meta.replies.startPosition = world.position ?? null
-  if (o.start) {
-    const [x, , z] = world.position ?? []
-    const off = Math.hypot(x - o.start[0], z - o.start[1])
-    if (!(off <= 1)) {
-      throw new Error(`refused: the player starts at ${JSON.stringify(world.position)}, ${off.toFixed(1)} m from ` +
-        `--start ${o.start.join(',')}`)
-    }
-  }
 
   // --- the conditions and the playback settings, then the replica, served at the case's tier
   const tier = caseOf(cell.profile)?.tier ?? 'near'

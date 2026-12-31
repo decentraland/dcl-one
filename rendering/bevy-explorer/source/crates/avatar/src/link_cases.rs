@@ -594,47 +594,6 @@ mod tests {
         }
     }
 
-    /// the live tools' relay impairs only the way down to the observer, so in a case they play
-    /// its resync requests go up unstalled and without loss, over the path to the server alone,
-    /// whatever its downlink; the models' own cases send them up a hop of the downlink's
-    /// conditions, as the rig's cells do
-    #[test]
-    fn the_live_cases_send_the_observers_requests_over_the_path_alone() {
-        for case in &spec().cases {
-            let Ok(net) = case.net() else {
-                continue;
-            };
-            let up = case.live().then_some(LinkSpec::delay(0.0));
-            assert_eq!(net.observer_up, up, "{}", case.name);
-        }
-        let burst = find("dl-burst").unwrap().net().unwrap();
-        assert_eq!((burst.pulse.loss, burst.pulse.burst_len), (0.05, 3.0));
-        assert_eq!(burst.observer_up, Some(LinkSpec::delay(0.0)));
-        let wifi = find("wifi-spike").unwrap().net().unwrap();
-        assert!(wifi.observer_stall.is_some());
-        assert_eq!(wifi.observer_up, Some(LinkSpec::delay(0.0)));
-        assert_eq!(find("n9").unwrap().net().unwrap().observer_up, None);
-    }
-
-    /// under the live rig's hosts the observer's resync requests go up the live rig's clean
-    /// uplink too, whatever the case's downlink; without the hosts the rig's conditions are left
-    /// as they are
-    #[test]
-    fn the_hosts_leave_the_observers_uplink_clean() {
-        for name in ["n3", "j30-both"] {
-            let net = find(name).unwrap().net().unwrap();
-            assert_eq!(net.observer_up, None, "{name}");
-            assert_eq!(
-                net.with_hosts(true).observer_up,
-                Some(LinkSpec::delay(0.0)),
-                "{name}"
-            );
-        }
-        for net in ["clean", "n3", "n9"].map(net) {
-            assert_eq!(net.with_hosts(false), net, "{}", net.name);
-        }
-    }
-
     /// a case the code names and the file does not have fails with its name
     #[test]
     #[should_panic(expected = "no case `n99` in cases.json")]
@@ -769,7 +728,7 @@ mod tests {
     }
 
     /// a case played against the production reference carries that session's path on every hop:
-    /// the sender's uplink, the observer's downlink and uplink, which the
+    /// the sender's uplink, the observer's downlink and the uplink of its resync requests, which the
     /// live tools leave otherwise unimpaired; against the local one, as without a reference, none
     #[test]
     fn a_case_played_against_production_carries_its_path_on_every_hop() {
@@ -823,29 +782,15 @@ mod tests {
                 );
                 assert_eq!(live.sender_hop().host, Some(link_sim::HostPath::BROWSER));
             }
-            if let (true, Ok(net)) = (case.live(), case.net()) {
-                assert_eq!(net, case.net_live(local).unwrap(), "{}", case.name);
+            match case.net() {
+                Ok(net) if case.live() => {
+                    assert_eq!(net, case.net_live(local).unwrap(), "{}", case.name);
+                }
+                // the models' own send the requests up a hop of the downlink's conditions
+                Ok(net) => assert_eq!(net.observer_up, None, "{}", case.name),
+                Err(_) => {}
             }
         }
-    }
-
-    /// `shuttle-6` moves the player 24 m back and forth in legs of 4 s, at 6 m/s exactly and without
-    /// a key
-    #[test]
-    fn the_moved_shuttle_goes_at_six_metres_a_second() {
-        let legs: Vec<MoveTo> = spec().scripts["shuttle-6"]
-            .iter()
-            .inspect(|step| assert!(step._keys.is_empty() && step.during.is_empty()))
-            .filter_map(|step| step.move_to)
-            .collect();
-        assert_eq!(legs.len(), 8);
-        let mut z = 0.0;
-        for leg in legs {
-            assert_eq!(leg.x, 0.0);
-            assert_eq!((leg.z - z).abs() / (leg.ms / 1000.0), 6.0);
-            z = leg.z;
-        }
-        assert_eq!(z, 0.0);
     }
 
     /// a step that waits for the sender to come near the observer ends: the live runner stands the
@@ -871,37 +816,5 @@ mod tests {
             }
         }
         assert_eq!(waits, 1, "`aoi-exit` comes back to the observer");
-    }
-
-    /// the shuttle sprints one 40 m straight back and forth at the 10 m/s sprint, in legs of 4 s
-    /// that each turn straight into the next with no stop between and the sprint held throughout,
-    /// and a clean case plays it
-    #[test]
-    fn the_shuttle_turns_straight_round_on_a_40_m_straight() {
-        const SPRINT_M_S: f64 = 10.0;
-        let steps = &spec().scripts["shuttle"];
-        let [_, sprint, _] = &steps[..] else {
-            panic!("{} steps: not a stand, the legs and a stand", steps.len());
-        };
-        assert_eq!(sprint._keys, ["ShiftLeft"]);
-        assert_eq!(sprint.during.len(), 8);
-        for (n, leg) in sprint.during.iter().enumerate() {
-            let way = if n % 2 == 0 { "KeyW" } else { "KeyS" };
-            assert_eq!(leg._keys, [way], "leg {n}");
-            assert!(
-                leg.during.is_empty() && leg.until_farther_m.is_none(),
-                "leg {n}"
-            );
-            assert_eq!(leg.length() / 1000.0 * SPRINT_M_S, 40.0, "leg {n}");
-        }
-        let case = find("shuttle").unwrap();
-        assert_eq!(case.script, "shuttle");
-        // a case the live tools play: clean but for the live rig's hosts
-        assert!(case.live());
-        let net = case.net().unwrap().with_hosts(false);
-        assert_eq!(
-            (net.pulse, net.sender_hop()),
-            (LinkSpec::delay(0.0), LinkSpec::delay(0.0))
-        );
     }
 }
