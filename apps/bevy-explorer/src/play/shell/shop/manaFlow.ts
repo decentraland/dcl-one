@@ -624,7 +624,9 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     const timeouts = svc.manaTimeouts()
     // Set by the approval step: the wallet and the sign-in it opened with, which the sale after it is held to as well.
     let step: WalletHold | undefined
-    const held = (): boolean => step?.held() ?? true
+    // With no approval to ask for, the sign-in and the wallet of the review hold it, until the sale goes.
+    let gone = false
+    const held = (): boolean => (step?.held() ?? true) && (gone || current())
     const attempt = createManaAttempt(terms, keepAttempt, {
       held,
       mana: registryFor({ chainId, sale: terms }).mana.address,
@@ -636,6 +638,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       // Kept as gone: pending from here and followed by the watch, however long the relay and the executor take. Alone,
       // it shows as in progress, closable; in a cart, Processing stays up until the checkout has run.
       onDispatch: () => {
+        gone = true
         step?.end()
         if (op.state === 'processing') move(op, 'pending')
         if (!cart && slot.holds(op) && !TERMINAL_STATES.includes(op.state)) showPending(op)
@@ -731,6 +734,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       settled(op, 'failed', {}, message, message)
       return { kind: 'settled' }
     }
+    if (!gone && !current()) return refused(quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.', null)
     const over = refused(message, result.status === 'skipped' ? 'cancelled' : 'failed')
     return result.status === 'failed' && result.failure.gone && over.kind === 'refused' ? { ...over, gone: true } : over
   }

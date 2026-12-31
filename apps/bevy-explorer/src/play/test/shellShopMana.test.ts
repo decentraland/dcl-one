@@ -616,6 +616,25 @@ describe('the in-world purchase with MANA', () => {
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
     })
 
+    it('sends no sale, the allowance already in place, when the sign-in changes while the wallet signs it', async () => {
+      const w = world({ allowance: maxUint256 })
+      let changed = false
+      const original = w.wallet.request.bind(w.wallet)
+      w.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+        const answer = await original(args)
+        if (args.method === 'eth_signTypedData_v4') changed = true
+        return answer
+      }) as typeof w.wallet.request
+      const p = page(w, { offer: manaOnly, login: () => (changed ? { ...LOGIN, identity: { ...LOGIN.identity, expiration: new Date(Date.now() + 7_200_000).toISOString() } } : LOGIN) })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('mana')
+      const { view } = await p.until('failed')
+      expect(changed).toBe(true)
+      expect(view).toEqual({ step: 'failed', message: 'Your sign-in changed meanwhile. Open the item again to buy it.', retry: false })
+      expect(w.relay.posts).toHaveLength(0)
+      expect(w.wallet.sent).toHaveLength(0)
+    })
+
     it('lets MANA pay when the Credits balance can’t be read, the Credits row unpickable with its balance unknown', async () => {
       const w = world({ allowance: maxUint256 })
       const p = page(w, { creditsBalance: async () => Promise.reject(new Error('credits down')) })
