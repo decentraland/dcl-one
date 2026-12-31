@@ -3402,6 +3402,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         } finally {
           approving = false
         }
+        // Another wallet came while it was confirmed: what was sent stays, and the sale isn't asked for. Another sign-in is
+        // for the caller, which says so and lets the lock go.
+        if (!answered && current() && !step.held()) {
+          held()
+          return leave()
+        }
         // Granted: the lock goes to the sale, unless the purchase stopped meanwhile (answer lets it go then).
         if (!answered) show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
         answer(held)

@@ -646,7 +646,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       sale: terms,
       current: () => current() && attempt.open(),
       handOff: (a) => attempt.handOff(a),
-      mayApprove: () => attempt.approving()
+      // The last thing read before the wallet is asked, after its account: one that another wallet replaced meanwhile isn't.
+      mayApprove: () => attempt.approving() && sameWallet(injected(), wallet, quote.buyer)
     }
     // What the buyer confirmed: the group's lines at the offers shown. Bound innermost, on the wallet itself: the prompt, the
     // attempt and the guard all see what it will sign.
@@ -949,10 +950,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
           return
         }
         if (answered) return
-        if (!attempt.open()) {
-          answer(false)
-          return
-        }
+        // Another wallet or sign-in came while it was confirmed: what was sent stays, and the sale isn't asked for.
+        if (!attempt.open() || !step.held()) return leave()
         // Set: the dialog moves on to the purchase itself before the sale is asked for.
         show(op, working, { onClose: () => {} })
         answer(true)

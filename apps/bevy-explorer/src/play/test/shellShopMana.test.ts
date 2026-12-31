@@ -351,6 +351,34 @@ async function signedLate(w: World, step: { handlers: ShellPurchaseHandlers }) {
   before.release()
 }
 
+/** AUTHORIZE, with another wallet of the same account in its place while this one tells its account, the last read before it is asked to sign. */
+async function replacedWhileRead(w: World, p: ReturnType<typeof page>) {
+  const before = w.wallet
+  const request = before.request.bind(before)
+  let reads = 0
+  before.request = (async (args: { method: string; params?: unknown[] }) => {
+    if (args.method === 'eth_accounts' && ++reads === 1) w.wallet = createFakeWallet({ account: BUYER })
+    return request(args)
+  }) as typeof before.request
+  ;(await p.until('authorize')).handlers.onAuthorize?.()
+  await vi.waitFor(() => expect(['cancelled', 'succeeded']).toContain(p.events.at(-1)?.state))
+  expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' })
+  expect(reads).toBe(1)
+  expect([before, w.wallet].flatMap((wallet) => wallet.requests).filter(isPrompt)).toEqual([])
+  expect(w.relay.posts).toHaveLength(0)
+  await vi.waitFor(() => expect([...p.locks.held]).toEqual([]))
+}
+/** Another wallet of the same account takes this one's place once the approval was sent, before its receipt is read. */
+function replacedOnceSent(w: World) {
+  const before = w.wallet
+  const receipt = w.chain.receipt.bind(w.chain)
+  w.chain.receipt = (async (...args: Parameters<typeof receipt>) => {
+    if (w.wallet === before) w.wallet = createFakeWallet({ account: BUYER })
+    return receipt(...args)
+  }) as typeof w.chain.receipt
+  return () => [...new Set([before, w.wallet])].flatMap((wallet) => wallet.requests).filter(isPrompt)
+}
+
 const relayedTo = (w: World) => w.relay.posts.map((p) => String((p as { transactionData: { params: unknown[] } }).transactionData.params[0]).toLowerCase())
 const signatures = (w: World) => w.wallet.requests.filter((q) => q.method === 'eth_signTypedData_v4')
 /** The typed data's nonce of each sale signature the wallet was asked for. */
@@ -1121,6 +1149,34 @@ describe('the in-world purchase with MANA', () => {
       p.shown.length = 0
       await warned()
       expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('never asks a wallet to sign the approval once another one replaced it, as late as while it told its account', async () => {
+      on()
+      const w = world()
+      splitShop(w)
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await replacedWhileRead(w, p)
+    })
+
+    it('goes no further than an approval already sent once another wallet replaced the one that signed it', async () => {
+      on()
+      const w = world()
+      splitShop(w)
+      const p = page(w, { split: splitOn, creditsCents: 50, services: managed })
+      await p.open()
+      ;(await p.until('method')).handlers.onPay?.('split')
+      const step = await p.until('authorize')
+      const prompts = replacedOnceSent(w)
+      step.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(['cancelled', 'succeeded']).toContain(p.events.at(-1)?.state))
+      expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' })
+      expect(relayedTo(w)).toEqual([MANA])
+      expect(prompts()).toHaveLength(1)
+      expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(false)
+      await vi.waitFor(() => expect([...p.locks.held]).toEqual([]))
     })
 
     it('sends no approval signed by a wallet that another one replaced meanwhile', async () => {
@@ -2662,6 +2718,27 @@ describe('the in-world purchase with MANA', () => {
       p.shown.length = 0
       await manaWarned(p)
       expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('never asks a wallet to sign the approval once another one replaced it, as late as while it told its account', async () => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      await replacedWhileRead(w, p)
+    })
+
+    it('goes no further than an approval already sent once another wallet replaced the one that signed it', async () => {
+      const w = world()
+      const p = page(w)
+      await p.payMana()
+      const step = await p.until('authorize')
+      const prompts = replacedOnceSent(w)
+      step.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(['cancelled', 'succeeded']).toContain(p.events.at(-1)?.state))
+      expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' })
+      expect(relayedTo(w)).toEqual([MANA])
+      expect(prompts()).toHaveLength(1)
+      await vi.waitFor(() => expect([...p.locks.held]).toEqual([]))
     })
 
     it('sends no approval signed by a wallet that another one replaced meanwhile', async () => {
