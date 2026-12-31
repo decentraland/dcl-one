@@ -18,6 +18,8 @@ WORK = ROOT / ".agent-work/index-proof"
 MARKET = ROOT / "services/catalyst/shop/src/market"
 CHAIN = ROOT / "services/catalyst/chain-index/src"
 LAND = ROOT / "services/catalyst/land-authz/src"
+CREDITS = ROOT / "services/catalyst/shop/src/credits"
+RENTALS = ROOT / "services/catalyst/shop/src/rentals"
 UNITS = {
     "normalization": (HERE / "normalization", CHAIN / "normalization.rs", "advance", "normalization_decision"),
     "land": (HERE, LAND / "publication.rs", "may_read", "land_publication"),
@@ -172,6 +174,30 @@ def models():
                         "Persistence.takeover", "Persistence.migration", "Persistence.write",
                         "Persistence.rewind", "Persistence.branch", "Persistence.stale", "Persistence.cap",
                         "Persistence.fenceAgreement"},
+        "Price": {"Price.monotone", "Price.notNegative", "Price.rounding", "Price.headroom", "Price.dust",
+                  "Price.unpriced", "Price.billed", "Price.anyOrder", "Price.unpricedOrder",
+                  "Price.dustFree"},
+        "Debt": {"Debt.sameHold", "Debt.deferred", "Debt.chargeOnly", "Debt.holdsCovered",
+                 "Debt.chargeRefused", "Debt.remainderRefused", "Debt.headroomRefused", "Debt.conserved",
+                 "Debt.history", "Debt.settledExactly", "Debt.debits", "Debt.pays", "Debt.countedTwice",
+                 "Debt.lentTwice"},
+        "Wallet": {"Wallet.ledger", "Wallet.granted", "Wallet.bounded", "Wallet.withinToppedUp",
+                   "Wallet.pastExpiry", "Wallet.headroomExceeds", "Wallet.holdEndedEarly",
+                   "Wallet.unorderedTimes", "Wallet.usedHoldDropped", "Wallet.debtIgnored"},
+        "WalletPasses": {"WalletPasses.noneSkipped", "WalletPasses.nextFold",
+                         "WalletPasses.publishedRuleSkips", "WalletPasses.marginNeeded"},
+        "Rentals": {"Rentals.incremental", "Rentals.settles", "Rentals.refreshStands",
+                    "Rentals.refreshWrites", "Rentals.created", "Rentals.followed", "Rentals.forward",
+                    "Rentals.rewinds", "Rentals.unsettled", "Rentals.publishedOnly", "Rentals.unguarded"},
+        "Land": {"Land.queryReplay", "Land.everyFold", "Land.reorgExact", "Land.accepted",
+                 "Land.omissionRefused", "Land.nothingLost", "Land.reread", "Land.neverBack",
+                 "Land.onlyUnstored", "Land.repairRights", "Land.repairFills", "Land.Without.stillPublished",
+                 "Land.Without.formerOwner", "Land.Without.falseBloom", "Land.Without.unstored"},
+        "LandText": set(),
+        "Sources": {"Sources.answerCovers", "Sources.neverPast", "Sources.withoutHeader", "Sources.logsFirst",
+                    "Sources.servedWhole", "Sources.gapReported", "Sources.grownStillServed"},
+        "Repairs": {"Repairs.archiveComplete", "Repairs.progressKept", "Repairs.unexplainedKept",
+                    "Repairs.reviewedFromLogs", "Repairs.reviewKept", "Repairs.guessedAfterEmpty"},
     }
     built = {"Transition", "Std"}
     for module, roots in required.items():
@@ -192,6 +218,11 @@ def models():
         ("ReadCases", MARKET / "index_tests/reader_cases.txt", 162, 5, None),
         ("PayoutCases", MARKET / "sale_fold/payout_cases.txt", 504, 5, None),
         ("QuantityCases", CHAIN / "quantity_cases.txt", 21, 1, "\t"),
+        ("PriceCases", CREDITS / "price_cases.txt", 337, 5, " "),
+        ("WalletCases", CREDITS / "wallet_cases.txt", 613, 2, "\t"),
+        ("RentalCases", RENTALS / "verdict_cases.txt", 569, 8, " "),
+        ("MarkerCases", MARKET / "archive_marker_cases.txt", 137, 4, " "),
+        ("LandCases", LAND / "tests/land_cases.txt", 311, 3, "\t"),
     ]:
         oracle = subprocess.check_output(
             ["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true", "--run", module + ".lean"],

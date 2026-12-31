@@ -11,7 +11,7 @@ push gets its own concurrency group in both workflows so a later push cannot
 replace its pending run.
 
 Inputs include chain sources, the job fence, lease dispatcher and casts, LAND ingestion and
-publication, Shop market modules (except specified routes and payment
+publication, the Credits and rental files that [the models below](#credits-rentals-land-rights-and-sources) mirror, Shop market modules (except specified routes and payment
 integrations), oracle and replay fixtures, contract addresses, Cargo manifests
 and lockfile, proof sources, checker scripts and the reusable workflow.
 The selector covers the Shop, LAND, account listing and operations schemas.
@@ -305,6 +305,43 @@ Regenerate the fixture after reviewing the accounting model and running
   cd tooling/index-proof
   LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 --run PayoutCases.lean
 ) > services/catalyst/shop/src/market/sale_fold/payout_cases.txt
+```
+
+## Credits, rentals, LAND rights and sources
+
+These models mirror SQL and Rust by hand. Each file starts with its theorems
+in one sentence each, followed by its assumptions. The theorems speak about
+the model. The case tables tie it to the code: Lean generates a table, and a
+Rust test runs each row through the production functions, on PostgreSQL where
+they are SQL. Every main rule has a counterexample that shows the weaker rule
+failing.
+
+| Model | What it proves | Table |
+|---|---|---|
+| [Price.lean](Price.lean) | The price of each use of a signed credit, and that the total does not depend on the order in which uses are found when each has a price | [price_cases.txt](../../services/catalyst/shop/src/credits/price_cases.txt) |
+| [Debt.lean](Debt.lean) | A settlement keeps `balance - held - owed`, so what a wallet owes is what later passes debit | |
+| [Wallet.lean](Wallet.lean) | A pledge is granted only within the balance less holds and debts. The balance never goes below zero | [wallet_cases.txt](../../services/catalyst/shop/src/credits/wallet_cases.txt) |
+| [WalletPasses.lean](WalletPasses.lean) | Every pass of the usage index starts below every unsettled use | |
+| [Rentals.lean](Rentals.lean) | The fold of a window writes what a full fold writes, a refresh leaves the verdict of the fold alone, and a listing created during a fold is refused or followed | [verdict_cases.txt](../../services/catalyst/shop/src/rentals/verdict_cases.txt) |
+| [Land.lean](Land.lean) | Incremental and full folds agree with the registries' rule. A replay refuses an answer that leaves out a stored event of the chain, and returns no token to an earlier owner | [land_cases.txt](../../services/catalyst/land-authz/src/tests/land_cases.txt) |
+| [Sources.lean](Sources.lean) | A cursor moves only past blocks whose matching logs are stored. A publication names the filter it was read with | |
+| [Repairs.lean](Repairs.lean) | A repair of old rows completes only after every old block was read | [archive_marker_cases.txt](../../services/catalyst/shop/src/market/archive_marker_cases.txt) |
+
+What they take for granted:
+
+* A node returns every matching log of the blocks it has, on one branch
+  during a batch.
+* The locks and snapshots of PostgreSQL are stated as steps of the models.
+* Rental dates, tenants and prices, LAND coordinates and mint records, and
+  the marketplace contracts are outside them.
+
+Regenerate a table after reviewing its model and running `--models`:
+
+```sh
+(
+  cd tooling/index-proof
+  LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 --run WalletCases.lean
+) > services/catalyst/shop/src/credits/wallet_cases.txt
 ```
 
 ## Implementation tests

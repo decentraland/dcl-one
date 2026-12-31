@@ -286,12 +286,15 @@ class Routing(unittest.TestCase):
                      inputs.FIXTURES + "estate-execution-7824033.json",
                      inputs.WORKFLOW, inputs.PROOF + "verify.py", inputs.PROOF + "shop/request.json",
                      inputs.CATALYST + "Cargo.lock", inputs.CATALYST + "shop/src/evm/addresses.json",
+                     inputs.CREDITS + "settlement.rs", inputs.CREDITS + "wallet_cases.txt",
+                     inputs.RENTALS + "index.rs", inputs.LAND + "tests/land_cases.txt",
                      *(inputs.MARKET + name for name in ("sale_terms.rs", "sale_reads/seller_evidence.sql",
                        "index_tests/model_replay.rs", "index_tests/reader_cases.txt", "sale_fold/payout_cases.txt"))]:
             self.assertTrue(inputs.selected(path), path)
         for path in ["README.md", "schemas/10_explore.sql", inputs.MARKET + "orders.rs",
                      inputs.FIXTURES + "credits-server@abc/wire/test.json",
                      inputs.FIXTURES + "rentals-graph@abc/source/config/mainnet.json",
+                     inputs.CREDITS + "metrics.rs", inputs.RENTALS + "db.rs",
                      inputs.LAND + "routes.rs", inputs.MARKET + "search/query.rs", inputs.PROOF + "README.md"]:
             self.assertFalse(inputs.selected(path), path)
 

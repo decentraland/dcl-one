@@ -12,6 +12,8 @@ CATALYST = "services/catalyst/"
 MARKET = CATALYST + "shop/src/market/"
 LAND = CATALYST + "land-authz/src/"
 CHAIN = CATALYST + "chain-index/src/"
+CREDITS = CATALYST + "shop/src/credits/"
+RENTALS = CATALYST + "shop/src/rentals/"
 SHOP_SCHEMA = "schemas/30_shop.sql"
 LAND_SCHEMA = "schemas/33_land_authz.sql"
 PROOF = "tooling/index-proof/"
@@ -28,6 +30,11 @@ FILES = {
     CATALYST + "shared/src/casts.rs",
     CATALYST + "Cargo.lock", CATALYST + "Cargo.toml",
     CATALYST + "shop/src/evm/addresses.json",
+    # The rules Price, Debt, Wallet, WalletPasses, Rentals and Land state, with their tables and tests.
+    *(CREDITS + name for name in ("settlement.rs", "authorize.rs", "wallet.rs", "usage.rs", "price_cases.txt",
+                                  "price_tests.rs", "wallet_cases.txt", "wallet_cases_tests.rs")),
+    *(RENTALS + name for name in ("index.rs", "status.rs", "handlers.rs", "verdict_cases.txt", "verdict_tests.rs")),
+    LAND + "tests/land_cases.txt", LAND + "tests/land_cases.rs",
     *(CATALYST + crate + "/Cargo.toml" for crate in ("chain-index", "shop", "land-authz", "jobs", "shared")),
 }
 # Include new folds, nested SQL, oracle fixtures and replay harnesses by default.
