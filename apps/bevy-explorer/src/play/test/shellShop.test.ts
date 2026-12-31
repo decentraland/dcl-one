@@ -1603,6 +1603,24 @@ describe('a purchase of several items (the cart)', () => {
     expect(t.events.at(-1)).not.toHaveProperty('cart')
   })
 
+  it('says what it bought, line by line and for display, only once it succeeded', async () => {
+    const urnOf = (itemId: string) => `urn:decentraland:matic:collections-v2:${CONTRACT}:${itemId}`
+    const items = { '7': listing('7', 'Golden Armour', { urn: urnOf('7') }), '8': listing('8', 'Silver Boots', { urn: urnOf('8'), wearableCategory: 'feet', isSmart: true }) }
+    const t = setup({ items, offers: mints })
+    // Two of the first line: the second line's display comes after both of its units.
+    const op = await t.checkout('8x2', '7')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    await t.until('success')
+    expect(t.events.filter((event) => event.state !== 'succeeded').every((event) => !('shown' in event))).toBe(true)
+    const shown = [
+      { contract: CONTRACT, itemId: '8', urn: urnOf('8'), name: 'Silver Boots', category: 'feet', rarity: 'epic', smart: true },
+      { contract: CONTRACT, itemId: '7', urn: urnOf('7'), name: 'Golden Armour', category: 'upper_body', rarity: 'epic' }
+    ]
+    expect(t.events.at(-1)).toMatchObject({ operation: op.operation, state: 'succeeded', shown })
+    // So does its status, read again (a reloaded HUD).
+    expect(await t.shop.request('shop.status', { operation: op.operation })).toMatchObject({ shown })
+  })
+
   it('counts the units in the dialog’s title and asks for what is missing across them all', async () => {
     // Enough for one of them, not for the three.
     const t = setup({ items: ITEMS, offers: mints, balanceCents: 10 })

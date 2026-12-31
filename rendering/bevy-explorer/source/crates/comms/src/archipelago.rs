@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{Receiver, Sender};
 
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcEventSender},
-    structs::{CurrentRealm, WorldHold},
+    structs::{server_mode, CurrentRealm, WorldHold},
     util::TaskExt,
 };
 use wallet::Wallet;
@@ -51,6 +51,13 @@ pub struct ArchipelagoPlugin;
 
 impl Plugin for ArchipelagoPlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<StartArchipelago>();
+        app.init_resource::<IslandChannel>();
+        app.init_resource::<RealmSubscribers>();
+        // a scene server joins no island (`DisableRealmComms`)
+        if server_mode() {
+            return;
+        }
         app.add_systems(
             Update,
             (
@@ -64,10 +71,6 @@ impl Plugin for ArchipelagoPlugin {
             )
                 .chain(),
         );
-
-        app.add_event::<StartArchipelago>();
-        app.init_resource::<IslandChannel>();
-        app.init_resource::<RealmSubscribers>();
     }
 }
 

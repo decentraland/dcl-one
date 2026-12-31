@@ -8,7 +8,7 @@ import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
+import { acquired, itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Emote } from '@explorer-core/engine/protocol'
 import { readPages, type Page } from '@explorer-core/engine/paging'
@@ -56,11 +56,6 @@ async function fetchOwned(base: string, address: string): Promise<{ rows: Catalo
       )) ?? {},
     { pageSize: OWNED_PAGE_SIZE, maxPages: OWNED_MAX_PAGES, key: (el) => itemKey(el.urn) }
   )
-}
-
-function acquired(el: CatalogElement): { firstAcquiredAt?: number; lastAcquiredAt?: number } {
-  const times = (el.individualData ?? []).map((copy) => Number(copy.transferredAt)).filter((t) => t > 0)
-  return times.length === 0 ? {} : { firstAcquiredAt: Math.min(...times), lastAcquiredAt: Math.max(...times) }
 }
 
 function thumbUrl(base: string, el: CatalogElement): string {
