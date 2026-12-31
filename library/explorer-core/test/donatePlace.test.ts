@@ -10,6 +10,16 @@ describe('the place Donate names', () => {
     expect(donatePlaceOf({ realm: 'boedo.dcl.eth' })).toEqual({ world: 'boedo.dcl.eth' })
   })
 
+  it("is the World of the realm's address where the realm goes by another name", () => {
+    const baseUrl = 'https://worlds.example/worlds-content-server/world/Boedo.dcl.eth'
+    expect(donatePlaceOf({ realm: 'boedo', baseUrl, parcel: { x: 3, y: -2 } })).toEqual({ world: 'boedo.dcl.eth', parcel: { x: 3, y: -2 } })
+    expect(donatePlaceOf({ realm: 'other.dcl.eth', baseUrl })).toEqual({ world: 'boedo.dcl.eth' })
+    // a link's query names no World
+    expect(donatePlaceOf({ realm: 'boedo.dcl.eth', baseUrl: 'https://worlds.example/world/boedo.dcl.eth/about?x=/world/other.dcl.eth' })).toEqual({ world: 'boedo.dcl.eth' })
+    expect(donatePlaceOf({ realm: 'boedo', baseUrl: 'https://realm.example' })).toBeNull()
+    expect(donateSceneKey({ realm: 'boedo', baseUrl, scene: 'bafya' })).not.toBeNull()
+  })
+
   it('is none in a preview, a local realm, or Genesis City between scenes', () => {
     expect(donatePlaceOf({ genesis: true, preview: true, parcel: { x: 0, y: 0 } })).toBeNull()
     expect(donatePlaceOf({ realm: 'http://127.0.0.1:8000', parcel: { x: 0, y: 0 } })).toBeNull()

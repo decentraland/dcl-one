@@ -155,6 +155,27 @@ transfer this browser sent and hasn't seen end, after a reload too.
   it. A new try that stops before it is sent says that the earlier one can still
   go through.
 
+## Gas limits
+
+Every transaction has a fixed limit on the gas it may carry
+([`gasLimits.ts`](../../library/shop/market/lib/gasLimits.ts)), whatever the
+network estimates or the page asks for. It bounds the gas. The fee the account
+confirmed bounds the ETH, and a transaction has to be within both.
+
+- Each limit has two values, one for today's rules (Osaka) and one for
+  Amsterdam's, which make new storage several times dearer (EIP-8037). A block
+  made under Amsterdam's rules carries the hash of its access list (EIP-7928).
+  When a block has none, or can't be read, the lower values hold.
+- An Estate's purchase and its rent grow with its parcels. The purchase stops at
+  the limit of an accepted offer. Which token is an Estate is told by its
+  contract.
+- The sender reads the rules and the parcels by itself, and holds every step of
+  the purchase to its limit before the first one is signed.
+- Before an approval is paid for, the page tries the purchase after it with that
+  allowance given to the node. One that would be turned down, or would take more
+  than its limit, stops there with nothing paid. When no node can tell, the
+  purchase goes on, and the limit holds it once the approval landed.
+
 ## Other actions
 
 What else the account sends there is listed in one closed table
@@ -302,10 +323,11 @@ account's own address.
   contract on that chain, holds one only on the other chain, or couldn't be read
   there.
 - An Estate is rented with the parcels its page shows, read again with its
-  fingerprint. The gas sent for the rent stops at a cap that grows with the
-  Estate's size. One that needs more than that cap is refused (`too-large`), and
-  so is, before its approval, one whose cap would pass what one transaction may
-  carry (16,777,216 gas, EIP-7825): an Estate of more than 6,490 parcels.
+  fingerprint. The gas sent for the rent stops at a [limit](#gas-limits) that
+  grows with the Estate's size. One that needs more than that limit is refused
+  (`too-large`), and so is, before its approval, one whose limit would pass what
+  one transaction may carry (16,777,216 gas, EIP-7825): an Estate of more than
+  6,490 parcels, or 3,760 under Amsterdam's rules.
 - What the rent relies on is read before it is sent: the listing still open and
   as it was signed, and the LAND not rented already, by the account
   (`already-rented`) or by somebody else (`sold`).

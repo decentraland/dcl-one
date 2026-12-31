@@ -456,14 +456,7 @@ impl IpfsIo {
         attempts: DownloadAttempts,
         policy: FetchPolicy,
     ) -> Result<SharedBytes, AssetReaderError> {
-        let start = web_time::Instant::now();
-        let ipfs_io_read_state = IpfsIoReadState {
-            #[cfg(feature = "ipfs_debug")]
-            sender: &self.debug_overlay_sender,
-            path: Cow::Owned(path),
-            #[cfg(feature = "ipfs_debug")]
-            start,
-        };
+        let ipfs_io_read_state = self.read_state(&path);
 
         debug!("[{token:?}]: remote url: `{remote}` awaiting a request slot");
         // a request slot, granted nearest scene first

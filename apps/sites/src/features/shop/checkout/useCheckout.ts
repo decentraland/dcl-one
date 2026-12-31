@@ -1,7 +1,8 @@
 // from: shop@94584a5c:app/src/pages/Cart.tsx (checkout, confirmPurchase, chargeOrTopUp, the sign-in and
 //       top-up resumes), app/src/hooks/useCartAvailability.ts
 import { NO_REVIEW, reviewAttempt, type ReviewToken } from "@shop/model/review";
-import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { tryingAgain, useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import type { Exit } from "@shop/checkout/chain/attempts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -24,7 +25,7 @@ import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { getAuthorizationStatus, setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { grantDirect } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
@@ -38,6 +39,8 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { useShopServices } from "./services";
 import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
+import { findMinted, lookOf, type Copies } from "../market/lib/arrivals";
+import { confirmBought } from "../market/lib/confirmed-sales";
 import { isEthereumItemLine, lineAudience, needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import type { UsdCents } from "@shop/model/money";
@@ -96,6 +99,8 @@ export type PurchasedLine = {
   credits?: number;
 };
 
+const attemptOf = (g: { keyId: string; attemptId?: string | null; attempts: number }): string => `${g.keyId}:${g.attemptId ?? g.attempts}`;
+
 /** A line as the cart store holds it for a review: there or not, with its quantity and chosen payment method. */
 function cartTermsOf(line: CartLine | undefined): string {
   return line ? `${line.quantity}|${line.method ?? ""}` : "missing";
@@ -142,7 +147,7 @@ function sentLines(state: PurchaseState | null): Set<string> {
 
 export type PendingApproval = {
   request: ApprovalRequest;
-  grant(): Promise<void>;
+  grant(exit?: Exit): Promise<void>;
   resolve(granted: boolean): void;
 };
 
@@ -664,13 +669,15 @@ export function useCheckout(
         unanswered.current = resolve;
         setApproval({
           request,
-          grant: async () => {
+          grant: async (exit) => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait }).catch(ended);
-            await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
+            // An earlier try may have landed since the purchase asked: then nothing more is asked of the wallet. Unread, it is.
+            const landed = await getAuthorizationStatus(auth, ctx.buyer, request.requiredWei, ctx.reader).catch(() => false);
+            if (!landed) await setAuthorization({ ...from, review: tryingAgain(ctx.review, exit), auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
             await request.inEffect?.();
           },
           resolve,
@@ -705,6 +712,15 @@ export function useCheckout(
 
   // What this checkout bought so far, receipted when it ends: a group confirmed in an earlier run of it included.
   const receipted = useRef<PurchasedLine[]>([]);
+  // The payments sent from here: of any other found done, what it bought may have been sold since.
+  const sentHere = useRef(new Set<string>());
+  const noteSent = useCallback(
+    (keyId: string, result: GroupResult | undefined) => {
+      const group = result?.status === "confirmed" || result?.status === "pending" ? services.cart.getSnapshot().checkout?.groups.find((g) => g.keyId === keyId) : null;
+      if (group) sentHere.current.add(attemptOf(group));
+    },
+    [services.cart],
+  );
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -732,6 +748,7 @@ export function useCheckout(
       if (allDone) for (const g of stored.groups) if (results[g.keyId]?.status !== "confirmed") results[g.keyId] = { status: "confirmed", txHash: g.txHash };
       const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
       if (confirmedKeys.length > 0) readAgain();
+      const made = new Map<string, { hash: string; chainId: number; copies: Copies[] }>();
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
         const g = ran.get(keyId);
         const own = stored?.groups.find((s) => s.keyId === keyId);
@@ -749,9 +766,17 @@ export function useCheckout(
           const credits = method === "credits" && quote?.method === "credits" ? creditsCeil(quote.quoted) * quantity : undefined;
           const { creator, category, wearableCategory, rarity, urn } = line.display;
           const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : undefined;
+          if (account && itemId !== undefined && confirmBought({ kind: "copies", contractAddress: line.asset.contract, itemId, copies: quantity }, account, line.asset.chainId)) {
+            const hash = results[keyId]?.status === "confirmed" ? results[keyId].txHash : null;
+            if (hash && own && sentHere.current.has(attemptOf(own))) {
+              const sale = `${line.asset.chainId}|${hash}`;
+              made.set(sale, { hash, chainId: line.asset.chainId, copies: [...(made.get(sale)?.copies ?? []), { contractAddress: line.asset.contract, itemId, look: lookOf(line.display) }] });
+            }
+          }
           return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, wearableCategory, rarity, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
+      if (account) for (const { hash, chainId, copies } of made.values()) void findMinted(services.reader, copies, hash, account, chainId);
       // lines leave the cart as their group confirms; their receipt waits for the checkout's end
       receipted.current = [...receipted.current.filter((p) => !purchased.some((q) => q.lineId === p.lineId)), ...purchased];
       services.cart.removeLines(purchased.map((p) => p.lineId));
@@ -766,7 +791,7 @@ export function useCheckout(
         opts.onComplete?.(receipt, results, settled);
       }
     },
-    [readAgain, services.cart, opts, offers],
+    [readAgain, services.cart, services.reader, opts, offers, account],
   );
 
   /** What the buyer confirms of `groups`: each line as the review shows it, with the offer it is shown at. */
@@ -923,6 +948,7 @@ export function useCheckout(
       setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
+        noteSent(group.keyId, result);
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
         if (result.status === "failed" && result.topUp) {
           const short = Math.max(0, result.topUp.requiredCents - result.topUp.balanceCents);
@@ -936,7 +962,7 @@ export function useCheckout(
       setRunning(false);
       setSettling(false);
     }
-  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms]);
+  }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, noteSent, wallet.host, reviewOf, intentOf, keepShownTerms]);
 
   /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
@@ -997,7 +1023,9 @@ export function useCheckout(
         return;
       }
       setSettling(false);
+      const before = new Set(latest.groups.filter((g) => g.status === "submitted" || g.status === "pending" || g.status === "confirmed").map((g) => g.keyId));
       const out = await resumeCheckout(d, latest, groups, resolved);
+      for (const [keyId, result] of Object.entries(out)) if (!before.has(keyId)) noteSent(keyId, result);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
       finish(groups, out, resolved);
@@ -1006,7 +1034,7 @@ export function useCheckout(
       setRunning(false);
       setSettling(false);
     }
-  }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf, intentOf]);
+  }, [services.cart, deps, resumableGroups, settle, finish, noteSent, canResume, watchInFlight, reviewOf, intentOf]);
 
   const discardCheckout = useCallback(async () => {
     // What another tab bought from it meanwhile is shown, not dropped.
@@ -1030,7 +1058,7 @@ export function useCheckout(
     const d = deps(NO_REVIEW);
     if (!checkout || !d) return;
     for (const g of checkout.groups) {
-      const attempt = `${g.keyId}:${g.attemptId ?? g.attempts}`;
+      const attempt = attemptOf(g);
       if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(attempt)) continue;
       watched.current.add(attempt);
       void watchGroup(d, g).then((r) => {

@@ -8,7 +8,7 @@
 import { stringify, type Hex } from "viem";
 
 import type { ShopEthereumFunds, ShopEthereumRefusal, ShopEthereumSendState, ShopEthereumSentStep, ShopEthereumStep } from "@dcl/one-ui";
-import { actionGasCeiling, ETHEREUM_ACTIONS } from "@shop/market/lib/ethereumActions";
+import { estateIn, RECORD_GAS_LIMIT, rentParcelsLimit } from "@shop/market/lib/gasLimits";
 import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvider } from "@shop/market/lib/intentProvider";
 import {
   checkEthereumPurchaseIntent,
@@ -21,16 +21,13 @@ import {
   venueManaAmount,
   handsRecord,
   stepCall,
-  TRANSFER_GAS_CEILING,
-  rentGasCeiling,
-  RENT_PARCELS_CEILING,
   type EthereumChainId,
   type EthereumPurchaseIntent,
   type EthereumVenue,
   type SendStep,
 } from "@shop/market/lib/sendIntent";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import { balanceAt, callAt, codeAt, estimateGasAt, headAtLeast, headBlock, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
+import { balanceAt, callAt, codeAt, estimateGasAt, estimateGasOnceAllowed, headAtLeast, headBlock, isRevert, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
 import { isContractCode } from "@shop/model/address";
 import { landNetwork } from "@shop/land/contracts";
 import { isContractOnOtherChain } from "../purchase/recipient";
@@ -40,32 +37,20 @@ import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, ri
 import { actionAgain, actionDone, removalOf, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, readsStand, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
+import { ethereumMana, gasLimitsAt, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, readsStand, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
 
 /**
- * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
- * Ethereum mainnet against open listings (block 26635278): a legacy order 221,620 (LAND) and 230,766 (an L1
- * collection), an Estate's 273,081, a trade 296,879 (LAND) and 339,013 (an Estate), a NAME registration 300,867
- * (286,430 at most on chain). Each leaves room for the 20% margin an estimate gets once the approve lands; a step past
- * its ceiling then shows the fee as moved, and nothing more is sent until it is confirmed again.
- */
-export const BUY_GAS_CEILING = { legacy: 300_000n, estate: 400_000n, trade: 480_000n, name: 400_000n } as const;
-/**
- * The gas those purchases took on that fork, the most of each kind: what a wallet's purchase likely costs once its approve
- * lands, where the ceiling above is only the most the review lets it take.
+ * The gas a purchase took on a fork of Ethereum mainnet (block 26635278), the most of each kind: what a wallet's likely costs
+ * once its approve lands, where its limit (`gasLimitsAt`) is only the most it may take.
  */
 const BUY_GAS_MEASURED = { legacy: 230_766n, estate: 273_081n, landTrade: 296_879n, estateTrade: 339_013n } as const;
-/**
- * MANA's approve from a zero allowance: 46,448 gas measured on the same fork. It is estimated before signing when it can
- * be; after a reset it can only be once the reset lands, so the review confirms this ceiling for both.
- */
-export const APPROVE_GAS_CEILING = 80_000n;
+/** MANA's approve from a zero allowance, measured on the same fork. */
 const APPROVE_FROM_ZERO_GAS = 46_448n;
 /**
  * What taking over a used NAME's ENS record takes, a send of its own once the NAME is bought: it can't be estimated before.
  * Measured on mainnet over 24 NAMEs, and the most its action may take.
  */
-const RECORD_GAS = { measured: 44_266n, ceiling: ETHEREUM_ACTIONS.takeRecord.gasCeiling } as const;
+const RECORD_GAS = { measured: 44_266n, ceiling: RECORD_GAS_LIMIT.amsterdam } as const;
 /** The margin over an estimate a step's gas limit gets. */
 export const GAS_MARGIN_PCT = 120n;
 /** How long a sent step is watched before it reads as unconfirmed (it may still be mined). */
@@ -81,12 +66,8 @@ const LOST_CHECK_MS = 30_000;
 
 const withMargin = (gas: bigint) => (gas * GAS_MARGIN_PCT + 99n) / 100n;
 
-/**
- * A transfer's own step's gas, from its estimate, as the review and a send refused for its gas both take it: with its
- * margin, up to what a transfer may take. Null past that: only a contract that gets the token takes so much, and what it
- * would do with it isn't known.
- */
-const transferGas = (estimate: bigint): bigint | null => (estimate > TRANSFER_GAS_CEILING ? null : minOf(withMargin(estimate), TRANSFER_GAS_CEILING));
+/** Why a step past its gas limit isn't sent. Only a contract that gets a token takes so much of a transfer, and only an Estate's parcels of a rent. */
+const pastItsGas = (venue: EthereumVenue): ShopEthereumRefusal | null => (venue.kind === "transfer" ? "cannot-receive" : venue.kind === "rent" && venue.parcels > 0n ? "too-large" : null);
 
 /** A tip `venue` may not offer (`checkSendIntent`): past it, the lost tries it would take the place of can't be outbid. */
 const pastItsTip = (venue: EthereumVenue, terms: FeeTerms) => terms.maxPriorityFeePerGas > maxPriorityFee(venue);
@@ -785,7 +766,7 @@ export class EthereumPurchaseStore {
     const { now, sleep } = this.deps;
     const device = now();
     const usedName = asked.kind === "legacy" ? { contract: asked.nft, tokenId: asked.tokenId } : asked.kind === "trade" ? asked.nft : null;
-    const [manaBalance, ethBalance, allowance, terms, state, code, onPolygon, recorded] = await Promise.all([
+    const [manaBalance, ethBalance, allowance, terms, state, code, onPolygon, recorded, limits] = await Promise.all([
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "balanceOf", args: [account] }), sleep).then((v) => v as bigint).catch(() => null),
       onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
@@ -794,6 +775,7 @@ export class EthereumPurchaseStore {
       elsewhere !== null ? onceBlockIsThere(() => codeAt(chainId, elsewhere, block), sleep).catch(() => null) : "0x",
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
       usedName?.contract === landNetwork(chainId).nameRegistrar.toLowerCase() ? recordIsWith(usedName.contract, usedName.tokenId, account, chainId, block, sleep) : true,
+      gasLimitsAt(asked, chainId, block, sleep).catch(() => null),
     ]);
     // A sale read before a block seen meanwhile is read again, whole, at a newer one.
     const older = () => !readsStand(asked.kind, chainId, block);
@@ -813,8 +795,8 @@ export class EthereumPurchaseStore {
     if (state.kind === "ended") return { kind: "ended", cause: pairedCause(state.cause, venue), funds: noFee };
     const unread = { kind: "unknown" as const, funds: noFee };
     // An Estate with more parcels than one transaction can check: refused before anything is paid, its approval included.
-    if (venue.kind === "rent" && venue.parcels > RENT_PARCELS_CEILING) return { kind: "ended", cause: "too-large", funds: noFee };
-    if (state.kind === "unknown" || allowance === null || code === null) return unread;
+    if (venue.kind === "rent" && venue.parcels > rentParcelsLimit(limits?.rules ?? "osaka")) return { kind: "ended", cause: "too-large", funds: noFee };
+    if (state.kind === "unknown" || allowance === null || code === null || limits === null) return unread;
     // A price in USD is held to its cap by the allowance alone, so it has to be exactly that; any other price takes its own
     // amount, whatever is allowed. An allowance already set is reset to zero first: Ethereum's MANA won't change one
     // nonzero amount to another.
@@ -826,42 +808,33 @@ export class EthereumPurchaseStore {
     const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
     const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } }, clock: null };
     let approveEstimate: bigint | null = null;
-    let buyEstimate: bigint;
+    let buyEstimate: bigint | null = null;
     let at: SendStep = "buy";
     try {
       const estimate = (step: SendStep) => ((at = step), onceBlockIsThere(() => estimateGasAt(chainId, { from: account, ...stepCall(draft, step)! }, block), sleep));
       const [first] = stepsOf(draft);
       if (first && first !== "buy") approveEstimate = await estimate(first);
-      // The purchase can't be tried before its approve. A NAME can go before its record: neither needs the other.
-      buyEstimate = approve ? ceilingFor(venue) : await estimate("buy");
+      // Before its approve a purchase is tried as if that had landed, so that none is paid for a purchase that can't go. Null
+      // when that can't be told: its limit stands for it, and holds it once it can be estimated. A NAME can go before its
+      // record: neither needs the other.
+      at = "buy";
+      if (!approve) buyEstimate = await estimate("buy");
+      else if (hasCall(venue) && manaBalance !== null && manaBalance >= needed) buyEstimate = await estimateGasOnceAllowed(chainId, { from: account, ...stepCall(draft, "buy")! }, { mana, spender, amount: needed }, block, sleep);
     } catch (e) {
       // Only the NAME's own transfer asks its recipient anything, not its record's.
       const again = await (at === "buy" ? whyItFailed(e, venue, account, chainId, block, sleep, this.rentFacts()) : venueState(venue, account, chainId, block, sleep, this.rentFacts()));
       if (again.kind === "over") return nothing;
+      // The approve would go and the purchase after it wouldn't, for a reason the chain's reads don't tell.
+      if (again.kind === "live" && approve && at === "buy" && isRevert(e)) return { kind: "ended", cause: null, funds: noFee };
       return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : unread;
     }
     // The estimates may have taken long: from here to the review nothing is waited for.
     if (older()) return atNewer();
-    const gas = stepGas(approveEstimate, buyEstimate, approve);
-    if (venue.kind === "rent") {
-      // A bound on what the intent may carry, not the gas sent: only an estimate above it stops the rent.
-      const cap = rentGasCeiling(venue.parcels);
-      // An Estate whose parcels take more checking than the cap allows: one of its size can't be rented from here.
-      if (!approve && buyEstimate > cap) return { kind: "ended", cause: venue.parcels > 0n ? "too-large" : null, funds: noFee };
-      gas.buy = minOf(gas.buy, cap);
-    }
-    if (venue.kind === "transfer") {
-      const buy = transferGas(buyEstimate);
-      if (buy === null) return { kind: "ended", cause: "cannot-receive", funds: noFee };
-      gas.buy = buy;
-    }
-    if (venue.kind === "action") {
-      // The guard holds it to its own ceiling: past it, it isn't the call that was measured.
-      const ceiling = actionGasCeiling(venue.action);
-      if (buyEstimate > ceiling) return { kind: "ended", cause: null, funds: noFee };
-      gas.buy = minOf(gas.buy, ceiling);
-    }
-    const { likely, max } = withRecordFee(stepFees(gas, approveEstimate, buyEstimate, approve, terms), record, terms);
+    // Past a limit, nothing is paid: it isn't the call that was measured, or it is for an Estate too large to send here.
+    if (approveEstimate !== null && approveEstimate > limits.approve) return { kind: "ended", cause: null, funds: noFee };
+    if (buyEstimate !== null && buyEstimate > limits.buy) return { kind: "ended", cause: pastItsGas(venue), funds: noFee };
+    const gas = stepGas(approveEstimate, buyEstimate, approve, limits);
+    const { likely, max } = withRecordFee(stepFees(gas, approveEstimate, buyEstimate ?? limits.buy, approve, terms), record, terms);
     const price = this.priceOf(purchase, venue);
     const steps: ShopEthereumStep[] = [...(gas.approve !== null ? [screenStep(purchase, "approve")] : []), ...(hasCall(venue) ? [screenStep(purchase, "buy")] : []), ...(record ? ["take-record" as const] : [])];
     const shared = venue.kind === "trade" && venue.marketplace === latestOffChainMarketplace(chainId).address.toLowerCase();
@@ -1112,28 +1085,19 @@ export class EthereumPurchaseStore {
         // The step before it has landed, or this one was refused for its gas: it can be estimated now, and must fit what was confirmed for it.
         const block = await this.head();
         if (block === null) return { kind: "failed", cause: null };
-        const estimate = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep);
-        if (step === "buy" && intent.venue.kind === "action") {
-          const cap = actionGasCeiling(intent.venue.action);
-          if (estimate > cap) return { kind: "failed", cause: null };
-          gas = minOf(withMargin(estimate), cap);
-        } else if (step === "buy" && intent.venue.kind === "rent") {
-          // A rent's cap is a bound, not the gas it takes: its margin stops at the cap, and only an estimate past it stops the
-          // rent. The authorization already made stays. Under the cap and past the gas confirmed, it is a new fee (below).
-          const cap = rentGasCeiling(intent.venue.parcels);
-          if (estimate > cap) return { kind: "failed", cause: intent.venue.parcels > 0n ? "too-large" : null };
-          gas = minOf(withMargin(estimate), cap);
-        } else {
-          const fits = intent.venue.kind === "transfer" && step === "buy" ? transferGas(estimate) : withMargin(estimate);
-          if (fits === null) return { kind: "failed", cause: "cannot-receive" };
-          gas = fits;
-        }
+        const [estimate, limits] = await Promise.all([onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep), gasLimitsAt(intent.venue, chainId, block, this.deps.sleep)]);
+        // Its margin stops at the limit, and only an estimate past it stops the step. What was authorized before stays. Under the
+        // limit and past the gas confirmed, it is a new fee (below).
+        const limit = step === "buy" ? limits.buy : limits.approve;
+        if (estimate > limit) return { kind: "failed", cause: step === "buy" ? pastItsGas(intent.venue) : null };
+        gas = minOf(withMargin(estimate), limit);
         // The sender refuses a NAME's record step for its fee when the NAME's own transfer no longer fits what was confirmed
         // for it: the record doesn't go without it. That transfer is estimated again too, under a transfer's own rule.
         if (again && step !== "buy" && handsRecord(intent.venue)) {
           const name = stepCall(intent, "buy")!;
-          nameGas = transferGas(await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: name.to, data: name.data }, block), this.deps.sleep));
-          if (nameGas === null) return { kind: "failed", cause: "cannot-receive" };
+          const own = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: name.to, data: name.data }, block), this.deps.sleep);
+          if (own > limits.buy) return { kind: "failed", cause: "cannot-receive" };
+          nameGas = minOf(withMargin(own), limits.buy);
         }
       } else gas = ceiling;
     } catch (e) {
@@ -1359,13 +1323,15 @@ const maxOf = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 const minOf = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 /**
- * Each step's gas limit from its estimate. An approve's with its margin: after a reset, at least the approve's ceiling,
- * since it can only be estimated once the reset lands, and that estimate was the reset's. The purchase's with its margin,
- * or as given (its ceiling) when it can only be tried after its approve.
+ * The gas each step is confirmed for: its estimate with its margin, up to its limit. A step that waits for another one is
+ * confirmed for its limit, so that a small change in its gas isn't asked about once that one was paid: an approve after its
+ * reset, and a purchase after its approve.
  */
-function stepGas(approveEstimate: bigint | null, buyEstimate: bigint, approve: { reset: boolean } | null): { approve: bigint | null; buy: bigint } {
-  const gas = approveEstimate === null ? null : approve?.reset ? maxOf(withMargin(approveEstimate), APPROVE_GAS_CEILING) : withMargin(approveEstimate);
-  return { approve: gas, buy: approve ? buyEstimate : withMargin(buyEstimate) };
+function stepGas(approveEstimate: bigint | null, buyEstimate: bigint | null, approve: { reset: boolean } | null, limits: { approve: bigint; buy: bigint }): { approve: bigint | null; buy: bigint } {
+  return {
+    approve: approveEstimate === null ? null : approve?.reset ? limits.approve : minOf(withMargin(approveEstimate), limits.approve),
+    buy: approve || buyEstimate === null ? limits.buy : minOf(withMargin(buyEstimate), limits.buy),
+  };
 }
 
 /**
@@ -1382,10 +1348,9 @@ function stepFees(gas: { approve: bigint | null; buy: bigint }, approveEstimate:
 /**
  * The network fee of a listing's purchase for `account` on `chainId`, about and at most, and the ETH the account holds
  * there, worked out as an email account's review does (`latestPlan`): for a connected wallet's dialog to tell, before
- * Buy, whether its ETH covers the fee. One difference: when the purchase can only be tried after its approve, its likely
- * fee counts the gas measured for it, not its ceiling. The wallet sets its own most, and is held back on the likely fee,
- * which the ceiling would raise past what the purchase takes. All read at one block. Null when it can't be told: a read failed or wasn't
- * answered, or a step's call won't estimate (the listing may be gone or changed, which the dialog finds out on its own).
+ * Buy, whether its ETH covers the fee. One difference: when the purchase needs its approve first, its likely fee counts the
+ * gas measured for it and the most its limit. The wallet sets its own most, and is held back on the likely fee. All read at
+ * one block. Null when it can't be told: a read failed or wasn't answered, or a step's call won't estimate (the listing may be gone or changed, which the dialog finds out on its own).
  * Null too for an account with code (a Safe, a smart wallet, an EIP-7702 delegated key), or whose code can't be read:
  * whoever sends its transaction may pay the fee, so its own ETH tells nothing. A failed balance read alone leaves
  * `balance` null. Only a legacy order's purchase and a trade's.
@@ -1398,14 +1363,15 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
   const needed = venueManaAmount(venue);
   const spender = venueContract({ venue });
   const mana = ethereumMana(chainId);
-  const [code, balance, allowance, terms] = await Promise.all([
+  const [code, balance, allowance, terms, limits] = await Promise.all([
     onceBlockIsThere(() => codeAt(chainId, account, block), sleep).catch(() => null),
     onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
     onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
     quoteFeeTerms(chainId).catch(() => null),
+    gasLimitsAt(venue, chainId, block, sleep).catch(() => null),
   ]);
   // Any code at all, a delegation included, and not only a contract's: no code is the one case its own ETH pays.
-  if (code !== "0x" || allowance === null || terms === null) return null;
+  if (code !== "0x" || allowance === null || terms === null || limits === null) return null;
   const covered = isUsdPegged(venue) ? allowance === needed : allowance >= needed;
   const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
   const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } }, clock: null };
@@ -1413,31 +1379,15 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
     const estimate = (step: SendStep) => onceBlockIsThere(() => estimateGasAt(chainId, { from: account, ...stepCall(draft, step)! }, block), sleep);
     const [first] = stepsOf(draft);
     const approveEstimate = first && first !== "buy" ? await estimate(first) : null;
-    // The purchase can't be tried before its approve: its ceiling stands for it at most, and what it was measured to take
-    // for about.
-    const buyEstimate = approve ? ceilingFor(venue) : await estimate("buy");
-    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve), approveEstimate, approve ? measuredFor(venue, chainId) : buyEstimate, approve, terms);
+    const buyEstimate = approve ? null : await estimate("buy");
+    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve, limits), approveEstimate, buyEstimate ?? measuredFor(venue as Extract<EthereumVenue, { kind: "legacy" | "trade" }>, chainId), approve, terms);
     return { likelyFee: likely, maxFee: max, balance };
   } catch {
     return null;
   }
 }
 
-/**
- * The ETH `account` pays its own fees with on `chainId`, read alone: for a wallet's reading whose fee couldn't be told
- * again, to set against the fee the last one told. Null while it can't be read; "not-its-own" once the account has code,
- * whose own ETH `readEthereumFee` doesn't count either.
- */
-export async function readEthereumHeld(account: string, chainId: EthereumChainId, sleep: Sleep): Promise<bigint | null | "not-its-own"> {
-  const block = await headBlock(chainId).catch(() => null);
-  if (block === null) return null;
-  const [code, balance] = await Promise.all([
-    onceBlockIsThere(() => codeAt(chainId, account, block), sleep).catch(() => null),
-    onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
-  ]);
-  if (code === null) return null;
-  return code === "0x" ? balance : "not-its-own";
-}
+export { readHeld as readEthereumHeld } from "./chain";
 
 /** A purchase's fee with what taking over a used NAME's ENS record adds, when it has to be (`record`). */
 const withRecordFee = ({ likely, max }: { likely: bigint; max: bigint }, record: boolean, terms: FeeTerms): { likely: bigint; max: bigint } =>
@@ -1446,17 +1396,9 @@ const withRecordFee = ({ likely, max }: { likely: bigint; max: bigint }, record:
 /** The most `plan` lets taking over the NAME's ENS record cost; null when it has nothing to take over. */
 const recordMaxOf = ({ record, terms }: Plan): bigint | null => (record ? RECORD_GAS.ceiling * terms.maxFeePerGas : null);
 
-/** What a legacy order's purchase or a trade was measured to take (`BUY_GAS_MEASURED`); the ceiling for anything else. */
-function measuredFor(venue: EthereumVenue, chainId: EthereumChainId): bigint {
-  if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_MEASURED.estate : BUY_GAS_MEASURED.legacy;
-  if (venue.kind === "trade") return venue.nft.contract === landNetwork(chainId).estate.toLowerCase() ? BUY_GAS_MEASURED.estateTrade : BUY_GAS_MEASURED.landTrade;
-  return ceilingFor(venue);
-}
-
-function ceilingFor(venue: EthereumVenue): bigint {
-  // None has a call of its own to estimate after an approve.
-  if (venue.kind === "offer" || venue.kind === "cancel" || venue.kind === "transfer" || venue.kind === "action") return 0n;
-  if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_CEILING.estate : BUY_GAS_CEILING.legacy;
-  if (venue.kind === "rent") return rentGasCeiling(venue.parcels);
-  return BUY_GAS_CEILING[venue.kind];
+/** What a purchase of `venue`'s kind was measured to take (`BUY_GAS_MEASURED`). */
+function measuredFor(venue: Extract<EthereumVenue, { kind: "legacy" | "trade" }>, chainId: EthereumChainId): bigint {
+  const estate = estateIn(venue, chainId) !== null;
+  if (venue.kind === "legacy") return estate ? BUY_GAS_MEASURED.estate : BUY_GAS_MEASURED.legacy;
+  return estate ? BUY_GAS_MEASURED.estateTrade : BUY_GAS_MEASURED.landTrade;
 }

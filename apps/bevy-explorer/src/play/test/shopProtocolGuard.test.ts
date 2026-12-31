@@ -143,6 +143,15 @@ describe('the operations the HUD reads', () => {
     expect(parseOperationEvent({ ...item, next: 'backpack' })).not.toHaveProperty('parts')
   })
 
+  it('reads the Backpack tab its Go to backpack opens on, said beside it alone', () => {
+    for (const backpackTab of ['wearables', 'emotes']) {
+      expect(parseOperationEvent({ ...item, next: 'backpack', backpackTab })).toMatchObject({ next: 'backpack', backpackTab })
+      expect(parseOperationEvent({ ...lastPart, backpackTab })).toMatchObject({ parts: PARTS, backpackTab })
+    }
+    // a shell built before it says none: the Backpack opens as it did
+    expect(parseOperationEvent({ ...item, next: 'backpack' })).not.toHaveProperty('backpackTab')
+  })
+
   it.each([
     ['a NAME with items', { ...name, items: [line] }],
     ['a NAME without its empty items', { ...name, items: undefined }],
@@ -176,7 +185,10 @@ describe('the operations the HUD reads', () => {
     ['a part that isn’t an operation', { ...lastPart, parts: ['not an id', PARTS[1]] }],
     ['parts that aren’t a list', { ...lastPart, parts: PARTS[1] }],
     ['parts with a hole', { ...lastPart, parts: Object.assign(new Array(2), { 1: PARTS[1] }) }],
-    ['a NAME with parts', { ...name, parts: PARTS }]
+    ['a NAME with parts', { ...name, parts: PARTS }],
+    ['a Backpack tab without a Go to backpack', { ...item, backpackTab: 'emotes' }],
+    ['a Backpack tab it hasn’t', { ...item, next: 'backpack', backpackTab: 'outfits' }],
+    ['a NAME with a Backpack tab', { ...name, backpackTab: 'emotes' }]
   ])('refuses %s', (_, message) => {
     expect(parseOperationEvent(message as Record<string, unknown>)).toBeNull()
   })

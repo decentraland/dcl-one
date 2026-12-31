@@ -12,7 +12,7 @@ import type { CartListingRef, PurchaseOffer, PurchaseState } from "@shop/model/p
 import type { Session } from "@shop/model/settlement";
 import { BOOK, SIGNED_OUT, web2, web3 } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
-import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeChain, createFakeEvidence, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade, mintLog, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import type { SettlementResolvers } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { ShopServicesProvider, type ShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 
@@ -30,6 +30,8 @@ export type DemoLine = {
 };
 
 export type DemoScenario = {
+  /** The cart the page buys from, when it isn't this demo's. */
+  pageCart?: CartStore;
   session: "signedOut" | "web2" | "web3";
   lines?: DemoLine[];
   offers?: "live" | "outage" | "failing" | "repriced" | "sold";
@@ -102,7 +104,17 @@ export function createDemo(s: DemoScenario) {
   const chain = createFakeChain();
   const evidence = createFakeEvidence(chain);
   let clock = 0;
-  const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success" });
+  // A sale that goes through makes the buyer a copy of each item it pays for, as its collection logs it.
+  let issued = 0;
+  const onRelay = (hash: string) => {
+    const { lines: held, checkout } = (s.pageCart ?? cart).getSnapshot();
+    const paying = checkout?.groups.find((g) => g.status === "authorizing" || g.status === "submitted");
+    // Buy now pays from a cart of its own, for the item it was given.
+    const sold = paying ? held.filter((line) => paying.lineIds.includes(line.id)) : lines.map(({ line }) => line);
+    const copies = sold.flatMap(({ asset: { contract, token }, quantity }) => (token.kind === "item" ? Array.from({ length: quantity }, () => [contract, token.itemId] as const) : []));
+    chain.logs.set(hash.toLowerCase(), copies.map(([contract, itemId], i) => mintLog(contract, itemId, BOOK.buyer, ++issued, i)));
+  };
+  const relay = createFakeRelay({ mode: s.relay ?? "ok", chain, confirm: s.confirm ?? "success", onRelay });
   const balanceCents = s.balanceCents ?? 100_000;
   const shop = createFakeShop({
     userCredits: () => ({
