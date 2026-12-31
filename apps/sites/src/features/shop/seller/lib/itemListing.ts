@@ -2,6 +2,9 @@
 
 import { manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { frozenCopy } from "@shop/market/lib/intentProvider";
+import { shopFlags } from "@dcl/one-ui/apps/shop/flags";
+import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { fetchPrimaryListingForItem } from "@shop/detail/api";
 import { sameAddress } from "@shop/model/address";
 import { isPolygon } from "@shop/model/chain";
 
@@ -44,4 +47,11 @@ export async function prepareItemRemoval(item: ListedItem, account: string, prov
     sameAddress(received.contractAddress, manaToken(trade.chainId).address);
   if (!isIt || (proven && !(await signedBySigner(trade)))) throw new ItemListingChangedError();
   return frozenCopy(trade);
+}
+
+/** The creator's sale of `item` for Credits that the Shop has now, at its price before any discount. `old`: the one just taken down, which it may still have. */
+export async function findItemListing(item: { contractAddress: string; blockchainItemId: string }, old: string): Promise<{ tradeId: string; credits: number } | null> {
+  const listing = await fetchPrimaryListingForItem(item.contractAddress, item.blockchainItemId, { client: shopClient(), creatorSales: () => shopFlags().creatorSales });
+  if (listing?.source !== "native" || !listing.tradeId || listing.tradeId === old) return null;
+  return { tradeId: listing.tradeId, credits: listing.compareAtCredits ?? listing.priceCredits };
 }
