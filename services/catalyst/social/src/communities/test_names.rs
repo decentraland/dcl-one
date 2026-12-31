@@ -2,7 +2,7 @@
 //! NAME, or a source that cannot establish it.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::chain_index::names::{
@@ -12,12 +12,22 @@ use crate::chain_index::names::{
 /// How every read fails while set: a [`NamesError`] variant.
 type Failure = fn(String) -> NamesError;
 
-#[derive(Default)]
 pub(crate) struct Held {
     names: Mutex<HashMap<String, Vec<OwnedName>>>,
     failing: Mutex<Option<Failure>>,
-    hanging: AtomicBool,
-    hung: AtomicUsize,
+    hangs_from: AtomicUsize,
+    asked: AtomicUsize,
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            names: Default::default(),
+            failing: Default::default(),
+            hangs_from: AtomicUsize::new(usize::MAX),
+            asked: Default::default(),
+        }
+    }
 }
 
 impl Held {
@@ -45,14 +55,14 @@ impl Held {
         *self.failing.lock().unwrap() = failure;
     }
 
-    /// Every read of a wallet's NAMEs from now on never ends.
-    pub(crate) fn hang(&self) {
-        self.hanging.store(true, Ordering::SeqCst);
+    /// Every read of a wallet's NAMEs after `more` further ones never ends.
+    pub(crate) fn hang_after(&self, more: usize) {
+        self.hangs_from.store(self.asked() + more, Ordering::SeqCst);
     }
 
-    /// The reads that [`Self::hang`] held.
-    pub(crate) fn hung(&self) -> usize {
-        self.hung.load(Ordering::SeqCst)
+    /// The reads of a wallet's NAMEs so far.
+    pub(crate) fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
     }
 
     fn available(&self) -> Result<(), NamesError> {
@@ -80,9 +90,9 @@ impl NameAuthority for Held {
         owner: &str,
         _purpose: Purpose,
     ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
+        let asked = self.asked.fetch_add(1, Ordering::SeqCst);
         self.available()?;
-        if self.hanging.load(Ordering::SeqCst) {
-            self.hung.fetch_add(1, Ordering::SeqCst);
+        if asked >= self.hangs_from.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         let names = self

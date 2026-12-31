@@ -258,17 +258,22 @@ impl Rig {
                 .await
                 .unwrap(),
         );
-        let state = Arc::new(State::new(
+        let names = Arc::new(super::test_names::Held::default());
+        let referral = super::referral::Referral::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.referral.clone(),
+        );
+        let state = Arc::new(State::with_referral(
             pool.clone(),
             storage,
             settings,
             None,
-            &crate::http::Outbound::for_tests(),
             explore(&pool),
+            Arc::new(referral),
+            Some(names.clone()),
         ));
-        let names = Arc::new(super::test_names::Held::default());
         state.set_name_authority(names.clone());
-        state.profiles.registry().set_names(names.clone());
         let app = Router::new().merge(router(state.clone())).nest(
             "/social-api",
             crate::social_api_gateway(router(state.clone())),

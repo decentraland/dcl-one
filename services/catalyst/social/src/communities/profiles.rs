@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use sqlx::PgPool;
 
-use crate::chain_index::names::{NameAuthority, Purpose};
+use crate::chain_index::names::{NameAuthority, OwnedName, Purpose};
 use crate::content::Denylist;
 
 /// How long a page waits for the NAME source before it shows the flags as deployed.
 const NAMES_WAIT: Duration = Duration::from_secs(2);
-/// How long no page asks a NAME source that took longer than that.
+/// How long no page asks a NAME source that failed or took longer than that.
 const NAMES_REST: Duration = Duration::from_secs(30);
 
 /// A profile's `nameColor` as production writes it: upstream passes any
@@ -224,7 +224,7 @@ impl RegistryProfile {
     }
 }
 
-/// A profile read now, and whether it may be kept: not while the NAME source can't tell its claimed name.
+/// A profile read now, and whether it may be kept: not when the NAME source didn't tell its claimed name.
 struct Fresh {
     profile: RegistryProfile,
     keep: bool,
@@ -253,8 +253,8 @@ const CACHE_WRITE_SQL: &str = "INSERT INTO social.registry_profile_cache(profile
 /// observes the same key/TTL facts; no native content cache is invalidated.
 pub struct RegistryReader {
     pool: Option<PgPool>,
-    /// Who holds a NAME now; a node without one shows `hasClaimedName` as deployed.
-    names: std::sync::OnceLock<Arc<dyn NameAuthority>>,
+    /// Who holds a NAME now; without a source `hasClaimedName` is shown as deployed.
+    names: Option<Arc<dyn NameAuthority>>,
     names_rest_until: parking_lot::Mutex<Option<Instant>>,
     /// The operator's list and the remote ones, as the lambdas filter by them.
     denylist: Arc<Denylist>,
@@ -267,7 +267,7 @@ impl RegistryReader {
     pub fn new(pool: Option<PgPool>) -> Self {
         Self {
             pool,
-            names: std::sync::OnceLock::new(),
+            names: None,
             names_rest_until: Default::default(),
             denylist: Arc::default(),
             faces: None,
@@ -276,17 +276,19 @@ impl RegistryReader {
         }
     }
     /// A reader that derives the picture of a profile with no deployed `face256` from `faces`,
-    /// as the lambdas' snapshots do, and withholds what `denylist` names.
-    pub fn with_faces(pool: Option<PgPool>, faces: FaceUrls, denylist: Arc<Denylist>) -> Self {
+    /// as the lambdas' snapshots do, withholds what `denylist` names and asks `names` for claimed names.
+    pub fn with_faces(
+        pool: Option<PgPool>,
+        faces: FaceUrls,
+        denylist: Arc<Denylist>,
+        names: Option<Arc<dyn NameAuthority>>,
+    ) -> Self {
         Self {
             faces: Some(faces),
             denylist,
+            names,
             ..Self::new(pool)
         }
-    }
-    /// Attaches the node's DCL NAME source (once).
-    pub fn set_names(&self, names: Arc<dyn NameAuthority>) {
-        let _ = self.names.set(names);
     }
     pub fn attached(&self) -> bool {
         self.pool.is_some()
@@ -387,12 +389,12 @@ impl RegistryReader {
                 (pointer, profile)
             })
             .collect();
-        let settled = self.settle_claimed_names(&mut read).await;
+        let unsettled = self.settle_claimed_names(&mut read).await;
         Ok(read
             .into_iter()
             .map(|(pointer, profile)| {
                 let fresh = profile.map(|profile| Fresh {
-                    keep: settled || !profile.has_claimed_name,
+                    keep: !unsettled.contains(&pointer),
                     profile,
                 });
                 (actors.remove(&pointer).expect("requested pointer"), fresh)
@@ -401,47 +403,64 @@ impl RegistryReader {
     }
     /// Keeps `hasClaimedName` only for a wallet that still holds the NAME, as the lambdas answer it.
     /// It only clears the flag: a profile deployed without it isn't asked about.
-    /// `false` while the source can't tell: the flags are then as deployed.
-    async fn settle_claimed_names(&self, read: &mut [(String, Option<RegistryProfile>)]) -> bool {
-        let Some(names) = self.names.get() else {
-            return true;
+    /// Returns the wallets the source didn't tell about: their flags are as deployed.
+    async fn settle_claimed_names(
+        &self,
+        read: &mut [(String, Option<RegistryProfile>)],
+    ) -> HashSet<String> {
+        let Some(names) = &self.names else {
+            return HashSet::new();
         };
-        let claimed = |profile: &Option<RegistryProfile>| {
-            profile.as_ref().is_some_and(|p| p.has_claimed_name)
-        };
-        let wallets: Vec<String> = read
+        let mut unsettled: HashSet<String> = read
             .iter()
-            .filter(|(_, profile)| claimed(profile))
+            .filter(|(_, profile)| profile.as_ref().is_some_and(|p| p.has_claimed_name))
             .map(|(pointer, _)| pointer.clone())
             .collect();
-        if wallets.is_empty() {
-            return true;
-        }
-        let resting = *self.names_rest_until.lock();
-        if resting.is_some_and(|until| Instant::now() < until) {
-            return false;
-        }
-        let read_names = names.owned_names_of(&wallets, Purpose::Display);
-        let owned = match tokio::time::timeout(NAMES_WAIT, read_names).await {
-            Ok(Ok(answer)) => answer.value,
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "claimed names shown as deployed: the NAME source can't tell");
-                return false;
-            }
-            Err(_) => {
-                *self.names_rest_until.lock() = Some(Instant::now() + NAMES_REST);
-                tracing::warn!("claimed names shown as deployed: the NAME source took too long");
-                return false;
-            }
-        };
+        let owned = self.names_in_time(names.as_ref(), &unsettled).await;
         for (pointer, profile) in read {
-            if let Some(profile) = profile.as_mut().filter(|p| p.has_claimed_name) {
-                profile.has_claimed_name = owned
-                    .get(pointer.as_str())
-                    .is_some_and(|names| names.iter().any(|owned| owned.name == profile.name));
+            if let Some(profile) = profile.as_mut().filter(|p| p.has_claimed_name)
+                && let Some(names) = owned.get(pointer)
+            {
+                profile.has_claimed_name = names.iter().any(|owned| owned.name == profile.name);
+                unsettled.remove(pointer);
             }
         }
-        true
+        unsettled
+    }
+    /// The NAMEs of those `wallets` the source tells about within [`NAMES_WAIT`]. One that fails or
+    /// takes longer keeps what it told and isn't asked again for [`NAMES_REST`].
+    async fn names_in_time(
+        &self,
+        names: &dyn NameAuthority,
+        wallets: &HashSet<String>,
+    ) -> HashMap<String, Arc<Vec<OwnedName>>> {
+        let mut told = HashMap::with_capacity(wallets.len());
+        let resting = *self.names_rest_until.lock();
+        if wallets.is_empty() || resting.is_some_and(|until| Instant::now() < until) {
+            return told;
+        }
+        let wallets: Vec<String> = wallets.iter().cloned().collect();
+        // The index reads a page in one statement; a subgraph is asked wallet by wallet, eight at once.
+        let step = if names.observes() { wallets.len() } else { 8 };
+        let end = tokio::time::Instant::now() + NAMES_WAIT;
+        for some in wallets.chunks(step) {
+            let read = names.owned_names_of(some, Purpose::Profile);
+            let reason = match tokio::time::timeout_at(end, read).await {
+                Ok(Ok(mut answer)) => {
+                    told.extend(some.iter().map(|wallet| {
+                        let names = answer.value.remove(wallet).unwrap_or_default();
+                        (wallet.clone(), names)
+                    }));
+                    continue;
+                }
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "it took too long".to_owned(),
+            };
+            *self.names_rest_until.lock() = Some(Instant::now() + NAMES_REST);
+            tracing::warn!(%reason, "claimed names shown as deployed: the NAME source can't tell");
+            break;
+        }
+        told
     }
     pub async fn single(&self, address: &str) -> Result<RegistryProfile, RegistryError> {
         let key = address.to_string();
@@ -514,6 +533,7 @@ impl RegistryReader {
     }
     #[cfg(test)]
     async fn clear_seen(&self) {
+        *self.names_rest_until.lock() = None;
         let keys = self.seen.lock().drain().collect::<Vec<_>>();
         if let Some(pool) = &self.pool {
             sqlx::query(
@@ -570,9 +590,19 @@ pub struct ProfilesCache {
     registry: Arc<RegistryReader>,
 }
 impl ProfilesCache {
-    pub fn new(pool: PgPool, faces: FaceUrls, denylist: Arc<Denylist>) -> Self {
+    pub fn new(
+        pool: PgPool,
+        faces: FaceUrls,
+        denylist: Arc<Denylist>,
+        names: Option<Arc<dyn NameAuthority>>,
+    ) -> Self {
         Self {
-            registry: Arc::new(RegistryReader::with_faces(Some(pool), faces, denylist)),
+            registry: Arc::new(RegistryReader::with_faces(
+                Some(pool),
+                faces,
+                denylist,
+                names,
+            )),
         }
     }
     pub fn registry(&self) -> Arc<RegistryReader> {
@@ -821,7 +851,7 @@ mod tests {
                 .iter()
                 .all(|(actor, profile)| actor == &pointer && profile.address == alias)
         );
-        let community = ProfilesCache::new(pool.clone(), FaceUrls::default(), Arc::default());
+        let community = ProfilesCache::new(pool.clone(), FaceUrls::default(), Arc::default(), None);
         assert_eq!(
             community.get_owner_name(&pointer).await.unwrap(),
             "Old public name"
@@ -1144,6 +1174,7 @@ mod tests {
             pool,
             FaceUrls::new(None, "https://node/profile-images/", false),
             Arc::default(),
+            None,
         );
         let mut rows = vec![serde_json::json!({
             "communityId": "c1",

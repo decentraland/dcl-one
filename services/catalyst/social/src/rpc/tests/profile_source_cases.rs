@@ -63,6 +63,7 @@ async fn historical_and_positive_profiles_match_executed_source_rpc_answers() {
                     pool.clone(),
                     Default::default(),
                     Default::default(),
+                    None,
                 );
                 if operation == "getOwnerName" {
                     let result = community.get_owner_name(owner).await;

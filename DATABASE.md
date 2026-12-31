@@ -6600,10 +6600,12 @@ projection (the operator's list and the remote ones) for the entity: a listed
 profile is retained as its wallet's address, with no picture or claimed name. An
 entity listed later is shown until its row expires, up to 600 seconds.
 `hasClaimedName` is kept only for a wallet that holds the NAME, asked of the
-node's display NAME source: the index in one read a page, a subgraph in one
-query a wallet, eight at a time. While that source can't tell, or takes more than two seconds,
-the flag is answered as deployed and the profile is not cached; after such a wait
-the source is not asked for 30 seconds. The flag is only ever cleared: a profile
+node's display NAME source: the index in one read a page, however old its
+publication (the profile's own rule), a subgraph in one query a wallet, eight at a
+time. A node without a source answers the flag as deployed, where its lambdas claim no
+name. Of a source that fails or takes more than two seconds, what it told by then
+counts; the other flags are answered as deployed, their profiles are not cached, and it
+is not asked again for 30 seconds. The flag is only ever cleared: a profile
 deployed without it is not asked about, so a NAME bought later shows here once the
 profile is deployed again. The confirmation email and the unsubscribe page name a
 wallet through the same reader.

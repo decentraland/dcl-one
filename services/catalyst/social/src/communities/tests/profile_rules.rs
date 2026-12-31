@@ -65,6 +65,7 @@ async fn a_member_shows_no_withheld_profile_and_no_name_it_sold() {
     assert_eq!(shown(&rig, id, &owner, &denied).await, withheld(&denied));
 
     rig.names.fail_with(None);
+    rig.state.profiles.clear().await;
     for (member, expected) in [
         (&holder, json!(["Holder", "bafkface", true])),
         (&seller, json!(["Sold", "bafkface", false])),
@@ -97,7 +98,7 @@ async fn a_member_shows_no_withheld_profile_and_no_name_it_sold() {
 }
 
 #[tokio::test]
-async fn one_page_waits_for_a_name_source_that_hangs_and_the_next_does_not() {
+async fn one_page_asks_a_name_source_that_fails_or_hangs_and_the_next_does_not() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
@@ -105,12 +106,47 @@ async fn one_page_waits_for_a_name_source_that_hangs_and_the_next_does_not() {
     let id = rig.community(&owner, false).await;
     rig.member(id, &member, "member").await;
     rig.profile(&member, "Holder", true).await;
-    rig.names.hang();
-    for _ in 0..3 {
-        assert_eq!(
-            shown(&rig, id, &owner, &member).await,
-            json!(["Holder", "bafkface", true])
-        );
-        assert_eq!(rig.names.hung(), 1);
+    for (round, failure) in [
+        (1, Some(NamesError::Failed as fn(String) -> NamesError)),
+        (2, None),
+    ] {
+        rig.names.fail_with(failure);
+        rig.names.hang_after(0);
+        rig.state.profiles.clear().await;
+        for _ in 0..3 {
+            assert_eq!(
+                shown(&rig, id, &owner, &member).await,
+                json!(["Holder", "bafkface", true])
+            );
+            assert_eq!(rig.names.asked(), round);
+        }
     }
+}
+
+#[tokio::test]
+async fn what_a_slow_name_source_told_in_time_is_kept() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let sellers: Vec<Wallet> = (0..20).map(|_| wallet()).collect();
+    for seller in &sellers {
+        rig.profile(seller, "Sold", true).await;
+    }
+    let sellers: Vec<String> = sellers.iter().map(|w| w.address.to_string()).collect();
+    rig.names.clear();
+    // Two groups of eight are told, the third one hangs.
+    rig.names.hang_after(16);
+    for _ in 0..2 {
+        let shown = rig.state.profiles.try_get_profiles(&sellers).await.unwrap();
+        let claimed = shown.values().filter(|p| p.has_claimed_name).count();
+        assert_eq!((shown.len(), claimed), (20, 4));
+    }
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.registry_profile_cache WHERE profile_key = ANY($1)",
+    )
+    .bind(&sellers)
+    .fetch_one(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 16);
 }

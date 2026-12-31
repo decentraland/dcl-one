@@ -721,6 +721,7 @@ pub(super) fn social_states(
         eip1654.clone(),
         explore.clone(),
         referral,
+        market.name_authority.clone(),
     ));
 
     if let Some(analytics) = &analytics {

@@ -1556,10 +1556,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Some(names) = market.authorizing_names.clone() {
         social.communities.set_name_authority(names);
     }
-    // What a list shows needs no authorization: any source that can tell.
-    if let Some(names) = market.name_authority.clone() {
-        social.communities.profiles.registry().set_names(names);
-    }
     // First-wear notices name items as the shop's catalogue reads them.
     social
         .notifications

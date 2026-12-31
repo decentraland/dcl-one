@@ -35,6 +35,9 @@ pub enum Purpose {
     Authorize,
     /// Shown to someone (lists, enrichment): published recently.
     Display,
+    /// A profile's `hasClaimedName`: published, however long ago, as the
+    /// profile's items are read.
+    Profile,
 }
 
 /// The publication of the nft index an answer was read under. Two answers
