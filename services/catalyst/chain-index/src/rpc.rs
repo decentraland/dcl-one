@@ -551,13 +551,16 @@ impl<'a> Rpc<'a> {
     /// had the whole range. Logs without that header are never accepted.
     async fn logs_with_end(&self, filter: Value, upper: u64) -> Result<Value, RpcError> {
         const METHOD: &str = "eth_getLogs";
+        let is_refusal = |reply: &Value| reply.get("error").is_some_and(|e| !e.is_null());
+        // The header goes first: a node runs a batch in order, so it had the
+        // block before it searched the logs, not only after.
         let batch = [
-            crate::http::jsonrpc::request(1, METHOD, json!([filter])),
             crate::http::jsonrpc::request(
                 2,
                 "eth_getBlockByNumber",
                 json!([format!("0x{upper:x}"), false]),
             ),
+            crate::http::jsonrpc::request(1, METHOD, json!([filter])),
         ];
         let (status, answer) = self
             .jsonrpc(METHOD, batch.len())
@@ -565,30 +568,35 @@ impl<'a> Rpc<'a> {
             .await
             .inspect_err(|e| self.transport_failure(METHOD, e))
             .map_err(RpcError::Provider)?;
-        let (mut logs, mut end) = (None, None);
+        let (mut logs, mut end, mut malformed) = (None, None, None);
         match answer {
             Value::Array(items) => {
                 for item in items {
+                    // Any reply can carry it, also the header's or one without an id.
+                    if is_refusal(&item)
+                        && let Some(reason) = endpoint_failure(METHOD, status, &item)
+                    {
+                        self.refuse(reason);
+                        return Err(RpcError::Rpc(reason.message().into()));
+                    }
                     let slot = match item["id"].as_u64() {
                         Some(1) => &mut logs,
                         Some(2) => &mut end,
-                        _ => return Err(RpcError::Malformed("unmatched reply to logs".into())),
+                        _ => {
+                            malformed = Some("unmatched reply to logs");
+                            continue;
+                        }
                     };
                     if slot.replace(item).is_some() {
-                        return Err(RpcError::Malformed("repeated reply to logs".into()));
+                        malformed = Some("repeated reply to logs");
                     }
                 }
             }
             // One envelope refuses the whole batch.
-            refusal => {
-                logs = refusal
-                    .get("error")
-                    .is_some_and(|e| !e.is_null())
-                    .then_some(refusal);
-            }
+            refusal => logs = is_refusal(&refusal).then_some(refusal),
         }
         let mut logs = logs.unwrap_or_else(|| json!({}));
-        if logs.get("error").is_some_and(|e| !e.is_null()) {
+        if is_refusal(&logs) {
             logs["result"] = Value::Null;
         }
         let answered = logs.get("result").is_some_and(|r| !r.is_null());
@@ -615,11 +623,18 @@ impl<'a> Rpc<'a> {
                 return Err(error.into());
             }
         }
+        if let Some(malformed) = malformed {
+            return Err(RpcError::Malformed(malformed.into()));
+        }
         if answered {
-            let end = end.unwrap_or_default();
-            if end.get("result") == Some(&Value::Null)
-                && end.get("error").is_none_or(Value::is_null)
-            {
+            let mut end = end.unwrap_or_default();
+            if is_refusal(&end) {
+                // A limit on the whole batch can fall on the header. It is
+                // the read's refusal, so a narrower range is asked next.
+                end["result"] = Value::Null;
+                return Ok(end);
+            }
+            if end.get("result") == Some(&Value::Null) {
                 return Err(RpcError::BlockUnavailable(upper));
             }
             if numbered_header(&end["result"], upper).is_none() {
@@ -1055,10 +1070,10 @@ fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
 }
 
 /// A log read's batch as a test endpoint takes it: the `eth_getLogs` call
-/// and the number of its last block.
+/// and the number of the block whose header it asks for first.
 #[cfg(any(test, feature = "test-support"))]
 pub fn log_batch(body: &Value) -> Option<(Value, u64)> {
-    let [logs, end] = body.as_array()?.as_slice() else {
+    let [end, logs] = body.as_array()?.as_slice() else {
         return None;
     };
     if logs["method"] != "eth_getLogs" || end["method"] != "eth_getBlockByNumber" {
@@ -1068,12 +1083,12 @@ pub fn log_batch(body: &Value) -> Option<(Value, u64)> {
     Some((logs.clone(), u64::try_from(end).ok()?))
 }
 
-/// One node's answer to [`log_batch`]: the envelope of its logs, with the
-/// header of `end` or, from a node that has not reached the block, null.
+/// One node's answer to [`log_batch`]: the header it had before it searched
+/// the logs (null when it has not reached the block), then their envelope.
 #[cfg(any(test, feature = "test-support"))]
-pub fn log_batch_answer(logs: Value, end: Option<u64>) -> Value {
-    let header = end.map(|n| json!({ "number": format!("0x{n:x}"), "hash": format!("0x{n:064x}"), "timestamp": "0x1" }));
-    json!([logs, { "jsonrpc": "2.0", "id": 2, "result": header }])
+pub fn log_batch_answer(end: Option<BlockHeader>, logs: Value) -> Value {
+    let end = end.map(|h| json!({ "number": format!("0x{:x}", h.number), "hash": h.hash, "timestamp": format!("0x{:x}", h.timestamp) }));
+    json!([{ "jsonrpc": "2.0", "id": 2, "result": end }, logs])
 }
 
 #[cfg(test)]
@@ -1209,3 +1224,5 @@ mod tests {
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod log_tests;

@@ -2,7 +2,7 @@ use super::*;
 use axum::{Json, Router, http::StatusCode, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-async fn serve(
+pub(super) async fn serve(
     answer: impl Fn(Value) -> (StatusCode, Value) + Send + Sync + Clone + 'static,
 ) -> String {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

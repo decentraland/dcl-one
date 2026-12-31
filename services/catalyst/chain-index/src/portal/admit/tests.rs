@@ -1388,7 +1388,12 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
                             Some((logs, end)) if status.is_none() => {
                                 answer["id"] = logs["id"].clone();
                                 let behind = answer["behind"] == json!(true);
-                                crate::rpc::log_batch_answer(answer, (!behind).then_some(end))
+                                let header = || crate::rpc::BlockHeader {
+                                    number: end,
+                                    hash: format!("0x{end:064x}"),
+                                    timestamp: 1,
+                                };
+                                crate::rpc::log_batch_answer((!behind).then(header), answer)
                             }
                             _ => {
                                 answer["id"] = request["id"].clone();

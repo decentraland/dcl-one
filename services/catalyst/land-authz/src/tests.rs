@@ -37,7 +37,7 @@ use super::indexer::{
 };
 use super::routes::SOURCE_HEADER;
 use super::*;
-use crate::chain_index::rpc::{HEADER_BATCH, Rpc, hex_to_i64};
+use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, hex_to_i64};
 use crate::jobs::{JobContext, Jobs};
 
 const LAND: &str = LAND_REGISTRY_MAINNET;
@@ -2127,6 +2127,8 @@ struct FakeChain {
     batch_conflict: AtomicBool,
     logs_reverse: AtomicBool,
     hold_next_logs: AtomicBool,
+    /// So many log reads land on a node without the last block of the range.
+    logs_node_lags: AtomicUsize,
     logs_held: tokio::sync::Notify,
     release_logs: tokio::sync::Notify,
     /// Header requests for blocks in `header_block_from..header_block_until`
@@ -2172,6 +2174,7 @@ impl FakeChain {
             batch_conflict: AtomicBool::new(false),
             logs_reverse: AtomicBool::new(false),
             hold_next_logs: AtomicBool::new(false),
+            logs_node_lags: AtomicUsize::new(0),
             logs_held: Default::default(),
             release_logs: Default::default(),
             header_block_from: AtomicU64::new(u64::MAX),
@@ -2201,6 +2204,26 @@ impl FakeChain {
             .contains(&number)
     }
 
+    fn header(&self, number: u64) -> BlockHeader {
+        let timestamp = match self.header_time.load(Ordering::SeqCst) {
+            u64::MAX => 1_500_000_000 + number * 12,
+            time => time,
+        };
+        BlockHeader {
+            number,
+            hash: self.header_hash(number),
+            timestamp: timestamp as i64,
+        }
+    }
+
+    /// The end header of the node that answers `eth_getLogs`.
+    fn log_node_header(&self, number: u64) -> Option<BlockHeader> {
+        let lags = self
+            .logs_node_lags
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        lags.is_err().then(|| self.header(number))
+    }
+
     fn header_hash(&self, number: u64) -> String {
         if number >= self.fork_from.load(Ordering::SeqCst) {
             forked_hash(number)
@@ -2228,13 +2251,14 @@ async fn rpc(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::response::Response {
     chain.requests.fetch_add(1, Ordering::SeqCst);
-    let (body, logs_end) = match crate::chain_index::rpc::log_batch(&body) {
-        Some((logs, end)) => (logs, Some(end)),
+    // One node answers a log read's batch: the header, then the logs.
+    let (body, batch) = match crate::chain_index::rpc::log_batch(&body) {
+        Some((logs, end)) => (logs, Some(chain.log_node_header(end))),
         None => (body, None),
     };
     let respond = |answer: Value| {
-        axum::Json(match logs_end {
-            Some(end) => crate::chain_index::rpc::log_batch_answer(answer, Some(end)),
+        axum::Json(match &batch {
+            Some(end) => crate::chain_index::rpc::log_batch_answer(end.clone(), answer),
             None => answer,
         })
     };

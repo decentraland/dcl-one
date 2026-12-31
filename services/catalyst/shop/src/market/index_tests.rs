@@ -44,7 +44,7 @@ use super::nft_index::{self, NftIndex};
 use super::sales_index::{self, POLYGON as POLYGON_SALES};
 use super::trade_events::{self, TradeEventsIndex};
 use super::{MarketSettings, MarketplaceState, Settings, SharedState};
-use crate::chain_index::rpc::Rpc;
+use crate::chain_index::rpc::{BlockHeader, Rpc};
 use crate::chain_index::runtime::walker;
 
 tokio::task_local! {
@@ -153,6 +153,8 @@ struct FakeChain {
     /// The highest block of the node that answers `eth_getLogs`: it sends
     /// the logs it has and no error.
     logs_node_head: std::sync::atomic::AtomicU64,
+    /// So many log reads land on a node without the last block of the range.
+    logs_node_lags: AtomicUsize,
     /// Answer eth_getLogs without `blockTimestamp` (the Polygon backends that do).
     strip_timestamps: std::sync::atomic::AtomicBool,
     /// Logs without their `blockHash`, as an endpoint that omits it.
@@ -313,6 +315,7 @@ impl FakeChain {
             requests: AtomicUsize::new(0),
             get_logs: AtomicUsize::new(0),
             logs_node_head: std::sync::atomic::AtomicU64::new(u64::MAX),
+            logs_node_lags: AtomicUsize::new(0),
             strip_timestamps: std::sync::atomic::AtomicBool::new(false),
             strip_block_hash: std::sync::atomic::AtomicBool::new(false),
             fail_chain_id: std::sync::atomic::AtomicBool::new(false),
@@ -366,6 +369,19 @@ impl FakeChain {
             Some((from, salt)) if block >= from => format!("0x{salt:02x}{block:062x}"),
             _ => format!("0x{:064x}", block),
         }
+    }
+
+    /// The end header of the node that answers `eth_getLogs`.
+    fn log_node_header(&self, number: u64) -> Option<BlockHeader> {
+        let lags = self
+            .logs_node_lags
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let has = lags.is_err() && number <= self.logs_node_head.load(Ordering::SeqCst);
+        has.then(|| BlockHeader {
+            number,
+            hash: self.hash_of(number),
+            timestamp: time_of(number),
+        })
     }
 
     /// The chain reorganizes from `from` on: every block from there has
@@ -432,9 +448,10 @@ async fn rpc(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::response::Response {
     chain.requests.fetch_add(1, Ordering::SeqCst);
-    // A log read is one request here: its batch adds only the last header.
-    let (body, logs_end) = match crate::chain_index::rpc::log_batch(&body) {
-        Some((logs, end)) => (logs, Some(end)),
+    // A log read is one request here. One node answers its batch: the
+    // header, then the logs.
+    let (body, log_node) = match crate::chain_index::rpc::log_batch(&body) {
+        Some((logs, end)) => (logs, Some(chain.log_node_header(end))),
         None => (body, None),
     };
     match chain.invalid_http_response.load(Ordering::SeqCst) {
@@ -600,11 +617,8 @@ async fn rpc(
                 *chain.logs.lock() = logs;
                 *chain.fork_from.lock() = fork;
             }
-            let answered = match logs_end {
-                Some(end) => {
-                    let has = end <= chain.logs_node_head.load(Ordering::SeqCst);
-                    crate::chain_index::rpc::log_batch_answer(answered, has.then_some(end))
-                }
+            let answered = match log_node {
+                Some(end) => crate::chain_index::rpc::log_batch_answer(end, answered),
                 None => answered,
             };
             axum::Json(answered).into_response()

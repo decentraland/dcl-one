@@ -1,0 +1,208 @@
+//! Log reads against endpoints of several nodes. Each fake node answers the
+//! calls of a batch one after another, in the order the client sent them.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use axum::http::StatusCode;
+
+use super::header_tests::serve;
+use super::*;
+
+const ADDRESS: &str = "0x00000000000000000000000000000000000000aa";
+const TOPIC: &str = "0x00000000000000000000000000000000000000000000000000000000000000bb";
+
+fn hash(number: u64) -> String {
+    format!("0x{number:064x}")
+}
+
+fn quantity(value: &Value) -> u64 {
+    u64::try_from(hex_to_i64(value.as_str().unwrap()).unwrap()).unwrap()
+}
+
+fn result(call: &Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": call["id"], "result": result })
+}
+
+fn error(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// The answer of a node with the blocks through `head` and one log in each
+/// block of `logs`: a range past its head is no error.
+fn node(call: &Value, head: u64, logs: &[u64]) -> Value {
+    if call["method"] == "eth_getBlockByNumber" {
+        let number = quantity(&call["params"][0]);
+        let block = (number <= head).then(
+            || json!({ "number": format!("0x{number:x}"), "hash": hash(number), "timestamp": "0x10" }),
+        );
+        return result(call, json!(block));
+    }
+    let filter = &call["params"][0];
+    let range = quantity(&filter["fromBlock"])..=quantity(&filter["toBlock"]).min(head);
+    let found: Vec<Value> = logs
+        .iter()
+        .filter(|block| range.contains(block))
+        .map(|block| json!({ "address": ADDRESS, "topics": [TOPIC], "data": "0x", "blockNumber": format!("0x{block:x}"), "logIndex": "0x0" }))
+        .collect();
+    result(call, json!(found))
+}
+
+/// The width of the range a batch asks for.
+fn width(batch: &Value) -> u64 {
+    let logs = batch.as_array().unwrap().iter();
+    let filter = logs
+        .filter(|call| call["method"] == "eth_getLogs")
+        .map(|call| &call["params"][0])
+        .next()
+        .unwrap();
+    quantity(&filter["toBlock"]) - quantity(&filter["fromBlock"]) + 1
+}
+
+fn recorded() -> (
+    dcl_metrics::PrometheusHandle,
+    dcl_metrics::PrometheusRecorder,
+) {
+    let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    (recorder.handle(), recorder)
+}
+
+fn refusals(handle: &dcl_metrics::PrometheusHandle, reason: &str) -> u64 {
+    let sample = format!(r#"catalyst_chain_rpc_refusals_total{{reason="{reason}"}} "#);
+    let scrape = handle.render();
+    scrape
+        .lines()
+        .find_map(|line| line.strip_prefix(&sample))
+        .map_or(0, |count| count.parse().unwrap())
+}
+
+/// The node searches the logs before it has the last block, and has it by
+/// the time it runs the next call.
+#[tokio::test]
+async fn a_block_that_arrives_during_the_batch_is_never_left_out() {
+    let head = Arc::new(AtomicU64::new(199));
+    let url = serve({
+        let head = head.clone();
+        move |body| {
+            let answers = body.as_array().unwrap().iter().map(|call| {
+                let answer = node(call, head.load(Ordering::SeqCst), &[150, 200]);
+                head.store(200, Ordering::SeqCst);
+                answer
+            });
+            (StatusCode::OK, answers.collect())
+        }
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let (logs, upper, sent) = Rpc::at(&http, &url)
+        .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+        .await
+        .unwrap();
+    assert_eq!(upper, 200);
+    assert_eq!(logs.len(), 2, "the log of block 200 is read");
+    assert_eq!(sent, 2);
+}
+
+/// A limit on the whole batch can refuse the header and leave good logs. A
+/// narrower range fits.
+#[tokio::test]
+async fn a_batch_limit_on_the_header_narrows_the_range() {
+    let url = serve(|body| {
+        let answers = body.as_array().unwrap().iter().map(|call| {
+            if width(&body) > 60 && call["method"] == "eth_getBlockByNumber" {
+                return error(call["id"].clone(), -32003, "response too large");
+            }
+            node(call, 1_000, &[120])
+        });
+        (StatusCode::OK, answers.collect())
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let holds = Cooldowns::default();
+    let (logs, upper, sent) = Rpc::at(&http, &url)
+        .with_cooldowns(&holds)
+        .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+        .await
+        .unwrap();
+    assert_eq!((logs.len(), upper, sent), (1, 150, 2));
+    assert!(holds.until(&url).is_none());
+}
+
+/// A rate limit or a refused credential holds the endpoint and is counted,
+/// whichever reply of the batch carries it.
+#[tokio::test]
+async fn an_endpoint_failure_on_any_reply_holds_the_endpoint() {
+    let limited = "rate limit exceeded";
+    let http = crate::http::Outbound::for_tests();
+    for (status, reason, on_header, code, message) in [
+        (200, "rate_limit", true, 429, limited),
+        (200, "credentials", true, 401, "denied"),
+        (200, "rate_limit", false, 429, limited),
+        (429, "rate_limit", false, 429, limited),
+        (429, "rate_limit", false, -32000, "slow down"),
+        (401, "credentials", false, -32000, "denied"),
+    ] {
+        let (handle, recorder) = recorded();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let url = serve(move |body| {
+            let answer = if on_header {
+                let calls = body.as_array().unwrap().iter();
+                calls
+                    .map(|call| match call["method"] == "eth_getLogs" {
+                        true => node(call, 1_000, &[]),
+                        false => error(call["id"].clone(), code, message),
+                    })
+                    .collect()
+            } else {
+                json!([error(Value::Null, code, message)])
+            };
+            (StatusCode::from_u16(status).unwrap(), answer)
+        })
+        .await;
+        let holds = Cooldowns::default();
+        let sent = AtomicUsize::new(0);
+        let read = Rpc::at(&http, &url)
+            .with_cooldowns(&holds)
+            .counting(&sent)
+            .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+            .await;
+        let case = format!("{status} {code} {message}, header {on_header}: {read:?}");
+        assert!(read.is_err(), "{case}");
+        assert!(holds.until(&url).is_some(), "{case}");
+        assert_eq!(refusals(&handle, reason), 1, "{case}");
+        assert_eq!(sent.load(Ordering::SeqCst), 1, "{case}");
+    }
+}
+
+/// An unmatched reply is malformed on its own, and a gateway timeout with
+/// one still narrows the range.
+#[tokio::test]
+async fn an_unmatched_reply_does_not_hide_a_gateway_timeout() {
+    let http = crate::http::Outbound::for_tests();
+    for status in [200, 504] {
+        let url = serve(move |body| {
+            if width(&body) > 60 {
+                let answer = json!([error(Value::Null, -32000, "no answer")]);
+                return (StatusCode::from_u16(status).unwrap(), answer);
+            }
+            let answers = body.as_array().unwrap().iter();
+            (
+                StatusCode::OK,
+                answers.map(|call| node(call, 1_000, &[])).collect(),
+            )
+        })
+        .await;
+        let read = Rpc::at(&http, &url)
+            .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+            .await;
+        if status == 200 {
+            assert!(matches!(read, Err(RpcError::Malformed(_))), "{read:?}");
+        } else {
+            assert_eq!(read.unwrap().1, 150);
+        }
+    }
+}

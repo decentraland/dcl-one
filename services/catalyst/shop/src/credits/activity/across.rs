@@ -520,7 +520,15 @@ mod tests {
                     };
                     let answer = json!({"jsonrpc":"2.0","id":1,"result":result});
                     axum::Json(match logs_end {
-                        Some(end) => crate::chain_index::rpc::log_batch_answer(answer, Some(end)),
+                        Some(end) => {
+                            let hash = if end == 1 { &hash } else { &other };
+                            let header = BlockHeader {
+                                number: end,
+                                hash: hash.clone(),
+                                timestamp: 16,
+                            };
+                            crate::chain_index::rpc::log_batch_answer(Some(header), answer)
+                        }
                         None => answer,
                     })
                 }

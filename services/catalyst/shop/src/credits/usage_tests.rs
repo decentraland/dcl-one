@@ -29,6 +29,7 @@ use super::tests::{
     signed_headers,
 };
 use super::{RawSettings, Settings, SharedState, State};
+use crate::chain_index::rpc::BlockHeader;
 use crate::http::Outbound;
 
 /// A Polygon JSON-RPC stub: `eth_chainId`, `eth_getBlockByNumber` (the
@@ -60,13 +61,21 @@ async fn chain_rpc(
         Some((logs, end)) => (logs, Some(end)),
         None => (req, None),
     };
+    let mut c = chain.lock().unwrap();
+    let t_base = c.t_base;
     let respond = |answer: Value| {
         axum::Json(match logs_end {
-            Some(end) => crate::chain_index::rpc::log_batch_answer(answer, Some(end)),
+            Some(end) => crate::chain_index::rpc::log_batch_answer(
+                Some(BlockHeader {
+                    number: end,
+                    hash: format!("0x{end:064x}"),
+                    timestamp: t_base + 2 * end as i64,
+                }),
+                answer,
+            ),
             None => answer,
         })
     };
-    let mut c = chain.lock().unwrap();
     let hex = |n: u64| format!("0x{n:x}");
     let parse =
         |v: &Value| u64::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
