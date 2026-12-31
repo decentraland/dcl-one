@@ -481,9 +481,11 @@ across workers:
 - Core holds only what decoding needs, so upstream's encoder does not build against it.
 - Patch 0001, the rANS refill on 32-bit targets, is upstream's
   [PR 34](https://github.com/reearth/draco-oxide/pull/34). Patch 0002 is this repository's own.
-- CI does not run these crates' tests. Run them from `source` after `python3
-  tooling/patched-sources.py materialise draco-oxide`: `cargo test --manifest-path
-  ../forks/draco-oxide/Cargo.toml --workspace --features draco-oxide-decoder/point-cloud`.
+- These crates' tests run in the explorer's CI on Linux ("Test the patched Draco decoder"). Run
+  them from `source` after `python3 tooling/patched-sources.py materialise draco-oxide`:
+  `cp Cargo.lock ../forks/draco-oxide/Cargo.lock`, then `cargo test --manifest-path
+  ../forks/draco-oxide/Cargo.toml --workspace --lib`. CI leaves out the `point-cloud` feature,
+  which the explorer doesn't enable; add `--features draco-oxide-decoder/point-cloud` to build it.
 
 ## Changing bevy
 
