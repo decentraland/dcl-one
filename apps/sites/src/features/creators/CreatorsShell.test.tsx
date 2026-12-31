@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,7 +9,14 @@ import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
 import { useTranslation } from "@/data/lib/creators/intl";
 import es from "@/data/lib/creators/intl/es.json";
 
+import { generatePrivateKey } from "viem/accounts";
+
+import { createIdentityFromPrivateKey } from "@/data/lib/auth/identity";
+import { clearIdentity, setIdentity } from "@/data/lib/auth/session";
+
 import CreatorsShell, { type CreatorsPage } from "./CreatorsShell";
+import { resetLoginReportForTests } from "./loginReport";
+import { useWallet } from "./store/wallet";
 
 vi.hoisted(() =>
   Object.assign(window, {
@@ -35,6 +42,16 @@ vi.mock("./components/CollectionsPage", () => ({
 }));
 vi.mock("./components/ItemEditorPage", () => ({ ItemEditorPage: () => <h1>Item editor</h1> }));
 vi.mock("@/data/lib/shop/marketplace-access", () => ({ useMarketplaceHere: () => false }));
+
+const telemetry = vi.hoisted(() => ({ track: vi.fn(), userId: "" }));
+vi.mock("@/core/lib/telemetry/track", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/core/lib/telemetry/track")>()),
+  track: telemetry.track,
+}));
+vi.mock("@/core/lib/telemetry/page-view", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/core/lib/telemetry/page-view")>()),
+  lookupSession: async () => ({ sid: "sid-example", userId: telemetry.userId }),
+}));
 
 const env = vi.hoisted(() => ({ nodeEnvUnknown: false }));
 vi.mock("@/data/lib/creators/config", async (importOriginal) => ({
@@ -63,6 +80,42 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   helpChat.mockClear();
+  telemetry.track.mockClear();
+  telemetry.userId = "";
+  resetLoginReportForTests();
+  clearIdentity();
+  useWallet.setState({ session: null, restored: false });
+});
+
+describe("when a creators page opens for a signed-in account", () => {
+  let address: string;
+
+  beforeEach(async () => {
+    const identity = await createIdentityFromPrivateKey(generatePrivateKey());
+    setIdentity(identity);
+    address = identity.signer.toLowerCase();
+    telemetry.userId = address;
+    renderShell("collections");
+    await screen.findByRole("heading", { name: "Collections" });
+  });
+
+  it("should send the account's Login as a session that was already there", async () => {
+    await waitFor(() =>
+      expect(telemetry.track).toHaveBeenCalledWith("Login", { restoreSession: true }, { sid: "sid-example", userId: address }),
+    );
+  });
+});
+
+describe("when a creators page opens for a visitor", () => {
+  beforeEach(async () => {
+    renderShell("collections");
+    await screen.findByRole("heading", { name: "Collections" });
+  });
+
+  it("should send no Login", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(telemetry.track).not.toHaveBeenCalledWith("Login", expect.anything(), expect.anything());
+  });
 });
 
 describe("when a creators page with the site chrome opens", () => {

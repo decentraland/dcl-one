@@ -234,6 +234,10 @@ export type MiscEvents = {
     page: number;
     session_id: string;
   };
+  Login: {
+    providerType?: string;
+    restoreSession: boolean;
+  };
   "Max Estate Size Changed": {
     app_env: "dev" | "prod";
     is_signed_in: boolean;

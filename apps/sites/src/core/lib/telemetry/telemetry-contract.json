@@ -1121,6 +1121,19 @@
         }
       }
     },
+    "Login": {
+      "loose": false,
+      "props": {
+        "providerType": {
+          "kind": "string",
+          "optional": true
+        },
+        "restoreSession": {
+          "kind": "boolean",
+          "optional": false
+        }
+      }
+    },
     "Max Estate Size Changed": {
       "loose": false,
       "props": {
