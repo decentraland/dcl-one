@@ -2283,6 +2283,35 @@ describe("Discounts, issuance and the listing import", () => {
       expect(screen.getByRole("button", { name: "Issue" })).toBeEnabled();
     });
 
+    it("says that an earlier batch is the one in doubt when another one is issued, and issues that same one again", async () => {
+      const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
+      const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());
+      await issue();
+      await screen.findByRole("alert");
+      cleanup();
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <StoryShell who="web3" wallet={wallet} host={{ walletKind: "web3", provider: () => wallet as never }}>
+              <IssueModal item={publishable} onClose={() => {}} />
+            </StoryShell>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2" } });
+      await issue();
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. You can safely issue that same batch again, with the same addresses and amounts: its copies can't be issued twice.",
+      );
+      expect([wallet.signed.length, relay.posts]).toEqual([1, 1]);
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1" } });
+      await issue();
+      await waitFor(() => expect(relay.posts).toBe(2));
+      const [first, second] = wallet.signed.map((typed) => (typeof typed === "string" ? JSON.parse(typed) : typed).message);
+      expect(second).toEqual(first);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("never offers to pay for the copies while an earlier request may still go through", async () => {
       const answers = [async () => Promise.reject(new TypeError("Failed to fetch")), busy];
       const { wallet, relay } = await open(<IssueModal item={publishable} onClose={() => {}} />, () => answers.shift()!());

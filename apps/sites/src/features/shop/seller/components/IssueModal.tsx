@@ -5,17 +5,20 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
+import { Alert, Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
-import { failureFor, isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
+import { EarlierMayRunError, failureFor, isTxPending, OutcomeUnknownError } from "../../market/lib/tx";
 import { issueTokens, SupplyError } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
+
+/** An earlier batch of the collection is the one in doubt, and only that same one goes again: at the nonce it signed, so at most one of the two runs. */
+const EARLIER_BATCH = "We couldn't confirm an earlier batch of copies from this collection, so nothing was sent now. You can safely issue that same batch again, with the same addresses and amounts: its copies can't be issued twice.";
 
 /** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
 export function IssueModal({
@@ -44,7 +47,8 @@ export function IssueModal({
   const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
   // It may still mint: issuing again could mint the copies twice.
-  const uncertain = write.state.kind === "failed" && (failureFor(write.state.error, relayOnly) instanceof OutcomeUnknownError || isTxPending(write.state.error));
+  const earlier = write.state.kind === "failed" && write.state.error instanceof EarlierMayRunError && !write.state.error.refused;
+  const uncertain = write.state.kind === "failed" && !earlier && (failureFor(write.state.error, relayOnly) instanceof OutcomeUnknownError || isTxPending(write.state.error));
   // The chain's own count, read as it was refused: the catalogue may take longer to say so.
   const short = write.state.kind === "failed" && write.state.error instanceof SupplyError ? write.state.error : null;
   const [counted, setCounted] = useState(Infinity);
@@ -160,7 +164,13 @@ export function IssueModal({
           </span>
         </div>
         {total > left && !short ? <FieldError>{`You can issue at most ${left} more copies of this item.`}</FieldError> : null}
-        <WriteStatus state={write.state} />
+        {earlier ? (
+          <Alert tone="warning" role="alert">
+            {EARLIER_BATCH}
+          </Alert>
+        ) : (
+          <WriteStatus state={write.state} />
+        )}
       </form>
     </Modal>
   );
