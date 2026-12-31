@@ -10,8 +10,8 @@ import type { SdkContextValue } from '../../lib/sdk/context';
 import { createOperations } from '../../lib/sdk/operations';
 import { ROOT } from '../../lib/sdk/tree';
 import { CopyDetails, LevelsTab } from '.';
-import type { LevelsContextValue, LevelTabs } from './context';
-import { LevelsContext } from './context';
+import type { LevelsContextValue, LevelTabs, MyLevelsPanel } from './context';
+import { LevelsContext, MyLevelsContext } from './context';
 import { CreateLevelModal } from './CreateLevelModal';
 import { createContextValue } from './Levels.testing';
 
@@ -223,7 +223,7 @@ describe('the levels tab', () => {
     show(<LevelsTab />, {
       actions,
       setCard,
-      card: { selected: 'door', fresh: null, renaming: 'door' },
+      card: { ...createContextValue().card, selected: 'door', renaming: 'door' },
     });
     const field = screen.getByLabelText('Level name');
     fireEvent.change(field, { target: { value: 'Portal' } });
@@ -294,7 +294,7 @@ describe('the dialog that names a level', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
-    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('door', 'Door'));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('door', 'Door', false));
     expect(session.create).toHaveBeenCalledWith([top], 'Door');
     expect(setPicture).toHaveBeenCalledWith('door', picture);
   });
@@ -340,5 +340,29 @@ describe('the dialog that names a level', () => {
 
     expect((await screen.findByRole('alert')).textContent).toBe('A part can’t become a level');
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('should offer to save it to My levels, as the last time', async () => {
+    const { top } = setUp();
+    const onCreate = vi.fn();
+    const setSavesNewLevels = vi.fn();
+    const myLevels = { savesNewLevels: true, setSavesNewLevels } as unknown as MyLevelsPanel;
+    show(
+      <MyLevelsContext.Provider value={myLevels}>
+        <CreateLevelModal
+          entities={[top]}
+          onCreate={onCreate}
+          onClose={() => {}}
+        />
+      </MyLevelsContext.Provider>,
+      {},
+    );
+    const field = screen.getByLabelText<HTMLInputElement>(/^Also save to My levels/);
+    expect(field.checked).toBe(true);
+    fireEvent.click(field);
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith('door', 'Door', false));
+    expect(setSavesNewLevels).toHaveBeenCalledWith(false);
   });
 });

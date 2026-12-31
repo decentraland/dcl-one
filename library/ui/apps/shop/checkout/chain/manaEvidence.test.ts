@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodeAbiParameters, encodeEventTopics, keccak256, parseAbiItem, type Hex } from 'viem'
 import { boundedReader, createManaEvidence, decodeExecution, manaIncluded, resolveMana, type ManaAttempt, type ManaEvidence, type ManaExecution } from './manaEvidence'
+import { NOTHING_LOGGED } from '../fakes'
 import { createRpcReader, type ChainReader } from './rpc'
 
 const STORE = '0x214ffc0f0103735728dc66b61a22e4f163e275ae'
@@ -44,7 +45,7 @@ function chain(opts: { now?: bigint; executions?: ManaExecution[] | Error; unlog
     transaction: vi.fn(async (_c, hash) => opts.txs?.[hash] ?? null),
     receipt: vi.fn(async (_c, hash) => {
       const r = opts.receipts?.[hash]
-      return r ? { transactionHash: hash as Hex, status: r.status, blockNumber: r.blockNumber } : null
+      return r ? { transactionHash: hash as Hex, status: r.status, blockNumber: r.blockNumber, ...NOTHING_LOGGED } : null
     })
   }
   return evidence

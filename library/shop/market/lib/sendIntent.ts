@@ -43,9 +43,10 @@ import { createShopContracts } from "../../checkout/chain/contracts";
 import { LAND_NETWORKS, landNetwork } from "../../land/contracts";
 import { controllerAbi } from "../../names/mana";
 import { NAME_PRICE_WEI, registrarAbi, validateName } from "../../names/name";
-import { actionCall, actionContract, actionGasCeiling, type EthereumAction } from "./ethereumActions";
+import { actionCall, actionContract, actionGasLimit, type EthereumAction } from "./ethereumActions";
 import { RENTALS_ABI } from "../../land/rentalsAbi";
 import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGERS, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MANA_TOKEN, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { APPROVE_GAS_LIMIT, buyGasLimit, CANCEL_GAS_LIMIT, estateIn, nameGasLimit, RECORD_GAS_LIMIT, rentGasLimit, rentParcelsLimit, TRANSACTION_GAS_LIMIT, TRANSFER_GAS_LIMIT, type GasRules } from "./gasLimits";
 import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { isSendable } from "./sendable";
 
@@ -64,9 +65,6 @@ export const MAX_TRANSFER_PRIORITY_FEE_PER_GAS = 2n * MAX_PRIORITY_FEE_PER_GAS;
 /** The most tip a send of `venue` may offer, per gas. */
 export const maxPriorityFee = (venue: EthereumVenue): bigint =>
   venue.kind === "transfer" || venue.kind === "rent" || (venue.kind === "action" && venue.action.name === "acceptOffer") ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS;
-
-/** The most gas a transfer may take: a contract that gets the token runs code of its own with it. */
-export const TRANSFER_GAS_CEILING = 500_000n;
 
 /** The most MANA offers may be approved for in all: one billion. No set of offers comes near it. */
 export const OFFERS_CEILING = 10n ** 27n;
@@ -145,21 +143,47 @@ export function rentAmount({ listing, index, days }: Pick<Extract<EthereumVenue,
   return perDay === undefined ? null : perDay * days;
 }
 
-/** The most gas a rent may take: the Estate registry checks its fingerprint over every parcel, about 2,300 gas each. */
-export const rentGasCeiling = (parcels: bigint): bigint => 550_000n + 2_500n * parcels;
-
-/** The most gas one transaction may carry on Ethereum (EIP-7825): a transaction asking for more is refused. */
-export const TRANSACTION_GAS_LIMIT = 16_777_216n;
-
-/** The most parcels a rented Estate may have: the most whose rent's gas ceiling fits in one transaction (6,490). */
-export const RENT_PARCELS_CEILING = (TRANSACTION_GAS_LIMIT - rentGasCeiling(0n)) / 2_500n;
-
-
 /** Whether `venue` hands a NAME's ENS record over before the NAME. */
 export const handsRecord = (venue: EthereumVenue): venue is Extract<EthereumVenue, { kind: "transfer" }> => venue.kind === "transfer" && venue.record;
 
 /** Whether `venue` ends in a call of its own (the step `buy`): all but the approval alone. */
 export const hasCall = (venue: EthereumVenue): boolean => venue.kind !== "offer";
+
+/**
+ * The most gas each step of `venue` may carry on a chain that runs `rules` (`approve`: the reset's too, and a NAME's record's).
+ * `parcels`: how many the Estate it buys or rents has (`estateIn`), as read from the chain; null for anything else.
+ */
+export function gasLimitsOf(venue: EthereumVenue, rules: GasRules, parcels: bigint | null): { approve: bigint; buy: bigint } {
+  const approve = (handsRecord(venue) ? RECORD_GAS_LIMIT : APPROVE_GAS_LIMIT)[rules];
+  switch (venue.kind) {
+    case "legacy":
+    case "trade":
+      return { approve, buy: buyGasLimit(venue.kind, parcels, rules) };
+    case "name":
+      return { approve, buy: nameGasLimit(rules) };
+    case "offer":
+      return { approve, buy: 0n };
+    case "cancel":
+      return { approve, buy: CANCEL_GAS_LIMIT[rules] };
+    case "transfer":
+      return { approve, buy: TRANSFER_GAS_LIMIT[rules] };
+    case "action":
+      return { approve, buy: actionGasLimit(venue.action, rules) };
+    case "rent":
+      // None at all for more parcels than one transaction can check.
+      return { approve, buy: (parcels ?? 0n) > rentParcelsLimit(rules) ? 0n : rentGasLimit(parcels ?? 0n, rules) };
+  }
+}
+
+/**
+ * The most gas `venue` could carry whatever its chain runs and however many parcels an Estate it buys has: what can be told
+ * without a read. The sender reads both, and holds each step to `gasLimitsOf`.
+ */
+const mostGasOf = (venue: EthereumVenue, chainId: EthereumChainId): { approve: bigint; buy: bigint } => {
+  if (venue.kind !== "rent") return gasLimitsOf(venue, "amsterdam", estateIn(venue, chainId) === null ? null : TRANSACTION_GAS_LIMIT);
+  const buy = rentGasLimit(venue.parcels, "amsterdam");
+  return { approve: APPROVE_GAS_LIMIT.amsterdam, buy: buy < TRANSACTION_GAS_LIMIT ? buy : TRANSACTION_GAS_LIMIT };
+};
 
 export type EthereumPurchaseIntent = {
   kind: "ethereumPurchase";
@@ -391,7 +415,7 @@ function checkRent(venue: Extract<EthereumVenue, { kind: "rent" }>, chainId: Eth
   if (!HEX.test(listing.signature) || listing.signature.length < 4) mismatch("message");
   if (!isOperator(venue.operator, account)) mismatch("to");
   if (estate) {
-    if (!WORD.test(venue.fingerprint) || BigInt(venue.fingerprint) === 0n || venue.parcels < 1n || venue.parcels > RENT_PARCELS_CEILING) mismatch("intent");
+    if (!WORD.test(venue.fingerprint) || BigInt(venue.fingerprint) === 0n || venue.parcels < 1n || venue.parcels > rentParcelsLimit("osaka")) mismatch("intent");
   } else if (BigInt(venue.fingerprint) !== 0n || venue.parcels !== 0n || !WORD.test(venue.fingerprint)) mismatch("intent");
 }
 
@@ -475,9 +499,8 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   const fee = intent.fee;
   if (fee.maxFeePerGas <= 0n || fee.maxPriorityFeePerGas < 0n || fee.maxPriorityFeePerGas > fee.maxFeePerGas) mismatch("fee");
   if (fee.maxPriorityFeePerGas > maxPriorityFee(venue)) mismatch("fee");
-  if (venue.kind === "transfer" && fee.gas.buy > TRANSFER_GAS_CEILING) mismatch("fee");
-  if (venue.kind === "action" && fee.gas.buy > actionGasCeiling(venue.action)) mismatch("fee");
-  if (venue.kind === "rent" && fee.gas.buy > rentGasCeiling(venue.parcels)) mismatch("fee");
+  const most = mostGasOf(venue, intent.chainId);
+  if (fee.gas.buy > most.buy || (fee.gas.approve !== null && fee.gas.approve > most.approve)) mismatch("fee");
   if (hasCall(venue) ? fee.gas.buy <= 0n : fee.gas.buy !== 0n) mismatch("fee");
   if ((approve === null && !handsRecord(venue)) !== (fee.gas.approve === null) || (fee.gas.approve !== null && fee.gas.approve <= 0n)) mismatch("fee");
 }

@@ -1,5 +1,4 @@
 import type { Entity, PBAnimationState, PBAnimator } from '@dcl/ecs';
-import { Animator } from '@dcl/ecs';
 
 import type { SdkContextValue } from '../../../lib/sdk/context';
 import type { RendererAnimation } from '../../../lib/renderer/types';
@@ -38,6 +37,39 @@ export function mapAnimationsToStates(animations: RendererAnimation[]): PBAnimat
   }));
 }
 
+/**
+ * The states that the panel shows: one for each clip of the model, as `states` has it. A clip that
+ * the Animator doesn't name stands still, and one that the model doesn't have is left out. With no
+ * Animator (`null`) the scene plays the first clip in a loop.
+ */
+export function getShownStates(
+  states: PBAnimationState[] | null,
+  animations: RendererAnimation[],
+): PBAnimationState[] {
+  if (!animations.length) return states ?? [];
+  return mapAnimationsToStates(animations).map((state, index) => {
+    if (!states) return { ...state, playing: index === 0, loop: index === 0 || state.loop };
+    return states.find($ => $.clip === state.clip) ?? { ...state, playing: false };
+  });
+}
+
+/**
+ * Gives an item that was just placed an Animator, so its model stands still until an animation is
+ * chosen. It does nothing for a model without animations or an item that has an Animator. It never
+ * rejects: the item is already placed, and without an Animator it only plays its first animation.
+ */
+export async function addAnimatorToPlaced(sdk: SdkContextValue, entity: Entity): Promise<void> {
+  try {
+    const { Animator, GltfContainer } = sdk.components;
+    if (!GltfContainer.has(entity) || Animator.has(entity)) return;
+    const animations = await sdk.renderer.getEntityAnimations(entity);
+    if (!animations.length || !GltfContainer.has(entity) || Animator.has(entity)) return;
+    await initializeAnimatorComponent(sdk, entity, animations);
+  } catch (error) {
+    console.warn('Failed to add the Animator of a placed item:', error);
+  }
+}
+
 export async function initializeAnimatorComponent(
   sdk: SdkContextValue,
   entity: Entity,
@@ -45,6 +77,7 @@ export async function initializeAnimatorComponent(
 ): Promise<PBAnimator> {
   const states = mapAnimationsToStates(animations);
   const value: PBAnimator = { states };
+  const { Animator } = sdk.components;
 
   try {
     sdk.operations.addComponent(entity, Animator.componentId);

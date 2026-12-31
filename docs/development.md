@@ -88,7 +88,7 @@ again with a fresh generation, without limit. A stack started before this policy
 - On `mirror` and `testnet`, `/create`'s builder reads its network's Polygon RPC (`RPC_ENDPOINT_POLYGON`), and once the stack is up `foundation-dev` asks the node for the base avatar wearables, which read-through copies from `SYNC_SOURCE` within a few minutes; until then `/create`'s base wearable pickers are empty. Browse at `127.0.0.1` or `localhost` alike: the page takes the token metadata base from the node's `/about`.
 - On `mirror` and `testnet`, the builder reads Polygon chain changes (a publication, an approval, a transfer) from the collections mirror, so they reach `/create` 5 to 15 minutes after their block; production's collections index takes seconds ([ADR](adr/2026-12-13-builder-chain-state-from-the-collections-index.md)). For production timing, stop the stack, set `"collections_index": true` in `.cache/dev/settings.json` and start it: the index then walks Polygon and owns its catalogue. The first walk took about 3 hours of an awake machine on Amoy (keep it awake, for example with `caffeinate -i`); a mainnet walk is not measured. Until it publishes, the builder keeps reading the mirror. Keep the setting on for that database: once the index owns Polygon, turning it off freezes the catalogue at its last publication, and the builder's writes and access decisions (and the Shop's priced Polygon reads) answer 503 once that is more than 30 minutes old (`DATABASE.md`, "Mainnet catalogue cutover").
 - The builder reads the third-party registry only from the node's registry index, which the development profiles leave off, so on a default stack `/create/collections` lists standard collections only and the routes that need a linked collection's provider answer 503 "The third party registry is not available". To work with linked collections, stop the stack, set `"registry_index": true` in `.cache/dev/settings.json` and start it. The first walk took about 80 minutes on Amoy (from block 12,126,197); a mainnet walk is not measured. Linked collections stay unavailable until it publishes, and are again within 30 minutes of turning the setting off.
-- `testnet` (`FOUNDATION_DEV_PROFILE=testnet`) mirrors the Shop's catalogue and order book from Decentraland's testnet (.zone, Amoy and Sepolia) and settles on Amoy, for [`tooling/shop-trade-journey`](../tooling/shop-trade-journey/README.md). Start it in its own worktree: a stack holding data of another profile refuses to switch to it, and a testnet stack refuses `trades-snapshot`. Credits settle through dcl-one's own CreditsManager on Amoy with mock card top-ups (the Shop refuses the shared upstream one); the stack signs them only when `.cache/dev/credits-signer.key` holds a key with that contract's signer role. Without `.cache/dev/relayer.key` the relay forwards to the .zone transactions API and refuses that manager itself (the published contract list doesn't carry it), so a credits purchase is a transaction the wallet pays gas for and in-app wallets can't buy with Credits on this profile. With a testnet-only key there, funded with Amoy POL, the relay admits the bundled list's `amoy` entry, which carries the manager, and the stack signs and pays every relayed transaction itself on Amoy only (capped at 200 gwei per gas, and at 100 free calls a day: approvals, cancels, anything that is no sale or credits spend, except `createOrder` on the legacy Marketplace contracts, which it refuses). The stack leaves `TRANSACTIONS_UPSTREAM_URL` unset. Elsewhere the key does little on Amoy, where the node knows no Decentraland MANA or store contracts: `/v1/payments/config` names it as `payTo` but answers disabled. Sales and credits purchases are bounded only per address, so a testnet stack refuses to start with a relayer key behind `FOUNDATION_DEV_PUBLIC_ORIGIN`: return it to loopback (`foundation-dev origin local`) or remove the key.
+- `testnet` (`FOUNDATION_DEV_PROFILE=testnet`) mirrors the Shop's catalogue and order book from Decentraland's testnet (.zone, Amoy and Sepolia) for [`tooling/shop-trade-journey`](../tooling/shop-trade-journey/README.md). Trades settle on Amoy. Sepolia supports direct NAME registration with MANA through the buyer’s wallet. The server reads the registrar and controller through the explicit Sepolia entry in `TRADE_RPC_URLS`. Start it in its own worktree: a stack holding data of another profile refuses to switch to it, and a testnet stack refuses `trades-snapshot`. Credits settle through dcl-one's own CreditsManager on Amoy with mock card top-ups (the Shop refuses the shared upstream one); the stack signs them only when `.cache/dev/credits-signer.key` holds a key with that contract's signer role. Without `.cache/dev/relayer.key` the relay forwards to the .zone transactions API and refuses that manager itself (the published contract list doesn't carry it), so a credits purchase is a transaction the wallet pays gas for and in-app wallets can't buy with Credits on this profile. With a testnet-only key there, funded with Amoy POL, the relay admits the bundled list's `amoy` entry, which carries the manager, and the stack signs and pays every relayed transaction itself on Amoy only (capped at 200 gwei per gas, and at 100 free calls a day: approvals, cancels, anything that is no sale or credits spend, except `createOrder` on the legacy Marketplace contracts, which it refuses). The stack leaves `TRANSACTIONS_UPSTREAM_URL` unset. Elsewhere the key does little on Amoy, where the node knows no Decentraland MANA or store contracts: `/v1/payments/config` names it as `payTo` but answers disabled. Sales and credits purchases are bounded only per address, so a testnet stack refuses to start with a relayer key behind `FOUNDATION_DEV_PUBLIC_ORIGIN`: return it to loopback (`foundation-dev origin local`) or remove the key.
 - Never delete `.cache/dev` to fix a migration failure.
 - Keep `settings.json` with the database; without it startup refuses to create credentials.
 - Use Linux for exact `en_US.utf8` collation comparisons.
@@ -186,7 +186,7 @@ Status values:
 | Asset-bundle registry `asset-bundle-registry` (`/entities/{active,versions,status}`, `/worlds/{name}/manifest`, `/queues/status`). `EXPLORER_REGISTRY_METADATA_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Blank: the node answers from its own rows ([registry ADR](adr/2026-12-25-registry-local-reads.md)), with `ASSET_BUNDLES_DIR` set and `ABGEN_UPSTREAM_AB_CDN` or `ABGEN_RESULT_CDN` holding the conversions of its active entities, those synced from other nodes included |
 | Asset-bundle CDN `ab-cdn` (`/{key}`). `ABGEN_UPSTREAM_AB_CDN`. Status: mirror | `explore/src/api/ab_cdn.rs` | `@decentraland/apis` | Empty: every object comes from this node's cache and abgen (`config/src/explore.rs`). `AB_CDN_STORE_ON_REQUEST=false`: requests store nothing, for when the conversion job is the only publisher |
 | Satellite map JPEGs at `/satellite-maps/sections/{sx},{sy}/{version}/{level}/{x},{y}.jpg` and `/satellite-maps/manifest.json`. Status: locally published with upstream fallback | `explore/src/api/satellite_maps.rs` | `@decentraland/apis` | `SATELLITE_MAPS_PUBLISHED_DIR` serves retained Bevy captures and overlays local section versions on the manifest. With `AB_CDN_ENABLED` and `SATELLITE_MAPS_UPSTREAM_URL`, Catalyst also reads the upstream KTX2 tiles at their current section versions and caches converted JPEGs in `<AB_CDN_CACHE_DIR>/satellite-maps` under `SATELLITE_MAPS_CACHE_MAX_BYTES`. The map's base chunks are read at `/satellite-maps/base/{version}/{col},{row}.jpg` from the set the upstream manifest names, or, while it names none, from `SATELLITE_MAPS_BASE_SOURCE_URL` at the commit `SATELLITE_MAPS_BASE_SOURCE_VERSION` (the mirror posture sets both; island and journey set neither). See [publisher setup](../infra/containers/README.md#genesis-city-satellite-images). |
-| Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_UPSTREAM_REALM`, `BVIMPOSTERS_REALMS`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
+| Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/v{version}/{level}/{x},{y}.{key}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_REALMS`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
 | Marketplace trades `marketplace-api` (`/v1/trades`, `/v1/trades/{id}`). `TRADES_SYNC_UPSTREAM_URL`. Status: mirror | `services/catalyst/shop/src/market/trades.rs` | `@decentraland/apis` | The node becomes the system of record for trades and `TRADES_SYNC_UPSTREAM_URL` is blanked ([trades and relay cutover](#trades-and-relay-cutover)) |
 | Creator coupons `marketplace-api` (`/v3/catalog/unified?discounted=true&listingType=primary`: the coupons its discounted listings carry). `COUPONS_SYNC_UPSTREAM_URL`, the API's base (the path is appended), e.g. `https://marketplace-api.decentraland.org`; the import also needs `DATA_WRITES_ENABLED` and a `TRADE_RPC_URLS` entry for the coupon's chain. Each coupon is verified as `POST /v1/coupons` verifies one before it is stored, and only what its signature covers is stored. Status: opt-in, no posture or dev profile sets it | `services/catalyst/shop/src/coupons/sync.rs` | `@decentraland/apis` | Creators sign their coupons on this node and `COUPONS_SYNC_UPSTREAM_URL` is blanked |
 | Meta-transaction relay forward `transactions-api` (`/v1/transactions`), used when the relay has no signer of its own. `TRANSACTIONS_UPSTREAM_URL`; a Polygon mainnet relay (`COLLECTIONS_CHAIN_ID=137`) refuses to start with it. The `testnet` dev profile sets it when `.cache/dev/relayer.key` is absent or empty. Status: testnet only | `services/catalyst/shop/src/evm/` | `@decentraland/apis` | Mainnet relays sign with their own relayer ([trades and relay cutover](#trades-and-relay-cutover)); the testnet profile forwards until the testnet API retires |
@@ -409,7 +409,12 @@ or filter and the paths that selected it without building or running tests.
   looks for changed tests, adjacent tests named after the source and literal
   references from tests. It also knows about several cross-package file readers.
   It runs the selected project directly, including shop-core through Play.
-  Matching tests outside the mapped projects appear as separate checks.
+  Sites and Play resolve `@hud-host` and `@shop-host` to the Play host modules.
+  The UI components project includes component, gallery and review DOM tests.
+  Build contracts, consumer tests and gallery HUD tests need separate checks.
+  A selected file with only skipped cases stays pending. A missing result
+  fails the group. Matching tests outside the mapped projects appear as
+  separate checks.
   Use the package checks separately for generated files, types and other hosts.
 - Catalyst workspace Rust files select a library module or integration target.
   The runner builds and lists the selected target before running matching tests.
@@ -420,7 +425,12 @@ or filter and the paths that selected it without building or running tests.
   A root module, custom module path or test in another crate can require an
   explicit Cargo command. Supply the [test services](../README.md#test) when
   needed. A test may skip its service-dependent assertions without them.
+  The message router's `livekit_e2e` target enables the `livekit` feature and
+  stays pending before compilation when `MESSAGE_ROUTER_LIVEKIT_SERVER_BIN`
+  or `CATALYST_TEST_DATABASE_URL` is missing.
 - Python tooling selects a changed unittest module or its matching test file.
+  Each selected file runs separately and needs at least one passing test.
+  Empty files and files with only skipped cases stay pending.
 
 The selector is a first check. Transitive imports, computed paths, shared
 setup, schema changes and other workspaces need individual review. A path
@@ -428,8 +438,9 @@ without a focused selection is printed for a separate check. The runner reports
 each group as passed, pending or failed. A failure leaves the remaining groups
 free to run. The command returns a nonzero status after the last group if
 anything failed or still needs a separate check.
-Markdown documentation outside Sites content is skipped. A clean checkout
-has nothing to run.
+Markdown under Sites content and `apps/dcl-scene-cli/` needs a separate
+check because it can be a build input. Other Markdown is skipped. A clean
+checkout has nothing to run.
 
 An invocation selects at most 20 files or Rust filters. A Cargo target with
 more than 100 matching cases stops after listing. Narrow a large selection
@@ -478,8 +489,14 @@ Marking a draft ready still runs Development and Explorer. On the first
 ready event, Development can reuse the previous draft's Web checks for the
 same PR and merge commit. The previous Development run, its gate and every
 expected Web job and test step must have passed on the first attempt. CI gate
-links to that run when Web is skipped. A new merge commit, missing evidence,
-a fork or the `ci:macos` label keeps normal scheduling. Choose **Re-run all
+links to that run when Web is skipped. If the same draft also passed all
+three Linux backend shards and their provisioned checks, the ready run can
+reuse the backend step. Both Clippy passes can be reused only when the
+same draft also passed the Clippy job with each expected step present once
+and successful. The ready run still checks formatting, unused dependencies,
+the ENet pin and provisioned auth stress. CI gate links to the original run.
+A new merge commit, missing evidence, a fork or the `ci:macos` label keeps
+normal scheduling. Choose **Re-run all
 jobs** to run the checks again. Smoke and the other jobs keep their usual
 selection.
 
@@ -505,7 +522,23 @@ jobs compile through a compiler cache (`sccache` on the GitHub cache) that
 holds what that entry does not: the results of the workspace crates, of
 dependencies the entry lacks and of the separate `rusty_enet` workspace.
 Without a restore, without the tool, or when its server
-does not start, they compile as before. A PR that changes a build or dev-stack input gets a
+does not start, they compile as before.
+
+On GitHub-hosted Linux x64, a successful Rust test shard on the first attempt
+of a push to `main` can save its debug build and tracked source times. The
+key separates shards and four-hour UTC windows. It also covers the checkout
+and compiler paths, Nix flake, Cargo configuration, Catalyst workspace
+manifest and lockfile, schema, shared database and library inputs, and
+timestamp helper. The scheduled cache sweep keeps the newest entry per shard.
+A push looks up the key without downloading the build.
+
+Same-repository PRs outside the ready-for-review event can restore an exact
+match into a temporary directory. Only unchanged tracked files recover
+their recorded times. Cargo still checks freshness, builds changed targets
+and runs the normal test selection. A miss leaves the dependency cache in
+place. This cache is separate from the check for an already tested draft.
+
+A PR that changes a build or dev-stack input gets a
 notice to add the `ci:macos` label: Cargo manifests and lockfiles, build
 scripts, toolchain files, `.cargo`, `library/vendor/rusty_enet`, Nix,
 `infra/dev`, the Makefile, the dev tooling and

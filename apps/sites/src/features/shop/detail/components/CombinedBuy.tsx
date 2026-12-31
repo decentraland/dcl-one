@@ -23,6 +23,8 @@ import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { noteSpentCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { isSignatureDeclined } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { isPendingTxError, isRevertedTxError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
@@ -50,6 +52,7 @@ import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps
 import { buyMintWithCreditsAndMana, buyWithCreditsAndMana, manaSpenderFor, SaleCancelledError, splitTerms, type PurchaseTarget, type SplitDispatch } from "@dcl/one-ui/apps/shop/checkout/purchase/mana";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
+import { listingCheck, SellerStoppedError, type EarlierTry } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import { confirmIntent, intentProvider, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import {
   claimSplitHold,
@@ -84,7 +87,10 @@ import type { MixedPayment } from "@shop/payment/present";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
+import { stoppedText } from "../../checkout/stoppedText";
 import { manaNetworkOf } from "../../market/components/kit";
+import { findMinted, lookOf } from "../../market/lib/arrivals";
+import { confirmBought } from "../../market/lib/confirmed-sales";
 type CombinedPhase =
   | { kind: "review" }
   | { kind: "approve"; auth: ShopAuthorization }
@@ -92,7 +98,8 @@ type CombinedPhase =
   | { kind: "working"; sent?: boolean }
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
-  | { kind: "error"; message: string; held?: HeldItem };
+  /** `final`: trying again now meets the same (the listing ended), so only closing is offered. */
+  | { kind: "error"; message: string; held?: HeldItem; final?: boolean };
 
 /** Another item whose purchase holds this one back, as its record names it, and its page, where it can be checked again. */
 export type HeldItem = { name: string; href: string };
@@ -187,6 +194,9 @@ function nothingBought(message: string): string {
   return retry ? `${retry[1]} Nothing was bought. ${retry[2]}` : `${message} Nothing was bought.`;
 }
 
+/** Whether what stopped it can't change by trying again now: not a listing that only couldn't be read. */
+const overFor = (e: unknown): boolean => e instanceof SellerStoppedError && e.stop !== "unread";
+
 /** The split could not be recorded before leaving, so it was not sent. */
 class SplitNotRecorded extends Error {}
 
@@ -261,12 +271,15 @@ export function useCombinedBuy({
   offer,
   mixed,
   changed = false,
+  earlierTry,
 }: {
   line: CartAddInput;
   offer: PurchaseOffer | null;
   mixed: MixedPayment | null;
   /** The page has moved to another asset or listing since the buyer reviewed this one. */
   changed?: boolean;
+  /** Whether a try of this item with Credits alone or MANA alone may have been sent, its result unknown. */
+  earlierTry?: EarlierTry;
 }): CombinedBuyRun {
   const wallet = useShopWallet();
   const services = useShopServices();
@@ -274,12 +287,21 @@ export function useCombinedBuy({
   // A finished purchase spent MANA and Credits: the balances and the buyer's lists are read again, as the checkout does
   // after its own purchases. The item's page reads itself again once the dialog is gone (BuyModal's `onSent`), and once more
   // here when the purchase is only found done after that.
-  const finished = () => {
+  // `hash`: the sale's, when this dialog sent it. Of one found done, what it bought may have been sold since.
+  // `creditId`: the credit it spent, no longer shown as on hold.
+  const finished = (buyer: string | null, hash: string | null, creditId: string | null) => {
+    if (buyer && creditId) noteSpentCredits(pageLocalStorage(), buyer, [creditId]);
     invalidateAfterPurchase(qc);
+    const { chainId, contract, token } = line.asset;
+    if (buyer && token.kind === "item" && confirmBought({ kind: "copies", contractAddress: contract, itemId: token.itemId, copies: 1 }, buyer, chainId) && hash) {
+      void findMinted(services.reader, [{ contractAddress: contract, itemId: token.itemId, look: lookOf(line.display) }], hash, buyer, chainId);
+    }
     if (!mounted.current) invalidateShopQueries();
   };
   const [phase, setPhase] = useState<CombinedPhase>({ kind: "review" });
   const guard = useRef(createSpendGuard());
+  /** The attempt this dialog last sent. */
+  const sentHere = useRef<string | null>(null);
   // The terms `start` agreed: kept in a ref for the purchase that runs on, and in state for the screen that shows them.
   const terms = useRef<Terms | null>(null);
   const [agreed, setAgreed] = useState<MixedPayment | null>(null);
@@ -461,6 +483,9 @@ export function useCombinedBuy({
     return purchaseTargetFor(outcome.resolved);
   }
 
+  /** Whether the listing `target` buys still stands, read right before each request; none for a mint from the store. */
+  const standing = (ctx: RailContext, target: PurchaseTarget) => (target.kind === "trade" ? listingCheck(ctx, manaSpenderFor("combined", target).chainId, [target.trade], target.coupon ? [target.coupon] : [], earlierTry) : undefined);
+
   async function start() {
     if (busy) return;
     // This press's token: the one before (if any) is revoked.
@@ -520,12 +545,14 @@ export function useCombinedBuy({
       // Ready only with no recorded approval that may still run: an allowance another grant covers does not retire one.
       const allowed = await exactAllowanceReady(auth, ctx.buyer, agreedTerms.mixed.manaWei, ctx.reader);
       if (!allowed && needsApprovalStep(ctx.walletKind, false)) {
+        // No step asks for an approval that can buy nothing.
+        await standing(ctx, target)?.();
         setPhase({ kind: "approve", auth });
         return;
       }
       await pay(ctx, agreedTerms, target);
     } catch (e) {
-      setPhase({ kind: "error", message: friendlyError(e, FALLBACK, { sale: true }) });
+      setPhase({ kind: "error", message: e instanceof SellerStoppedError ? stoppedText(e) : friendlyError(e, FALLBACK, { sale: true }), final: overFor(e) });
     }
   }
 
@@ -597,7 +624,7 @@ export function useCombinedBuy({
         return;
       }
       try {
-        await payHeld({ ...ctx, grantLockHeld: true, review: liveWhile(ctx.review, stillAgreed(agreedTerms)) }, agreedTerms, target, claim.attempt);
+        await payHeld({ ...ctx, grantLockHeld: true, review: liveWhile(ctx.review, stillAgreed(agreedTerms)) }, agreedTerms, target, claim.attempt, held !== undefined);
       } finally {
         claim.release();
       }
@@ -606,8 +633,14 @@ export function useCombinedBuy({
     }
   }
 
-  async function payHeld(ctx: RailContext, { mixed }: Terms, target: PurchaseTarget, attempt: string) {
+  /** `approved`: this dialog's own approval of the MANA came before it. */
+  async function payHeld(payer: RailContext, { mixed }: Terms, target: PurchaseTarget, attempt: string, approved: boolean) {
+    sentHere.current = attempt;
     let creditId: string | null = null;
+    // Read before the credit is issued, so a listing that ended holds none, and again before each request after.
+    const stands = standing(payer, target);
+    const check: RailContext["check"] = stands && ((sent) => stands(sent ?? (approved ? "authorized" : undefined), creditId !== null));
+    const ctx: RailContext = check ? { ...payer, check } : payer;
     let creditExpiresAt: number | null = null;
     let sentHash: string | null = null;
     let sentChain: number | null = null;
@@ -646,7 +679,7 @@ export function useCombinedBuy({
       setSent(null);
       if (settled.kind === "spent") {
         setPhase({ kind: "success", txHash: settled.txHash });
-        finished();
+        finished(ctx.buyer, settled.txHash, record.creditId);
       } else setPhase({ kind: "error", message: SPENT_ELSEWHERE });
       return true;
     };
@@ -658,6 +691,7 @@ export function useCombinedBuy({
       const price = target.kind === "trade" ? tradeManaPrice(target.trade, target.coupon) : BigInt(target.mint.item.priceWei);
       if (price === null) throw new Error("This listing is priced in USD, so it can't be paid with Credits and MANA together.");
       const item = line.asset.token.kind === "item" ? { contractAddress: line.asset.contract, itemId: line.asset.token.itemId } : undefined;
+      await check?.();
       // Still the purchase the buyer reviewed and agreed, after the reads and the approval before it: else no credit is asked for.
       if (!ctx.review.live()) throw new SaleCancelledError();
       // The whole price is what the node checks against its quote; the credit it signs is for the Credits part alone.
@@ -763,6 +797,8 @@ export function useCombinedBuy({
       const message =
         e instanceof SplitNotRecorded
           ? NOT_RECORDED
+          : e instanceof SellerStoppedError
+            ? stoppedText(e)
           : e instanceof SaleCancelledError
             ? e.message
             : e instanceof GrantNotRecordedError ||
@@ -788,7 +824,7 @@ export function useCombinedBuy({
         setPhase({ kind: "pending" });
         return;
       }
-      setPhase({ kind: "error", message });
+      setPhase({ kind: "error", message, final: overFor(e) });
     }
   }
 
@@ -843,7 +879,7 @@ export function useCombinedBuy({
     setSent(null);
     if (settled.kind === "spent") {
       setPhase({ kind: "success", txHash: settled.txHash });
-      finished();
+      finished(account, sentHere.current !== null && sentHere.current === record.attempt ? settled.txHash : null, record.creditId);
     } else if (settled.kind === "elsewhere") {
       // Its credit paid for something else: nothing was bought here, and there is no credit left to give back.
       setPhase({ kind: "error", message: SPENT_ELSEWHERE });
@@ -898,6 +934,7 @@ export function useCombinedBuy({
           fetchImpl: ctx.fetchImpl,
           locks: ctx.locks,
           grantLockHeld: release !== null,
+          check: standing(ctx, target),
           // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's lock:
           // a dialog closed or terms changed meanwhile leave no grant, and neither does a hold of this item by another
           // purchase, nor another item's split that may still spend the allowance (this approve would set it from under it).
@@ -911,6 +948,8 @@ export function useCombinedBuy({
         });
       } catch (e) {
         release?.();
+        // There is nothing left to approve for: the purchase ends with that reason.
+        if (e instanceof SellerStoppedError && mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: stoppedText(e), final: overFor(e) });
         throw e instanceof ReviewEndedError && heldBack ? new GrantCancelledError(heldBack) : e;
       }
       if (release) handedGrant.current = heldGrant(release, grantName, agreedTerms);

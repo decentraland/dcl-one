@@ -11,6 +11,18 @@ use ipfs::IpfsAssetServer;
 
 use crate::update_world::gltf_container::scene_gltf_loader_settings;
 
+/// A failed file load, distinct from an unknown name in a loaded glTF.
+#[derive(Debug)]
+pub(crate) struct GltfLoadFailed;
+
+impl std::fmt::Display for GltfLoadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("failed to load gltf for mesh")
+    }
+}
+
+impl std::error::Error for GltfLoadFailed {}
+
 #[derive(SystemParam)]
 pub struct GltfResolver<'w, 's> {
     prev_pending_gltfs: Local<'s, HashMap<String, Handle<Gltf>>>,
@@ -33,7 +45,7 @@ impl GltfResolver<'_, '_> {
         match self.settled_gltf(gltf_src, scene_hash) {
             None => Ok(None),
             Some((h_gltf, true)) => Ok(Some(h_gltf)),
-            Some((_, false)) => Err(anyhow!("failed to load gltf for mesh")),
+            Some((_, false)) => Err(GltfLoadFailed.into()),
         }
     }
 

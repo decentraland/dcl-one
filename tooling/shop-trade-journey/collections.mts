@@ -16,33 +16,27 @@ import { privateKeyToAccount } from "viem/accounts";
 import { leaked, openActor, signIn, type Actor } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
-import { addsItem, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
+import { creatorCollections } from "./lib/creator.mts";
+import { addsItem, seedModel, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
-import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
+import { amountFrom, clientAt, fundsOf, loopbackAnvil, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
 import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { modeOf, tooDear } from "./lib/mode.mts";
 import { AMOY } from "./lib/places.mts";
-import { maskAddresses, outcome, plainError, spendOf, type Part, type RunRecord } from "./lib/report.mts";
+import { maskAddresses, outcome, plainError, spendOf, totalGas, type Part, type RunRecord } from "./lib/report.mts";
 import { seesMana } from "./lib/stage.mts";
 import { either, letsSpendMana, opensSales, publishes, sellsNew } from "./lib/stops.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom } from "./lib/wallet.mts";
 
-const COLLECTIONS: NewCollection[] = [
-  // One to buy, one that nobody sells yet, and one dear enough for a discount to show in whole Credits.
-  { name: "E2E Hats", items: [{ name: "Hat on sale", credits: 1 }, { name: "Hat not on sale" }, { name: "Hat for discounts", credits: 10 }] },
-  // The Shop is never let to sell its items: a use case starts there.
-  { name: "E2E Hats Kept", items: [{ name: "Hat never on sale" }] },
-];
 /** What publishing an item costs on the testnet, in MANA, and the most that this lets the site take for one. */
 const FEE = 1;
 const MOST_FEE = 1.1;
 /** What the relay needs to pay for a publication, in POL, with some to spare. */
 const RELAY_POL = 0.6;
 const CREATOR = "Creator";
-const MODEL = new URL("../creators-e2e/fixtures/files/hat.glb", import.meta.url);
 
 type Setup = { site: Site; amoy: ChainClient; rpc?: string; keys: { treasury: Hex; creator: Hex }; email: string; maxPol: number; gas: boolean; runs: string };
 type Next = { name: string; part: Part; actor?: string; run: (s: StepTools) => Promise<string>; /** In order; without gas, the first of them ends the run. */ asks?: Stops[]; maybe?: Stops };
@@ -92,7 +86,7 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
             await page.getByTestId("item-row").or(page.getByTestId("collection-empty")).first().waitFor({ timeout: 60_000 });
             if (await rowOf(page, item.name).count()) continue;
             if (it.status !== "draft") throw new Error(`“${item.name}” is missing, and the collection is ${it.status} already`);
-            await addsItem(page, item, readFileSync(MODEL), s);
+            await addsItem(page, item, readFileSync(seedModel(item)), s);
             added.push(item.name);
           }
           return `${made ? "It is a new draft" : it.status === "draft" ? "It is a draft" : `It is ${it.status.replaceAll("_", " ")}`}${added.length ? `, now with ${added.map((n) => `“${n}”`).join(", ")}` : ", with all its items"}`;
@@ -200,7 +194,7 @@ const funds = (o: Setup, address: Hex, needs: bigint): Next => ({
   name: "The creator can pay the fee", part: "given", actor: "Treasury",
   async run(s) {
     const plan = planTopUps([{ to: address, name: "The creator", funds: await fundsOf(o.amoy, address), needs }], { gas: 0n, mana: 0n });
-    if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc);
+    if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.dispatched(hash, "the treasury"), o.rpc);
     return `It holds ${formatEther((await fundsOf(o.amoy, address)).mana)} MANA`;
   },
 });
@@ -216,6 +210,19 @@ async function isApproved(amoy: ChainClient, contract: string | undefined, creat
   if (owner.toLowerCase() !== creator.toLowerCase()) throw new Error("its contract says that it is someone else's");
   if (!approved) throw new Error("its contract says that it isn't approved");
   return `Its contract is ${contract}`;
+}
+
+export async function runCollections<T>(collections: readonly T[], gas: boolean, make: (wanted: T) => Promise<RunRecord>) {
+  if (!gas) return Promise.all(collections.map(wanted => make(wanted)));
+  const runs: RunRecord[] = [];
+  for (const wanted of collections) {
+    const run = await make(wanted);
+    if (run.late) throw new Error("Check the last collection before continuing. " + maskAddresses(run.late));
+    if (!run.spend || !Number.isFinite(totalGas(run.spend)))
+      throw new Error("Collection cost unknown. Check the last run before starting another collection.");
+    runs.push(run);
+  }
+  return runs;
 }
 
 async function main(): Promise<boolean> {
@@ -237,28 +244,34 @@ async function main(): Promise<boolean> {
     site: await checkSite(remoteOrigin(env.E2E_REMOTE_ORIGIN)),
   };
   console.log(`${o.site.origin} at ${o.site.commit.slice(0, 10)}, settling on Amoy. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
-  const runs: RunRecord[] = [];
-  if (!gas) runs.push(...(await Promise.all(COLLECTIONS.map((wanted) => makes(o, wanted)))));
-  else for (const wanted of COLLECTIONS) {
+  const local = env.E2E_LOCAL_SHOP === "1";
+  if (local && (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(o.site.origin).hostname) ||
+      !await loopbackAnvil(o.amoy, AMOY.chain.id)))
+    throw new Error("The local collections need the loopback Shop and its Amoy fork");
+  const collections = creatorCollections(local);
+  const runs = await runCollections(collections, gas, async wanted => {
+    if (!gas) return makes(o, wanted);
     const left = o.site.payTo ? Number(formatEther(await o.amoy.getBalance({ address: o.site.payTo }))) : Infinity;
     if (left < RELAY_POL) throw new Error(`the relay has ${left.toFixed(3)} POL left, and this starts nothing with it under ${RELAY_POL}`);
     const dear = tooDear(await gweiNow(AMOY.chain.id, o.amoy), maxGwei);
     if (dear) throw new Error(dear);
-    runs.push(await makes(o, wanted));
-  }
+    return makes(o, wanted);
+  });
   return runs.every((r) => ["passed", "held", "blocked"].includes(outcome(r)));
 }
 
-process.on("unhandledRejection", (e) => {
-  console.error(`\nA promise that nobody waited for failed: ${maskAddresses(plainError(e))}`);
-  process.exitCode = 1;
-});
-main().then(
-  (ok) => {
-    if (!ok) process.exitCode = 1;
-  },
-  (e: unknown) => {
-    console.error(`\n${maskAddresses(plainError(e))}`);
+if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.on("unhandledRejection", (e) => {
+    console.error(`\nA promise that nobody waited for failed: ${maskAddresses(plainError(e))}`);
     process.exitCode = 1;
-  },
-);
+  });
+  main().then(
+    (ok) => {
+      if (!ok) process.exitCode = 1;
+    },
+    (e: unknown) => {
+      console.error(`\n${maskAddresses(plainError(e))}`);
+      process.exitCode = 1;
+    },
+  );
+}

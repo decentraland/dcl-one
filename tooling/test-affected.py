@@ -15,6 +15,8 @@ SITES = "apps/sites"
 PLAY = "apps/bevy-explorer/src/play"
 UI = "library/ui"
 CATALYST = "services/catalyst"
+LIVEKIT_TEST = CATALYST + "/message-router/tests/livekit_e2e.rs"
+LIVEKIT_ENV = ("MESSAGE_ROUTER_LIVEKIT_SERVER_BIN", "CATALYST_TEST_DATABASE_URL")
 MAX_FILES = 20
 MAX_RUST_TESTS = 100
 JS_TEST = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
@@ -24,6 +26,7 @@ ALIASES = {
     "@web-core": "library/web-core", "@play": PLAY, "@hud": UI + "/apps/hud",
     "@explorer-core": "library/explorer-core", "@catalyst-api": "library/catalyst-api",
 }
+HOST_ALIASES = {"@hud-host": PLAY + "/host.ts", "@shop-host": PLAY + "/shopHost.ts"}
 # These tests construct paths and read sources without importing them.
 READERS = {
     "services/catalyst/shop/src/reported.rs": "library/shop/checkout/lib/reportedText.test.ts",
@@ -66,6 +69,15 @@ def web_project(path):
         return PLAY, "web-core"
     if path.startswith(("library/explorer-core/", UI + "/apps/hud/")):
         return PLAY, "play-shared"
+    if path.startswith((UI + "/test/", UI + "/gallery/test/")):
+        if path.startswith((UI + "/test/consumer/", UI + "/gallery/test/hud/")):
+            return None
+        if path.startswith(UI + "/test/") and path.endswith(".build.test.ts"):
+            return None
+        if path.endswith((".test.ts", ".test.tsx")):
+            return UI, "components"
+    if path.startswith(UI + "/figma/review/test/") and path.endswith(".dom.test.tsx"):
+        return UI, "components"
     if path.startswith(UI + "/components/") and JS_TEST.search(path) and not path.endswith(".test.tsx"):
         return None
     if path.startswith((UI + "/components/", UI + "/apps/", UI + "/foundations/")):
@@ -80,7 +92,12 @@ def module_name(path):
 def references(test, source):
     """Literal imports, mocks and file paths. Computed paths need explicit coverage."""
     for name in re.findall(r"""["'`]([^"'\s`]+)["'`]""", source):
-        if name.startswith("@"):
+        if name in HOST_ALIASES:
+            # Play and Sites use these hosts. The UI gallery and react-web supply their own.
+            project = web_project(test)
+            if project and project[0] in (PLAY, SITES):
+                yield module_name(HOST_ALIASES[name])
+        elif name.startswith("@"):
             for alias, directory in ALIASES.items():
                 if name == alias or name.startswith(alias + "/"):
                     yield module_name(directory + name[len(alias):])
@@ -129,7 +146,9 @@ def rust_target(path):
             continue
         parts = file.relative_to(crate).with_suffix("").parts
         cwd, options = str(crate), ()
-        if cwd == CATALYST:
+        if path == LIVEKIT_TEST:
+            options = ("--features", "livekit")
+        elif cwd == CATALYST:
             options = ("--features", "test-support")
         elif cwd.startswith(("library/dcl-", "apps/dcl-scene-cli")):
             # External workspace members use the toolchain pinned at the workspace root.
@@ -166,7 +185,7 @@ def select(paths):
             sources.add(path)
         if (rust or os.getenv("FILES")) and path not in files:
             pending.add(path)
-        elif path.endswith(".md") and not path.startswith(SITES + "/content/"):
+        elif path.endswith(".md") and not path.startswith((SITES + "/content/", "apps/dcl-scene-cli/")):
             continue
         elif path.startswith("tooling/") and path.endswith(".py"):
             name = Path(path).stem.replace("-", "_").removeprefix("test_")
@@ -184,9 +203,9 @@ def select(paths):
                 jobs["rust", crate, flags][name].add(path)
             else:
                 pending.add(path)
-        elif (web_project(path) or path == UI + "/index.ts" or path.startswith("library/catalyst-api/")) and not re.search(
-                r"(^|/)(?:test-setup|setup|vitest\.config|vite\.config)\.", path):
-            sources.add(path)
+        elif web_project(path) or path == UI + "/index.ts" or path.startswith("library/catalyst-api/"):
+            if JS_TEST.search(path) or not re.search(r"(^|/)(?:test-setup|setup|vitest\.config|vite\.config)\.", path):
+                sources.add(path)
             pending.add(path)
         else:
             pending.add(path)
@@ -202,13 +221,49 @@ def select(paths):
     return jobs, pending
 
 
-def run_web(cwd, target, selection):
+def unittest_file(path):
+    """Run one module in its own interpreter so a passing sibling cannot mask skips."""
+    import unittest
+
+    class Result(unittest.TextTestResult):
+        passed = False
+
+        def addSuccess(self, test):
+            self.passed = True
+            super().addSuccess(test)
+
+    runner = unittest.TextTestRunner(resultclass=Result)
+    result = unittest.main(module=None, argv=["unittest", path], testRunner=runner, exit=False).result
+    if not result.wasSuccessful():
+        return 1
+    return 0 if result.passed else 2
+
+
+def run_python(selection, pending):
+    env = os.environ.copy()
+    search = [str(Path("tooling/tests").resolve()), str(Path.cwd())]
+    if env.get("PYTHONPATH"):
+        search.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(search)
+    failed = []
+    for path in sorted(selection):
+        result = subprocess.run([sys.executable, __file__, "--unittest", path], env=env)
+        if result.returncode == 2:
+            pending.add(f"{path} (no passing Python tests)")
+        elif result.returncode:
+            failed.append(path)
+    if failed:
+        raise ValueError("Python tests failed in " + ", ".join(failed))
+
+
+def run_web(cwd, target, selection, pending):
     runner = Path(cwd, "node_modules/vitest/vitest.mjs")
     if not runner.is_file():
         raise ValueError(f"Install dependencies with pnpm --dir {cwd} install --frozen-lockfile")
     if cwd == PLAY:
         subprocess.run(["node", "scripts/check-generated.mts"], cwd=cwd, check=True)
-    files = [str(Path(f).resolve()) for f in sorted(selection)]
+    requested = {Path(f).resolve(): f for f in sorted(selection)}
+    files = [str(path) for path in requested]
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp, "results.json")
         subprocess.run(["node", str(runner.resolve()), "run", "--project", target, "--maxWorkers=2",
@@ -216,16 +271,24 @@ def run_web(cwd, target, selection):
                        cwd=cwd, check=True)
         try:
             results = json.loads(report.read_text(encoding="utf-8"))["testResults"]
-            ran = {Path(r["name"]).resolve() for r in results
-                   if any(case["status"] == "passed" for case in r["assertionResults"])}
+            statuses = {Path(r["name"]).resolve(): {case["status"] for case in r["assertionResults"]}
+                        for r in results}
         except (KeyError, TypeError) as error:
             raise ValueError(f"Invalid Vitest report for {target}") from error
-        missing = set(map(Path, files)) - ran
-        if missing:
-            raise ValueError("No passing cases in " + ", ".join(sorted(map(str, missing))))
+        for path, name in requested.items():
+            cases = statuses.get(path)
+            if cases and cases <= {"pending", "skipped", "todo", "disabled"}:
+                pending.add(f"{name} (all Vitest cases skipped)")
+            elif not cases or "passed" not in cases:
+                raise ValueError(f"No passing cases in {name}")
 
 
 def run_rust(cwd, target, selection, pending):
+    if LIVEKIT_TEST in selection.get("", ()):
+        missing = [key for key in LIVEKIT_ENV if not os.getenv(key, "").strip()]
+        if missing:
+            pending.add(f"{LIVEKIT_TEST} (requires {', '.join(missing)})")
+            return
     cmd = ["cargo", "test", "--locked", "-j", "2", *target, "--"]
     filters = sorted(filter(None, selection))
     env = dict(os.environ)
@@ -295,14 +358,9 @@ def main():
         try:
             sys.stdout.flush()
             if kind == "python":
-                env = os.environ.copy()
-                search = [str(Path("tooling/tests").resolve())]
-                if env.get("PYTHONPATH"):
-                    search.append(env["PYTHONPATH"])
-                env["PYTHONPATH"] = os.pathsep.join(search)
-                subprocess.run([sys.executable, "-m", "unittest", *sorted(selected)], env=env, check=True)
+                run_python(selected, unresolved)
             elif kind == "web":
-                run_web(cwd, target, selected)
+                run_web(cwd, target, selected, unresolved)
             else:
                 run_rust(cwd, target, selected, unresolved)
             result = "pending" if unresolved else "passed"
@@ -323,6 +381,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--unittest":
+        sys.exit(unittest_file(sys.argv[2]))
     try:
         sys.exit(main())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

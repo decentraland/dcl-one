@@ -498,7 +498,7 @@ pub async fn post_action(
             }
         },
     };
-    let Some(chain) = state.venues.chain(chain_id).cloned() else {
+    let Some(chain) = state.venues.market_chain(chain_id).cloned() else {
         return error(
             StatusCode::BAD_REQUEST,
             "Bad Request",

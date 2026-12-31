@@ -737,6 +737,82 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  it('should draw only the highest of the water stacked in one hollow', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    const [{ level }] = session.getState().water;
+    await session.perform({ type: 'setWater', id: 'pond', level: level - 0.5 });
+    const drawn = () =>
+      srcsMatching(/water-/).map(src => /water-(.*)\./.exec(src)![1].split('.')[0]);
+    expect(drawn()).toEqual(['pond']);
+    // The hollow filled higher than the water in it.
+    await placeWater(session, 8, 8);
+    expect(drawn()).toEqual(['pond-2']);
+    expect(session.getState().water).toMatchObject([
+      { id: 'pond', empty: true, covered: true },
+      { id: 'pond-2', empty: false, covered: false },
+    ]);
+    // Lowered under the first, it goes and the first is back.
+    await session.perform({ type: 'setWater', id: 'pond-2', level: level - 0.7 });
+    expect(drawn()).toEqual(['pond']);
+    await session.perform({ type: 'setWater', id: 'pond-2', level });
+    expect(drawn()).toEqual(['pond-2']);
+    await session.perform({ type: 'removeWater', id: 'pond-2' });
+    expect(drawn()).toEqual(['pond']);
+    expect(session.getState().water).toMatchObject([{ id: 'pond', empty: false, covered: false }]);
+    session.dispose();
+  });
+
+  it("should count each water model's materials, also those read from the scene", async () => {
+    const session = await start();
+    const settled = async (s: typeof session) => {
+      let last = -1;
+      await until(() => {
+        const before = last;
+        last = s.getState().materials;
+        return last > 0 && last === before;
+      });
+      return last;
+    };
+    const dry = await settled(session);
+    // Open water: the water, its ripples, and the still strip along the border.
+    await placeWater(session, 8, 8);
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await stroke(session, 3, 3, 100);
+    await until(() => session.getState().materials === dry + 3);
+    session.dispose();
+    const again = await start();
+    await until(() => again.getState().materials === dry + 3);
+    again.dispose();
+  });
+
+  it("should count each drawn body's depth image in the texture total", async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    let plain = 0;
+    await until(() => {
+      const before = plain;
+      plain = session.getState().textures;
+      return plain > 0 && plain === before;
+    });
+    await session.perform({
+      type: 'setWater',
+      id: 'pond',
+      depth: { shallow: [0.4, 0.9, 0.8, 0.1], deep: [0, 0.3, 0.5, 0.7], range: 2 },
+    });
+    // The totals follow a change to the ground.
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await stroke(session, 3, 3, 100);
+    await until(() => session.getState().textures === plain + 1);
+    session.dispose();
+  });
+
   it('should cover open ground with water up to the scene edge', async () => {
     const session = await start();
     await session.perform({ type: 'setMode', mode: 'water' });
@@ -882,6 +958,127 @@ describe('the terrain session with model previews', () => {
     expect(field.sample(body.x, body.z)).toBeLessThan(body.level);
     expect(srcsMatching(/water-sea/)).toHaveLength(1);
   };
+
+  it('should not bring covered water back with a stroke queued behind the water over it', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    const [{ level }] = session.getState().water;
+    await session.perform({ type: 'setWater', id: 'pond', level: level - 0.5 });
+    // A save is running: the click that fills the hollow higher waits, then a stroke behind it.
+    const held = holdSave();
+    const running = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    pointer('up', 8, 8);
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    pointer('move', 14, 14);
+    pointer('down', 14, 14);
+    await new Promise(r => setTimeout(r, 100));
+    pointer('up', 14, 14);
+    held.release();
+    await running;
+    await session.settled!();
+    expect(session.getState().water).toMatchObject([
+      { id: 'pond', empty: true, covered: true },
+      { id: 'pond-2', empty: false, covered: false },
+    ]);
+    expect(srcsMatching(/water-/)).toEqual([expect.stringMatching(/water-pond-2\./)]);
+    session.dispose();
+  });
+
+  /** A pond in a hollow, and the water files of each commit made from then on. */
+  const startWithPond = async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    const first = dataLayer.importAsset.mock.calls.length;
+    const pondFiles = () =>
+      dataLayer.importAsset.mock.calls
+        .slice(first)
+        .map(([{ content }]) => [...content.keys()].filter((p: string) => /water-pond/.test(p)));
+    return { session, pondFiles };
+  };
+
+  /** Raise a little ground without waiting for its save. */
+  const raiseSpot = async (x: number, z: number, ms: number) => {
+    pointer('move', x, z);
+    pointer('down', x, z);
+    await new Promise(r => setTimeout(r, ms));
+    pointer('up', x, z);
+  };
+
+  it('should save a queued stroke with the water of its own ground, not of the next stroke', async () => {
+    const { session, pondFiles } = await startWithPond();
+    const [point] = settings().water;
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    const held = holdSave();
+    const running = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 1, strength: 1 } });
+    await raiseSpot(14, 14, 100);
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 2, strength: 1 } });
+    await raiseSpot(point.x, point.z, 1000);
+    held.release();
+    await running;
+    await session.settled!();
+    // The second stroke moved the pond's point, and only that stroke changed its shape.
+    const [moved] = settings().water;
+    expect([moved.x, moved.z]).not.toEqual([point.x, point.z]);
+    expect(pondFiles().map(paths => paths.length)).toEqual([0, 0, 1]);
+    session.dispose();
+  });
+
+  it('should keep the water raised with the whole ground when a stroke waited behind it', async () => {
+    const { session, pondFiles } = await startWithPond();
+    const [{ level }] = settings().water;
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    const held = holdSave();
+    const running = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    const raised = session.perform({ type: 'raiseBase', amount: 2, moveItems: false });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 1, strength: 1 } });
+    await raiseSpot(14, 14, 100);
+    held.release();
+    await Promise.all([running, raised]);
+    await session.settled!();
+    expect(settings().water[0].level).toBeCloseTo(level + 2);
+    // The raise saved the pond; the stroke away from it has nothing to change there.
+    expect(pondFiles().map(paths => paths.length)).toEqual([0, 1, 0]);
+    session.dispose();
+  });
+
+  it('should show the totals of the last count when an earlier one ends after it', async () => {
+    const first = await start();
+    await until(() => first.getState().materials > 0);
+    const dry = first.getState().materials;
+    await placeWater(first, 8, 8);
+    first.dispose();
+    // The count made on opening waits for the water's file while the water is removed.
+    let release = () => {};
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const read = dataLayer.getFile.getMockImplementation()!;
+    let reading = false;
+    dataLayer.getFile.mockImplementation(async (req: { path: string }) => {
+      const file = await read(req);
+      if (/water-sea.*\.glb$/.test(req.path)) {
+        reading = true;
+        await gate;
+      }
+      return file;
+    });
+    const session = await reopen();
+    await until(() => reading);
+    await session.perform({ type: 'removeWater', id: 'sea' });
+    await until(() => session.getState().materials === dry);
+    release();
+    await new Promise(r => setTimeout(r, 50));
+    expect(session.getState().materials).toBe(dry);
+    session.dispose();
+  });
 
   it('should keep the sea when a layer cover lifts the ground over its point', async () => {
     const session = await start();
