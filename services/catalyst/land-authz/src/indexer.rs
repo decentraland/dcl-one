@@ -4,7 +4,7 @@
 //! same transaction (a `kill -9` between passes re-fetches at most one range
 //! and `ON CONFLICT DO NOTHING` drops the duplicates; a stored event that
 //! differs from the answer is deleted first, and one the answer leaves out
-//! only when its block's `logsBloom` rules it out), a bounded number of
+//! only when its block rules it out), a bounded number of
 //! log, header and repair requests per pass (a full replay is many passes,
 //! each leaving a durable `last_block`), then the fold of the touched keys
 //! into `token_right` / `estate_land` / `account_right` and, only when the
@@ -977,14 +977,48 @@ WHERE block_number BETWEEN $3 AND $6 AND (block_number, log_index, kind) > ($3, 
       SELECT 1 FROM UNNEST($7::bigint[], $8::int[]) AS log(b, i) WHERE log.b = block_number AND log.i = log_index)
 ORDER BY block_number, log_index, kind LIMIT $9";
 
+/// Every log of the block of `header`, asked for by its hash, or `None` for an
+/// answer that is not all of them: a block's logs are numbered from zero and
+/// make up its `bloom`.
+async fn whole_block(
+    rpc: &Rpc<'_>,
+    header: &BlockHeader,
+    bloom: &Bloom,
+) -> Result<Option<Vec<RpcLog>>, RpcError> {
+    let filter = json!([{ "blockHash": header.hash }]);
+    let mut answer = rpc.call("eth_getLogs", filter).await?;
+    let Ok(mut logs) = serde_json::from_value::<Vec<RpcLog>>(answer["result"].take()) else {
+        return Ok(None);
+    };
+    logs.sort_by_key(|log| hex_to_i64(&log.log_index));
+    let mut held = Bloom::ZERO;
+    for (index, log) in (0..).zip(&logs) {
+        let of_block = log
+            .block_hash
+            .as_ref()
+            .is_some_and(|hash| hash.eq_ignore_ascii_case(&header.hash));
+        let topics: Result<Vec<B256>, _> = log.topics.iter().map(|t| t.parse()).collect();
+        let (Ok(address), Ok(topics)) = (log.address.parse::<Address>(), topics) else {
+            return Ok(None);
+        };
+        if !of_block || hex_to_i64(&log.log_index) != Some(index) {
+            return Ok(None);
+        }
+        held.accrue_raw_log(address, &topics);
+    }
+    Ok((held == *bloom).then_some(logs))
+}
+
 /// Checks the stored events of blocks `[from, end]` that `logs`, the answer
 /// for them, has no log for. An endpoint may leave out logs it no longer
 /// keeps, so a missing log alone is no reason to drop an event: its block's
-/// header has to rule it out ([`Unanswered::ruled_out`]). The header of `end`
+/// header has to rule it out ([`Unanswered::ruled_out`]), and where that one
+/// cannot, every log of the block ([`whole_block`]). The header of `end`
 /// comes in the same batch, which one node answers, and must be the one the
 /// range was verified with. An event that is not ruled out is an error that
-/// names it. Batches past `allowance` are not sent: the block to end a
-/// smaller range at is answered instead.
+/// names it. Requests past `allowance` are not sent: the block to end a
+/// smaller range at is answered instead. The first block of the range is
+/// checked whatever it takes, or a small allowance would never pass it.
 async fn check_unanswered(
     state: &LandAuthzState,
     rpc: &Rpc<'_>,
@@ -1004,9 +1038,21 @@ async fn check_unanswered(
             served.insert((block, log.address.to_ascii_lowercase()));
         }
     }
+    let walked = |log: &RpcLog| {
+        [&settings.land_registry, &settings.estate_registry]
+            .iter()
+            .any(|registry| registry.eq_ignore_ascii_case(&log.address))
+            && log
+                .topics
+                .first()
+                .is_some_and(|first| ALL_TOPICS.iter().any(|t| t.eq_ignore_ascii_case(first)))
+            && kept_log(log, &settings.estate_registry)
+    };
     // A page and the header of `end` fill one batch.
     let page = HEADER_BATCH - 1;
     let mut after = (row_block(from), -1, String::new());
+    // The last block whose logs were read whole.
+    let mut whole = None;
     loop {
         let rows: Vec<Unanswered> = sqlx::query_as(UNANSWERED_SQL)
             .bind(&settings.land_registry)
@@ -1023,10 +1069,10 @@ async fn check_unanswered(
         let Some(first) = rows.first() else {
             return Ok(None);
         };
-        if allowance == 0 {
-            // Every row below this one is ruled out. A single block needs
-            // one batch at most.
-            return Ok(Some(from.max(first.block_number.unsigned_abs() - 1)));
+        // Every row below a block that has to wait is ruled out.
+        let first = first.block_number.unsigned_abs();
+        if allowance == 0 && first > from {
+            return Ok(Some(first - 1));
         }
         let mut numbers: Vec<u64> = rows
             .iter()
@@ -1034,7 +1080,7 @@ async fn check_unanswered(
             .chain([end.number])
             .collect();
         numbers.dedup();
-        allowance -= 1;
+        allowance = allowance.saturating_sub(1);
         *requests += 1;
         let headers: HashMap<i64, (BlockHeader, Option<String>)> = rpc
             .block_bloom_batch(&numbers)
@@ -1053,17 +1099,53 @@ async fn check_unanswered(
         }
         for row in &rows {
             let (block, index, kind) = (row.block_number, row.log_index, &row.kind);
-            let bloom = headers
-                .get(&block)
-                .and_then(|(_, bloom)| bloom.as_deref()?.parse::<Bloom>().ok());
-            let served = served.contains(&(block, row.token_address.clone()));
-            if !bloom.is_some_and(|bloom| row.ruled_out(&bloom, served)) {
+            if whole == Some(block) {
+                continue;
+            }
+            let unanswered = format!(
+                "the endpoint answered no log for the stored {kind} at block {block} index {index}"
+            );
+            let Some((header, bloom)) = headers.get(&block).and_then(|(header, bloom)| {
+                Some((header, bloom.as_deref()?.parse::<Bloom>().ok()?))
+            }) else {
                 return Err(IndexError::Rpc(format!(
-                    "the endpoint answered no log for the stored {kind} at block {block} index {index}, \
-                     and the block's logsBloom does not rule it out; nothing was replaced. \
+                    "{unanswered}, nor a header of that block with a readable logsBloom; \
+                     nothing was replaced. The next pass asks for them again"
+                )));
+            };
+            if row.ruled_out(&bloom, served.contains(&(block, row.token_address.clone()))) {
+                continue;
+            }
+            if allowance == 0 && header.number > from {
+                return Ok(Some(header.number - 1));
+            }
+            allowance = allowance.saturating_sub(1);
+            *requests += 1;
+            let Some(all) = whole_block(rpc, header, &bloom).await? else {
+                return Err(IndexError::Rpc(format!(
+                    "{unanswered}, nor all the logs of that block, and its logsBloom does not rule \
+                     the event out; nothing was replaced. \
                      Replay with an endpoint that serves the logs of that block"
                 )));
+            };
+            // The range's answer has to hold the block's logs of the walk.
+            let answered: HashSet<i64> = blocks
+                .iter()
+                .zip(&indexes)
+                .filter_map(|(b, i)| (*b == block).then_some(i64::from(*i)))
+                .collect();
+            let left_out = all
+                .iter()
+                .filter(|log| walked(log))
+                .filter_map(|log| hex_to_i64(&log.log_index))
+                .find(|index| !answered.contains(index));
+            if let Some(left_out) = left_out {
+                return Err(IndexError::Rpc(format!(
+                    "{unanswered}, and left out the log at index {left_out} of that block; \
+                     nothing was replaced. The next pass asks for them again"
+                )));
             }
+            whole = Some(block);
         }
         match rows.into_iter().next_back() {
             Some(last) => after = (last.block_number, last.log_index, last.kind),

@@ -15112,10 +15112,15 @@ That replay re-reads both registries from there and replaces the stored
 events that differ from the chain's; until it publishes,
 readers use the subgraph fallbacks and Genesis collaborator grants fail
 closed. A replay keeps the events an endpoint leaves out. A stored event
-with no log at its position is deleted only when its block's `logsBloom`
-rules it out. Otherwise the pass writes nothing and fails with an error that
-names the event, and the replay goes on once the endpoint serves the logs of
-that block. Its duration is not measured. Completeness check: `SELECT
+with no log at its position is deleted only when its block rules it out: by
+its `logsBloom`, or else by all its logs, read with one `eth_getLogs` for the
+block's hash. That answer counts only when its logs are numbered from zero
+without a gap, make up the header's `logsBloom` and hold no walked log that
+the range's answer left out. Otherwise the pass writes nothing and fails with
+an error that names the event, and the replay goes on once the endpoint serves
+the logs of that block. These requests count in
+`LAND_AUTHZ_INDEX_REQUESTS_PER_PASS`; the first block of a range is checked
+even when they are spent. Its duration is not measured. Completeness check: `SELECT
 min(block_number) FROM land_authz.estate_data_event` is at or below the
 first `CreateEstate` block.
 

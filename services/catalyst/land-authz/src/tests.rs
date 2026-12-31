@@ -2135,6 +2135,9 @@ struct FakeChain {
     pruned_below: AtomicU64,
     /// Answered as every header's `logsBloom` instead of its logs' own.
     bloom: Mutex<Option<Value>>,
+    /// `(by hash, block, index)`: a log left out of the answers for a block's
+    /// hash, or of those for a range.
+    left_out: Mutex<Option<(bool, u64, u32)>>,
     hold_next_logs: AtomicBool,
     logs_held: tokio::sync::Notify,
     release_logs: tokio::sync::Notify,
@@ -2183,6 +2186,7 @@ impl FakeChain {
             logs_reverse: AtomicBool::new(false),
             pruned_below: AtomicU64::new(0),
             bloom: Mutex::new(None),
+            left_out: Mutex::new(None),
             hold_next_logs: AtomicBool::new(false),
             logs_held: Default::default(),
             release_logs: Default::default(),
@@ -2361,6 +2365,23 @@ async fn rpc(
                 chain.release_logs.notified().await;
             }
             let filter = &body["params"][0];
+            let left_out = *chain.left_out.lock();
+            let answers = |log: &Value, by_hash: bool| {
+                left_out.is_none_or(|(hash, block, index)| {
+                    (hash, block) != (by_hash, block_of(log))
+                        || log["logIndex"] != json!(format!("0x{index:x}"))
+                })
+            };
+            if let Some(hash) = filter.get("blockHash") {
+                let kept = chain.pruned_below.load(Ordering::SeqCst);
+                let logs = chain.logs.lock();
+                let whole: Vec<&Value> = logs
+                    .iter()
+                    .filter(|l| l["blockHash"] == *hash && block_of(l) >= kept)
+                    .filter(|l| answers(l, true))
+                    .collect();
+                return reply(json!(whole)).into_response();
+            }
             let from = u64::from_str_radix(
                 filter["fromBlock"]
                     .as_str()
@@ -2396,7 +2417,8 @@ async fn rpc(
             let kept = from.max(chain.pruned_below.load(Ordering::SeqCst));
             let mut hits: Vec<&Value> = logs
                 .iter()
-                .filter(|l| (kept..=to).contains(&block_of(l)))
+                .filter(|l| (kept..=to).contains(&block_of(l)) && answers(l, false))
+                .filter(|l| [LAND, ESTATE].contains(&l["address"].as_str().unwrap()))
                 .filter(|l| topics.iter().any(|t| l["topics"][0] == json!(t)))
                 .collect();
             hits.sort_by_key(|l| (block_of(l), l["logIndex"].as_str().unwrap().to_string()));
@@ -3347,26 +3369,140 @@ async fn a_replay_deletes_an_unanswered_event_only_on_a_readable_header_of_its_b
     plant_strays(&db.pool).await;
     let planted = stored_index(&db.pool).await;
     let replay = state(Some(START));
+    let no_header = async || {
+        let error = refused(&replay, &ctx).await;
+        let named = format!("at block {} index 9, nor a header", START + 15);
+        assert!(error.contains(&named), "{error}");
+        assert_eq!(stored_index(&db.pool).await, planted);
+    };
     for bloom in [Value::Null, json!("0x"), json!("0x00"), json!(7)] {
         *chain.bloom.lock() = Some(bloom);
-        let error = refused(&replay, &ctx).await;
-        assert!(
-            error.contains(&format!("at block {} index 9", START + 15)),
-            "{error}"
-        );
-        assert_eq!(stored_index(&db.pool).await, planted);
+        no_header().await;
     }
     *chain.bloom.lock() = None;
     // A header that is missing, and one of another branch.
     chain.batch_omit.store(START + 15, Ordering::SeqCst);
-    refused(&replay, &ctx).await;
-    assert_eq!(stored_index(&db.pool).await, planted);
+    no_header().await;
     chain.batch_omit.store(u64::MAX, Ordering::SeqCst);
     chain.batch_forked.store(true, Ordering::SeqCst);
     refused(&replay, &ctx).await;
     assert_eq!(stored_index(&db.pool).await, planted);
     chain.batch_forked.store(false, Ordering::SeqCst);
     // The blooms rule all three out.
+    publish(&replay, &ctx).await;
+    assert_eq!(stored_index(&db.pool).await, sound);
+    db.drop().await;
+}
+
+/// Blocks whose `logsBloom` cannot rule a wrong row out: the first holds a
+/// transfer at index 7, after seven logs of another contract; the second one
+/// at index 0 and, in a log of another contract, the topics of a transfer that
+/// never happened. Answers the index published over them, a maker of replays
+/// with two requests a pass, and the two blocks.
+async fn undecided_blooms(
+    db: &ScratchDb,
+    ctx: &JobContext,
+) -> (Arc<FakeChain>, impl Fn() -> SharedState + use<>, (i64, i64)) {
+    let (chain, state) = published_index(db, ctx).await;
+    let (moved, never) = (START + 700, START + 710);
+    let foreign = |block, index, topics| Log {
+        block,
+        index,
+        address: "0x9999000000000000000000000000000000000009",
+        topics,
+        data: "0x".into(),
+    };
+    for index in 0..7 {
+        chain.push(foreign(moved, index, vec![format!("0x{:064x}", 1)]));
+    }
+    chain.push(transfer(moved, 7, LAND, ALICE, BOB, TOKEN_37_55));
+    chain.push(transfer(never, 0, LAND, BOB, ALICE, TOKEN_37_55));
+    let topics = transfer(never, 1, LAND, CARL, DANA, &land_token(77, 77)).topics;
+    chain.push(foreign(never, 1, topics));
+    publish(&state(Some(START + 650)), ctx).await;
+    let pool = db.pool.clone();
+    let replay = move || {
+        let settings = Settings {
+            requests_per_pass: 2,
+            ..state(Some(START)).settings.clone()
+        };
+        state_over(pool.clone(), settings)
+    };
+    (chain, replay, (moved as i64, never as i64))
+}
+
+/// Stores the transfer of the first block at `index` instead of 7, and one
+/// that never happened in the second.
+async fn plant_undecided(pool: &PgPool, (moved, never): (i64, i64), index: i32) {
+    sqlx::query("UPDATE land_authz.authz_event SET log_index = $2 WHERE block_number = $1")
+        .bind(moved)
+        .bind(index)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account, from_address) \
+         VALUES ($1, 9, 1, $2, 'transfer', $3::numeric, $4, $5)",
+    )
+    .bind(never)
+    .bind(LAND)
+    .bind(land_token(77, 77))
+    .bind(DANA)
+    .bind(CARL)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A block's own logs decide what its `logsBloom` cannot: an event stored at
+/// another index of its block, before or past the block's last log, and one
+/// whose topics another contract logged. A pass of two requests gets there.
+#[tokio::test]
+async fn a_replay_corrects_the_events_a_bloom_cannot_rule_out() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (_chain, replay, blocks) = undecided_blooms(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    for index in [5, 12] {
+        plant_undecided(&db.pool, blocks, index).await;
+        assert_ne!(stored_index(&db.pool).await, sound);
+        publish(&replay(), &ctx).await;
+        assert_eq!(stored_index(&db.pool).await, sound, "stored at {index}");
+    }
+    db.drop().await;
+}
+
+/// A block's logs decide only when they are all there and agree with the
+/// range's answer.
+#[tokio::test]
+async fn a_replay_drops_nothing_on_a_part_of_a_blocks_logs() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let (chain, replay, blocks) = undecided_blooms(&db, &ctx).await;
+    let sound = stored_index(&db.pool).await;
+    plant_undecided(&db.pool, blocks, 5).await;
+    let planted = stored_index(&db.pool).await;
+    let (replay, moved) = (replay(), blocks.0 as u64);
+    for (left_out, why) in [
+        ((true, moved, 0), "nor all the logs of that block"),
+        ((true, moved, 3), "nor all the logs of that block"),
+        ((true, moved, 7), "nor all the logs of that block"),
+        ((false, moved, 7), "left out the log at index 7"),
+    ] {
+        *chain.left_out.lock() = Some(left_out);
+        let error = refused(&replay, &ctx).await;
+        assert!(error.contains(why), "{left_out:?}: {error}");
+        assert!(
+            error.contains(&format!("at block {moved} index 5")),
+            "{error}"
+        );
+        assert_eq!(stored_index(&db.pool).await, planted);
+    }
+    *chain.left_out.lock() = None;
     publish(&replay, &ctx).await;
     assert_eq!(stored_index(&db.pool).await, sound);
     db.drop().await;
