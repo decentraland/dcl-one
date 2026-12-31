@@ -3,6 +3,8 @@ export const CART_KEY_PREFIX = "dcl-shop-cart:v1:";
 export const CHECKOUT_KEY_PREFIX = "dcl-shop-checkout:v1:";
 /** Before the account: the ids its Credits were asked for under, until they come back. */
 export const CREDIT_REQUESTS_KEY_PREFIX = "dcl-shop-credit-requests:v1:";
+/** Before the account: the credits whose purchase this browser saw go through (credits/spentCredits). */
+export const SPENT_CREDITS_KEY_PREFIX = "dcl-shop-spent-credits:v1:";
 export const ANONYMOUS = "anonymous";
 /** Before the cart's own keys, in the tab's session storage: the cart and checkout of `lineId`'s Buy now. */
 export const buyNowNamespace = (lineId: string) => `dcl-shop-buynow:v1:${lineId}:`;

@@ -383,10 +383,14 @@ describe("the LAND page", () => {
     resetConfirmedForTests();
     sessionStorage.setItem("dcl-shop-sent:v1", kept);
     renderLand({ nft: own, answers, account: BOOK.buyer });
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Manage" })).toBeNull());
-    expect(await screen.findByTestId("land-sale-box")).toBeInTheDocument();
-    expect(screen.queryByTestId("land-rent")).toBeNull();
-    expect(within(screen.getByTestId("land-attributes")).queryByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false })).toBeNull();
+    // Its last owner still shows until the chain names another one, so the page is there first.
+    const rows = await screen.findByTestId("land-attributes");
+    expect(screen.getByTestId("land-sale-box")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "Manage" })).toBeNull();
+      expect(screen.queryByTestId("land-rent")).toBeNull();
+      expect(within(rows).queryByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false })).toBeNull();
+    });
     served = parcel({ owner: RESELLER });
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${RESELLER}`);
