@@ -205,42 +205,6 @@ jobs:
           toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
-      - name: Restore the Rust dependency cache
-        id: deps
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        env:
-          # The key hashes every toolchain rustup lists, so the runner image's own would
-          # miss the cache on each image update. An unusable home makes rustup fail, and
-          # only the Nix rustc counts.
-          RUSTUP_HOME: /dev/null
-        with:
-          # Dependencies only: before saving, the action removes the output of the crates
-          # under services/catalyst (every test binary of theirs) and the extracted registry
-          # sources, so the entry stays near one gigabyte instead of accumulating a full
-          # artifact set per Cargo.lock change. The library members outside that directory
-          # stay in the entry; their output is tens of megabytes.
-          # flake.lock joins the key because the action cannot see the Nix-provided libraries.
-          # First attempts only: a re-run of an older main run would save a superseded
-          # entry as the newest one, and the sweep keeps the newest.
-          workspaces: services/catalyst
-          shared-key: dev-tests-${{ hashFiles('flake.lock') }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.shard == 1 }}
-          cache-on-failure: true
-      # cache-hit is false for a partial match too, which is every PR whose manifests differ
-      # from main's last save; the restored target directory tells it apart from a miss.
-      - name: Check whether the dependency cache restored an entry
-        id: deps-restored
-        run: |
-          if [ -d services/catalyst/target/debug/deps ]; then restored=true; else restored=false; fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
-          # The v8 build script copies the prebuilt library to target/debug/gn_out, which the
-          # dependency cache does not keep, while it keeps the script's fingerprint. When a
-          # changed Cargo.lock makes v8 itself recompile, the script counts as fresh and the
-          # link finds no rusty_v8; dropping its fingerprint makes it copy the library again.
-          # An exact cache hit has nothing to recompile, so it keeps the fingerprint.
-          if [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
-            rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
-          fi
       - name: Select a Linux Rust test snapshot
         id: test-key
         if: >-
@@ -272,19 +236,100 @@ jobs:
           path: ${{ runner.temp }}/catalyst-tests
           key: ${{ steps.test-key.outputs.key }}
           lookup-only: ${{ github.event_name == 'push' }}
-      - name: Install the exact Rust test snapshot
+      - name: Validate the exact Rust test snapshot
+        id: valid-snapshot
         if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'
         shell: bash
         run: |
           # A partial download never overlays the dependency cache. Only unchanged tracked
           # sources recover their build-time timestamps. All test binaries still run.
           snapshot="$RUNNER_TEMP/catalyst-tests"
-          target=services/catalyst/target
           test -d "$snapshot/debug/deps" && test -s "$snapshot/cargo-mtimes.json" || exit 0
           if ! python3 tooling/cargo-mtimes.py restore "$snapshot"; then
             echo "::warning::Skipping Rust test snapshot with unreadable file times"
             exit 0
           fi
+          echo 'valid=true' >> "$GITHUB_OUTPUT"
+      # A distinct v0-rust family lets the existing cleanup keep one lockfile generation.
+      - name: Restore public Cargo inputs
+        id: public-inputs
+        if: >-
+          steps.valid-snapshot.outputs.valid == 'true'
+          || (github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1
+          && steps.test-key.outputs.key != '')
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: ${{ github.event_name == 'push' }}
+          path: ${{ runner.temp }}/catalyst-public-cargo
+          key: v0-rust-catalyst-public-inputs-v1-Linux-x64-${{ hashFiles('services/catalyst/Cargo.lock') }}
+      - name: Install public Cargo inputs
+        id: installed-inputs
+        if: steps.valid-snapshot.outputs.valid == 'true' && steps.public-inputs.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          # The exact snapshot supplies target/debug. Only Cargo's compressed
+          # sources and indexes are needed from the dependency cache.
+          inputs="$RUNNER_TEMP/catalyst-public-cargo"
+          home="${CARGO_HOME:-$HOME/.cargo}"
+          for part in registry/cache registry/index git/db; do
+            test -d "$inputs/$part" && test ! -L "$inputs/$part" || exit 0
+            test ! -e "$home/$part" && test ! -L "$home/$part" || exit 0
+          done
+          mkdir -p "$home/registry" "$home/git"
+          for part in registry/cache registry/index git/db; do
+            mv "$inputs/$part" "$home/$part"
+          done
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Restore the Rust dependency cache
+        if: steps.installed-inputs.outputs.ready != 'true'
+        id: deps
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          # The key hashes every toolchain rustup lists, so the runner image's own would
+          # miss the cache on each image update. An unusable home makes rustup fail, and
+          # only the Nix rustc counts.
+          RUSTUP_HOME: /dev/null
+        with:
+          # Dependencies only: before saving, the action removes the output of the crates
+          # under services/catalyst (every test binary of theirs) and the extracted registry
+          # sources, so the entry stays near one gigabyte instead of accumulating a full
+          # artifact set per Cargo.lock change. The library members outside that directory
+          # stay in the entry; their output is tens of megabytes.
+          # flake.lock joins the key because the action cannot see the Nix-provided libraries.
+          # First attempts only: a re-run of an older main run would save a superseded
+          # entry as the newest one, and the sweep keeps the newest.
+          workspaces: services/catalyst
+          shared-key: dev-tests-${{ hashFiles('flake.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.shard == 1 }}
+          cache-on-failure: true
+      # cache-hit is false for a partial match too, which is every PR whose manifests differ
+      # from main's last save; the restored target directory tells it apart from a miss.
+      - name: Check whether the dependency cache restored an entry
+        id: deps-restored
+        env:
+          INPUTS_READY: ${{ steps.installed-inputs.outputs.ready }}
+        run: |
+          if [ -d services/catalyst/target/debug/deps ] || [ "$INPUTS_READY" = true ]; then restored=true; else restored=false; fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+          # The v8 build script copies the prebuilt library to target/debug/gn_out, which the
+          # dependency cache does not keep, while it keeps the script's fingerprint. When a
+          # changed Cargo.lock makes v8 itself recompile, the script counts as fresh and the
+          # link finds no rusty_v8; dropping its fingerprint makes it copy the library again.
+          # An exact cache hit has nothing to recompile, so it keeps the fingerprint.
+          if [ "$INPUTS_READY" != true ] && [ "$restored" = true ] && [ "${{ steps.deps.outputs.cache-hit }}" != true ] && ! compgen -G 'services/catalyst/target/debug/gn_out/obj/*rusty_v8*' > /dev/null; then
+            rm -rf services/catalyst/target/debug/build/v8-* services/catalyst/target/debug/.fingerprint/v8-*
+          fi
+      - name: Install the exact Rust test snapshot
+        if: github.event_name == 'pull_request' && steps.test-cache.outputs.cache-hit == 'true'
+        env:
+          VALID: ${{ steps.valid-snapshot.outputs.valid }}
+        shell: bash
+        run: |
+          [ "${VALID:-}" = true ] || exit 0
+          snapshot="$RUNNER_TEMP/catalyst-tests"
+          target=services/catalyst/target
           mkdir -p "$target"
           if [ -d "$target/debug" ]; then mv "$target/debug" "$RUNNER_TEMP/catalyst-deps"; fi
           mv "$snapshot/debug" "$target/debug"
@@ -366,6 +411,39 @@ jobs:
           prepare_catalyst_test_resources
           python3 tooling/dev-regressions.py --auth-stress
           '
+      - name: Stage public Cargo inputs
+        id: staged-inputs
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && github.run_attempt == '1' && matrix.shard == 1 && steps.test-key.outputs.key != ''
+          && steps.public-inputs.outcome == 'success' && steps.public-inputs.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          # Never archive the Cargo home, Git configuration, credentials or checkouts.
+          home="${CARGO_HOME:-$HOME/.cargo}"
+          inputs="$RUNNER_TEMP/catalyst-public-cargo"
+          index=index.crates.io-1949cf8c6b5b557f
+          db=("$home"/git/db/dcl-one-????????????????)
+          [[ ${#db[@]} == 1 && -d "${db[0]}" ]] || exit 0
+          rev=$(awk -F '[=#"]' '/^source = "git\+https:\/\/github\.com\/decentraland\/dcl-one\?rev=/ && $4 == $5 {print $4}' services/catalyst/Cargo.lock | sort -u)
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          mkdir -p "$inputs"/registry/{cache,index} "$inputs/git/db"
+          for part in registry/cache registry/index; do
+            source_dir="$home/$part/$index"
+            [[ -d "$source_dir" && -z "$(find "$source_dir" -type l -print -quit)" ]] || exit 0
+            cp -al "$source_dir" "$inputs/$part/"
+          done
+          git init -q --bare --template= "$inputs/git/db/${db[0]##*/}"
+          git -C "$inputs/git/db/${db[0]##*/}" fetch -q --no-tags --no-write-fetch-head --depth=1 "${db[0]}" "$rev"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Save public Cargo inputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.staged-inputs.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/catalyst-public-cargo
+          key: v0-rust-catalyst-public-inputs-v1-Linux-x64-${{ hashFiles('services/catalyst/Cargo.lock') }}
       - name: Stage the successful Rust test build
         id: test-stage
         if: >-
