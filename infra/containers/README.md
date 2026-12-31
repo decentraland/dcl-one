@@ -1221,6 +1221,20 @@ stored metadata. Explicit custom icon URLs and navigation links stay intact.
 - confirm-email runs Turnstile only while `TURNSTILE_SECRET_KEY` is set and the `dapps-turnstile-verification` flag is on (`FF_URL` or a local flag override); the node warns at start when the secret is set and the flag is off.
 - set-email and confirm-email refuse the domains of `DISPOSABLE_EMAIL_DOMAINS_URL` and the `dapps-credits-blacklisted-domains` flag variant. Only `NODE_POSTURE=mirror` sets the URL; under island, journey or no posture it is empty and no disposable domain is refused unless the URL is set. A download with fewer than `DISPOSABLE_EMAIL_DOMAINS_MIN` (1000) domains keeps the previous list; lower it for a shorter list of your own.
 
+### Shop item pictures
+
+The catalogue stores each item's picture as an address on Decentraland's catalyst
+(`peer.decentraland.org`, or `peer.decentraland.zone` for Amoy). An item published
+only through this node has no picture there. Set `SHOP_ITEM_IMAGE_BASE_URL` to the
+catalyst that holds the items, without a path (`https://node.example.org`), and the
+Shop's routes, new notices and availability emails name
+`<base>/lambdas/collections/contents/<urn>/thumbnail` instead.
+
+Set it only once that catalyst serves the pictures of the items on sale: the Shop
+does not check, and a catalyst without an item's content answers 404. It is empty by
+default, which keeps the stored addresses. Stored rows, notices already saved and
+pictures on any other host do not change.
+
 ### Pulse assignment upgrade
 
 Selected room evidence changes both Pulse authority replies and stored assignment

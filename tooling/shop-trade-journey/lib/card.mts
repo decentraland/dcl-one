@@ -18,12 +18,20 @@ const isCheckout = (url: URL): boolean => /^(checkout|buy|billing|invoice|donate
 
 /** Why these cases can't start, or null. The site mails a receipt to whoever pays, so it has to be someone of the tests. */
 const inbox = () => journeyEnv().E2E_INBOX_ADDRESS;
+/** The address of the tests that the site may write to. */
+export const tellsAt = (): string => taggedInbox(inbox(), "notify");
 export const noReceipts = async (): Promise<string | null> => (inbox() ? null : "an address for the receipts: E2E_INBOX_ADDRESS");
 
 /** What a window that orders packs was given to pay: one session of Stripe's, the only page to pay on that it may open.
  * `strayed`: it went for another one, or was given one, which ends its visit. */
 type Visit = { sites: string; session?: string; strayed: boolean };
 const visits = new WeakMap<Person["page"], Visit>();
+type CardWindow = Pick<Person, "page">;
+export function bindTestOrder(page: Person["page"], sites: string, url: string) {
+  const session = sessionOf(new URL(url));
+  if (!session || visits.has(page) || page.video()) throw new Error(STRAYED);
+  visits.set(page, { sites, session, strayed: false });
+}
 const ORDERS = /\/(pack-orders(\/[^/]+\/resume)?|credits\/(checkout|orders\/[^/]+\/resume))$/;
 const STRAYED = "the site's card page isn't the test one of its order, so this run stays out of it";
 
@@ -104,7 +112,7 @@ export async function ordersPacks(x: Person, sites: string): Promise<void> {
 }
 
 /** Throws unless the window is still at the card page of its order. */
-const isATest = (x: Person): void => {
+const isATest = (x: CardWindow): void => {
   const visit = visits.get(x.page);
   if (!visit || visit.strayed || !mayOpen(visit, new URL(x.page.url()), "top") || !chargesNobody(new URL(x.page.url()))) throw new Error(STRAYED);
 };
@@ -120,7 +128,7 @@ export async function formOf(page: Pick<Person["page"], "frames">): Promise<Fram
 }
 const field = (form: Frame, name: string): Locator => form.locator(`input[name="${name}"]`);
 /** Does `act` to what `at` finds, in the document that was just checked: a page that changes takes the element with it. */
-async function inPlace(x: Person, at: Locator, act: (e: ElementHandle) => Promise<unknown>, form?: Frame): Promise<void> {
+async function inPlace(x: CardWindow, at: Locator, act: (e: ElementHandle) => Promise<unknown>, form?: Frame): Promise<void> {
   const element = await at.elementHandle({ timeout: PAGE_MS });
   isATest(x);
   if (!element || (form && !isForm(form))) throw new Error(STRAYED);
@@ -134,7 +142,7 @@ const LOOK_MS = 500;
  * already on its way is pressed. What fails is told as `what` alone, since Playwright's own words can hold the page's link and
  * what was typed in it.
  */
-async function atStripe<T>(x: Person, what: string, work: () => Promise<T>): Promise<T> {
+async function atStripe<T>(x: CardWindow, what: string, work: () => Promise<T>): Promise<T> {
   let over = false;
   const asked = (async (): Promise<never> => {
     while (!over) {
@@ -159,7 +167,7 @@ async function atStripe<T>(x: Person, what: string, work: () => Promise<T>): Pro
 class Told extends Error {}
 
 /** Waits for Stripe's page, with its form open for a card */
-export async function atCardPage(x: Person, s: StepTools): Promise<void> {
+export async function atCardPage(x: CardWindow, s: StepTools): Promise<void> {
   const { page } = x;
   await s.wait("Stripe's page", async () => {
     const visit = visits.get(page);
@@ -179,7 +187,7 @@ export async function atCardPage(x: Person, s: StepTools): Promise<void> {
 }
 
 /** Whether Stripe wants to see that a person is there. The frames of that check are always in the page, and hidden until then. */
-async function asksForPerson(x: Person): Promise<boolean> {
+async function asksForPerson(x: CardWindow): Promise<boolean> {
   for (const frame of x.page.frames().filter((f) => /captcha/i.test(f.url()))) {
     const box = await frame.frameElement().then((e) => e.boundingBox(), () => null);
     if (box && box.width > 200 && box.height > 200 && box.x >= 0 && box.y >= 0) return true;
@@ -188,7 +196,7 @@ async function asksForPerson(x: Person): Promise<boolean> {
 }
 
 /** Fills Stripe's form with a test card, presses Pay, and waits until Stripe takes it or says that it doesn't. */
-export async function paysByCard(x: Person, s: StepTools, card: keyof typeof CARDS): Promise<void> {
+export async function paysByCard(x: CardWindow, s: StepTools, card: keyof typeof CARDS, receiptTag: "buyer" | "amoy" | "amoy-card" = "buyer"): Promise<void> {
   const { page } = x;
   isATest(x);
   await atStripe(x, "Stripe's page didn't take the card's details", async () => {
@@ -197,11 +205,16 @@ export async function paysByCard(x: Person, s: StepTools, card: keyof typeof CAR
     const fills = async (name: string, value: string) => {
       if (await field(form, name).isVisible()) await inPlace(x, field(form, name), (e) => e.fill(value, { timeout: PAGE_MS }), form);
     };
-    await fills("email", taggedInbox(inbox(), "buyer"));
+    await fills("email", taggedInbox(inbox(), receiptTag));
     for (const [name, value] of [["number", CARDS[card]], ["expiry", "1240"], ["cvc", "123"], ["name", "E2E test"], ["postalCode", "10001"]] as const) await fills(name, value);
     // It would keep the card for later, and ask for a phone.
     const keeps = field(form, "linkOptIn");
     if (await keeps.isChecked().catch(() => false)) await inPlace(x, keeps, (e) => e.uncheck({ force: true, timeout: PAGE_MS }), form);
+    if (receiptTag !== "buyer") {
+      const number = field(form, "number");
+      if (card !== "pays" || !await number.isVisible() || (await number.inputValue()).replace(/\s/g, "") !== CARDS.pays)
+        throw new Told("Expected the published test card");
+    }
     await inPlace(x, form.getByTestId("payment-form-submit-button"), (e) => e.click({ timeout: PAGE_MS }), form);
     await s.wait(card === "pays" ? "Stripe to take the card" : "Stripe to decline the card", async () => {
       const visit = visits.get(page)!;

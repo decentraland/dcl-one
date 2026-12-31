@@ -95,6 +95,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     onPasteValues,
     onResetValues,
     enabled: clipboardEnabled,
+    canCopy,
     canReset,
   } = useComponentClipboard(props.entity, props.component);
 
@@ -119,7 +120,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
         {finalRightContent}
         {hasMenu && (
           <MoreOptionsMenu className="ContainerMenu">
-            {clipboardEnabled ? (
+            {canCopy ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -193,6 +194,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     finalRightContent,
     hasMenu,
     clipboardEnabled,
+    canCopy,
     onCopyValues,
     onPasteValues,
     canReset,

@@ -882,6 +882,11 @@ fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     }
 }
 
+/// Protocols shared by scene transports and the scene request signer.
+pub fn is_network_scheme(url: &url::Url) -> bool {
+    matches!(url.scheme(), "https" | "http" | "wss" | "ws")
+}
+
 /// SSRF guard for scene-controlled URLs (fetch / signedFetch). Enforces an
 /// http(s)/ws(s) scheme and resolves the host, rejecting if ANY resolved address is
 /// non-public (defeats a literal private IP and static-DNS pointers to internal hosts).
@@ -892,9 +897,8 @@ fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn assert_public_url(url_str: &str, allow_private: bool) -> Result<(), anyhow::Error> {
     let url = url::Url::parse(url_str)?;
-    match url.scheme() {
-        "https" | "http" | "wss" | "ws" => {}
-        other => anyhow::bail!("scheme `{other}` is not allowed"),
+    if !is_network_scheme(&url) {
+        anyhow::bail!("scheme `{}` is not allowed", url.scheme());
     }
     if allow_private && url.is_loopback() {
         return Ok(());
@@ -915,9 +919,8 @@ pub async fn assert_public_url(url_str: &str, allow_private: bool) -> Result<(),
 pub fn assert_public_literal(url_str: &str, allow_private: bool) -> Result<(), anyhow::Error> {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     let url = url::Url::parse(url_str)?;
-    match url.scheme() {
-        "https" | "http" | "wss" | "ws" => {}
-        other => anyhow::bail!("scheme `{other}` is not allowed"),
+    if !is_network_scheme(&url) {
+        anyhow::bail!("scheme `{}` is not allowed", url.scheme());
     }
     let host = url
         .host_str()

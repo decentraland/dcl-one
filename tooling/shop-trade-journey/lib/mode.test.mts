@@ -6,6 +6,14 @@ import { dearNow, lines, modeOf, tooDear, turns, whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
 describe("modeOf", () => {
+  it("refuses paid email wearable cases before setup", () => {
+    for (const id of ["UC-43f", "UC-43g", "UC-43i"]) {
+      assert.throws(() => modeOf(["--spend-gas", "UC-33a", id]), /email account needs its own audited guard/);
+      assert.ok(modeOf([id]).holds);
+      assert.ok(modeOf(["--plan", id]).plan);
+    }
+    assert.ok(modeOf(["--spend-gas", "UC-43h"]).gas);
+  });
   it("sends nothing unless it is told to, in so many words", () => {
     for (const args of [["all"], ["UC-01", "UC-05b"], ["--preflight"], ["spend-gas"], []]) {
       const { gas, holds } = modeOf(args);

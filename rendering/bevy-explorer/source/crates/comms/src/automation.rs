@@ -1,5 +1,5 @@
-//! Console commands end-to-end tests read the client's chat and voice with (docs/guidelines/running.md,
-//! "Test commands"), registered in every build:
+//! End-to-end tests read chat and voice through these client commands (docs/guidelines/running.md,
+//! "Test commands"). A synthetic client registers them. A scene server skips them.
 //!
 //! - `/chat_history [count]`: the chat messages the client has received, kept in a bounded buffer
 //!   that reads the same [`ChatEvent`]s the HUD does.

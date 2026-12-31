@@ -68,6 +68,35 @@ pub(super) fn membership_sql(alias: &str, net: ChainNet, chain: i64) -> String {
     )
 }
 
+/// The number of a copy, as text. A Polygon token ID encodes it. An Ethereum
+/// one says nothing of it: its `shop.nft` row has it, and none for LAND or a
+/// NAME. `network` and `contract` are lowercase, `token` is numeric.
+pub(super) fn issued_id_sql(network: &str, contract: &str, token: &str) -> String {
+    format!(
+        "(CASE WHEN {network} = 'matic' THEN mod({token}, {shift}::numeric)::text ELSE (
+            SELECT copy.issued_id::text FROM shop.nft copy
+            WHERE copy.network = {network} AND copy.contract_address = {contract} AND copy.token_id = {token}
+         ) END)",
+        shift = super::catalog::ITEM_ID_SHIFT,
+    )
+}
+
+/// The item a copy is of, numeric, from the same places as
+/// [`issued_id_sql`]: NULL for a token of no item.
+pub(super) fn item_of_copy_sql(network: &str, contract: &str, token: &str) -> String {
+    format!(
+        "(CASE WHEN {network} = 'matic' THEN div({token}, {shift}::numeric) ELSE (
+            SELECT worn.item_id FROM shop.nft copy
+            JOIN shop.collections held ON held.network = copy.network AND held.contract_address = copy.contract_address
+            JOIN shop.items worn ON worn.urn = held.urn || ':' || copy.wearable_id
+              AND worn.network = copy.network AND worn.contract_address = copy.contract_address
+              AND (worn.chain_id = 1 OR worn.testnet_verified)
+            WHERE copy.network = {network} AND copy.contract_address = {contract} AND copy.token_id = {token}
+         ) END)",
+        shift = super::catalog::ITEM_ID_SHIFT,
+    )
+}
+
 /// Whether the read's transaction may write (a campaign whose approval
 /// check and tag write share one snapshot).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -277,6 +277,13 @@ export const ActionSchemas = {
     src: Schemas.String,
     position: Schemas.Vector3,
   }),
+  [ActionType.LOAD_LEVEL]: Schemas.Map({
+    /** The id of the level, which stays when it gets another name. */
+    level: Schemas.String,
+    /** Only the player who sets the action off sees the level. */
+    onlyForMe: Schemas.Optional(Schemas.Boolean),
+  }),
+  [ActionType.UNLOAD_LEVEL]: Schemas.Map({}),
 };
 
 export type ActionPayload<T extends ActionType = any> = T extends keyof typeof ActionSchemas

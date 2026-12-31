@@ -5,6 +5,7 @@
 
 import type { ReactNode } from 'react'
 import { GeneralDownArrow } from '../../../foundations/icons/general'
+import { EmptyState } from '../../../components/EmptyState/EmptyState'
 import { Pager } from '../../../components/Pager/Pager'
 import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
 import { t } from '../../../../shop/discovery/intl'
@@ -178,6 +179,11 @@ export function StoreEmpty({ children, testId }: { children: ReactNode; testId?:
       {children}
     </p>
   )
+}
+
+/** A panel whose figures could not be read: the page's notice says why, and this fills the place they had. */
+export function StoreUnavailable({ icon, testId }: { icon: ReactNode; testId?: string }) {
+  return <EmptyState appearance="shop" variant="inline" iconWash icon={icon} title={t('myStore.unavailable')} data-testid={testId} />
 }
 
 export function StoreNote({ children, testId }: { children: ReactNode; testId?: string }) {

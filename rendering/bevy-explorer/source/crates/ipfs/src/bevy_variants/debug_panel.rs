@@ -57,13 +57,13 @@ fn bevy_variants_state(mut input: ConsoleCommand<BevyVariantsCommand>, ipfs: Res
 
 pub(super) fn snapshot(variants: &BevyVariants) -> Value {
     let mut counts = [0u64; 5];
-    let route = variants.route.borrow().clone();
+    let route = variants.config.route.borrow().clone();
     let mut manifests: Vec<String> = variants
         .manifests
         .lock_ignore_poison()
         .iter()
-        .map(|(entity, state)| {
-            let (slot, text) = match &*state.borrow() {
+        .map(|(entity, manifest)| {
+            let (slot, text) = match &*manifest.state.borrow() {
                 ManifestState::Loaded(manifest) => (
                     0,
                     format!(
@@ -104,7 +104,7 @@ pub(super) fn snapshot(variants: &BevyVariants) -> Value {
         .join("\n");
 
     let session = variants.session.lock_ignore_poison();
-    let state = match (&route.base, &session.disabled, variants.bc.get()) {
+    let state = match (&route.base, &session.disabled, variants.config.bc.get()) {
         (Base::Off, _, _) => "off".to_owned(),
         (Base::Pending(_), _, _) => "waiting for the endpoint flag".to_owned(),
         (Base::On(..), Some(reason), _) => format!("off for this session: {reason}"),

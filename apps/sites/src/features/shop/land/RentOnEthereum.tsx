@@ -31,8 +31,8 @@ import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, Error
 import { AllowMarketplace } from "../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../market/components/kit";
 import { tomorrow } from "../market/components/OfferDialog";
-import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "../market/components/tokenDialog";
-import { useTradesOnEthereum } from "../market/emailTrading";
+import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, useSignerBlock, type Block } from "../market/components/tokenDialog";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../market/ethereum/capability";
 import { headBlock } from "../market/ethereum/chain";
 import { REPORTED_LINE } from "../detail/reportedToken";
@@ -98,6 +98,8 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
   const [lessor] = useState(account);
   const capable = useTradesOnEthereum(asset);
   const provider = useShopProvider({ managed: true });
+  const signsInFirst = useTradesAfterSignIn(asset);
+  const signerBlock = useSignerBlock({ what: "Listing LAND for rent", managed: true, sendsOn: null });
   const [price, setPrice] = useState("");
   const [periods, setPeriods] = useState<readonly PeriodOption[]>([]);
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
@@ -157,7 +159,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
     : reported
       ? { text: REPORTED_LINE }
       : !capable
-        ? { text: NOT_NOW }
+        ? (signsInFirst && signerBlock) || { text: NOT_NOW }
         : empty
           ? { text: NO_PARCELS }
           : null;

@@ -7,7 +7,8 @@ import { findCopies, isIntact } from './copies';
 import type { GetLevel } from './overrides';
 import { hasRoughOverrides, recordDifferences } from './overrides';
 import { writeCopies } from './write-copies';
-import { getChildren, getLinks } from './links';
+import { getChildren, getLinks, getTransforms } from './links';
+import { getInnerPartNumber } from './part-numbers';
 
 export type Levels = ReadonlyMap<string, Level>;
 
@@ -57,7 +58,10 @@ export function applySync(
   engine: IEngine,
   { current, outdated }: Pick<Sync, 'current' | 'outdated'>,
   getVersion: GetLevel,
-  { isOpening, addEntity }: { isOpening: boolean; addEntity?: () => Entity },
+  {
+    isOpening,
+    addEntity,
+  }: { isOpening: boolean; addEntity?: (top: Entity, part: number) => Entity },
 ): { hasChanged: boolean; lostOverrides: number } {
   let hasChanged = outdated.length > 0;
   for (const { copy } of [...current, ...outdated]) {
@@ -118,7 +122,6 @@ export function syncLevels(
       synced.set(id, level);
       return;
     }
-    let { nextPart } = level;
     const { engine } = saveLevel(level).level;
     const plan = canFollow
       ? planSync(engine, synced, getVersion, limit)
@@ -127,13 +130,16 @@ export function syncLevels(
     for (const id of plan.skipped) skipped.add(id);
     const { hasChanged } = applySync(engine, plan, getVersion, {
       isOpening: true,
-      addEntity: () => nextPart++ as Entity,
+      addEntity: (top, part) =>
+        getInnerPartNumber(top, part, number =>
+          getTransforms(engine).has(number as Entity),
+        ) as Entity,
     });
     if (!refresh?.(engine) && !hasChanged) {
       synced.set(id, level);
       return;
     }
-    const saved = saveLevel({ ...level, engine, nextPart });
+    const saved = saveLevel({ ...level, engine });
     const isSame = saved.level.revision === level.revision;
     synced.set(id, isSame ? level : saved.level);
     if (!isSame) files.set(level.path, saved.content);
