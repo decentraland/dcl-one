@@ -177,9 +177,8 @@ async fn event(
     format!("{contract}-{}-{log_index}", tx_hash(block, log_index))
 }
 
-/// The transaction row the gate wrote for an event, left unsettled by a
-/// repair still running: unresolved while the gate is still reading it, or
-/// resolved with a NULL curator before the strict rule.
+/// An event's transaction row, not settled: unresolved while the gate is still
+/// reading it, or resolved with a NULL curator before the strict rule.
 async fn gate_row(pool: &PgPool, block: i64, log_index: i32, resolved: bool) {
     sqlx::query(
         "INSERT INTO shop.collection_event_tx \
@@ -372,13 +371,12 @@ async fn the_mirror_serving_the_catalogue_answers_no_queue() {
 }
 
 /// The collections gate settles an event only once it has proven what its
-/// transaction is, and the repair of pre-upgrade history runs collection by
-/// collection. A collection whose repair has not finished — a row the gate
-/// is still reading, or one resolved with no curator before the strict rule
-/// — reads unknown and keeps its row without a curation, never with the
-/// verdict of an event the repair has not proven.
+/// transaction is. A collection with an unsettled event (a row the gate is
+/// still reading, or one resolved with no curator before the strict rule)
+/// reads unknown and keeps its row without a curation, never with the verdict
+/// of an unproven event.
 #[tokio::test]
-async fn a_collection_whose_repair_is_unfinished_is_listed_without_a_curation() {
+async fn a_collection_with_an_unsettled_event_is_listed_without_a_curation() {
     let Some(n) = node().await else {
         return;
     };
@@ -406,7 +404,7 @@ async fn a_collection_whose_repair_is_unfinished_is_listed_without_a_curation() 
             (unresolved.as_str(), &Value::Null),
             (unchecked.as_str(), &Value::Null)
         ],
-        "an unfinished repair costs the collection its curation, and never its row"
+        "an unsettled event costs the collection its curation, and never its row"
     );
 }
 
