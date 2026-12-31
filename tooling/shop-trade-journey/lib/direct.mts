@@ -275,7 +275,8 @@ export async function cancelLeftOpen(c: Context, x: Person, note: (text: string)
       if (previous.timeout) note(`The transaction named in the relay’s 504 already succeeded for ${x.name}’s signed order. No second cancellation was sent.`);
       continue;
     }
-    if (storeCancellations.has(x) && (await allSent(x, 0)).length) {
+    // A definite RPC refusal retracts the hash, but still consumes the single direct attempt.
+    if (storeCancellations.has(x) && (x.wallet.submissions || (await allSent(x, 0)).length)) {
       left.push("Reconcile " + x.name + "’s store cancellation before trying again. It may still be open. No second payment was requested.");
       continue;
     }

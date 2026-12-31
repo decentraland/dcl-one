@@ -1,12 +1,14 @@
 // What a creator does with its own collections in My store and in Create, and what a buyer sees of it. The use cases find the
 // collections by the wallet of their creator and by the names that `collections.mts` gives them.
-import { parseEther, parseAbi, type Hex } from "viem";
+import { concatHex, encodeFunctionData, padHex, parseEther, parseAbi, size, toHex, type Hex } from "viem";
+import { CALLS } from "./asked.mts";
+import { checkPost, envelope } from "./polygon-relay.mts";
 import { guarded } from "./browser.mts";
 import { observers, closeObserver, readOnly } from "./timing-views.mts";
 import { observe, watchAndReload } from "./watch.mts";
 import { CREATOR } from "./case.mts";
 import { rowOf, type NewCollection } from "./create.mts";
-import { oneStoreCancellation, opensSalesTo } from "./direct.mts";
+import { LATE_MS, oneStoreCancellation, opensSalesTo } from "./direct.mts";
 import { opensSales, sellsNew } from "./stops.mts";
 import { Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { AMOY } from "./places.mts";
@@ -214,19 +216,66 @@ export const PREPARE_HATS: Scenario = {
   steps: c => [prepareHat(c, "own"), prepareHat(c, "discount")],
 };
 
-/** Leaves the collection with the Shop not let to sell its items, as the next run of the use case needs it. */
-export const closesSales = (c: Context, item: () => Made | undefined): Step => ({
-  name: "The Shop can't sell the collection's items again, as before", part: "after", always: true,
-  actor: "Chain",
-  onFailure: "goes on",
-  async run() {
-    const its = item();
-    if (!its || !c.gas || !(await sellsIn(c, its.contract))) return "It couldn't already";
-    await opensSalesTo(c, c.a, its.contract, AMOY.marketplace, false);
-    if (await sellsIn(c, its.contract)) throw new Error("the chain still lets it");
-    return "The creator's wallet turned it off";
-  },
-});
+/** Remember only the dedicated collection that this run found disabled and then enabled. */
+export function firstSale(c: Context) {
+  let off: Hex | undefined, signed: Hex | undefined, first = 0;
+  let restoring = false;
+  const { a, chain } = c;
+  const check = async (item: Made) => {
+    const address = item.contract as Hex;
+    const [name, creator, enabled] = await Promise.all([
+      chain.readContract({ address, abi: MINTERS, functionName: "name" }),
+      chain.readContract({ address, abi: MINTERS, functionName: "creator" }),
+      sellsIn(c, address),
+    ]);
+    if (name !== KEPT || creator.toLowerCase() !== a.address.toLowerCase()) throw new Error("Expected A's dedicated collection");
+    if (enabled !== false) throw new Error("The marketplace must have no permission at the start");
+    if (!c.gas || a.wallet.holds) return;
+    if (a.wallet.signedMeta || chain.chain.id !== AMOY.chain.id) throw new Error("Expected an isolated Amoy wallet");
+    off = address;
+    first = a.relayed.length;
+    a.wallet.signedMeta = (to, call, signature, _nonce, split) => {
+      const enable = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[AMOY.marketplace], [true]] });
+      if (!split || signed || to.toLowerCase() !== address.toLowerCase() || call.toLowerCase() !== enable)
+        throw new Error("Unexpected collection permission");
+      signed = envelope(a.address, call, signature, split);
+    };
+  };
+  const restore: Step = {
+    name: "The Shop can't sell the collection's items again, as before", part: "after", always: true,
+    actor: "Chain", onFailure: "goes on",
+    async run() {
+      if (!off || restoring || (!signed && a.relayed.length === first)) return "No permission to restore";
+      const address = off;
+      const reconcile = new Error("Reconcile the enable of the collection before changing its permission");
+      if (!signed || a.relayed.length !== first + 1) throw reconcile;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const hash = await Promise.race([a.relayed[first]!, new Promise<null>(resolve => {
+        timer = setTimeout(resolve, LATE_MS, null);
+      })]).finally(() => clearTimeout(timer));
+      if (hash === "none") return "The relay refused the enable";
+      if (!hash) throw reconcile;
+      try {
+        const receipt = await chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
+        if (receipt.transactionHash !== hash || receipt.to?.toLowerCase() !== address.toLowerCase()) throw reconcile;
+        if (receipt.status === "reverted") return "The enable reverted";
+        const tx = await chain.getTransaction({ hash });
+        if (receipt.status !== "success" || tx.hash !== hash || tx.chainId !== AMOY.chain.id || tx.value !== 0n ||
+            !receipt.blockHash || tx.blockHash !== receipt.blockHash || tx.blockNumber !== receipt.blockNumber ||
+            tx.to?.toLowerCase() !== address.toLowerCase() || tx.input.toLowerCase() !== signed.toLowerCase()) throw reconcile;
+        const blockNumber = await chain.getBlockNumber({ cacheTime: 0 });
+        if (blockNumber < receipt.blockNumber) throw reconcile;
+        const enabled = await chain.readContract({ address, abi: MINTERS, functionName: "globalMinters", args: [AMOY.marketplace], blockNumber });
+        if (enabled !== true) throw reconcile;
+      } catch { throw reconcile; }
+      restoring = true;
+      await opensSalesTo(c, a, address, AMOY.marketplace, false);
+      if (await sellsIn(c, address) !== false) throw new Error("the chain still lets it");
+      return "The creator's wallet turned it off";
+    },
+  };
+  return { check, restore };
+}
 
 const link = (page: Person["page"], name: string) => page.getByRole("link", { name, exact: true });
 /** What a dialog of My store says when it fails, or its end. */
@@ -499,7 +548,65 @@ export const cantBuyIt = (c: Context, item: () => Made): Step => ({
 /** A check of one request about an item that is known only once the steps run. */
 export const about = (item: () => Made, stops: (i: Made) => Stops): Stops => (asked) => stops(item())(asked);
 
-/** Manage opens Create in another tab. Record its single relay answer before the page can use it. */
+// Create puts the signature length immediately after the unpadded call (functionDataCall).
+function createCancellation(from: Hex, call: Hex, signature: Hex) {
+  const word = (n: number) => toHex(n, { size: 32 });
+  if (size(signature) !== 65 || !/1[bc]$/i.test(signature)) throw new Error("Unexpected removal signature");
+  return concatHex(["0xd8ed1acc", padHex(from), word(96), word(128 + size(call)), word(size(call)),
+    call, word(65), padHex(signature, { size: 96, dir: "right" })]);
+}
+
+export const mayPayRemoval = (a: Person) => !a.cut.length && !a.wallet.submissions && a.relayed.length === 1 &&
+  a.relay.length === 1 && a.relay[0]!.notSent === true;
+
+/** Install before Manage opens its tab. Only that tab can post the cancellation this wallet just signed. */
+export async function guardRemoval(c: Context, url: string) {
+  const { a } = c;
+  const { wallet } = a;
+  if (!c.gas || wallet.holds || wallet.signedMeta || !a.relayReply || a.relayed.length || a.cut.length)
+    throw new Error("Expected one isolated removal");
+  oneStoreCancellation(a);
+  let tab: Person["page"] | undefined, submitted = false;
+  let signed: NonNullable<Parameters<typeof checkPost>[2]> | undefined;
+  const stop = () => {
+    a.cut.push("Unexpected removal request");
+    throw new Error("Unexpected removal request");
+  };
+  wallet.signedMeta = (to, call, signature, nonce, split) => {
+    if (!tab || signed || submitted || split || a.cut.length || to.toLowerCase() !== AMOY.marketplace.toLowerCase()) return stop();
+    signed = { to, call, nonce, data: createCancellation(a.address, call, signature) };
+  };
+  await a.context.route("**/transactions-api/**", guarded(async route => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.fallback();
+    if (!tab || submitted || !signed || a.cut.length || req.url() !== c.sites + "/transactions-api/v1/transactions" ||
+        req.redirectedFrom() || req.frame() !== tab.mainFrame() || tab.url() !== url || a.relayed.length) return stop();
+    let postData: string;
+    try {
+      const body = req.postDataJSON();
+      checkPost(body, a.address, signed);
+      postData = JSON.stringify(body);
+    } catch { return stop(); }
+    submitted = true;
+    const record = a.relayReply!(req);
+    try {
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, postData });
+      record(response.status(), await response.json().catch(() => null));
+      await route.fulfill({ response });
+    } catch {
+      record(0, null);
+      a.cut.push("The removal reply could not be delivered");
+      await route.abort();
+    }
+  }));
+  return {
+    bind(page: Person["page"]) { tab = page; },
+    finish() {
+      if (!submitted || a.cut.length || !(a.relay[0]?.hash || wallet.sent.length)) throw new Error("No confirmed removal request from Manage");
+    },
+  };
+}
+
 async function removeInManage(c: Context, s: StepTools, item: Listed) {
   const a = c.a;
   const store = a.page;
@@ -508,6 +615,7 @@ async function removeInManage(c: Context, s: StepTools, item: Listed) {
   const url = new URL(await manage.getAttribute("href") ?? "", store.url());
   if (url.origin !== c.sites || !/^\/create\/collections\/[\w-]+$/.test(url.pathname) ||
       url.search || url.hash || await manage.getAttribute("target") !== "_blank") throw new Error("Expected Manage to open this collection in Create");
+  const gate = await guardRemoval(c, url.href);
   const [tab] = await Promise.all([a.context.waitForEvent("page", { timeout: PAGE_MS }), manage.click()]);
   try {
     await tab.waitForURL(url.href, { timeout: PAGE_MS });
@@ -516,30 +624,9 @@ async function removeInManage(c: Context, s: StepTools, item: Listed) {
     await row.getByTestId("item-sale-status").waitFor({ timeout: PAGE_MS });
     await row.scrollIntoViewIfNeeded();
     await s.shot("Manage opened this item’s collection");
-    oneStoreCancellation(a);
-    let submitted = false;
-    await tab.route("**/transactions-api/**", guarded(async route => {
-      const req = route.request();
-      if (req.method() !== "POST") return route.fallback();
-      if (submitted || req.url() !== c.sites + "/transactions-api/v1/transactions" || req.frame() !== tab.mainFrame() ||
-          tab.url() !== url.href || !a.relayReply || a.wallet.holds || !c.gas) {
-        a.cut.push("Unexpected removal request");
-        return route.abort();
-      }
-      submitted = true;
-      const record = a.relayReply(req);
-      try {
-        const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
-        record(response.status(), await response.json().catch(() => null));
-        await route.fulfill({ response });
-      } catch {
-        record(0, null);
-        a.cut.push("The removal reply could not be delivered");
-        await route.abort();
-      }
-    }));
+    gate.bind(tab);
     await removeRow(c, s, row);
-    if (!submitted || !(a.relay.at(-1)?.hash || a.wallet.sent.length)) throw new Error("No confirmed removal request from Manage");
+    gate.finish();
   } finally {
     a.page = store;
     await tab.close().catch(() => {});
