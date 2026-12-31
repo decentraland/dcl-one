@@ -14323,7 +14323,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/friends.ts",
-      "sha256": "b7edfdfe0fb46ec60a9f8910617cb0baf2d0be46a2cb6468d06e6a0456159532"
+      "sha256": "b27afdaaaed98061eec2af654dc0e25a11a467656825a0274501aa73f8924653"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/gallery.ts",
@@ -14467,7 +14467,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/identity.ts",
-      "sha256": "812e73f013f939640ebe393190f6b8d4abae41fb9f06c908d0e598006e25c21a"
+      "sha256": "0e134145e670ad4c2996229313b777a8bca98096a9cd5b02978a126dc5823641"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/relay.ts",
@@ -14667,7 +14667,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeFriends.test.ts",
-      "sha256": "f598301095556488728c055eb4b783a5a7c6690408a4b43f72d7f8df9df1b5fd"
+      "sha256": "21e275c7e55723b4bb5e277980037510778bb1a10aa70bd1b18caf9ac5067508"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeGallery.test.ts",
@@ -14683,7 +14683,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeIdentity.test.ts",
-      "sha256": "998ff96bef58169bb48e7ac9e6fbbff742a428c2d864488565b66d965696be84"
+      "sha256": "c362afd35b9094949b3b7dcc286f27f4e6e62a1343721c708c503aa4f470c806"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeItemPurchase.test.ts",
@@ -15654,7 +15654,7 @@
     },
     {
       "path": "library/explorer-core/lib/identity.ts",
-      "sha256": "4bb39ee4aca2877652fb1208b3af7dcf0081968c056d545654aab23b4ec1b7ea"
+      "sha256": "a628612cd685650f26134f580687626179b7d32b1fcac172f35925706af10f56"
     },
     {
       "path": "library/explorer-core/lib/inputLock.ts",
@@ -18358,7 +18358,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "d7a0319ebc66066dc7b0323856aaecfbcf7b32b2f8407082e7127690edc9c975"
+      "sha256": "d7e5bb42d8bbbec613f966e4785ce5f6048058b8c336cefef03da00b8f5a6dbd"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -18382,7 +18382,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
-      "sha256": "73cd06a8b4829fe07bd3852cf1658cdaf405b8904efa80a9e8963404af6c76d2"
+      "sha256": "f8d1e6e8cbf7d999f161b4563f626518cdaabba5cb386b25f6112d097fa470e9"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/DownloadedToast.module.css",
@@ -18622,7 +18622,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
-      "sha256": "295a52006de80d580c890cc8bcf237bb5719b1e2a4a513e6ce6188b544d271d8"
+      "sha256": "22d2c9a714b700effa789993ef650fb3abed797bde0437acfab2601cc5990323"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/grid.ts",
@@ -19078,7 +19078,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "799567f6f7874dba8a01a2aff6e624c4e9028108874e9e225f5791e8dcdbaf70"
+      "sha256": "b96d8c00848c04a81d35ea3c59538dae7ff86efe23deb2f4b3950351f9ec02ca"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19802,7 +19802,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.test.tsx",
-      "sha256": "d8e662696b54e67ff8e0a89c25f196ddd289f676e0879ba2d019a547c8e7398d"
+      "sha256": "d0dad19dc2cc633a10b9ba00e467701c8f32a8bb3302bb2157ed4690b6db24da"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/connectivity.test.tsx",
@@ -19966,7 +19966,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "1c69e44c3a02f9200b25e451bf5f216add5df8c5d14cb3d2d0962a4250629619"
+      "sha256": "1eefbe89c7a8e7dd8599c0dd2e1db4e4e824f6ff1d99a2ad8136cf752089bb65"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -39413,6 +39413,21 @@
     {
       "from": "library/ui/apps/hud/features/friends/jumpToFriend.ts",
       "to": "library/explorer-core/features/friends/friendLocation.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "to": "library/explorer-core/lib/identity.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "to": "library/explorer-core/lib/identity.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/friends/useFriendIdentity.ts",
+      "to": "library/explorer-core/lib/identity.ts",
       "kind": "test:runtime"
     },
     {
