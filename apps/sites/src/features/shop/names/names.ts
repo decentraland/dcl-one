@@ -305,7 +305,8 @@ export type NameRegistrationStage = "preparing" | "awaiting-confirmation" | "con
  */
 export type NameRegistrationResult =
   | { status: "registered"; originTxHash: string; destinationTxHash: string | null }
-  | { status: "unconfirmed" | "pending"; originTxHash: string };
+  /** `creditId`: the credit it was paid with, for whoever finds it done later. */
+  | { status: "unconfirmed" | "pending"; originTxHash: string; creditId: string };
 
 /** The credit names another Credits manager than the Shop's on its chain. Nothing was asked of the wallet. */
 export class CreditsManagerMismatchError extends Error {
@@ -460,14 +461,14 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     try {
       await waitForReceipt(input.provider, originTxHash, input.wait);
     } catch (e) {
-      if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash };
+      if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash, creditId: salt };
       throw e;
     }
-    if ((input.route ?? "across") !== "across") return { status: "pending", originTxHash };
+    if ((input.route ?? "across") !== "across") return { status: "pending", originTxHash, creditId: salt };
     progress("registering");
     const across = await pollAcrossNameStatus(originTxHash, { ...input.acrossPoll, originChainId: chainId });
-    if (across.status === "pending") return { status: "pending", originTxHash };
-    if (across.status === "filled" && across.actionsSucceeded === null) return { status: "pending", originTxHash };
+    if (across.status === "pending") return { status: "pending", originTxHash, creditId: salt };
+    if (across.status === "filled" && across.actionsSucceeded === null) return { status: "pending", originTxHash, creditId: salt };
     if (across.status !== "filled" || across.actionsSucceeded !== true) throw new NameNotRegisteredError();
     noteSpentCredits(pageLocalStorage(), buyer, [salt]);
     return { status: "registered", originTxHash, destinationTxHash: across.destinationTxHash };

@@ -4,7 +4,7 @@
 // balance polls ONLY while credits are held, aimed at the moment they can come back (the server's own
 // sweep, 15 s cadence otherwise) and refetched on focus while held; an ordinary session never polls.
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
 import { useManaBalanceRead } from "@/data/lib/shop/mana-balance";
@@ -15,7 +15,7 @@ import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import { getUsdBalance, type UsdBalance } from "@shop/credits/credits";
-import { creditsBalanceKey, nextBalancePoll } from "@shop/credits/balance-query";
+import { creditsBalanceKey, CREDITS_BALANCE_QUERY_KEY, nextBalancePoll } from "@shop/credits/balance-query";
 import { heldWithoutSpent, spentCredits, subscribeSpentCredits, type ShownHeldCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
@@ -31,6 +31,14 @@ export function useBalance(address: string | null | undefined) {
     refetchInterval: (query) => nextBalancePoll(query.state.data),
     queryFn: ({ signal }) => getUsdBalance(address!, client, signal),
   });
+}
+
+/**
+ * Reads the credits again once a payment with them ended without being known to have gone through: the node may keep them
+ * on hold a while. Only then: read while a purchase is under way, its own credits would show as on hold.
+ */
+export function readCreditsAgain(queries: QueryClient): void {
+  void queries.invalidateQueries({ queryKey: [CREDITS_BALANCE_QUERY_KEY] });
 }
 
 /** Hears of a purchase that went through here or in another tab. */
