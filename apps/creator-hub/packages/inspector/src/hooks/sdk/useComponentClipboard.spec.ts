@@ -152,6 +152,14 @@ export class TestScript {
     });
   });
 
+  describe('when an entity lacks the component', () => {
+    it('should offer a paste, and no copy or reset', () => {
+      const { result } = renderHook(() => useComponentClipboard(entities, components.Animator));
+      expect(result.current).toMatchObject({ enabled: true, canCopy: false, canReset: false });
+      expect(components.Animator.has(entities[0])).toBe(false);
+    });
+  });
+
   describe('when several entities running the same script are reset', () => {
     beforeEach(async () => {
       for (const entity of entities) components.Script.create(entity, scriptWith(9));

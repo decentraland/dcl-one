@@ -6,9 +6,11 @@
 
 import type { NearbyMember } from '@explorer-core/engine/protocol'
 import { buildNameIndex, parseMessage, resolveMention } from '@explorer-core/features/chat/chatParse'
+import { promptedLink } from '../../lib/promptedLink'
 
 export function MessageText({
   text,
+  sender,
   members,
   styles,
   onMention,
@@ -17,6 +19,8 @@ export function MessageText({
   onUrl
 }: {
   text: string
+  /** Who sent it: their own name in it is text, not a mention. */
+  sender?: string
   members: NearbyMember[]
   styles: { url: string; mention: string; location: string; world: string; bold: string; italic: string }
   /** A resolved @mention was clicked (address known). */
@@ -51,29 +55,9 @@ export function MessageText({
               </a>
             )
           }
-          // An anchor keeps a long URL flowing inline; every browser way to open it (click, middle-click,
-          // context menu, drag) is taken over, so it opens only through onUrl. The explicit target keeps
-          // the embed link guard of a framed page without an `open` handler (/play/app.html) from taking
-          // the click before onUrl.
+          // An anchor keeps a long URL flowing inline.
           return (
-            <a
-              key={i}
-              className={styled(styles.url)}
-              href={t.value}
-              target="_blank"
-              rel="noreferrer noopener"
-              draggable={false}
-              onClick={(e) => {
-                e.preventDefault()
-                onUrl(t.value)
-              }}
-              onAuxClick={(e) => {
-                e.preventDefault()
-                if (e.button === 1) onUrl(t.value)
-              }}
-              onContextMenu={(e) => e.preventDefault()}
-              onDragStart={(e) => e.preventDefault()}
-            >
+            <a key={i} className={styled(styles.url)} {...promptedLink(t.value, onUrl)}>
               {t.value}
             </a>
           )
@@ -95,7 +79,7 @@ export function MessageText({
         }
         if (t.type === 'mention') {
           const addr = resolveMention(t, index)
-          if (!addr) return <span key={i} className={styled()}>{t.value}</span>
+          if (!addr || addr.toLowerCase() === sender?.toLowerCase()) return <span key={i} className={styled()}>{t.value}</span>
           return (
             <button
               key={i}

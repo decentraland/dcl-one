@@ -8,7 +8,7 @@
 // priced in credits.
 
 import { typedManaProblem } from "@shop/model/money";
-import type { ReviewToken } from "@shop/model/review";
+import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -31,11 +31,15 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
+import { useGoneSignal } from "./useGoneSignal";
 import { txOutcome } from "./txText";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { REPORTED_LINE } from "../detail/reportedToken";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
+import { refuseReported } from "../market/lib/reported";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import styles from "../seller/pages/TokenSell.module.css";
 import rentStyles from "./RentOnEthereum.module.css";
 import "./land.css";
@@ -48,6 +52,8 @@ export type RentalListingModalProps = {
   rental: RentalListing | null;
   /** The LAND can be claimed back and has no open listing: list it again at no cost. */
   listForRentAgain?: boolean;
+  /** Reported as stolen: it can't be listed, though its open listing can still be taken down. */
+  reported?: boolean;
   account: string;
   provider: Eip1193Provider;
   client?: ShopClient;
@@ -56,8 +62,10 @@ export type RentalListingModalProps = {
   onDone(rental: RentalListing): void;
   /** Remove the open listing instead (the separate remove flow). */
   onRemove?(): void;
-  /** The removal's transaction, as it is sent; null once the network reverted it, and it may be sent again. */
-  onSent?(txHash: string | null): void;
+  /** The removal's transaction, as it is sent, even when the modal is gone by then: from there on the page watches it. */
+  onSent?(txHash: string): void;
+  /** The network reverted it while the modal was open, and it may be sent again. */
+  onReverted?(txHash: string): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Poll and receipt tuning, for tests. */
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
@@ -66,15 +74,6 @@ export type RentalListingModalProps = {
 type Step = "checking" | "authorize" | "again" | "form" | "confirm" | "editConfirm";
 
 const DAY_MS = 86_400_000;
-
-function dateInput(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function dateInputMs(value: string): number {
-  return new Date(`${value}T00:00:00`).getTime();
-}
 
 function weiToMana(wei: string): string {
   const w = BigInt(wei);
@@ -91,6 +90,7 @@ function RentalListingDialog({
   asset,
   rental,
   listForRentAgain = false,
+  reported = false,
   account,
   provider,
   client,
@@ -99,6 +99,7 @@ function RentalListingDialog({
   onDone,
   onRemove,
   onSent,
+  onReverted,
   returnFocusRef,
   timing,
 }: RentalListingModalProps) {
@@ -115,10 +116,10 @@ function RentalListingDialog({
 
   const oldPrice = rental ? weiToMana(maxPriceOfPeriods(rental)) : "";
   const oldPeriods = useMemo(() => (rental ? rental.periods.map((p) => periodsByDays[p.maxDays]).filter((p): p is PeriodOption => !!p) : []), [rental]);
-  const oldExpiry = rental && editing ? dateInput(rental.expiration) : null;
+  const oldExpiry = rental && editing ? dateInputValue(rental.expiration) : null;
   const [price, setPrice] = useState(oldPrice);
   const [periods, setPeriods] = useState<PeriodOption[]>(oldPeriods);
-  const [expiry, setExpiry] = useState(oldExpiry ?? dateInput(Date.now() + 30 * DAY_MS));
+  const [expiry, setExpiry] = useState(oldExpiry ?? dateInputValue(Date.now() + 30 * DAY_MS));
 
   useEffect(() => {
     let live = true;
@@ -140,7 +141,7 @@ function RentalListingDialog({
     priceError = (e as Error).message;
   }
   const expiryMs = dateInputMs(expiry);
-  const expiryInvalid = !Number.isFinite(expiryMs) || expiryMs < Date.now();
+  const expiryInvalid = !dateAfterToday(expiry, Date.now());
   const invalid = !periodsForListing || !!priceError || periods.length === 0 || expiryInvalid;
   const changed =
     !editing ||
@@ -150,15 +151,18 @@ function RentalListingDialog({
     !oldPeriods.every((p) => periods.includes(p));
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
-  const attempts = useReviewAttempts();
+  const listings = useReviewAttempts(reported);
   const accountKind = useShopAccountKind();
+  const gone = useGoneSignal();
   /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
   const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
     setProblem(null);
     try {
-      await fn(attempts.begin());
+      await fn(listings.begin());
     } catch (e) {
+      // Stopped by the report, which says so itself.
+      if (e instanceof ReviewEndedError) return;
       const out = txOutcome(e);
       // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
       // which may yet go through.
@@ -177,6 +181,7 @@ function RentalListingDialog({
 
   const authorize = () =>
     run(async (review) => {
+      await refuseReported(asset);
       await ensureOperatorApproval(provider, {
         review,
         chainId: asset.chainId,
@@ -207,21 +212,30 @@ function RentalListingDialog({
 
   const removeOld = () =>
     run(async (review) => {
-      const sent = (hash: string | null) => {
-        setRemovalHash(hash);
-        onSent?.(hash);
-      };
+      // Paid only to list it again, which would be refused. The removal dialog still takes it down.
+      await refuseReported(asset);
+      const { signal } = gone.current;
+      let submitted = false;
       await removeRental({
         provider,
         review,
         account,
         asset: { chainId: asset.chainId, contractAddress: asset.contractAddress, tokenId: asset.tokenId, openRentalId: asset.openRentalId },
         client,
-        onSubmitted: sent,
+        onSubmitted: (hash) => {
+          submitted = true;
+          setRemovalHash(hash);
+          onSent?.(hash);
+        },
         poll: timing?.poll,
-        wait: timing?.wait,
+        wait: { ...timing?.wait, signal },
       }).catch((e: unknown) => {
-        if (e instanceof TxRevertedError) sent(null);
+        // Gone meanwhile: the page watches what was sent, and tells how it ended.
+        if (signal.aborted && submitted) return;
+        if (e instanceof TxRevertedError) {
+          setRemovalHash(null);
+          onReverted?.(e.txHash);
+        }
         throw e;
       });
       setStepOneDone(true);
@@ -230,7 +244,7 @@ function RentalListingDialog({
   const title =
     step === "confirm" ? "Confirm listing" : step === "editConfirm" ? "Edit listing" : listForRentAgain ? "List for rent again" : editing ? "Edit listing" : "List for rent";
   // Between the removal and the signature the LAND isn't listed: it can be left so only once the signature didn't go through.
-  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem);
+  const closable = !busy && !(step === "editConfirm" && stepOneDone && !problem && !reported);
   const working =
     step === "authorize"
       ? "Confirm in your wallet…"
@@ -242,11 +256,21 @@ function RentalListingDialog({
   // Sent, and not known to have taken the listing down: nothing is left to do here.
   const stopped = step === "editConfirm" && removalHash !== null && !stepOneDone;
   const item = <TokenAsset token={{ name: asset.name, category, image: asset.image }} />;
-  const alert = problem ? (
-    <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
-      {problem.text}
-    </Alert>
-  ) : null;
+  // Both, when both hold: the report doesn't hide how a removal already sent ended.
+  const alert = (
+    <>
+      {reported ? (
+        <Alert tone="error" role="alert">
+          {REPORTED_LINE}
+        </Alert>
+      ) : null}
+      {problem ? (
+        <Alert tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>
+          {problem.text}
+        </Alert>
+      ) : null}
+    </>
+  );
   const cancel = (
     <DialogButton variant="secondary" onClick={onClose}>
       Cancel
@@ -262,7 +286,7 @@ function RentalListingDialog({
       onClose={onClose}
       tall={busy || step === "checking"}
       phase={busy ? "working" : step}
-      status={busy ? working : step === "checking" ? "Checking your wallet's approvals…" : ""}
+      status={busy ? working : step === "checking" ? "Checking your wallet's authorizations…" : ""}
       returnFocusRef={returnFocusRef}
     >
       {busy ? (
@@ -278,31 +302,32 @@ function RentalListingDialog({
       ) : step === "authorize" ? (
         <DialogBody>
           {item}
-          <DialogNote>
-            First allow the{" "}
+          <Alert tone="info" role="note">
+            First authorize the{" "}
             <Button variant="inline" href={addressHref(asset.chainId, landNetwork(asset.chainId).rentals)} target="_blank" rel="noreferrer">
               Rentals
             </Button>{" "}
             contract to move your {assetWord}. It has a network fee, and it&apos;s needed only once.
-          </DialogNote>
-          <DialogHint>When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.</DialogHint>
+            When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.
+          </Alert>
           {alert}
           <DialogCtas>
             {cancel}
-            <DialogButton variant="primary" onClick={() => void authorize()}>
-              Allow
+            <DialogButton variant="primary" disabled={reported} onClick={() => void authorize()}>
+              Authorize
             </DialogButton>
           </DialogCtas>
         </DialogBody>
       ) : step === "again" ? (
         <DialogBody>
           {item}
-          <DialogNote>List this {assetWord} for rent again, for free.</DialogNote>
-          <DialogHint>The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.</DialogHint>
+          <Alert tone="info" role="note">
+            List this {assetWord} for rent again, for free. The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.
+          </Alert>
           {alert}
           <DialogCtas>
             {cancel}
-            <DialogButton variant="primary" onClick={() => setStep("form")}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => setStep("form")}>
               Continue
             </DialogButton>
           </DialogCtas>
@@ -314,7 +339,7 @@ function RentalListingDialog({
             className={styles.form}
             onSubmit={(e) => {
               e.preventDefault();
-              if (!invalid && changed) setStep(editing ? "editConfirm" : "confirm");
+              if (!invalid && changed && !reported) setStep(editing ? "editConfirm" : "confirm");
             }}
           >
             <div className={styles.fields}>
@@ -332,7 +357,7 @@ function RentalListingDialog({
                 type="date"
                 value={expiry}
                 error={expiryInvalid ? "Choose a date after today." : undefined}
-                onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
+                onChange={(e) => setExpiry(e.target.value || dateInputValue(Date.now() + 30 * DAY_MS))}
               />
             </div>
             <fieldset className="shop-land-periods">
@@ -360,7 +385,7 @@ function RentalListingDialog({
               ) : (
                 cancel
               )}
-              <DialogButton variant="primary" type="submit" disabled={invalid || !changed}>
+              <DialogButton variant="primary" type="submit" disabled={invalid || !changed || reported}>
                 {editing ? "Update listing" : "Continue"}
               </DialogButton>
             </DialogCtas>
@@ -382,7 +407,7 @@ function RentalListingDialog({
             <DialogButton variant="secondary" onClick={() => back()}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void sign()}>
+            <DialogButton variant="primary" disabled={reported} onClick={() => void sign()}>
               Confirm
             </DialogButton>
           </DialogCtas>
@@ -403,7 +428,7 @@ function RentalListingDialog({
       ) : step === "editConfirm" ? (
         <DialogBody>
           {item}
-          <DialogNote>{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</DialogNote>
+          <Alert tone="info" role="note">{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</Alert>
           <SummaryRows
             rows={[
               { label: "1. Remove", value: stepOneDone ? "Done" : "Network fee" },
@@ -422,11 +447,11 @@ function RentalListingDialog({
               </DialogButton>
             ) : null}
             {stepOneDone ? (
-              <DialogButton variant="primary" onClick={() => void sign()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void sign()}>
                 Sign message
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void removeOld()}>
+              <DialogButton variant="primary" disabled={reported} onClick={() => void removeOld()}>
                 Confirm transaction
               </DialogButton>
             )}

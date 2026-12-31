@@ -55,7 +55,7 @@ pub(crate) fn test_app() -> (App, Entity) {
 }
 
 /// As [`test_app`], from an app that may already have its asset sources.
-fn app_from(mut app: App) -> (App, Entity) {
+pub(crate) fn app_from(mut app: App) -> (App, Entity) {
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin))
         .init_asset::<Mesh>()
         .init_asset::<Image>()
@@ -532,6 +532,60 @@ impl<S: Subscriber> Layer<S> for WarningMessages {
         event.record(&mut message);
         self.0.lock_ignore_poison().push(message.0);
     }
+}
+
+#[test]
+fn a_mesh_renderer_gets_its_mesh_when_a_shared_gltf_is_repaired() {
+    use bevy::asset::AssetLoadFailedEvent;
+
+    let files = Dir::default();
+    let mut app = App::new();
+    serve(&mut app, &files);
+    let (mut app, root) = app_from(app);
+    app.register_asset_loader(BoxGltfLoader::default());
+    // A container keeps the same file alive through a failed load and a repair.
+    let server = app.world().resource::<AssetServer>().clone();
+    let model: Handle<Gltf> = server.load(model_path());
+    let scene_entity = scene_entity(&mut app, root);
+    let draw = app
+        .world_mut()
+        .spawn((
+            scene_entity,
+            MeshDefinition::Gltf {
+                src: MODEL.to_owned(),
+                name: "Mesh0".to_owned(),
+            },
+        ))
+        .id();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut failures = app
+        .world()
+        .resource::<Events<AssetLoadFailedEvent<Gltf>>>()
+        .get_cursor();
+    loop {
+        app.update();
+        if failures
+            .read(app.world().resource())
+            .any(|event| event.id == model.id())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the file never failed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.world().get::<Mesh3d>(draw).is_none());
+    assert!(app.world().get::<RetryMeshDefinition>(draw).is_some());
+    files.insert_asset(&model_path(), Vec::new());
+    server.reload(model_path());
+    while app.world().get::<Mesh3d>(draw).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the repaired mesh never appeared"
+        );
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.world().get::<RetryMeshDefinition>(draw).is_none());
 }
 
 #[test]

@@ -672,6 +672,13 @@ mod tests {
         let (trades,): (Vec<offchain::Trade>,) =
             <(Vec<offchain::Trade>,)>::abi_decode_params(&cancel.data[4..]).unwrap();
         assert_eq!(trades[0].sent[0].beneficiary, Address::ZERO);
+        // A stored resale priced in USD-pegged MANA is still cancelled, over the price it signed.
+        let mut dollars = trade("public_nft_order");
+        dollars.received[0].asset_type = 2;
+        let cancel = cancel_signature(&chain, venue, &dollars).unwrap();
+        let (trades,): (Vec<offchain::Trade>,) =
+            <(Vec<offchain::Trade>,)>::abi_decode_params(&cancel.data[4..]).unwrap();
+        assert_eq!(trades[0].received[0].assetType, U256::from(2u8));
         let nft = Address::repeat_byte(0xcc);
         let exec = execute_order(&chain, nft, U256::from(7u8), U256::from(5u8), None).unwrap();
         assert_eq!(exec.to, chain.legacy_marketplace.unwrap());

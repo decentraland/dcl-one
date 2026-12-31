@@ -111,6 +111,7 @@ pub mod listings;
 pub mod lists;
 pub mod mana_transfers;
 pub mod mirrors;
+pub mod moderation;
 pub mod names;
 pub mod neighbours;
 pub mod nft_index;
@@ -128,6 +129,7 @@ mod rates;
 mod read_route;
 pub mod readers;
 pub mod rentals;
+pub mod reported_tokens;
 pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
@@ -150,6 +152,7 @@ pub mod trade_events;
 pub mod trade_listing;
 pub mod trades;
 pub mod trades_count;
+mod transaction_effects;
 pub mod transak;
 pub mod transfer_notices;
 pub mod trending_sales;
@@ -184,8 +187,13 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::chain_index::{ChainIndex, IndexSettings};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 use crate::shared::{cors, nul_guard};
+
+/// The heap the profiles and the by-owner answers may hold (`DATABASE.md`,
+/// "Response memo bounds").
+const PROFILE_CACHE_BYTES: usize = 128 << 20;
+const BY_OWNER_CACHE_BYTES: usize = 128 << 20;
 
 /// The explicit upstream endpoints this module reads. Each is an `Option`
 /// because every one is per-deployment infrastructure with deliberately no
@@ -260,6 +268,9 @@ pub struct Settings {
     pub lambdas_catalog_extensions: bool,
     /// `LAND_IMAGE_BASE_URL`: the map service `/lambdas/users/{a}/lands` points its images at.
     pub land_image_base_url: String,
+    /// `SHOP_ITEM_IMAGE_BASE_URL`: the catalyst the items' pictures are
+    /// answered from ([`Settings::item_image`]).
+    pub item_image_base_url: Option<String>,
     pub trades_sync_upstream_url: Option<String>,
     pub trades_sync_interval: Duration,
     pub trades_sync_pages_per_run: usize,
@@ -530,6 +541,8 @@ impl Settings {
             nft_worker_base_url: checked("NFT_WORKER_BASE_URL", &upstreams.nft_worker_base_url)?,
             lambdas_catalog_extensions: upstreams.lambdas_catalog_extensions_enabled,
             land_image_base_url: config.map_urls().land_image_base,
+            item_image_base_url: Some(config.shop.shop_item_image_base_url.clone())
+                .filter(|base| !base.is_empty()),
             trades_sync_upstream_url: checked(
                 "TRADES_SYNC_UPSTREAM_URL",
                 &upstreams.trades_sync_upstream_url,
@@ -566,6 +579,11 @@ impl Settings {
             third_party_registry_subgraph_url: self.third_party_registry_subgraph_url.clone(),
             eth_network: self.eth_network.clone(),
         }
+    }
+
+    /// The address this node answers for an item's stored picture.
+    pub fn item_image(&self, image: String) -> String {
+        collections_fold::item_image_url(self.item_image_base_url.as_deref(), image)
     }
 
     /// The catalogue pair selected by the validated chain settings.
@@ -648,6 +666,7 @@ impl Settings {
             nft_worker_base_url: None,
             lambdas_catalog_extensions: true,
             land_image_base_url: "https://api.decentraland.org".to_string(),
+            item_image_base_url: None,
             trades_sync_upstream_url: None,
             trades_sync_interval: Duration::from_secs(900),
             trades_sync_pages_per_run: trades::MAX_PAGES_PER_RUN,
@@ -741,7 +760,9 @@ pub struct MarketplaceState {
         crate::shared::cache::Coalesce<(String, owned_items::Publications), profiles::ProfileRead>,
     /// `(owner, category, includeDefinitions, publications)`: an answer
     /// read under another publication of the nft index is never served.
-    pub(crate) by_owner_cache: TtlMap<(String, String, bool, owned_items::Publications), Value>,
+    pub(crate) by_owner_cache:
+        TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
+    effects: transaction_effects::Checks,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -771,7 +792,7 @@ pub struct MarketplaceState {
     /// The owners' copies read from the nft index (`owned_items`), 30 s.
     pub(crate) owned_items: owned_items::Caches,
     /// The explorer backpack, per owner and filter set, 30 s.
-    pub(crate) explorer_cache: TtlMap<lambdas_explorer::ExplorerKey, Value>,
+    pub(crate) explorer_cache: TtlMap<lambdas_explorer::ExplorerKey, lambdas_explorer::Backpack>,
     /// The ONE EIP-1654 validator (`/lambdas/crypto/validate-signature`).
     pub(crate) eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     /// `READ_THROUGH_ENABLED`: a profile this node does not hold is asked of the sync sources.
@@ -855,9 +876,20 @@ impl MarketplaceState {
             profile_cache: TtlMap::bounded(
                 profiles::PROFILE_CACHE_TTL,
                 profiles::PROFILE_CACHE_MAX_ENTRIES,
-            ),
+            )
+            .max_bytes(PROFILE_CACHE_BYTES, |(pointer, _), profile| {
+                2 * pointer.capacity() + json_bytes(profile)
+            }),
             profile_flights: Default::default(),
-            by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000),
+            effects: Default::default(),
+            by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
+                BY_OWNER_CACHE_BYTES,
+                |(owner, category, ..), items| {
+                    2 * (owner.capacity() + category.capacity())
+                        + size_of::<Value>()
+                        + json_bytes(items)
+                },
+            ),
             contracts: contracts::Caches::default(),
             readers: readers::Caches::default(),
             sales_analytics_slots: tokio::sync::Semaphore::new(2),
@@ -1013,6 +1045,7 @@ impl MarketplaceState {
         royalty_notices::spawn(
             self.pool.clone(),
             self.settings.market.marketplace_base_url.clone(),
+            self.settings.item_image_base_url.clone(),
             self.settings.market.indexes.nft_enabled,
             self.settings.market.indexes.sales_enabled,
             self.settings.market.mirrors_enabled,
@@ -1022,6 +1055,7 @@ impl MarketplaceState {
             bid_notices::Settings {
                 marketplace: self.settings.market.marketplace_base_url.clone(),
                 land_images: self.settings.land_image_base_url.clone(),
+                item_images: self.settings.item_image_base_url.clone(),
                 items_mirror_enabled: self.settings.market.mirrors_enabled,
             },
             self.settings.market.indexes.sales_enabled,
@@ -1039,21 +1073,19 @@ impl MarketplaceState {
         self.rpc_url_for(net, net.chain_id())
     }
 
-    /// The endpoint the settlement venues of `chain_id` (1, 137, or the
-    /// testnet book's 80002) are read over. Their addresses are mainnet's, so
-    /// off mainnet `ETH_RPC_URL`, which serves `ETH_NETWORK`, does not stand
-    /// in for chain 1. Amoy reads only its own `TRADE_RPC_URLS` entry: no
-    /// other chain's endpoint stands in for it.
+    /// Each testnet venue needs its own explicit `TRADE_RPC_URLS` entry.
+    /// Off mainnet, `ETH_RPC_URL` serves another network and cannot stand
+    /// in for chain 1.
     pub fn venue_rpc_url(&self, chain_id: u64) -> Option<String> {
         let net = match chain_id {
             1 => chain_walk::ChainNet::Ethereum,
             137 => chain_walk::ChainNet::Matic,
-            80002 => {
+            80002 | 11_155_111 => {
                 return self
                     .settings
                     .market
                     .trade_rpc_urls
-                    .for_chain(80002)
+                    .for_chain(i64::try_from(chain_id).ok()?)
                     .map(str::to_string);
             }
             _ => return None,
@@ -1171,6 +1203,11 @@ pub fn shop_admin_router(state: SharedState) -> Router {
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
         .route("/admin/moderation/flags", get(admin::list_flags))
+        .route("/admin/moderation/assets", get(admin::list_asset_flags))
+        .route(
+            "/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+            put(admin::set_asset_flag).delete(erase(admin::clear_asset_flag)),
+        )
         .route(
             "/admin/moderation/{kind}/{hash}/flag",
             post(admin::set_flag).delete(erase(admin::clear_flag)),
@@ -1415,6 +1452,7 @@ const OPEN_PATHS: &[&str] = &[
     historical::READ_PATHS[3],
     historical::READ_PATHS[4],
     profiles::faces::PATH,
+    transaction_effects::PATH,
     wert::PATH,
     transak::WIDGET_PATH,
     transak::TOKEN_PATH,
@@ -1430,15 +1468,25 @@ pub fn market_router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
+        .route(
+            transaction_effects::PATH,
+            post(transaction_effects::check).layer(DefaultBodyLimit::max(512)),
+        )
         .route("/v1/contracts", get(collections::get_contracts))
         .route("/v1/collections", get(collections::get_collections))
         .route("/v1/accounts", get(accounts::get_accounts))
         .route("/v1/owners", get(owners::get_owners))
         .route("/v1/owners/top", get(owners::get_top_owners))
+        .route(
+            reported_tokens::PATH,
+            get(reported_tokens::get_reported_token),
+        )
         .route("/v1/catalog", get(catalog::get_catalog_v1))
         .route("/v2/catalog", get(catalog::get_catalog_v2))
         .route("/v3/catalog/shop", get(shop::get_shop_catalog))
         .route("/v3/catalog/legacy", get(shop::get_legacy_catalog))
+        .route("/v3/catalog/item-listings", get(shop::get_item_listings))
+        .route("/v3/catalog/token-resale", get(shop::get_token_resale))
         .route("/v3/catalog/unified", get(shop::get_unified_catalog))
         .route("/v3/catalog/items", get(items::get_catalog_items))
         .route("/v3/catalog/related", get(shop::get_related_catalog))
@@ -1548,6 +1596,11 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/indexes", get(get_index_status))
         .route("/v1/mana/transfers", get(mana_transfers::history))
         .route("/v1/admin/moderation/flags", get(admin::list_flags))
+        .route("/v1/admin/moderation/assets", get(admin::list_asset_flags))
+        .route(
+            "/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+            put(admin::set_asset_flag).delete(erase(admin::clear_asset_flag)),
+        )
         .route(
             "/v1/federation/bid",
             post(federation::place_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),

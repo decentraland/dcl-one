@@ -150,7 +150,9 @@
   background: rgba(214, 61, 61, 0.14);
   color: #ffc9d5;
 }
-.shop-activity__pill[data-status="UNFINISHED"] {
+.shop-activity__pill[data-status="UNFINISHED"],
+.shop-activity__pill[data-status="REVERSED"],
+.shop-activity__pill[data-status="PARTLY_REVERSED"] {
   background: var(--sa-glass-faint);
   color: var(--sa-gray4);
 }

@@ -13,6 +13,7 @@ import type { ComponentOperation } from '../component-operations';
 import { EcsEntity } from '../EcsEntity';
 import type { SceneContext } from '../SceneContext';
 import { CAMERA, PLAYER } from '../../../sdk/tree';
+import { toggleSelection } from '../editorComponents/selection';
 import { applyVideoPlayerMaterialToGltf } from './video-player';
 
 let sceneContext: WeakRef<SceneContext>;
@@ -202,6 +203,9 @@ export function removeGltf(entity: EcsEntity) {
     entity.gltfContainer.parent = null;
     entity.gltfContainer.dispose(false, true);
     delete entity.gltfContainer;
+    // The next model has a size of its own.
+    entity.boundingInfoMesh?.dispose();
+    delete entity.boundingInfoMesh;
   }
 
   if (entity.gltfAssetContainer) {
@@ -275,6 +279,9 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
       entity.resolveGltfPathLoading(filePath);
       entity.setGltfAssetContainer(assetContainer);
       entity.generateBoundingBox();
+      // A model swapped under a selected entity is highlighted like the one it replaces.
+      const { Selection } = entity.context.deref()?.editorComponents ?? {};
+      if (Selection?.has(entity.entityId) && !entity.isLocked()) toggleSelection(entity, true);
 
       // Apply video player material if entity has VideoPlayer component
       void applyVideoPlayerMaterialToGltf(entity);
@@ -355,10 +362,10 @@ export function loadBundledGltf(
   });
 }
 
-/** Names of the terrain tool's water materials (`water_lake`, `water_swamp`, ...). */
-const TERRAIN_WATER_MATERIAL = /^water_(lake|tropical|swamp)$/;
+/** Names of the terrain tool's water materials (`water_lake`, `ripples_swamp_border`, ...). */
+const TERRAIN_WATER_MATERIAL = /^(water|ripples)_(lake|tropical|swamp)(_border)?$/;
 /** The terrain tool's water models: only these are dimmed, never a creator's own model. */
-const TERRAIN_WATER_FILE = /^assets\/terrain\/chunks\/water-[^/]+\.glb$/i;
+export const TERRAIN_WATER_FILE = /^assets\/terrain\/chunks\/water-[^/]+\.glb$/i;
 /** How much of the sky the terrain tool's water reflects here. */
 export const TERRAIN_WATER_ENVIRONMENT = 0.25;
 

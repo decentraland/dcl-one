@@ -15,6 +15,13 @@
   color: var(--pdp-soft);
   font-family: var(--shop-sans, "Inter", system-ui, sans-serif);
 }
+.shop-pdp-error {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1760px;
+  margin: 0 auto;
+  padding: 28px var(--shop-gutter, 54px) 80px;
+}
 .shop-pdp *,
 .shop-pdp *::before,
 .shop-pdp *::after {
@@ -271,6 +278,13 @@
   flex: none;
   max-width: 50%;
 }
+/* A token's owner is often a bare address, too wide for half of a narrow column: the collection goes under it there. */
+.shop-pdp .shop-detail__meta[data-owner] {
+  flex-wrap: wrap;
+}
+.shop-pdp .shop-detail__meta[data-owner] > * {
+  max-width: 100%;
+}
 .shop-pdp__col {
   display: flex;
   flex-direction: column;
@@ -325,6 +339,9 @@
   border: 0;
   border-top: 1px solid var(--dcl-transparencies-white-20);
 }
+.shop-pdp .shop-detail__bought {
+  margin-top: var(--dcl-space-24);
+}
 
 /* Figma pdp-buy-section, types owner-sale and owner-remove: the price when listed, then the lg buttons across the column,
    16px apart. */
@@ -342,12 +359,6 @@
 .shop-pdp .shop-detail__manage-action {
   width: 100%;
 }
-.shop-pdp .shop-detail__manage-more {
-  display: flex;
-  justify-content: center;
-  gap: 20px;
-}
-.shop-pdp .shop-detail__manage-more a,
 .shop-pdp__textlink {
   align-self: center;
   padding: 8px 0;
@@ -360,8 +371,23 @@
   text-decoration: underline;
 }
 /* Figma's action: the library Button (text, lg) across the column. */
-.shop-pdp__resale {
+.shop-pdp__resale,
+.shop-pdp__make-offer > button {
   width: 100%;
+}
+/* Buy resale's place, until its reads say whether it is drawn. */
+.shop-pdp__resale-wait {
+  display: block;
+  width: 100%;
+  height: 48px;
+  border-radius: var(--dcl-radius-md);
+}
+/* Under a purchase's buttons; the not-for-sale section spaces its own. */
+.shop-pdp__make-offer {
+  margin-top: var(--dcl-space-16);
+}
+.shop-pdp__nfs > .shop-pdp__make-offer {
+  margin-top: 0;
 }
 
 .shop-pdp__tip {
@@ -712,7 +738,8 @@
   }
   .shop-pdp .shop-pay,
   .shop-pdp .shop-pdp__nfs,
-  .shop-pdp .shop-detail__manage {
+  .shop-pdp .shop-detail__manage,
+  .shop-pdp .shop-detail__bought {
     order: 4;
   }
   /* The buy section's rule stays on top of it, as on desktop (Figma's pdp-buy-section). */
@@ -720,7 +747,7 @@
     order: 3;
     margin-top: var(--dcl-space-32);
   }
-  .shop-pdp .shop-pdp__ctas,
+  .shop-pdp .shop-detail__info > .shop-pdp__make-offer,
   .shop-pdp .shop-detail__offer,
   .shop-pdp .shop-detail__own {
     order: 6;

@@ -7,9 +7,10 @@
 
 import type { ReactNode } from "react";
 
-import { ShopCard, ShopCardPrice, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
+import { ShopCard, ShopCardPrice, ShopCardStatus, ChromeLink, ShopNameCardArt } from "@dcl/one-ui";
 import { shopPath } from "@shop/route-pages";
 import type { MyAsset } from "@shop/market/lib/api";
+import { formatMana, type ManaWei } from "@shop/model/money";
 import { CardViewLink } from "../../discovery/components/AssetCard";
 import PriceTag from "../../discovery/components/PriceTag";
 import { ManaAmount, manaNetworkOf } from "./kit";
@@ -17,11 +18,20 @@ import kind from "../../names/NameKind.module.css";
 
 /** A price in dollars, paid in MANA at the rate when it sells, as its seller sees it: exact, with two decimals at least. */
 export function usdPrice(usdWei: bigint): string {
-  const one = 10n ** 18n;
-  const rest = (usdWei % one).toString().padStart(18, "0").replace(/0+$/, "");
-  return `$${usdWei / one}.${rest.padEnd(2, "0")}`;
+  // Dollars are signed with MANA's 18 decimals.
+  const [whole, rest = ""] = formatMana(usdWei as ManaWei, { group: true }).split(".");
+  return `$${whole}.${rest.padEnd(2, "0")}`;
 }
 export const USD_PRICE_TEXT = "This price is set in dollars. The buyer pays that value in MANA.";
+export const USD_OFFER_TEXT = "This offer is set in dollars. You pay that value in MANA.";
+
+/** The label of a card its account just bought. */
+export const JUST_BOUGHT = "Just bought";
+
+/** A stored offer's price in dollars, as its bidder sees it. */
+export const UsdOfferPrice = ({ usdWei }: { usdWei: bigint }) => (
+  <span className="mk-usd">{usdPrice(usdWei)}</span>
+);
 
 export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): ReactNode {
   const price = asset.listing?.price;
@@ -38,9 +48,9 @@ export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): React
  * `subtitle` replaces the issued number under the name (an account's NFT names its network when it has none), and
  * `badges` follow the rarity label (an account's NFT: its category, body shape, smart, parcel and rental tags).
  * A NAME is drawn as the NAMEs page's resale card: its art, `<name>.dcl.eth`, "Decentraland Name", and its price or
- * Not for Sale under them.
+ * Not for Sale under them. `bought`: the account just bought it, and the server's list doesn't have it yet.
  */
-export default function AssetTile({ asset, subtitle, badges }: { asset: MyAsset; subtitle?: ReactNode; badges?: ReactNode }) {
+export default function AssetTile({ asset, subtitle, badges, bought = false }: { asset: MyAsset; subtitle?: ReactNode; badges?: ReactNode; bought?: boolean }) {
   const href = shopPath("tokenDetail", { contractAddress: asset.contractAddress, tokenId: asset.tokenId });
   const isName = asset.category === "ens";
   const name = isName ? `${asset.name}.dcl.eth` : asset.name;
@@ -65,7 +75,9 @@ export default function AssetTile({ asset, subtitle, badges }: { asset: MyAsset;
       placeholder={asset.name.slice(0, 1)}
       rarity={isName ? undefined : (asset.rarity ?? asset.category)}
       priceAlign={isName ? "start" : undefined}
-      price={asset.isOnSale ? (
+      price={bought ? (
+        <ShopCardStatus label={JUST_BOUGHT} />
+      ) : asset.isOnSale ? (
         <span data-testid="shop-asset-price">{listingLabel(asset)}</span>
       ) : asset.openRentalId ? (
         <ShopCardPrice kind="none" label={asset.rentalStatus === "executed" ? "Rented" : "Listed for rent"} />

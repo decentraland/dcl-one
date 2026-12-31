@@ -77,8 +77,7 @@ use crate::comms::world_identity::WorldName;
 use crate::content::read_through::{DownloadSlot, Downloads};
 use crate::core::settings::MAX_THUMBNAIL_BYTES;
 use crate::core::settings_policy::{
-    MAX_CATEGORIES, VALID_RATINGS, detect_image_format, storable_skybox_time,
-    storable_thumbnail_hash,
+    MAX_CATEGORIES, VALID_RATINGS, storable_skybox_time, storable_thumbnail_hash,
 };
 use crate::core::store::{AccessSetting, SetHere, mirror_keeps_local, replace_mirrored_access};
 use crate::explore::places::scene_identity;

@@ -1,4 +1,7 @@
+import { noteHead } from "@web-core/shop-rpc";
 import { decodeFunctionData, encodeFunctionResult, getAbiItem, keccak256, parseAbi, toFunctionSelector, type Hex } from "viem";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WalletError } from "@/data/lib/auth/wallet";
@@ -15,7 +18,7 @@ import { SendLockUnavailableError } from "./lock";
 import { localRecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
-import { ERC20_READS, fakeChain, fakeMagic, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, fakeMagic, installChain, memoryRecords, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { magicSigner, resetMagicForTests, setMagicConnectForTests } from "./magic";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { createWalletSigner } from "./wallets";
@@ -103,6 +106,7 @@ describe("the Ethereum purchase sender", () => {
     clock = NOW;
     slept = 0;
     scriptCall(chain, net.nameRegistrar, registrarAbi, "available", true);
+    scriptCall(chain, net.estate, parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), "getEstateSize", 2n);
   });
 
   afterEach(() => {
@@ -329,6 +333,7 @@ describe("the Ethereum purchase sender", () => {
     it("should simulate where one that was mined shows, when the node that answers is behind", async () => {
       const { intent, send } = approve();
       records.write(signer.address, [other(intent, { nonce: 3, outcome: "success", block: "101" })]);
+      chain.block = 101n;
       chain.headAnswers = [100n, 101n];
       await send();
       expect(slept).toBe(1);
@@ -448,6 +453,7 @@ describe("the Ethereum purchase sender", () => {
     it("should simulate at a block no older than its last mined step", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       records.write(signer.address, [record(intent, { step: "buy", outcome: "success", block: "101" })]);
+      chain.block = 101n;
       chain.headAnswers = [100n, 100n, 101n];
       await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
       expect(slept).toBe(2);
@@ -469,12 +475,221 @@ describe("the Ethereum purchase sender", () => {
     });
   });
 
+  /** A LAND its seller lists for 5, as the chain holds it: a signed listing, or an order of the older marketplace. */
+  const listedVenue = (kind: "trade" | "legacy"): EthereumVenue => {
+    scriptSeller(chain, net.land, SELLER);
+    scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+    for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+    const nft = net.land.toLowerCase() as Hex;
+    if (kind === "legacy") return { kind, marketplace: LEGACY, nft, tokenId: 7n, price: 5n, fingerprint: null, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
+    const trade = {
+      signer: SELLER,
+      signature: `0x${"11".repeat(65)}` as Hex,
+      checks: { uses: 1n, expiration: BigInt(NOW / 1000 + 3600), effective: 0n, salt: `0x${"00".repeat(32)}` as Hex, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: `0x${"00".repeat(32)}` as Hex, allowedProof: [], externalChecks: [] },
+      sent: [{ assetType: 3n, contractAddress: nft, value: 7n, beneficiary: signer.address as Hex, extra: "0x" as Hex }],
+      received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
+    };
+    return { kind, marketplace: TRADES, nft: { contract: nft, tokenId: 7n }, trade, manaCap: 5n };
+  };
+
+  describe("when another order takes the place of the one reviewed, at the same price", () => {
+    const AGAIN = `0x${"b4".repeat(20)}` as Hex;
+    /** Order B for the same LAND: the same seller's again, or its next owner's. */
+    const replace = (by: Hex, id: Hex = `0x${"02".repeat(32)}`) => {
+      scriptSeller(chain, net.land, by);
+      scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [id, by, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+    };
+    const covered = (intent: EthereumPurchaseIntent) => ({ ...intent, approve: null, fee: { ...intent.fee, gas: { ...intent.fee.gas, approve: null } } });
+
+    it.each([["its seller's", SELLER, undefined], ["its next owner's", AGAIN, undefined], ["its next owner's under the same ID", AGAIN, `0x${"01".repeat(32)}` as Hex]] as const)("should ask for nothing at either step: %s", async (_, by, id) => {
+      const intent = intentFor(signer.address, listedVenue("legacy"), 5n);
+      replace(by, id);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(covered(intent)), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+    });
+
+    it("should buy nothing once its approval went out for the first one", async () => {
+      const intent = intentFor(signer.address, listedVenue("legacy"), 5n);
+      const confirmed = confirmIntent(intent);
+      mine(await sender()(signer.address, requestOf(intent, "approve"), confirmed, "approve", LIVE));
+      replace(SELLER);
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmed, "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      expect([signer.signed.length, chain.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should drop what was signed when it happens while the wallet signs", async () => {
+      const intent = covered(intentFor(signer.address, listedVenue("legacy"), 5n));
+      const sign = signer.signTransaction.bind(signer);
+      signer.signTransaction = async (tx, ask) => {
+        const raw = await sign(tx, ask);
+        replace(SELLER);
+        return raw;
+      };
+      await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
+      expect([signer.signed.length, chain.sent, records.read(signer.address)]).toEqual([1, [], []]);
+    });
+  });
+
+  describe("when the nodes don't answer alike about the seller's permission", () => {
+    const ALL = `${net.land.toLowerCase()}:${toFunctionSelector("isApprovedForAll(address,address)")}`;
+    const ONE = `${net.land.toLowerCase()}:${toFunctionSelector("getApproved(uint256)")}`;
+    const never = () => new Promise<Hex>(() => {}) as unknown as Hex;
+    const yes = `0x${"1".padStart(64, "0")}` as Hex;
+    const no = `0x${"0".repeat(64)}` as Hex;
+
+    afterEach(() => void vi.useRealTimers());
+
+    it("should take no answer from before a block it already read", async () => {
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      chain.block = 201n;
+      chain.calls.set(ALL, (call) => (call.block! >= 201n ? no : yes));
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ cause: "not-selling" });
+      chain.block = 200n;
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable" });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+      chain.block = 202n;
+      chain.calls.set(ALL, yes);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+    });
+
+    /** Another read of this page finds a newer block, while `during` is answered from the one before. */
+    const newerDuring = (during: "the head" | "a permission", from = 1) => {
+      let asks = 0;
+      const seen = () => void (++asks === from && noteHead(TEST_CHAIN, 201n));
+      if (during === "a permission")
+        chain.calls.set(ALL, () => {
+          seen();
+          return yes;
+        });
+      else {
+        const { block } = chain;
+        Object.defineProperty(chain, "block", {
+          configurable: true,
+          get: () => {
+            seen();
+            return block;
+          },
+        });
+      }
+    };
+
+    it.each((["trade", "legacy"] as const).flatMap((kind) => (["the head", "a permission"] as const).map((during) => [kind, during] as const)))("should sign nothing for a %s on a permission older than a block found while %s was read", async (kind, during) => {
+      chain.block = 200n;
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      newerDuring(during);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable" });
+      expect([signer.signed, chain.sent, records.read(signer.address)]).toEqual([[], [], []]);
+    });
+
+    it("should sign nothing when the newer block is found right before the wallet signs", async () => {
+      chain.block = 200n;
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      const sign = signer.signTransaction.bind(signer);
+      signer.signTransaction = async (tx, ask) => {
+        noteHead(TEST_CHAIN, 201n);
+        return sign(tx, ask);
+      };
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable" });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+    });
+
+    it.each(["trade", "legacy"] as const)("should send nothing signed for a %s when the last permission comes late, from before a newer block", async (kind) => {
+      chain.block = 200n;
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      const sign = signer.signTransaction.bind(signer);
+      let asked = (_: (permission: Hex) => void) => {};
+      const lastRead = new Promise<(permission: Hex) => void>((resolve) => (asked = resolve));
+      signer.signTransaction = async (tx, ask) => {
+        const raw = await sign(tx, ask);
+        chain.calls.set(ALL, () => new Promise<Hex>(asked) as unknown as Hex);
+        return raw;
+      };
+      const failed = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: unknown) => e);
+      const answer = await lastRead;
+      expect(signer.signed).toHaveLength(1);
+      noteHead(TEST_CHAIN, 201n);
+      answer(yes);
+      expect(await failed).toMatchObject({ reason: "unreadable" });
+      expect([chain.sent, records.read(signer.address)]).toEqual([[], []]);
+      // At a head that got there it goes out.
+      signer.signTransaction = sign;
+      chain.block = 201n;
+      chain.calls.set(ALL, yes);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+      expect(chain.sent).toHaveLength(1);
+    });
+
+    it("should not wait for one permission once the other is read as given", async () => {
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      chain.calls.set(ONE, never);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+    });
+
+    it.each(["before it signs", "once it signed"] as const)("should end at one deadline while the other permission stalls, %s, and heed no late answer", async (when) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      let late = (_: Hex) => {};
+      const stall = () => {
+        chain.calls.set(ALL, () => new Promise<Hex>((resolve) => (late = resolve)) as unknown as Hex);
+      };
+      const sign = signer.signTransaction.bind(signer);
+      signer.signTransaction = async (tx, ask) => {
+        const raw = await sign(tx, ask);
+        if (when === "once it signed") stall();
+        return raw;
+      };
+      if (when === "before it signs") stall();
+      const failed = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: unknown) => e);
+      await vi.waitFor(() => expect(chain.asked.length).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(RPC_DEADLINE_MS + 1_000);
+      expect(await failed).toMatchObject({ reason: "unreadable" });
+      late(yes);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect([signer.signed.length, chain.sent]).toEqual([when === "once it signed" ? 1 : 0, []]);
+    });
+
+    it("should count every retry of a slow node in that deadline", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      let tries = 0;
+      chain.calls.set(ALL, () => {
+        tries++;
+        return new Promise<Hex>((_, reject) => setTimeout(() => reject(new RpcError("header not found", -32000)), 6_000)) as unknown as Hex;
+      });
+      const failed = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: unknown) => e);
+      await vi.waitFor(() => expect(tries).toBe(1));
+      await vi.advanceTimersByTimeAsync(RPC_DEADLINE_MS);
+      expect(await failed).toMatchObject({ reason: "unreadable" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect([tries, signer.signed, chain.sent]).toEqual([3, [], []]);
+    });
+  });
+
   describe("when the venue no longer sells before the approve", () => {
     it("should name a taken NAME", async () => {
       scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
       expect(chain.sent).toEqual([]);
+    });
+
+    it.each(["trade", "legacy"] as const)("should name a %s whose seller lets no marketplace take it, before each step", async (kind) => {
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      scriptSeller(chain, net.land, SELLER, { sells: false });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "not-selling" });
+      const covered = { ...intent, approve: null, fee: { ...intent.fee, gas: { ...intent.fee.gas, approve: null } } };
+      await expect(sender()(signer.address, requestOf(covered, "buy"), confirmIntent(covered), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "not-selling" });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+      scriptSeller(chain, net.land, SELLER);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+    });
+
+    it("should ask for nothing while the seller's permission can't be read", async () => {
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      chain.calls.delete(`${net.land.toLowerCase()}:${toFunctionSelector("isApprovedForAll(address,address)")}`);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable", cause: null });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
     });
 
     it("should name a trade whose uses are spent as sold", async () => {
@@ -487,7 +702,7 @@ describe("the Ethereum purchase sender", () => {
       };
       const venue: EthereumVenue = { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 1n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const intent = intentFor(signer.address, venue, 5n);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
     });
@@ -509,7 +724,7 @@ describe("the Ethereum purchase sender", () => {
           return encodeFunctionResult({ abi: TRADES_STATE, functionName: fn, result: asked === key ? hit : miss } as never);
         });
       for (const [fn, result] of [["paused", false], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const intent = intentFor(signer.address, venue, 5n);
       keyed("signatureUses", 1n, 0n);
       keyed("cancelledSignatures", false, false);
@@ -528,6 +743,8 @@ describe("the Ethereum purchase sender", () => {
         received: [{ assetType: 2n, contractAddress: MANA as Hex, value: 4n, beneficiary: SELLER, extra: "0x" as Hex }],
       };
       const venue = { kind: "trade" as const, marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 10n };
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+      scriptSeller(chain, net.land, SELLER);
       const buy = (v: EthereumVenue) => {
         const base = intentFor(signer.address, v, 10n);
         const intent = { ...base, approve: null, fee: { ...base.fee, gas: { approve: null, buy: 300_000n } } };
@@ -558,7 +775,7 @@ describe("the Ethereum purchase sender", () => {
       };
       const venue: EthereumVenue = { kind: "trade", marketplace: TRADES, nft: { contract: estate, tokenId: 3n }, trade: t, manaCap: 5n };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, estate, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, estate, SELLER);
       const VERIFY = parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]);
       const asked: readonly unknown[][] = [];
       const answer = (same: boolean) =>
@@ -574,9 +791,49 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
     });
 
+    it("should not ask the wallet to sign for a token reported as stolen", async () => {
+      const reportedToken = vi.fn(async () => ({ ok: true, data: { reported: true } }));
+      setShopClient({ market: { reportedToken } } as unknown as ShopClient);
+      try {
+        const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
+        const asked = intentFor(signer.address, venue, 5n);
+        const intent = { ...asked, approve: null, fee: { ...asked.fee, gas: { ...asked.fee.gas, approve: null } } };
+        scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        scriptSeller(chain, net.land, SELLER);
+        await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "reported" });
+        expect(reportedToken).toHaveBeenCalledWith({ chainId: TEST_CHAIN, contractAddress: net.land.toLowerCase(), tokenId: "7" });
+        expect(signer.signed).toEqual([]);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
+    it("should pay for no approval of a sale whose token is reported while the send waits for its turn", async () => {
+      let reported = false;
+      setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported } }) } } as unknown as ShopClient);
+      try {
+        const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
+        const intent = intentFor(signer.address, venue, 5n);
+        scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        scriptSeller(chain, net.land, SELLER);
+        const lock = queueLock();
+        let release = () => {};
+        void lock(signer.address, () => new Promise<void>((resolve) => (release = resolve)));
+        const sent = sender(lock)(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+        const refused = expect(sent).rejects.toMatchObject({ reason: "simulation", cause: "reported" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        reported = true;
+        release();
+        await refused;
+        expect([signer.signed, chain.sent]).toEqual([[], []]);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
     it("should name a gone legacy order as ended, never sold", async () => {
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
-      const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
+      const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
       const intent = intentFor(signer.address, venue, 5n);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
     });
@@ -584,9 +841,9 @@ describe("the Ethereum purchase sender", () => {
     it("should name an Estate whose composition changed since the review as ended", async () => {
       const estate = net.estate.toLowerCase();
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, estate, 5n, BigInt(NOW / 1000 + 3600)]);
-      scriptCall(chain, estate, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, estate, SELLER);
       scriptCall(chain, estate, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", false);
-      const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: estate, tokenId: 3n, price: 5n, fingerprint: `0x${"f0".repeat(32)}` };
+      const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: estate, tokenId: 3n, price: 5n, fingerprint: `0x${"f0".repeat(32)}`, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
       const intent = intentFor(signer.address, venue, 5n);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "listing-ended" });
     });
@@ -648,6 +905,69 @@ describe("the Ethereum purchase sender", () => {
       chain.estimate = () => 60_001n;
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "fee" });
+    });
+  });
+
+  describe("when a step asks for more gas than it may take", () => {
+    const wearable = `0x${"c3".repeat(20)}`;
+    const order = (nft: string): EthereumVenue => {
+      scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, nft, 5n, BigInt(NOW / 1000 + 3600)]);
+      scriptSeller(chain, nft, SELLER);
+      scriptCall(chain, nft, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", true);
+      return { kind: "legacy", marketplace: LEGACY, nft: nft.toLowerCase(), tokenId: 3n, price: 5n, fingerprint: nft === net.estate ? `0x${"f0".repeat(32)}` : null, order: { id: `0x${"01".repeat(32)}`, seller: SELLER.toLowerCase() } };
+    };
+    /** Its approve, sent with a purchase confirmed for `buy` gas after it. */
+    const approve = (venue: EthereumVenue, buy: bigint, gas = 60_000n) => {
+      const base = intentFor(signer.address, venue, venue.kind === "name" ? NAME_PRICE_WEI : 5n);
+      const intent = { ...base, fee: { ...base.fee, gas: { approve: gas, buy } } };
+      return sender()(signer.address, requestOf(intent, "approve", { gas }), confirmIntent(intent), "approve", LIVE);
+    };
+    const refused = async (sent: Promise<unknown>, reason = "fee") => {
+      await expect(sent).rejects.toMatchObject({ reason });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+    };
+
+    // Past any limit the intent itself is refused; an Estate's depends on its parcels, which only the chain tells.
+    it.each([
+      ["a NAME", () => nameVenue, 400_000n, 1_330_000n, "intent"],
+      ["a LAND's order", () => order(net.land), 300_000n, 790_000n, "intent"],
+      ["a wearable's order", () => order(wearable), 300_000n, 790_000n, "intent"],
+      ["an order for an Estate of 2 parcels", () => order(net.estate), 405_600n, 908_100n, "fee"],
+    ] as const)("should sign not even the approve before %s, by the rules it reads itself", async (_, venue, osaka, amsterdam, past) => {
+      await refused(approve(venue(), osaka + 1n));
+      chain.rules = "amsterdam";
+      await refused(approve(venue(), amsterdam + 1n), past);
+      await expect(approve(venue(), amsterdam)).resolves.toMatch(/^0x/);
+    });
+
+    it("should hold the approve to its own limit", async () => {
+      await refused(approve(nameVenue, 400_000n, 80_001n));
+      chain.rules = "amsterdam";
+      await refused(approve(nameVenue, 400_000n, 165_001n), "intent");
+      await expect(approve(nameVenue, 400_000n, 165_000n)).resolves.toMatch(/^0x/);
+    });
+
+    it("should keep to Osaka's limits when a block doesn't say its rules, or can't be read", async () => {
+      chain.rules = "amsterdam";
+      for (const block of [() => ({ number: "0x64" }), () => ({ blockAccessListHash: null }), () => ({ blockAccessListHash: "0x" }), () => null]) {
+        chain.blockAnswer = block;
+        await refused(approve(nameVenue, 400_001n));
+      }
+      chain.blockAnswer = () => {
+        throw new RpcError("no answer", null);
+      };
+      await refused(approve(nameVenue, 400_001n));
+      await expect(approve(nameVenue, 400_000n)).resolves.toMatch(/^0x/);
+    });
+
+    it("should read an Estate's parcels itself, and sign nothing when it can't", async () => {
+      const size = (parcels: bigint) => scriptCall(chain, net.estate, parseAbi(["function getEstateSize(uint256) view returns (uint256)"]), "getEstateSize", parcels);
+      size(100n);
+      await refused(approve(order(net.estate), 680_001n));
+      size(9_559n);
+      await refused(approve(order(net.estate), 6_000_001n));
+      for (const key of [...chain.calls.keys()]) if (key.endsWith(toFunctionSelector("getEstateSize(uint256)"))) chain.calls.delete(key);
+      await refused(approve(order(net.estate), 400_000n), "unreadable");
     });
   });
 
@@ -752,6 +1072,19 @@ describe("the Ethereum purchase sender", () => {
       expect(chain.asked.slice(signedAt)).toEqual([]);
       expect(chain.sent).toEqual([]);
       expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should send it for a token reported as stolen, without asking whether it was: only sales are refused for that", async () => {
+      const reportedToken = vi.fn(async () => ({ ok: true, data: { reported: true } }));
+      setShopClient({ market: { reportedToken } } as unknown as ShopClient);
+      try {
+        scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+        await expect(send()).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+        expect(reportedToken).not.toHaveBeenCalled();
+        expect(chain.sent).toHaveLength(1);
+      } finally {
+        setShopClient(null);
+      }
     });
 
     it("should drop the signature when the sign-in ends while the token is read again", async () => {
@@ -1078,9 +1411,15 @@ describe("the Ethereum purchase sender", () => {
         received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
       };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const intent = { ...intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n), clock: { chain: chain.time, device: clock } };
       await expect(sendWhile(() => (clock += 31_000), intent)).rejects.toMatchObject({ reason: "intent", cause: "listing-ended" });
+      nothingLeft();
+    });
+
+    it.each(["trade", "legacy"] as const)("should drop the signature of a %s whose seller stopped letting the marketplace take it", async (kind) => {
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      await expect(sendWhile(() => scriptSeller(chain, net.land, SELLER, { sells: false }), intent)).rejects.toMatchObject({ reason: "simulation", cause: "not-selling" });
       nothingLeft();
     });
 

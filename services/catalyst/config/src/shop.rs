@@ -10,6 +10,27 @@ use clap::Args;
 
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
+/// `SHOP_ITEM_IMAGE_BASE_URL`: an absolute http(s) URL without its trailing
+/// slashes; blank is unset.
+fn item_image_base(raw: &str) -> Result<String, String> {
+    let base = raw.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Ok(String::new());
+    }
+    let absolute = url::Url::parse(base).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    });
+    if absolute {
+        Ok(base.to_string())
+    } else {
+        Err("must be an absolute http(s) URL without credentials, query or fragment".into())
+    }
+}
+
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
 #[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
@@ -570,24 +591,12 @@ pub struct EconomyConfig {
 
     #[arg(long, env = "BROKER_RECONCILE_INTERVAL_MS", default_value_t = 60_000)]
     pub broker_reconcile_interval_ms: u64,
-
-    /// The Chainlink MANA/USD aggregator; unset is the Polygon mainnet one.
-    #[arg(long, env = "MANA_USD_AGGREGATOR_ADDRESS")]
-    pub mana_usd_aggregator_address: Option<String>,
-
-    #[arg(long, env = "USD_PEGGED_ORACLE_MAX_AGE_SECS", default_value_t = 60)]
-    pub usd_pegged_oracle_max_age_secs: u64,
-
-    #[arg(long, env = "USD_PEGGED_SLIPPAGE_BPS", default_value_t = 100)]
-    pub usd_pegged_slippage_bps: u64,
 }
 
-/// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
+/// Shop covers Credits (Stripe, maintenance and authorization signing), the
 /// shop-server fold and the CreditUsed index.
 #[derive(Args, Clone)]
 pub struct ShopConfig {
-    // credits (the old catalyrst-credits): the operator bearer, Stripe,
-    // hCaptcha, the maintenance tick and the on-chain authorize signer.
     /// The credits operator bearer (or `_FILE`); unset refuses the admin routes.
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
@@ -621,17 +630,6 @@ pub struct ShopConfig {
     /// refused either way.
     #[arg(long, env = "CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_admin_writes_require_bound_body: bool,
-
-    /// The hCaptcha secret (or `_FILE`); unset skips the token check.
-    #[arg(long, env = "CREDITS_CAPTCHA_SECRET", hide_env_values = true)]
-    pub credits_captcha_secret: Option<String>,
-
-    #[arg(
-        long,
-        env = "CREDITS_CAPTCHA_VERIFY_URL",
-        default_value = "https://hcaptcha.com/siteverify"
-    )]
-    pub credits_captcha_verify_url: String,
 
     /// Shop event dispatch. Shadow measures coverage without posting.
     #[arg(long, env = "SHOP_SLACK_MODE", default_value = "off", value_parser = ["off","shadow","live"])]
@@ -726,7 +724,7 @@ pub struct ShopConfig {
     #[arg(long, env = "CHECKOUT_FULFILLMENT_MODE", default_value = "primary")]
     pub checkout_fulfillment_mode: String,
 
-    /// The interval of the credits maintenance tick (authorization expiry, captcha cleanup) and
+    /// The interval of the credits maintenance tick (authorization and record expiry) and
     /// of the settlement job.
     #[arg(long, env = "CHECKOUT_WORKER_INTERVAL_SECS", default_value_t = 30)]
     pub checkout_worker_interval_secs: u64,
@@ -808,11 +806,6 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
 
-    /// Stop the photo goal scan after every Camera publisher (including repair) has
-    /// been upgraded to write receipts in a Credits trial. Keep false during rollout.
-    #[arg(long, env = "CREDITS_TRIAL_PHOTO_SCAN_DISABLED", default_value_t = false, action = clap::ArgAction::Set)]
-    pub credits_trial_photo_scan_disabled: bool,
-
     /// The trial's buyers, comma-separated addresses (or `_FILE`): unless CREDITS_TRIAL_ALL_BUYERS,
     /// the root signer of a request's auth chain must be one of them. Empty or unset under
     /// CREDITS_TRIAL_MODE without that switch: no new credit is authorized.
@@ -827,8 +820,10 @@ pub struct ShopConfig {
     pub credits_trial_relay_all_wallets: bool,
 
     /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
-    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
-    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. Needs
+    /// CREDITS_TRIAL_RELAY_ALL_WALLETS=true, or the node refuses to start: the relay would refuse
+    /// the new buyers' purchases. The rest of the trial stays (no card rail, the revoker, the
+    /// capped relay). Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_all_buyers: bool,
 
@@ -887,6 +882,13 @@ pub struct ShopConfig {
         default_value = "https://decentraland.org/shop"
     )]
     pub shop_base_url: String,
+
+    /// The catalyst whose `/lambdas/collections/contents` serves the pictures of
+    /// the items this node lists, without that path (`https://node.example.org`).
+    /// The operator sets it once that catalyst holds the items' content; empty
+    /// keeps the address each item was indexed with.
+    #[arg(long, env = "SHOP_ITEM_IMAGE_BASE_URL", default_value = "", value_parser = item_image_base)]
+    pub shop_item_image_base_url: String,
 
     /// Credits' feature service; empty uses explicit node overrides only.
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_URL", default_value = "")]
@@ -967,6 +969,10 @@ pub struct ShopConfig {
     /// The first block a full replay reads; unset, the chain's known start (137: 70459461, 80002: 20612932).
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
+
+    /// First block under exclusive custody of the Polygon CreditsManager.
+    #[arg(long, env = "CREDITS_MANAGER_HANDOVER_BLOCK")]
+    pub credits_manager_handover_block: Option<u64>,
 
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
@@ -1084,14 +1090,6 @@ mod tests {
             !c.shop.credits_trial_all_buyers,
             "a trial authorizes its buyers alone unless told otherwise"
         );
-        assert!(c.economy.mana_usd_aggregator_address.is_none());
-        assert_eq!(
-            (
-                c.economy.usd_pegged_oracle_max_age_secs,
-                c.economy.usd_pegged_slippage_bps
-            ),
-            (60, 100)
-        );
         assert!(
             !c.marketplace.marketplace_nft_index_enabled
                 && !c.marketplace.marketplace_trade_events_index_enabled
@@ -1176,21 +1174,15 @@ mod tests {
         let c = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         assert!(
             c.shop.catalyrst_credits_admin_token.is_none()
-                && c.shop.credits_captcha_secret.is_none()
                 && c.shop.stripe_secret_key.is_none()
                 && c.shop.stripe_webhook_secret.is_none()
         );
         assert_eq!(
             (
-                c.shop.credits_captcha_verify_url.as_str(),
                 c.shop.stripe_api_base.as_str(),
                 c.shop.credits_currency.as_str()
             ),
-            (
-                "https://hcaptcha.com/siteverify",
-                "https://api.stripe.com",
-                "usd"
-            )
+            ("https://api.stripe.com", "usd")
         );
         // two defaults moved on purpose: 300 s staled the lane for part of every poll cycle;
         // "secondary" was the forbidden fulfilment (credits buying resale listings, SHOP.md)
@@ -1238,6 +1230,36 @@ mod tests {
             ),
             (30, 50)
         );
+    }
+
+    #[test]
+    fn the_item_image_base_is_an_absolute_http_url_or_unset() {
+        let base = |value: &str| {
+            let arg = format!("--shop-item-image-base-url={value}");
+            parse(&["x", "--database-url", "postgres:///catalyst", &arg])
+                .map(|c| c.shop.shop_item_image_base_url)
+        };
+        let unset = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+        assert_eq!(unset.shop.shop_item_image_base_url, "");
+        assert_eq!(base(" ").unwrap(), "");
+        assert_eq!(
+            base("https://node.example.org//").unwrap(),
+            "https://node.example.org"
+        );
+        assert_eq!(
+            base("http://localhost:5210/gateway/").unwrap(),
+            "http://localhost:5210/gateway"
+        );
+        for refused in [
+            "node.example.org",
+            "/lambdas",
+            "ftp://node.example.org",
+            "https://node.example.org?a=b",
+            "https://node.example.org#a",
+            "https://user@node.example.org",
+        ] {
+            assert!(base(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

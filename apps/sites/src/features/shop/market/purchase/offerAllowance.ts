@@ -32,11 +32,19 @@ export type OfferTerms = Readonly<{
   allowance: bigint;
 }>;
 
+/** The account's open offers couldn't be read. Nothing was asked of the wallet. */
+export class OffersUnreadError extends Error {
+  override name = "OffersUnreadError";
+  constructor() {
+    super("We couldn't check your other offers, so the offer wasn't sent. Try again in a moment.");
+  }
+}
+
 /** The offers or the allowance are no longer the ones the buyer was shown. Nothing was asked of the wallet. */
 export class OfferTermsChangedError extends Error {
   override name = "OfferTermsChangedError";
   constructor() {
-    super("Your open offers or your MANA approval changed, so nothing was sent. Check the amounts and send the offer again.");
+    super("Your open offers or your MANA authorization changed, so nothing was sent. Check the amounts and send the offer again.");
   }
 }
 
@@ -44,7 +52,7 @@ export class OfferTermsChangedError extends Error {
 export class OfferUnderWayError extends Error {
   override name = "OfferUnderWayError";
   constructor() {
-    super("Another of your offers is still being sent, so nothing was sent here. It may be in another tab, or waiting for you in your wallet. Finish that one, then send this offer.");
+    super("Another of your offers is still being sent, so this one wasn't sent. It may be in another tab, or still waiting for you to confirm it. Finish that one, then send this offer.");
   }
 }
 
@@ -52,7 +60,7 @@ export class OfferUnderWayError extends Error {
 export class OfferLockUnavailableError extends Error {
   override name = "OfferLockUnavailableError";
   constructor() {
-    super("We couldn't make sure your offers go out one at a time, so nothing was sent. Reload the page and try again, or use another browser.");
+    super("We couldn't make sure your offers go out one at a time, so this one wasn't sent. Reload the page and try again, or use another browser.");
   }
 }
 
@@ -89,7 +97,7 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 
 /**
  * What one of `account`'s open bids takes from `spender`'s allowance: nothing for a legacy bid (another contract holds its
- * own) or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
+ * own), a stored one priced in dollars, or one on another chain or marketplace. The rows are the server's, so each field is checked as it came: it throws on
  * one that isn't an open bid of the account, that is neither a trade nor a legacy bid, or whose terms can't be told. The
  * server's clock says which are open: a bid this device's clock has past its date still counts.
  */
@@ -103,6 +111,8 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
   // Cancelled on the chain, and the server doesn't know yet.
   if (isOfferCancelled(offerKey(bid))) return 0n;
+  // Priced in dollars: this Shop doesn't accept it, so it asks for no allowance.
+  if (bid.priceInUsd) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");
   if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= 0 || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid without its date.");
@@ -118,7 +128,7 @@ export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainI
     if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
     return total as ManaWei;
   } catch {
-    throw new Error("We couldn't check your other offers. Nothing was sent; try again in a moment.");
+    throw new OffersUnreadError();
   } finally {
     // Out of time: the pages left aren't asked for.
     stop.abort();

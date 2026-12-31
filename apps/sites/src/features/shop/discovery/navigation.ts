@@ -11,17 +11,18 @@ function encode(value: FilterValue | undefined): string | null {
   return String(value);
 }
 
-export function useUrlFilters<T extends Record<string, FilterValue>>(defaults: T): [T, (patch: Partial<T>) => void] {
+/** The setter drops a value equal to its default from the URL; `keep` names one to write anyway, for a default that can change. */
+export function useUrlFilters<T extends Record<string, FilterValue>>(defaults: T): [T, (patch: Partial<T>, keep?: keyof T & string) => void] {
   const [searchParams, setSearchParams] = useSearchParams();
   const pending = useRef({ observed: searchParams, value: searchParams });
   if (pending.current.observed !== searchParams) pending.current = { observed: searchParams, value: searchParams };
   const values = useMemo(() => readUrlFilters(searchParams, defaults), [searchParams, defaults]);
   const setFilters = useCallback(
-    (patch: Partial<T>) => {
+    (patch: Partial<T>, keep?: keyof T & string) => {
       const next = new URLSearchParams(pending.current.value);
       for (const [key, value] of Object.entries(patch) as [string, FilterValue][]) {
         const encoded = encode(value);
-        if (encoded === null || encoded === encode(defaults[key])) next.delete(key);
+        if (encoded === null || (key !== keep && encoded === encode(defaults[key]))) next.delete(key);
         else next.set(key, encoded);
       }
       pending.current.value = next;
@@ -30,6 +31,14 @@ export function useUrlFilters<T extends Record<string, FilterValue>>(defaults: T
     [setSearchParams, defaults],
   );
   return [values, setFilters];
+}
+
+/** The address of the same list on another page, counted from zero: the first has no `page` of its own. */
+export function pageParams(params: URLSearchParams, page: number): URLSearchParams {
+  const next = new URLSearchParams(params);
+  if (page === 0) next.delete("page");
+  else next.set("page", String(page + 1));
+  return next;
 }
 
 export function useScrollTopOnChange(key: string): void {

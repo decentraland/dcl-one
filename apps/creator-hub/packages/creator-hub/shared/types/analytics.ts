@@ -1,5 +1,16 @@
 import type { FeedbackDelivery, FeedbackSource } from './feedback';
 
+/**
+ * `missing_skills` offers the AI skills to a scene that has none. `unsupported_sdk` says the scene
+ * needs a newer SDK to open in the Bevy editor.
+ */
+export type UpdateNotice =
+  | 'dependencies'
+  | 'unsupported_sdk'
+  | 'skills'
+  | 'missing_skills'
+  | 'smart_items';
+
 export type Events = {
   'Open Editor': {
     version: string;
@@ -234,6 +245,11 @@ export type Events = {
     targetContent: string;
     error: string;
   };
+  /** The scene is live: uploaded, and its asset bundles converted. */
+  'Execute Scene Deployment Succeeded': {
+    project_id: string | null;
+    is_world: boolean;
+  };
   'Execute Scene Deployment Failed': {
     project_id: string | null;
     is_world: boolean | null;
@@ -258,6 +274,13 @@ export type Events = {
   'Publish Modal Closed': {
     project_id: string;
     step: string;
+  };
+  /** The creator left the publish flow for the page that sells names. */
+  'Publish Buy Name Clicked': {
+    project_id: string;
+    /** `no_names`: the screen of an account without names. `name_list`: the list of its names. */
+    source: 'no_names' | 'name_list';
+    provider: 'dcl' | 'ens';
   };
   'Jump In Published Scene': {
     project_id: string;
@@ -353,6 +376,19 @@ export type Events = {
   'Update Prompt': {
     action: 'shown' | 'install' | 'dismiss';
     version: string;
+  };
+  /** An answer to a notice in the editor that offers an update for the open scene. */
+  'Scene Update Notice': {
+    notice: UpdateNotice;
+    action: 'update' | 'dismiss';
+    project_id: string | null;
+  };
+  /** An AI app outside Creator Hub opened a session with its MCP server. One app can open many. */
+  'External MCP Client Connected': {
+    /** The name and version the app gives itself, with their length capped. */
+    client_name: string;
+    client_version: string;
+    project_id: string | null;
   };
   // Setting names only: never their values, which can hold a folder path.
   'App Settings Changed': {

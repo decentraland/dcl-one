@@ -16,6 +16,7 @@
 //! | [`outfits`] | the curated shoppable looks of shop-server (authoring behind the creator allowlist, thumbnails in the blob store) | `shop.outfits`, `shop.outfit_thumbnails` |
 //! | [`subscriptions`] | the "notify me when available" waitlist of shop-server (signed subscriptions, the availability watcher, the delivery outbox) | `shop.item_notify_requests`, `shop.item_notify_outbox`, `shop.item_availability_watch` |
 //! | [`rentals`] | the LAND/estate rentals listings store (the old signatures service) and the `rentals` chain index that moves a listing's status | `signatures.*`, `shop.rental_event` |
+//! | `reported` | the tokens reported as stolen, which no sale, offer or rental takes | reads `land_authz.estate_land` |
 //! | [`mana`] | the MANA purchases: quotes with the rule applied, seller/owner actions, tracked executions | `shop.executions` |
 //! | [`types`], [`policy`], [`policy_entry`], [`guards`] | the canonical identities, money units, THE payment rule, the readers that turn an entry's inputs into its facts, and the guard at every entry | none |
 //!
@@ -51,6 +52,7 @@ pub mod campaigns;
 pub mod checkout;
 pub mod coupons;
 pub mod credits;
+mod email;
 pub mod evm;
 pub mod guards;
 pub mod import;
@@ -62,6 +64,7 @@ pub mod policy;
 pub mod policy_entry;
 pub mod proceeds;
 pub mod rentals;
+mod reported;
 pub mod stores;
 pub mod subscriptions;
 pub mod treasury;

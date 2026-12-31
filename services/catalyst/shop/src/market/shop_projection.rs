@@ -76,6 +76,7 @@ pub(super) fn map_unified_listing(r: &PgRow) -> UnifiedListing {
     let trade_type: String = r.get("trade_type");
     let listing_type = listing_type(&trade_type);
     let token_id: Option<String> = opt(r, "token_id");
+    let item_type: Option<String> = opt(r, "item_type");
     UnifiedListing {
         source: r.get("source"),
         trade_id: if acquisition == "store" {
@@ -94,8 +95,9 @@ pub(super) fn map_unified_listing(r: &PgRow) -> UnifiedListing {
             .as_deref()
             .unwrap_or("common")
             .to_lowercase(),
-        category: top_level_category(opt::<String>(r, "item_type").as_deref()).to_string(),
+        category: top_level_category(item_type.as_deref()).to_string(),
         wearable_category: opt(r, "wearable_category"),
+        is_smart: item_type.as_deref() == Some(crate::market::catalog::FRAGMENT_SMART_WEARABLE_V1),
         emote_loop: opt(r, "emote_loop"),
         gender: opt(r, "gender"),
         creator: opt::<String>(r, "creator").unwrap_or_default(),
@@ -130,6 +132,7 @@ pub(super) fn map_unified_item(r: &PgRow) -> UnifiedItem {
         rarity: l.rarity,
         category: l.category,
         wearable_category: l.wearable_category,
+        is_smart: l.is_smart,
         emote_loop: l.emote_loop,
         gender: l.gender,
         creator: l.creator,

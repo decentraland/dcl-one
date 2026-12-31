@@ -24,6 +24,7 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod imposter_light;
 pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
@@ -52,6 +53,8 @@ pub const SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG: u32 = 0x20000000;
 /// `SCENE_MATERIAL_REVEAL_HIDE_HEIGHT` to `SCENE_MATERIAL_REVEAL_FULL_HEIGHT` above the mesh
 /// origin (bound_material_effect.wgsl, which takes the encoding from `reveal_shader_defs`)
 pub const SCENE_MATERIAL_REVEAL_MESH_TAG_MASK: u32 = 0x000000FF;
+/// drawn whole wherever it is: neither cut nor tinted at the edge of its scene
+pub const SCENE_MATERIAL_NO_BOUNDS_MESH_TAG: u32 = 0x80000000;
 /// the reveal range, in millimetres so the shaders get it as integer defs
 const SCENE_MATERIAL_REVEAL_HIDE_MILLIMETRES: i32 = -50;
 const SCENE_MATERIAL_REVEAL_FULL_MILLIMETRES: i32 = 2050;
@@ -97,6 +100,7 @@ pub fn avatar_style_shader_defs() -> Vec<ShaderDefVal> {
             "CAMERA_OBSTACLE_MESH_TAG",
             SCENE_MATERIAL_CAMERA_OBSTACLE_MESH_TAG,
         ),
+        ("NO_BOUNDS_MESH_TAG", SCENE_MATERIAL_NO_BOUNDS_MESH_TAG),
         ("TOON_MESH_TAG", SCENE_MATERIAL_TOON_MESH_TAG),
         ("OUTLINE_MESH_TAG", SCENE_MATERIAL_OUTLINE_MESH_TAG),
         (
@@ -215,6 +219,9 @@ pub struct SceneBound {
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
+    /// The glTF file for the base failed to load or a failed texture was removed.
+    /// A later file repair does not rebuild the material. Only the baker reads this flag.
+    pub missing_source: bool,
 }
 
 impl SceneBound {
@@ -229,6 +236,7 @@ impl SceneBound {
             #[cfg(not(feature = "webgl2"))]
             lod_noise: LOD_NOISE,
             inverted_scale: false,
+            missing_source: false,
         }
     }
 
@@ -707,6 +715,7 @@ where
 {
     fn build(&self, app: &mut App) {
         app.register_required_components::<MeshMaterial3d<T>, MeshTag>();
+        app.register_required_components::<MeshMaterial3d<T>, SceneBoundMesh>();
 
         app.add_plugins(MaterialPlugin::<T>::default());
         let preview_mode = app
@@ -721,6 +730,12 @@ where
         app.add_observer(scene_material_removed::<T>);
     }
 }
+
+/// A mesh whose material draws the edge of its scene: its `MeshTag` holds the
+/// `SCENE_MATERIAL_*` bits. Other materials keep something else in the tag (a particle emitter
+/// its live particles).
+#[derive(Component, Default)]
+pub struct SceneBoundMesh;
 
 fn update_show_outside_bounds<T: Material>(
     trigger: Trigger<OnInsert, MeshMaterial3d<T>>,
@@ -813,7 +828,9 @@ fn scene_material_removed<T: Material>(
     trigger: Trigger<OnRemove, MeshMaterial3d<T>>,
     mut commands: Commands,
 ) {
-    commands.entity(trigger.target()).try_remove::<MeshTag>();
+    commands
+        .entity(trigger.target())
+        .try_remove::<(MeshTag, SceneBoundMesh)>();
 }
 
 #[cfg(test)]

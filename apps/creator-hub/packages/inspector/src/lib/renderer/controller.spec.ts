@@ -2,7 +2,10 @@ import { openAssetFromDataLayer } from './controller';
 
 const getFile = vi.hoisted(() => vi.fn());
 
-vi.mock('../../redux/data-layer', () => ({ getDataLayerInterface: () => ({ getFile }) }));
+vi.mock('../../redux/data-layer', async original => ({
+  ...((await original()) as object),
+  getDataLayerInterface: () => ({ getFile }),
+}));
 vi.mock('./babylon/register', () => ({ registerBabylonRenderer: vi.fn() }));
 vi.mock('./bevy/register', () => ({ registerBevyRenderer: vi.fn() }));
 

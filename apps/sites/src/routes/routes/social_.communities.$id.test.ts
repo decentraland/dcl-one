@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { RouterContextProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CommunityLoaderData } from "../lib/community-loader.server";
 import { DEFAULT_SOCIAL_IMAGE } from "../lib/social-meta";
-import { meta } from "./social_.communities.$id";
+import { loader, meta } from "./social_.communities.$id";
 
 const ID = "e99471aa-31c4-4952-abf6-99905445f43b";
 const matches = [{ id: "root", loaderData: { publicPageBase: "https://dcl.test" } }];
@@ -28,7 +29,8 @@ describe("a community's link-preview card", () => {
     expect(content(tags, "og:title")).toEqual(["Decentraland Foundation | Decentraland"]);
     expect(content(tags, "description")).toEqual(["Official updates."]);
     expect(content(tags, "og:image")).toEqual([`https://dcl.test/assets-cdn/social/communities/${ID}/raw-thumbnail.png`]);
-    expect(content(tags, "twitter:card")).toEqual(["summary_large_image"]);
+    expect(content(tags, "twitter:image")).toEqual([`https://dcl.test/assets-cdn/social/communities/${ID}/raw-thumbnail.png`]);
+    expect(content(tags, "twitter:card")).toEqual(["summary"]);
     expect(content(tags, "og:type")).toEqual(["website"]);
     expect(content(tags, "og:url")).toEqual([`https://dcl.test/social/communities/${ID}`]);
     expect(tags).toContainEqual({ tagName: "link", rel: "canonical", href: `https://dcl.test/social/communities/${ID}` });
@@ -38,6 +40,7 @@ describe("a community's link-preview card", () => {
     const owned = card({ ownerName: "DCLOfficial" });
     expect(content(owned, "description")).toEqual(["A Decentraland community by DCLOfficial."]);
     expect(content(owned, "og:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
+    expect(content(owned, "twitter:card")).toEqual(["summary_large_image"]);
     expect(content(card({}), "description")).toEqual(["Join this Decentraland community."]);
   });
 
@@ -53,5 +56,52 @@ describe("a community's link-preview card", () => {
     expect(tags[0]).toEqual({ title: "Communities in Decentraland | Decentraland" });
     expect(content(tags, "description")).toEqual(["Connect with players, join voice chats, and discover what the Decentraland community is up to."]);
     expect(content(tags, "og:url")).toEqual([`https://dcl.test/social/communities/${ID}`]);
+  });
+});
+
+describe("the card of the document a crawler reads", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const record = (privacy: string) => ({
+    data: { id: ID, name: "Decentraland Foundation", description: "Official updates.", ownerAddress: "0x1", ownerName: "DCLOfficial", privacy, active: true, membersCount: 2 },
+  });
+
+  /** The head tags of the first document: the route's loader, then its meta, as the server runs them. */
+  async function documentCard(privacy: string, thumbnail: () => Response) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (/raw-thumbnail\.png$/.test(url)) return thumbnail();
+        if (/\/v1\/communities\/[^/?]+$/.test(url)) return new Response(JSON.stringify(record(privacy)));
+        return new Response("{}", { status: 500 });
+      }),
+    );
+    const request = new Request(`http://localhost/social/communities/${ID}`);
+    const result = (await loader({ request, context: new RouterContextProvider(), params: { id: ID } } as never)) as unknown as {
+      data: CommunityLoaderData;
+    };
+    return meta({ loaderData: result.data, params: { id: ID }, matches } as never);
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a public community's image as a small card when the node holds one", async () => {
+    const tags = await documentCard("public", () => new Response(PNG, { headers: { "content-type": "image/png" } }));
+    expect(content(tags, "og:image")).toEqual([`https://dcl.test/assets-cdn/social/communities/${ID}/raw-thumbnail.png`]);
+    expect(content(tags, "twitter:card")).toEqual(["summary"]);
+  });
+
+  it("shows the shared image as a large card when the node holds none", async () => {
+    const tags = await documentCard("public", () => new Response("thumbnail not found", { status: 404 }));
+    expect(content(tags, "og:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
+    expect(content(tags, "twitter:card")).toEqual(["summary_large_image"]);
+  });
+
+  it("shows the shared image for a private community even if the node holds its image", async () => {
+    const tags = await documentCard("private", () => new Response(PNG, { headers: { "content-type": "image/png" } }));
+    expect(content(tags, "og:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
+    expect(content(tags, "og:description")).toEqual(["A Decentraland community by DCLOfficial."]);
   });
 });

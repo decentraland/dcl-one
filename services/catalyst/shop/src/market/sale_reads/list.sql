@@ -1,4 +1,3 @@
-, candidates AS NOT MATERIALIZED (
     SELECT * FROM sales
     WHERE (NOT $23::boolean OR seller IS NOT NULL) AND ($7::text IS NULL OR kind=$7) AND ($8::text IS NULL OR buyer=$8)
       AND ($9::text IS NULL OR seller=$9 OR (seller IS NULL AND EXISTS

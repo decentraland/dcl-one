@@ -4,6 +4,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import type { MouseEvent, MouseEventHandler, ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
 import { ShopCard, type ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
@@ -161,9 +162,9 @@ export function ShopSavedItems({
   return (
     <>
       {updateFailed && (
-        <p className={styles.note} role="alert">
+        <Alert tone="error" className={styles.note}>
           Couldn't update favorites. Please try again.
-        </p>
+        </Alert>
       )}
       <ShopFavoritesGrid loading={loading}>{children}</ShopFavoritesGrid>
       <ShopLoadMore hasNextPage={hasMore} isFetching={false} onLoadMore={onLoadMore} />

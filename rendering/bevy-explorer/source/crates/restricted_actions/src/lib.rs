@@ -882,7 +882,6 @@ fn change_realm(
     mut commands: Commands,
     mut events: EventReader<RpcCallEvent>,
     mut perms: Permission<ChangeRealmAction>,
-    mut target: ResMut<RealmInitialLocation>,
     super_user: Query<(), With<SuperUserScene>>,
     bounds: Option<Res<PlayerBounds>>,
 ) {
@@ -921,9 +920,9 @@ fn change_realm(
 
     for (new_realm, response, report) in perms.drain_success(PermissionType::ChangeRealm) {
         debug!("change realm action -> base");
-        *target = RealmInitialLocation::BASE;
         // answered once the realm is actually set (or failed, keeping the player where they are)
-        commands.send_event(ChangeRealmEvent {
+        commands.send_event(ChangeRealmEvent::Request {
+            target: RealmInitialLocation::BASE,
             new_realm,
             content_server_override: None,
             response,
@@ -2644,6 +2643,9 @@ fn validate_signed_fetch(
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("signed fetch URLs cannot contain credentials".to_owned());
     }
+    if !common::util::is_network_scheme(&parsed) {
+        return Err("unsupported signed fetch URL scheme".to_owned());
+    }
     if !(preview || ["https", "wss"].contains(&parsed.scheme()) || parsed.is_loopback()) {
         return Err("signed fetch requires HTTPS or WSS outside preview or loopback".to_owned());
     }
@@ -3890,7 +3892,20 @@ mod signed_fetch_body_tests {
         assert!(validate_signed_fetch("wss://example.org", None, false).is_ok());
         assert!(validate_signed_fetch("http://example.org", None, false).is_err());
         assert!(validate_signed_fetch("http://example.org", None, true).is_ok());
+        assert!(validate_signed_fetch("ws://example.org", None, false).is_err());
+        assert!(validate_signed_fetch("ws://example.org", None, true).is_ok());
         assert!(validate_signed_fetch("http://localhost", None, false).is_ok());
+    }
+
+    #[test]
+    fn signing_only_accepts_network_schemes_even_in_preview_or_on_loopback() {
+        for preview in [false, true] {
+            assert!(validate_signed_fetch("https://example.org/", None, preview).is_ok());
+            assert!(validate_signed_fetch("ws://localhost/", None, preview).is_ok());
+            for url in ["file://example.org/", "custom://localhost/"] {
+                assert!(validate_signed_fetch(url, None, preview).is_err(), "{url}");
+            }
+        }
     }
 
     #[test]

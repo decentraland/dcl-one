@@ -10,13 +10,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { spentCredits, subscribeSpentCredits } from "@shop/credits/spentCredits";
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 
 import { requireContracts } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
-import { batchAuthorization, type createFakeLocks, creatorTrade, relayedApproval, splitSaleTransaction, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, type createFakeLocks, creatorTrade, mintLog, relayedApproval, splitSaleTransaction, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { encodeExecuteMetaTransaction } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { encodeAuthorizationCall, exactGrantLock, getManaSpendingAuthorization, metaTxTargetFor } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { webLock } from "@web-core/web-lock";
@@ -26,34 +27,45 @@ import { CHAIN } from "@shop/model/chain";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { usdCents } from "@shop/model/money";
 import { presentPayment, type MixedPayment } from "@shop/payment/present";
-import { BOOK, creatorOrder, storeMint } from "@shop/payment/fixtures";
+import { BOOK, CREATOR_COUPON_ADDRESS, creatorOrder, storeMint } from "@shop/payment/fixtures";
 import type { ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
-import { ASSET_TYPE } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
+import { getCouponManagerForTrade } from "@dcl/one-ui/apps/shop/checkout/lib/marketplace";
+import { ASSET_TYPE, type ListingCoupon } from "@dcl/one-ui/apps/shop/checkout/purchase/encoding";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
+import { subscribeShopQueries } from "@shop/discovery/queryCache";
 import { readSplitHold, readSplitHoldRecord, SPLIT_EXPIRY_CONFIRM_MS, SPLIT_HOLD_MS, splitHoldLine, type SplitHold } from "@dcl/one-ui/apps/shop/checkout/purchase/splitHold";
 import { splitEnvelope, type SplitSale } from "@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import type { CartAddInput } from "@shop/cart/store";
-import AuthorizeStep from "../../checkout/components/AuthorizeStep";
-import { useCombinedBuy } from "./CombinedBuy";
+import { PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
+import * as arrivals from "../../market/lib/arrivals";
+import { resetConfirmedForTests } from "../../market/lib/confirmed-sales";
+import { splitAuthorization, useCombinedBuy } from "./CombinedBuy";
 
 afterEach(() => {
+  resetConfirmedForTests();
   sessionStorage.clear();
   localStorage.clear();
 });
 
 /**
  * useCombinedBuy's state, drawn as plainly as a test reads it: its phase, what it says, and one control per action. The
- * approval step is the real AuthorizeStep, granted through as the buyer does. As on Buy now (BuyModal), a split sent and
+ * approval step is Buy now's own (PurchaseSteps), granted through as the buyer does. As on Buy now (BuyModal), a split sent and
  * not known to be confirmed offers Check again, with its notice, and anything else the start: the hook's `start`
  * refuses a second split on its own (its stored hold), which the tests that press it again prove.
  */
 function Split({ line, offer, mixed, changed = false }: { line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment; changed?: boolean }) {
   const run = useCombinedBuy({ line, offer, mixed, changed });
   const { phase } = run;
-  if (phase.kind === "approve") {
-    return <AuthorizeStep auth={phase.auth} requiredWei={(run.agreed ?? mixed).manaWei} grant={run.grant} onAuthorized={run.approved} onCancel={run.declined} />;
+  const steps = usePurchaseSteps(splitAuthorization(run, line.display.name), () => run.busy, false);
+  if (steps?.at === "authorize") {
+    return (
+      <>
+        <button type="button" onClick={run.declined}>Close</button>
+        <PurchaseStepsBody steps={steps} sent={false} managed={false} />
+      </>
+    );
   }
   const sent = phase.kind === "pending" || (run.remembered && phase.kind === "review");
   return (
@@ -169,7 +181,8 @@ describe("buying with Credits and MANA", () => {
     const { demo, mixed } = setup();
     expect(mixed).toMatchObject({ priceCents: 115, credits: 5, creditsCents: 50 });
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-    expect(await screen.findByRole("dialog", { name: "Approve MANA spending" })).toHaveProperty("tagName", "DIALOG");
+    expect(await screen.findByRole("heading", { name: "Authorize MANA" })).toBeTruthy();
+    expect(screen.getByText("Only what this purchase needs").parentElement!.parentElement).toHaveTextContent("Up to 1.3 MANA");
     expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
     expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
@@ -202,11 +215,11 @@ describe("buying with Credits and MANA", () => {
     expect(screen.queryByTestId("combined-success")).toBeNull();
   });
 
-  it("the approval's own Cancel: nothing is signed, authorized or relayed, it says so, and Pay opens the approval again", async () => {
+  it("closed on its approval: nothing is signed, authorized or relayed, it says so, and Pay opens the approval again", async () => {
     const { demo } = setup();
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await screen.findByTestId("authorize-step-action");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close" })));
     expect(screen.getByTestId("combined-buy")).toHaveAttribute("data-phase", "error");
     expect(screen.getByRole("alert")).toHaveTextContent("MANA spending was not approved, so nothing was bought.");
     expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toBe(false);
@@ -273,7 +286,19 @@ describe("buying with Credits and MANA", () => {
     expect(screen.queryByTestId("combined-success")).toBeNull();
   });
 
+  it("a finished purchase keeps the token its receipt names for My Items", async () => {
+    const { demo, line } = setup();
+    Object.assign(line.display, { category: "wearable" });
+    vi.spyOn(demo.chain.logs, "get").mockReturnValue([mintLog(BOOK.collection, "7", BOOK.buyer, 12)]);
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
+    expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ kind: "token", tokenId: ((7n << 216n) | 12n).toString() })]));
+  });
+
   it("a finished purchase has the page read its MANA balance again", async () => {
+    // Whoever hears its Credits were spent changes nothing of how it ended.
+    onTestFinished(subscribeSpentCredits(() => { throw new Error("listener"); }));
     setup();
     const balance = [SHOP_QUERY_KEYS.manaBalance, BOOK.buyer.toLowerCase(), 137];
     act(() => void pageQueries!.setQueryData(balance, 10n ** 21n));
@@ -282,6 +307,8 @@ describe("buying with Credits and MANA", () => {
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
     expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
     expect(pageQueries!.getQueryState(balance)?.isInvalidated).toBe(true);
+    // And its Credits are no longer shown as on hold.
+    expect(JSON.parse(spentCredits(localStorage, BOOK.buyer))).toHaveLength(1);
   });
 
   it("a credit below the node's share (which would leave more MANA than shown) is refused, nothing is relayed, and it is released", async () => {
@@ -336,6 +363,74 @@ describe("buying with Credits and MANA", () => {
     const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
     expect(relayedApproval(demo.relay.posts[0])).toEqual({ owner: BOOK.buyer.toLowerCase(), spender: manager, amount: 61n });
     expect(relayedUseCredits(demo.relay.posts[1])).toMatchObject({ maxCreditedValue: 30n, maxUncreditedValue: 61n });
+  });
+
+  const SALE_ENDED = "This item is no longer available, so nothing was bought.";
+  const DISCOUNT_ENDED = "This discount has ended, so nothing was bought. Refresh the page to see the current price.";
+  it.each([
+    ["listing", "before its approval is asked", SALE_ENDED, 0, 0],
+    ["listing", "while its approval is asked", SALE_ENDED, 0, 0],
+    ["listing", "once its MANA is approved", "Your MANA is authorized, but this item is no longer available, so nothing was bought.", 0, 1],
+    ["listing", "once its Credits are held", "Your MANA is authorized, but this item is no longer available, so nothing was bought. The Credits it held come back on their own.", 1, 1],
+    ["discount", "before its approval is asked", DISCOUNT_ENDED, 0, 0],
+    ["discount", "while its approval is asked", DISCOUNT_ENDED, 0, 0],
+    ["discount", "once its MANA is approved", "Your MANA is authorized, but this item is no longer available, so nothing was bought.", 0, 1],
+    ["discount", "once its Credits are held", "Your MANA is authorized, but this item is no longer available, so nothing was bought. The Credits it held come back on their own.", 1, 1],
+  ] as const)("a %s that ends %s: no sale is signed or sent, and the reason is said", async (what, when, message, credits, relayed) => {
+    // The discounted one is signed for 101 MANA wei, 91 after its 10%.
+    const discounted = what === "discount";
+    const manager = getCouponManagerForTrade(creatorTrade())!;
+    const coupon = { id: "sale-1", signer: BOOK.creator, couponManager: manager, couponAddress: CREATOR_COUPON_ADDRESS, checks: creatorTrade().checks, discountType: 1, discount: 100_000, root: `0x${"00".repeat(32)}`, signature: `0x${"bb".repeat(65)}`, proof: [] } as unknown as ListingCoupon;
+    const listing = creatorTrade({ received: [{ assetType: ASSET_TYPE.ERC20, contractAddress: BOOK.mana, amount: discounted ? "101" : "91", extra: "0x", beneficiary: BOOK.creator }] });
+    let approved = false;
+    const demo: ReturnType<typeof createDemo> = createDemo({
+      session: "web3",
+      resolvers: {
+        trade: async () => {
+          // Read again once the approval is in.
+          if (when === "once its MANA is approved" && demo.relay.posts.length > 0 && !approved) {
+            approved = true;
+            end();
+          }
+          return listing;
+        },
+        coupon: async () => (discounted ? coupon : undefined),
+      },
+      handlers: {
+        authorizeCredit: ({ body }) => {
+          const { usdPriceCents, creditsCents } = body as { usdPriceCents: number; creditsCents: number };
+          const value = ((91n * BigInt(creditsCents)) / BigInt(usdPriceCents)).toString();
+          const one = batchAuthorization([{ usdPriceCents: creditsCents }]);
+          end();
+          return { ...one, credit: { ...one.credit, amount: value, availableAmount: value }, maxCreditedValue: value, usdCents: creditsCents };
+        },
+      },
+    });
+    const end = () => demo.chain.signatures.push({ functionName: "cancelledSignatures", contract: discounted ? manager : BOOK.marketplace.contract, result: true });
+    const listed = creatorOrder(demo.session, "wearable", discounted ? 100_000 : undefined);
+    const offer: PurchaseOffer = { ...listed, quotes: [{ method: "credits", quoted: usdCents(30) }, { method: "mana", amount: 91n as ManaWei }], splittable: true };
+    const mixed = presentPayment(offer, demo.session, { creditsBalance: usdCents(10), report: () => {} }).options.find((o) => o.method === "mana")!.mixed!;
+    render(
+      <DemoShell demo={demo} path="/shop/item/x/7">
+        <Split line={{ asset: offer.asset, listing: { tradeId: "trade-creator-1" }, display: { name: "Rainbow Hat" } }} offer={offer} mixed={mixed} />
+      </DemoShell>,
+    );
+    if (when === "before its approval is asked") end();
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    if (when !== "before its approval is asked") {
+      const authorize = await screen.findByTestId("authorize-step-action");
+      if (when === "while its approval is asked") end();
+      await act(async () => fireEvent.click(authorize));
+    }
+    expect(await screen.findByText(message, {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(demo.shop.log.filter((r) => r.name === "authorizeCredit")).toHaveLength(credits);
+    expect(demo.relay.posts).toHaveLength(relayed);
+    expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4")).toHaveLength(relayed);
+    expect(demo.wallet.sent).toEqual([]);
+    // A credit that was issued is given back, and no record of the purchase stays to be recovered.
+    await waitFor(() => expect(demo.shop.log.filter((r) => r.name === "cancelCreditAuthorizations")).toHaveLength(credits));
+    expect(Object.keys(localStorage).filter((key) => key.startsWith("dcl-shop-buynow-split"))).toEqual([]);
   });
 
   it("through a wallet that signs only what was confirmed: its sale is held to this item and to the MANA shown, and signs", async () => {
@@ -421,7 +516,7 @@ describe("buying with Credits and MANA", () => {
     demo.chain.allowances.set(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${manager}`, 10n ** 21n);
     demo.wallet.next = "reject";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-    expect(await screen.findByText("You cancelled the request in your wallet. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText("The request was cancelled. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
   });
 
@@ -439,6 +534,8 @@ describe("buying with Credits and MANA", () => {
   });
 
   it("a split left confirming is recorded for this account and item, so a dialog opened again offers no second one", async () => {
+    const spent = vi.fn();
+    onTestFinished(subscribeSpentCredits(spent));
     const { line, unmount, again } = setup(undefined, "none");
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
@@ -450,6 +547,7 @@ describe("buying with Credits and MANA", () => {
     expect(await screen.findByTestId("combined-sent")).toBeTruthy();
     expect(screen.queryByTestId("combined-confirm")).toBeNull();
     expect(screen.getByTestId("combined-check-again")).toBeEnabled();
+    expect(spent).not.toHaveBeenCalled();
   });
 });
 
@@ -485,7 +583,7 @@ describe("a split whose outcome is not known", () => {
     demo.relay.state.mode = "refuse";
     demo.wallet.next = "reject";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-    expect(await screen.findByText("You cancelled the request in your wallet. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText("The request was cancelled. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
     expect(readSplitHold(BOOK.buyer, splitHoldLine(line.asset))).toBeNull();
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     expect(screen.getByTestId("combined-confirm")).toBeEnabled();
@@ -504,7 +602,7 @@ describe("a split whose outcome is not known", () => {
       if (!key.startsWith("dcl-shop-buynow-split:")) return removeItem.call(this, key);
       if (throws) throw new DOMException("The operation is insecure.", "SecurityError");
     });
-    const declined = "You cancelled the request in your wallet. Nothing was charged.";
+    const declined = "The request was cancelled. Nothing was charged.";
     try {
       await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
       expect(await screen.findByText(declined, {}, { timeout: 5000 })).toBeTruthy();
@@ -1073,6 +1171,29 @@ describe("a split whose outcome is not known", () => {
     expect(readSplitHold(BOOK.buyer, splitHoldLine(line.asset))).toBeNull();
   });
 
+  it("read as bought only after its screen closed, has the Shop's pages read again: they last read before it", async () => {
+    const { demo, unmount } = setup();
+    demo.chain.allowances.set(managerKey(), 10n ** 21n);
+    const read = demo.chain.receipt;
+    demo.chain.receipt = async () => {
+      throw new DOMException("Aborted", "AbortError");
+    };
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await screen.findByTestId("combined-sent", {}, { timeout: 5000 });
+    let answer = () => {};
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    demo.chain.receipt = async (...args) => {
+      await slow;
+      return read(...args);
+    };
+    await act(async () => fireEvent.click(screen.getByTestId("combined-check-again")));
+    unmount();
+    const readAgain = vi.fn();
+    onTestFinished(subscribeShopQueries(readAgain));
+    answer();
+    await waitFor(() => expect(readAgain).toHaveBeenCalled());
+  });
+
   it.each([
     ["still reserved (PENDING)", "PENDING"],
     ["not listed yet", null],
@@ -1280,7 +1401,8 @@ describe("a split whose outcome is not known", () => {
     } finally {
       clock.mockRestore();
     }
-    expect(reads).toHaveLength(2);
+    // One for each check, and one for the token the purchase made.
+    expect(reads).toHaveLength(3);
     expect(new Set(reads).size).toBe(1);
     expect(demo.relay.posts).toHaveLength(1);
     expect(screen.queryByTestId("combined-confirm")).toBeNull();
@@ -1535,7 +1657,7 @@ describe("a split whose outcome is not known", () => {
     (demo.services.locks as ReturnType<typeof createFakeLocks>).held.add(exactGrantLock(auth, BOOK.buyer));
     await act(async () => fireEvent.click(approve));
     expect(await screen.findByText(whole("A MANA approval is already in progress in another window. Try again in a moment."))).toBeTruthy();
-    expect(screen.queryByText(/Your approval was sent/)).toBeNull();
+    expect(screen.queryByText(/Your MANA authorization is still confirming/)).toBeNull();
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toEqual([]);
     expect(demo.relay.posts).toHaveLength(0);
   });
@@ -1985,7 +2107,7 @@ describe("a split whose outcome is not known", () => {
     again();
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     expect(await screen.findByText(/can't make sure a purchase with Credits and MANA is sent only once/)).toBeTruthy();
-    expect(screen.queryByTestId("authorize-step")).toBeNull();
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toEqual([]);
     expect(authorizations(demo)).toBe(0);
     expect(demo.relay.posts).toHaveLength(0);
@@ -2022,7 +2144,7 @@ describe("a split whose outcome is not known", () => {
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     // Not ready: the approval step, whose retry within the hold sends nothing.
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
-    expect(await screen.findByText(/Your approval was sent and is still confirming/, {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText(/Your MANA authorization is still confirming on Polygon/, {}, { timeout: 5000 })).toBeTruthy();
     expect(authorizations(demo)).toBe(0);
     expect(demo.relay.posts).toHaveLength(0);
   });
@@ -2032,7 +2154,7 @@ describe("a split whose outcome is not known", () => {
     demo.relay.state.mode = "fail-after-send";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
-    const pending = /Your approval was sent and is still confirming/;
+    const pending = /Your MANA authorization is still confirming on Polygon/;
     expect(await screen.findByText(pending, {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.relay.posts).toHaveLength(1);
     // It has not landed yet (the fake relay applied it; take back its allowance and its nonce): a retry grants nothing.
@@ -2241,10 +2363,16 @@ describe("a held split with no transaction to read", () => {
   });
 
   it("a credit the node says this split spent completes the purchase, never offering it again", async () => {
+    const readings = vi.spyOn(arrivals, "findMinted");
+    onTestFinished(() => readings.mockRestore());
     heldSplit({ value: "SETTLED" }, nowSeconds() - 1);
     await act(async () => fireEvent.click(await screen.findByTestId("combined-check-again")));
     expect(await screen.findByTestId("combined-success")).toBeTruthy();
     expect(screen.queryByTestId("combined-confirm")).toBeNull();
+    // Sent before this page: what it bought may have been sold since, so only the server's word of it is waited for.
+    await act(async () => void (await new Promise((next) => setTimeout(next, 50))));
+    expect(readings).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem("dcl-shop-bought:v1")!)).toEqual([expect.objectContaining({ kind: "copies", copies: 1 })]);
   });
 
   it.each([

@@ -111,7 +111,7 @@ struct Facing {
     roll: f32,
 }
 
-fn rotations_equal(a: Quat, b: Quat) -> bool {
+pub(crate) fn rotations_equal(a: Quat, b: Quat) -> bool {
     const EPSILON: f32 = 1e-5;
     let aligned = if a.dot(b) < 0.0 { -b } else { b };
     a.abs_diff_eq(aligned, EPSILON)

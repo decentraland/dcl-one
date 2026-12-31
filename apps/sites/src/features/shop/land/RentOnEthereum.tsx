@@ -3,7 +3,7 @@
 // listing, which costs nothing to sign. The in-app wallet asks nobody, so the review here is the only one. A LAND the
 // contract still holds from an ended rental needs no permission. An open listing is removed first (EthereumRentalAction):
 // another price is another listing.
-import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -15,6 +15,7 @@ import type { Hex } from "viem";
 import { fetchNftResult, landData } from "@shop/land/api";
 import { landNetwork } from "@shop/land/contracts";
 import { daysByPeriod, isRentalOpen, PERIOD_LABEL, PERIOD_OPTIONS, RENTAL_MIN_PRICE_MANA, type PeriodOption } from "@shop/land/rentalTerms";
+import { reportedText } from "@shop/checkout/lib/errors";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { RENTAL_COST_CEILING } from "@shop/market/lib/rentalIntent";
@@ -23,22 +24,24 @@ import { isShopApiError } from "@shop/api/client";
 import type { ShopClient } from "@shop/api/shop";
 import { sameAddress } from "@shop/model/address";
 
-import { typedManaProblem, type ManaWei } from "@shop/model/money";
+import { formatMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { DialogBody, DialogButton, DialogCtas, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { AllowMarketplace } from "../market/components/AllowMarketplace";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../market/components/kit";
 import { tomorrow } from "../market/components/OfferDialog";
-import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, type Block } from "../market/components/tokenDialog";
-import { useTradesOnEthereum } from "../market/emailTrading";
+import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, useSignerBlock, type Block } from "../market/components/tokenDialog";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
 import { ethereumWalletNow, holdWallet } from "../market/ethereum/capability";
 import { headBlock } from "../market/ethereum/chain";
+import { REPORTED_LINE } from "../detail/reportedToken";
 import { SendRefusedError } from "../market/ethereum/sender";
 import { rentedAssetAt } from "../market/ethereum/venue";
+import { refuseReported } from "../market/lib/reported";
 import { readContract } from "../market/lib/rpc";
 import { hasApproval } from "../market/lib/trades";
-import { dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
+import { dateAfterToday, dateInputMs, dateInputValue } from "../market/pages/tokenActionUi";
 import { listingRefused } from "../seller/lib/import";
 import { dateAhead, emailTradingNow } from "../seller/lib/resaleAuthority";
 import styles from "../seller/pages/TokenSell.module.css";
@@ -65,6 +68,8 @@ const alreadyListed = (error: unknown) => isShopApiError(error) && error.status 
 /** Why nothing was listed. `sent`: the signed listing had been handed to the Shop, which refused it. */
 function whyNot(error: unknown, sent: boolean): string {
   if (error instanceof RentalStoppedError) return `${error.message} ${NOTHING}`;
+  const reported = reportedText(error);
+  if (reported) return `${reported} ${NOTHING}`;
   if (sent) return `${alreadyListed(error) ? ALREADY : "The Shop didn't accept the listing."} ${NOTHING}`;
   if (error instanceof SendRefusedError && error.reason === "capability") return `Your sign-in changed, or listing from this account isn't available right now. ${NOTHING}`;
   return `Try again in a moment. ${NOTHING}`;
@@ -76,6 +81,8 @@ export type RentOnEthereumProps = {
   empty: boolean;
   /** The Rentals contract still holds it, from a rental that ended. */
   held: boolean;
+  /** Reported as stolen: it can't be listed. */
+  reported?: boolean;
   client?: ShopClient;
   onClose(listed: boolean): void;
   now?: () => number;
@@ -85,18 +92,22 @@ export default function RentOnEthereum(props: RentOnEthereumProps) {
   return createPortal(<Rent {...props} />, document.body);
 }
 
-function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: RentOnEthereumProps) {
+function Rent({ asset, empty, held, reported = false, client, onClose, now = () => Date.now() }: RentOnEthereumProps) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
   const [lessor] = useState(account);
   const capable = useTradesOnEthereum(asset);
   const provider = useShopProvider({ managed: true });
+  const signsInFirst = useTradesAfterSignIn(asset);
+  const signerBlock = useSignerBlock({ what: "Listing LAND for rent", managed: true, sendsOn: null });
   const [price, setPrice] = useState("");
   const [periods, setPeriods] = useState<readonly PeriodOption[]>([]);
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [stage, setStage] = useState<Stage>({ kind: "form" });
+  // This dialog asked for the permission first, so the listing is the second step.
+  const [authorized, setAuthorized] = useState(false);
   const moved = !lessor || !sameAddress(account, lessor);
-  const attempts = useReviewAttempts(moved);
+  const attempts = useReviewAttempts(moved || reported);
   const busy = stage.kind === "working";
   useLeaveHold(busy);
 
@@ -116,10 +127,11 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
         kind: "action" as const,
         chainId,
         action: { name: "allowRentals" as const, args: { owner: (lessor ?? "").toLowerCase(), collection } },
+        token: { contractAddress, tokenId },
         item: { name, kind: asset.category === "estate" ? "Estate" : "LAND", image: asset.image || undefined },
       },
     }),
-    [chainId, lessor, collection, name, asset.category, asset.image],
+    [chainId, lessor, collection, contractAddress, tokenId, name, asset.category, asset.image],
   );
 
   const terms = useMemo(() => {
@@ -139,16 +151,18 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   }, [price, periods]);
   const expiresAtMs = dateInputMs(expiresAt);
   const dateOpen = () => Number.isFinite(expiresAtMs) && dateAhead(expiresAtMs, now());
-  const invalidDate = !dateOpen();
+  const invalidDate = !dateAfterToday(expiresAt, now());
   const ready = terms.listed !== null && !invalidDate && (held || approval.data !== undefined);
   const editing = stage.kind === "form" || stage.kind === "allow" || stage.kind === "review";
   const block: Block | null = moved
     ? { text: <>This account isn&apos;t the one that was listing {named}. Open it again.</> }
-    : !capable
-      ? { text: NOT_NOW }
-      : empty
-        ? { text: NO_PARCELS }
-        : null;
+    : reported
+      ? { text: REPORTED_LINE }
+      : !capable
+        ? (signsInFirst && signerBlock) || { text: NOT_NOW }
+        : empty
+          ? { text: NO_PARCELS }
+          : null;
 
   /** The LAND as the chain has it now: this account's to rent out, with nothing of it open. Answers the indexes to sign at. */
   async function look(self: string): Promise<{ nonces: [string, string, string]; mayMove: boolean }> {
@@ -183,7 +197,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
 
   async function check(self: string): Promise<[string, string, string]> {
     const { nonces, mayMove } = await look(self);
-    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't allowed to move your LAND yet. Try again to allow it.");
+    if (!mayMove) throw new RentalStoppedError("The Rentals contract isn't authorized to move your LAND yet. Try again to authorize it.");
     return nonces;
   }
 
@@ -191,8 +205,16 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
   async function stillNeeded(): Promise<boolean> {
     try {
       const { mayMove } = await look(lessor!);
-      if (mayMove) setStage({ kind: "review" });
-      return !mayMove;
+      if (!mayMove) await refuseReported(asset);
+      // After every read: the chosen day can start during any of them. On the chosen day the form takes a later date: back to it before the permission's fee is paid.
+      if (!dateAfterToday(expiresAt, now())) {
+        setStage({ kind: "form" });
+        return false;
+      }
+      if (!mayMove) return true;
+      setAuthorized(true);
+      setStage({ kind: "review" });
+      return false;
     } catch (error) {
       setStage({ kind: "error", message: whyNot(error, false) });
       return false;
@@ -201,6 +223,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
 
   async function list() {
     const listed = terms.listed;
+    if (stage.kind === "review" && !dateAfterToday(expiresAt, now())) return setStage({ kind: "form" });
     if (!provider || !lessor || !ready || !listed || busy || block) return;
     // Held to its date and to the switch from here to when it is handed to the Shop, as the page reads them then.
     const review = liveWhile(attempts.begin(), () => dateOpen() && emailTradingNow());
@@ -253,9 +276,12 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
             </DialogShell>
           )
         }
+        onBack={() => setStage({ kind: "form" })}
         beforeAllow={stillNeeded}
+        holds={() => dateAfterToday(expiresAt, now())}
         onAllowed={() => {
           qc.setQueryData(approvalKey, true);
+          setAuthorized(true);
           setStage({ kind: "review" });
         }}
         onClose={() => onClose(false)}
@@ -264,7 +290,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
 
   const blocked = editing && block !== null;
   const close = () => onClose(stage.kind === "done");
-  const title = blocked ? "List for rent" : stage.kind === "done" ? "Listed for rent!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" ? "Check the price" : "List for rent";
+  const title = blocked ? "List for rent" : stage.kind === "done" ? "Listed for rent!" : stage.kind === "error" ? "Oops! Something went wrong" : stage.kind === "unknown" ? "Check your listing" : stage.kind === "review" && !authorized ? "Check the price" : "List for rent";
   return (
     <DialogShell
       title={title}
@@ -274,6 +300,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
       busy={busy}
       onClose={close}
       tall={busy}
+      titled={stage.kind === "review" && !blocked && authorized}
       phase={stage.kind}
       status={stage.kind === "working" ? stage.text : stage.kind === "done" ? `${name} is listed for rent.` : stage.kind === "unknown" ? "We couldn't tell how it ended." : ""}
     >
@@ -284,7 +311,7 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
           <TokenAsset token={asset} />
           {approval.isError ? (
             <Alert tone="error" control={<Button size="sm" variant="secondary" onClick={() => void approval.refetch()}>Try again</Button>}>
-              We couldn&apos;t check the Rentals contract&apos;s permission, so it can&apos;t be listed yet.
+              We couldn&apos;t check if the Rentals contract is authorized, so it can&apos;t be listed yet.
             </Alert>
           ) : null}
           <form
@@ -326,9 +353,9 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
                 />
               ))}
             </fieldset>
-            <DialogNote>
-              Renters pay for all the days at once, in MANA on Ethereum. {!held && approval.data === false ? "You first allow the Rentals contract to move your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
-            </DialogNote>
+            <Alert tone="info" role="note">
+              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {held || approval.data ? "Listing is free. " : approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. " : ""}Removing the listing before its date has a network fee.
+            </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>
                 Cancel
@@ -341,40 +368,59 @@ function Rent({ asset, empty, held, client, onClose, now = () => Date.now() }: R
         </DialogBody>
       ) : null}
 
+      {stage.kind === "review" && !blocked && authorized && terms.listed ? (
+        <ShopAuthorizeSteps
+          label="The rental's steps"
+          action="Sign"
+          settingsHref={null}
+          at="action"
+          title="Sign your listing"
+          lead={<>Authorized. Sign to list {named} for rent at <ShopManaText network={network} amount={formatMana(BigInt(terms.listed[0]!.pricePerDay) as ManaWei, { group: true })} /> per day until {formatDate(expiresAtMs)}.</>}
+          unless="sign this listing"
+        />
+      ) : null}
       {stage.kind === "review" && !blocked && terms.listed ? (
         <DialogBody testId="shop-rent-out-confirm">
-          <TokenAsset token={asset} />
-          <dl className={styles.terms}>
-            <div>
-              <dt className={styles.label}>Price per day</dt>
-              <dd className={styles.price} data-testid="shop-rent-out-price">
-                <ManaAmount wei={BigInt(terms.listed[0]!.pricePerDay) as ManaWei} network={network} valueClassName={styles.priceValue} />
-              </dd>
-            </div>
-            <div>
-              <dt className={styles.label}>Listed until</dt>
-              <dd className={styles.until} data-testid="shop-rent-out-until">
-                {formatDate(expiresAtMs)}
-              </dd>
-            </div>
-          </dl>
+          {/* As the second step, the price and the date are in the line over it. */}
+          {authorized ? null : (
+            <>
+              <TokenAsset token={asset} />
+              <dl className={styles.terms}>
+                <div>
+                  <dt className={styles.label}>Price per day</dt>
+                  <dd className={styles.price} data-testid="shop-rent-out-price">
+                    <ManaAmount wei={BigInt(terms.listed[0]!.pricePerDay) as ManaWei} network={network} valueClassName={styles.priceValue} />
+                  </dd>
+                </div>
+                <div>
+                  <dt className={styles.label}>Listed until</dt>
+                  <dd className={styles.until} data-testid="shop-rent-out-until">
+                    {formatDate(expiresAtMs)}
+                  </dd>
+                </div>
+              </dl>
+            </>
+          )}
           <DialogHint testId="shop-rent-out-days">It can be rented for {inWords(periods.map((period) => PERIOD_LABEL[period]))}, as the renter chooses.</DialogHint>
           <DialogWarning testId="shop-rent-out-warning">
             Anyone can rent it at this price. Until the rental ends, the renter decides what is on your {word}, and you can&apos;t sell or transfer it.
           </DialogWarning>
-          <DialogHint testId="shop-rent-out-older">
-            An older rental listing of this {word} that you never removed and that hasn&apos;t expired can still be rented at its own price.
-          </DialogHint>
+          {/* The step before said it of all of them. */}
+          {authorized ? null : (
+            <DialogHint testId="shop-rent-out-older">
+              An older rental listing of this {word} that you never removed and that hasn&apos;t expired can still be rented at its own price.
+            </DialogHint>
+          )}
           <DialogHint>2.5% of the price goes to the DAO. Claiming your {word} back after a rental has a network fee.</DialogHint>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setStage({ kind: "form" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready}>
+            <DialogButton variant="primary" onClick={() => void list()} disabled={!ready && !invalidDate}>
               List for rent
             </DialogButton>
           </DialogCtas>
-          <DialogHint>No wallet pop-up: confirming here signs it from your email account, with no network fee.</DialogHint>
+          <DialogHint>Confirming here signs it from your email account, with no network fee.</DialogHint>
         </DialogBody>
       ) : null}
 

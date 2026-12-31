@@ -107,6 +107,24 @@ def resolve(plan, inventory, artifacts):
         print(f"{resolved}\t{suffix[0]}" if suffix else resolved)
 
 
+def batches(line):
+    """Subdivide one assignment. Each process exit lets the next sweep reclaim its databases."""
+    path, _, spec = line.partition("\tslice=")
+    target = Path(path).name.rsplit("-", 1)[0]
+    groups = {
+        "catalyst_shop": 32, "catalyst_builder": 16, "catalyst_comms": 24,
+        "catalyst_social": 16, "catalyst_content": 12, "catalyst_explore": 16,
+        "catalyst_worlds": 8, "node_1": 6, "node_2": 6, "node_3": 6,
+    }.get(target)
+    if not groups:
+        yield line
+        return
+    part, total = map(int, (spec or "1/1").split("/"))
+    # The original stride is total. Every new starting point belongs to that same shard.
+    for offset in range(groups):
+        yield f"{path}\tslice={part + offset * total}/{total * groups}"
+
+
 def probe(function, *args):
     # Empty stdout selects the ordinary Cargo build for plan and no extra
     # exclusions for exclude. The build and artifact checks still have to pass.
@@ -125,6 +143,10 @@ if __name__ == "__main__":
         separator = sys.argv.index("--", 2)
         for argument in probe(exclusions, sys.argv[2:separator], set(sys.argv[separator + 1:])):
             print(argument)
+    elif sys.argv[1] == "batches":
+        for line in sys.stdin:
+            for entry in batches(line.rstrip("\n")):
+                print(entry)
     elif sys.argv[1] == "resolve":
         resolve(*sys.argv[2:])
     else:

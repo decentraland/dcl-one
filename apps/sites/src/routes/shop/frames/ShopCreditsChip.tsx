@@ -9,7 +9,7 @@ import { formatCreditsBalance } from "@shop/credits/balance-query";
 
 import { EnsureQueryClient } from "@/features/shop/checkout/services";
 import HeldCredits from "@/features/shop/credits/components/HeldCredits";
-import { useBalance } from "@/features/shop/credits/hooks";
+import { useBalance, useHeldCredits } from "@/features/shop/credits/hooks";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
@@ -41,8 +41,7 @@ export default function ShopCreditsChip() {
 
 function Held() {
   const { account } = useShopWallet();
-  const { data } = useBalance(account);
-  return <HeldCredits held={account ? data?.held : undefined} />;
+  return <HeldCredits held={useHeldCredits(account)} />;
 }
 
 /** Credits a purchase holds, beside the subnav's Buy Credits: the nearest surface to the balance it explains. Nothing unless some are held. */

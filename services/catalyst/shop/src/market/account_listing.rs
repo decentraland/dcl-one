@@ -9,6 +9,8 @@ use sqlx::{PgConnection, PgPool, Row as _};
 use std::time::{Duration, Instant};
 
 use super::chain_walk::ChainNet;
+use super::moderation::{Position, shown};
+use super::wire::NftCategory;
 use crate::chain_index::catalogue::{MAX_CLOCK_SKEW, READY_WINDOW, published_sql_on};
 use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
 
@@ -192,8 +194,8 @@ fn constants_current(row: &sqlx::postgres::PgRow) -> bool {
 
 /// An on-sale page the projection serves that the exact reader answered:
 /// counted by reason and page in `catalyst_account_listing_exact_reads_total`
-/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1
-/// catalogue page fetch that read the legacy book: once per fetch, not per
+/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1 or
+/// v2 catalogue page fetch that read the legacy book: once per fetch, not per
 /// request, and a page the cache answers counts nothing), logged at debug
 /// only, since every such page takes it while the rows are not served.
 pub(super) struct Fallback(pub &'static str, pub &'static str, pub Instant);
@@ -551,16 +553,17 @@ fn page_sql(wide: bool) -> String {
     let rows = format!(
         "q.seller = {seller} AND q.owner_match AND q.kind_code = ANY ($7::smallint[]){missing}"
     );
+    let tokens = shown(Position::AccountToken);
     bind_scalars(
         &format!(
         "WITH direct AS NOT MATERIALIZED (
            SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.minted
-           FROM shop.account_listing_token q WHERE {rows} AND {direct_sql}),
+           FROM {tokens} q WHERE {rows} AND {direct_sql}),
          custody AS NOT MATERIALIZED (
            SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.minted
            FROM unnest($6::text[]) ck
            -- One primary-key probe per admitted key (OFFSET 0 keeps it per key).
-           CROSS JOIN LATERAL (SELECT r.* FROM shop.account_listing_token r
+           CROSS JOIN LATERAL (SELECT r.* FROM {tokens} r
                WHERE (r.seller, r.network, r.contract, r.token_id, r.kind)
                    = ({venue}, 'ethereum', split_part(ck, '-', 1), split_part(ck, '-', 2)::numeric, 'land')
                OFFSET 0) q
@@ -576,7 +579,7 @@ fn page_sql(wide: bool) -> String {
              SELECT 1 FROM (
                SELECT q.seller, q.chain_id, q.contract_key, q.token_id, {legacy} AS legacy_ok, {v3_base} AS v3_base,
                       {witness} AS witness
-               FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
+               FROM {tokens} q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
              WHERE q.legacy_ok OR (q.v3_base AND (q.witness OR {probe}))
              UNION ALL SELECT 1 FROM custody) u LIMIT {limit}) x)
          SELECT total.n AS total, p.chain_id::bigint AS chain_id,
@@ -601,7 +604,32 @@ fn page_sql(wide: bool) -> String {
     )
 }
 
-/// The on-sale page of every seller and its total capped at `cap`.
+/// The condition that keeps the every-seller page's rows of `category`,
+/// wearable or emote (the two it admits): whether the row's catalogue key is
+/// an emote's now, from one hash of the emotes' keys. Every row it decides
+/// has an item: a key without one is in `missing`. Empty without a category.
+fn listed_category_sql(category: Option<NftCategory>) -> String {
+    let exists = match category {
+        Some(NftCategory::Emote) => "EXISTS",
+        Some(NftCategory::Wearable) => "NOT EXISTS",
+        _ => return String::new(),
+    };
+    // Keys as shop.account_listing_identities writes them: an Ethereum
+    // token's holds its wearable id, the end of its item's URN.
+    format!(
+        " AND {exists} (SELECT FROM (
+                 SELECT 'matic:' || i.contract_address || ':' || i.item_id::text AS item_key
+                 FROM shop.items i WHERE i.network = 'matic' AND i.item_type = 'emote_v1'
+                 UNION ALL
+                 SELECT 'ethereum:' || c.contract_address || ':' || substr(i.urn, length(c.urn) + 2)
+                 FROM shop.collections c JOIN shop.items i ON starts_with(i.urn, c.urn || ':')
+                 WHERE c.network = 'ethereum' AND i.network = 'ethereum' AND i.item_type = 'emote_v1') e
+               WHERE e.item_key = q.item_key)"
+    )
+}
+
+/// The on-sale page of every seller and its total capped at `cap`, of one
+/// `category` when given ([`listed_category_sql`]).
 /// Parameters: $1 page clock (ms), $2 page clock, $3 mirrored-since, $4
 /// admitted kind codes, $5 `first`, $6 `skip`, then [`LISTED_SCALARS`].
 /// Each row is decided as on the Account page, its index bumps those of the
@@ -618,7 +646,8 @@ fn page_sql(wide: bool) -> String {
 ///   bitmap scan of the whole page index look cheaper. The joined shape's
 ///   signers join above it too: joined below it, on the plan test's rows, a
 ///   custom plan at 10,000 signers merged on the seller, reading the table
-///   by its seller index at `random_page_cost` 1.1.
+///   by its seller index at `random_page_cost` 1.1. A category's condition
+///   is above it as well.
 ///
 /// `every_sellers_page_reads_the_table_by_one_sequential_scan` asserts the
 /// plan and catches the first reason (a covering index, `kind_code` for
@@ -637,7 +666,7 @@ fn page_sql(wide: bool) -> String {
 /// increasing ([`listed_statement`] checks).
 /// `every_sellers_joined_page_hashes_each_networks_signers` asserts that no
 /// list is joined by a nested loop, under both plan cache modes.
-fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
+fn listed_page_sql(wide: bool, cap: i64, joined: bool, category: Option<NftCategory>) -> String {
     let bumped = |net: &str| {
         if joined {
             format!("sc.b_{net} | coalesce(j{net}.bits, 0::smallint)")
@@ -681,6 +710,12 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
         ""
     };
     let rows = format!("q.owner_match AND q.kind_code = ANY ($4::smallint[]){missing}");
+    let of_category = listed_category_sql(category);
+    let key = if of_category.is_empty() {
+        ""
+    } else {
+        ", q.item_key"
+    };
     // `q.kind` is selected for the plan, not only for the output: no index
     // covers it, which keeps a full index-only scan of a page index out (see
     // above). Do not swap it for `kind_code`, or cover it in an index.
@@ -688,10 +723,10 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
         &format!(
             "WITH listed AS MATERIALIZED (
                SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted FROM (
-                 SELECT q.seller, q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted,
+                 SELECT q.seller, q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted{key},
                         {legacy} AS legacy_ok, {v3_base} AS v3_base, {below}
-                 FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
-               WHERE q.legacy_ok OR (q.v3_base AND ({above} OR {probe}))),
+                 FROM {tokens} q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
+               WHERE (q.legacy_ok OR (q.v3_base AND ({above} OR {probe}))){of_category}),
              page AS (
                SELECT * FROM listed q
                ORDER BY q.minted DESC NULLS LAST, q.contract_key, q.token_id, q.chain_id, q.kind_code
@@ -706,6 +741,7 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
                           AND s.token_id = p.token_id AND s.kind = 'order_successful') END AS legacy_sold_at
              FROM total LEFT JOIN page p ON true
              ORDER BY p.minted DESC NULLS LAST, p.contract_key, p.token_id, p.chain_id, p.kind_code",
+            tokens = shown(Position::AccountToken),
             legacy = direct.legacy,
             v3_base = direct.v3_base,
             probe = direct.probe,
@@ -878,19 +914,20 @@ pub(super) fn listed_statement(eth: &[Vec<u8>], matic: &[Vec<u8>]) -> Option<boo
 }
 
 /// The window `first`/`skip` of every seller's on-sale page at `instant`,
-/// and its total capped at `cap` (the route's is 100,000): the keys
-/// [`page_keys`] gives for one seller, over all of them. Two statements on
-/// the caller's snapshot: the scalars, then the page. `None`, with no page
-/// statement, where [`listed_statement`] says so.
+/// of one `category` when given, and its total capped at `cap` (the route's
+/// is 100,000): the keys [`page_keys`] gives for one seller, over all of
+/// them. Two statements on the caller's snapshot: the scalars, then the
+/// page. `None`, with no page statement, where [`listed_statement`] says so.
 pub(super) async fn listed_page_keys(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
-    (first, skip): (i64, i64),
+    category: Option<NftCategory>,
+    window: (i64, i64),
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
     cap: i64,
 ) -> sqlx::Result<Option<(Vec<Key>, i64)>> {
-    listed_page_keys_in(conn, sources, (first, skip), instant, since, cap, None).await
+    listed_page_keys_in(conn, sources, category, window, instant, since, cap, None).await
 }
 
 /// [`listed_page_keys`] with the page statement's shape given, whatever the
@@ -899,6 +936,7 @@ pub(super) async fn listed_page_keys(
 pub(super) async fn listed_page_keys_shaped(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
+    category: Option<NftCategory>,
     window: (i64, i64),
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
@@ -907,6 +945,7 @@ pub(super) async fn listed_page_keys_shaped(
     let page = listed_page_keys_in(
         conn,
         sources,
+        category,
         window,
         instant,
         since,
@@ -916,9 +955,14 @@ pub(super) async fn listed_page_keys_shaped(
     Ok(page.await?.expect("a shape given has a page"))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the page's inputs, its cap and, in tests, its shape"
+)]
 async fn listed_page_keys_in(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
+    category: Option<NftCategory>,
     (first, skip): (i64, i64),
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
@@ -943,13 +987,15 @@ async fn listed_page_keys_in(
     let flagged: Vec<String> = sc.get("flagged");
     let missing: Vec<String> = sc.get("missing");
     let wide = !flagged.is_empty() || !missing.is_empty();
-    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(wide, cap, joined)))
-        .bind(instant.timestamp_millis())
-        .bind(now)
-        .bind(since)
-        .bind(kind_codes(sources))
-        .bind(first)
-        .bind(skip);
+    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(
+        wide, cap, joined, category,
+    )))
+    .bind(instant.timestamp_millis())
+    .bind(now)
+    .bind(since)
+    .bind(kind_codes(sources))
+    .bind(first)
+    .bind(skip);
     let rows = bind_scalar_values(page, &sc, &LISTED_SCALARS)
         .fetch_all(&mut *conn)
         .await?;
@@ -985,9 +1031,9 @@ pub(super) async fn trade_orders(
                 w.token_id::text AS token_id, w.amount::text AS price, shop.account_listing_address_text(w.seller) AS owner,
                 w.beneficiary AS payee, (extract(epoch FROM w.created_at) * 1000)::bigint AS created_at,
                 (extract(epoch FROM w.expires_at) * 1000)::bigint AS expires_at, upper(w.network) AS network,
-                w.chain_id::bigint AS chain_id, mod(w.token_id, {shift}::numeric)::text AS issued_id
+                w.chain_id::bigint AS chain_id, {issued} AS issued_id
          FROM wanted k CROSS JOIN sc
-         CROSS JOIN LATERAL (SELECT t.* FROM shop.account_listing_token t
+         CROSS JOIN LATERAL (SELECT t.* FROM {tokens} t
              WHERE (t.seller, t.network, t.contract, t.token_id) = (shop.account_listing_address(k.owner), k.net, k.addr, k.tok::numeric)
              ORDER BY t.kind LIMIT 1) q
          -- The owner's index bumps on the row's network, read only while its cursor is not caught up.
@@ -1004,7 +1050,8 @@ pub(super) async fn trade_orders(
                AND {live}
              ORDER BY o.created_at DESC, o.trade_id::text, o.amount, o.beneficiary LIMIT 1) w
          WHERE {backing}",
-        shift = super::catalog::ITEM_ID_SHIFT,
+        tokens = shown(Position::AccountToken),
+        issued = super::catalogue::issued_id_sql("w.network", "w.contract", "w.token_id"),
         caught = by_chain("c_eth", "c_matic"),
         t_fold = by_chain("t_eth", "t_matic"),
         live = offer_live_sql("$1", "$2", "b.bumped"),
@@ -1602,7 +1649,9 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             );
         }
         Switch::Serve if rebuild || !serving => {
-            if let Some(difference) = parity(state, epoch).await? {
+            // Every position is compared, those on a flagged asset too.
+            let compared = super::moderation::own(parity(state, epoch));
+            if let Some(difference) = compared.await? {
                 tracing::warn!(epoch, %difference, "the Account listing rows differ from the exact reader; not serving them");
                 bail!(
                     "the Account listing rows of epoch {epoch} differ from the exact reader: {difference}"

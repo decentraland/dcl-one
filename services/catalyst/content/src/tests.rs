@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::SyncState;
+use super::queries::{DeploymentQueryOptions, get_deployments};
 use crate::testing::conformance::diff::compare_json;
 use crate::testing::conformance::fixture::{
     Fixture, RecordedRequest, VOLATILE_HEADERS, apply_volatile_paths, media_type,
@@ -1718,6 +1719,11 @@ async fn entity_reads_over_seeded_rows() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // The audit read answers a listed entity as an unknown one.
+    let (status, body) =
+        get_json(node.router(), &format!("/content/audit/scene/{}", scene.id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({"error": "No deployment found"}));
 
     unseed(&pool, tag).await;
 }
@@ -1774,6 +1780,44 @@ async fn a_remote_listed_entity_is_hidden_from_the_reads() {
     assert_eq!(answer["deployments"], json!([]));
 
     unseed(&pool, tag).await;
+}
+
+/// A history page is kept under what the route read from the query.
+#[tokio::test]
+async fn a_history_page_is_kept_once_however_its_query_is_written() {
+    require_test_db!(Some(node) = TestNode::with_db("historykey").await);
+    let memo = &node.state.deployments_cache;
+    for route in ["deployments", "pointer-changes"] {
+        memo.clear();
+        let mut bodies = Vec::new();
+        for query in [
+            "entityType=scene&limit=1&from=5",
+            "from=5&limit=1&entityType=scene",
+            "entityType[0]=scene&limit=1&from=5&other=1",
+            "entityType=scene&limit=1&from=5&other=2",
+        ] {
+            let (status, body) =
+                get_json(node.router(), &format!("/content/{route}?{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{route} {query}: {body}");
+            bodies.push(body);
+        }
+        assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]), "{route}");
+        assert_eq!(memo.len(), 1, "{route}");
+        assert!(memo.bytes() > 2 * bodies[0].to_string().len(), "{route}");
+        for (query, kept) in [
+            ("entityType=scene&limit=2&from=5", 2),
+            ("entityType=profile&limit=1&from=5", 3),
+        ] {
+            get_json(node.router(), &format!("/content/{route}?{query}")).await;
+            assert_eq!(memo.len(), kept, "{route} {query}");
+        }
+        let refused = format!("/content/{route}?entityType=scene&sortingField=bad");
+        assert_eq!(
+            get_json(node.router(), &refused).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(memo.len(), 3, "{route}");
+    }
 }
 
 /// An entity id imported from the old content server's denylist file is
@@ -2057,7 +2101,8 @@ async fn history_reads_over_seeded_rows() {
         .expect("the seeded failure is listed");
     assert_eq!(failed["failureTimestamp"], base);
     assert_eq!(failed["retryCount"], 0);
-    assert_eq!(failed["errorDescription"], "boom");
+    // The description is the kind of failure, not the text the row records.
+    assert_eq!(failed["errorDescription"], "Deployment error");
     assert_eq!(failed["reason"], "Deployment error");
     assert_eq!(failed["snapshotHash"], "test-history-snapshot");
     assert!(failed["nextRetryAt"].as_i64().unwrap() > 0);
@@ -2082,6 +2127,7 @@ async fn history_reads_over_seeded_rows() {
         .find(|f| f["entityId"] == format!("test-{tag}-unsnapshotted"))
         .expect("the seeded failure is listed");
     assert_eq!(failed["reason"], "Deployment error");
+    assert_eq!(failed["errorDescription"], "No entity");
     assert!(failed.get("snapshotHash").is_none(), "{failed}");
     let (status, body) = get_json(
         node.router(),
@@ -2092,6 +2138,105 @@ async fn history_reads_over_seeded_rows() {
     assert!(body.as_array().unwrap().len() <= 1);
 
     unseed(&pool, tag).await;
+}
+
+/// Without `offset` or `limit` the list stops at a page's size, and the rest is
+/// read in pages.
+#[tokio::test]
+async fn the_unpaged_failed_deployments_list_is_one_page_long() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(2).await);
+    sqlx::query(
+        "INSERT INTO content.failed_deployments
+            (entity_id, entity_type, failure_time, reason, auth_chain, error_description, snapshot_hash)
+         SELECT 'test-unpaged-' || n, 'scene', to_timestamp(1600000000 + n), 'Deployment error',
+                '[]'::json, 'HTTP request failed: peer.example refused', ''
+         FROM generate_series(1, 1003) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let node =
+        TestNode::with_pool_settings("unpaged-failed", pool, crate::Settings::for_tests()).await;
+
+    let (status, body) = get_json(node.router(), "/content/failed-deployments").await;
+    assert_eq!(status, StatusCode::OK);
+    let unpaged = body.as_array().unwrap();
+    assert_eq!(unpaged.len(), 1000);
+    assert!(
+        unpaged
+            .iter()
+            .all(|f| f["errorDescription"] == "Deployment error"),
+        "every description is a kind"
+    );
+
+    let (status, body) = get_json(node.router(), "/content/failed-deployments?offset=1000").await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["entityId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "test-unpaged-1001",
+            "test-unpaged-1002",
+            "test-unpaged-1003"
+        ]
+    );
+}
+
+/// A page past the first lists the same rows and files as the whole list does
+/// there, and reads the files of its own rows only.
+#[tokio::test]
+async fn a_later_history_page_reads_only_its_own_files() {
+    async fn file_lists_read(pool: &sqlx::PgPool) -> i64 {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT seq_scan + idx_scan FROM pg_stat_user_tables
+             WHERE relid = 'content.content_files'::regclass",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+    // One connection, so the counts are this test's own.
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(1).await);
+    for n in 1..=9 {
+        // Two rows share each time, so the id decides their order.
+        let (pointer, time) = (format!("{n},7100"), 1_600_000_000_000 + i64::from(n / 2));
+        seed_deployment(&pool, "later-page", n, "scene", &pointer, time).await;
+    }
+    for field in ["local_timestamp", "entity_timestamp"] {
+        for order in ["ASC", "DESC"] {
+            let page = async |offset, limit| {
+                let options = DeploymentQueryOptions {
+                    fields: ["content", "auditInfo"].map(String::from).to_vec(),
+                    sorting_field: Some(field.into()),
+                    sorting_order: Some(order.into()),
+                    offset: Some(offset),
+                    limit: Some(limit),
+                    ..Default::default()
+                };
+                let read = get_deployments(&pool, &options).await.unwrap();
+                let rows = json!(read.deployments).as_array().unwrap().clone();
+                (rows, read.pagination.more_data)
+            };
+            let (all, _) = page(0, 9).await;
+            assert_eq!(all.len(), 9);
+            for (offset, limit, own, read) in [(5, 3, 5..8, 4), (5, 4, 5..9, 4), (9, 3, 9..9, 0)] {
+                let case = format!("{field} {order}, {limit} rows from {offset}");
+                let before = file_lists_read(&pool).await;
+                let (rows, more) = page(offset, limit).await;
+                assert_eq!(file_lists_read(&pool).await - before, read, "{case}");
+                assert_eq!((more, &rows[..]), (own.end < 9, &all[own]), "{case}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

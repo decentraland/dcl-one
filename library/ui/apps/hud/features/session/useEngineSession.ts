@@ -12,6 +12,7 @@ import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from 
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
 import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, RealmKind, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
+import { isWornItem } from '@explorer-core/engine/wornItem'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -45,7 +46,9 @@ import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { shopInWorld } from '../shop/whereShopOpens'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
+import { offerPerformanceIssueReport, PERFORMANCE_ISSUE_TOAST_KEY } from '../performance/performanceIssueToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
+import { openBugReport } from '../../lib/openBugReport'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
@@ -83,6 +86,7 @@ import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
 import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
+import { useBoughtRefresh } from '../backpack/boughtRefresh'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
@@ -232,8 +236,7 @@ function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfi
   return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName, nameColor: m.nameColor }))
 }
 
-// The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
-// A fallback only: the engine reports the time of day while the menu is open.
+// A fallback only, until the engine first reports the time of day while the menu is open.
 const SKYBOX_START_HOURS = 10
 
 const NEARBY_VOICE_RESTRICTION = 'Nearby voice disabled'
@@ -243,6 +246,8 @@ const SKYBOX_SETTLE_MS = 300
 
 // Unity's wording (BackpackEquipStatusController's in-world warning) when a profile deploy fails.
 export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar profile. Please try again.'
+
+const NO_OUTFITS: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
 
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
@@ -336,6 +341,10 @@ export interface BackpackState {
   warnAboutClearingExtraOutfits: boolean
   /** The saved outfits have arrived: until then no slot says whether it holds one. */
   outfitsLoaded: boolean
+  /** The saved outfits could not be read. */
+  outfitsFailed?: boolean
+  /** Ask for the saved outfits again after a failed read. */
+  retryOutfits?: () => void
   /** The save or delete asked of the scene and not yet ended; null when none. */
   outfitOperation: OutfitOperation | null
   /** The slot whose outfit is being put on, from the request to its end; null when none. */
@@ -488,6 +497,10 @@ export interface CommunityPosts {
   /** The first page could not be read: the tab shows no empty state. */
   failed?: boolean
 }
+
+/** The ids of the announcements `author` posted with this text. */
+const postsOf = (author: Profile | null, text: string, posts: CommunityPost[]): string[] =>
+  posts.filter((p) => p.authorAddress.toLowerCase() === author?.address.toLowerCase() && p.text === text).map((p) => p.id)
 
 /** The open card's events: the pages read so far, as the service orders them. The events
  *  themselves are the Events store's, so a reminder set on the card shows wherever else the event
@@ -805,7 +818,7 @@ export interface SkyboxState {
   /** The sky follows the engine's day cycle; the slider is locked while on. Turning it on puts the
    *  sky back at the time the cycle has reached, not at the hour the slider was left on. */
   progressing: boolean
-  /** The scene the player stands in holds the time of day: the menu shows it and changes nothing. */
+  /** The scene the player stands in, or the realm, holds the time of day: the menu shows it and changes nothing. */
   sceneLocked: boolean
   setHours: (hours: number) => void
   setProgressing: (on: boolean) => void
@@ -872,6 +885,12 @@ export interface GalleryState {
 
 export interface EmotesState {
   list: Emote[]
+  /** Asked for, and not answered yet. */
+  loading?: boolean
+  /** The owned emotes could not be read: `list` has at most the base ones. */
+  failed?: boolean
+  /** Ask for the emotes again after a failed read. */
+  retry?: () => void
   open: boolean
   toggle: () => void
   play: (urn: string) => void
@@ -1058,6 +1077,9 @@ export interface SessionHost {
   /** Opens the same confirmation for an item a HUD surface sells (the passport's BUY). Absent where the host cannot
    *  buy there. */
   openItemPurchase?: OpenItemPurchase
+  /** The host's page is never hidden, so it can't tell that the player came back to it (the desktop HUD): an open
+   *  Backpack reads again on its own (../backpack/boughtRefresh). */
+  pageAlwaysVisible?: boolean
 }
 
 export interface PortablesState {
@@ -1290,6 +1312,10 @@ function waitForRender(delay: number, busy: () => boolean | undefined, reveal: (
   return () => clearTimeout(timer)
 }
 
+/** A list the Backpack asks for once, and how a read of it stands until it is there. */
+type ListRequest = 'getEmotes' | 'getOutfits'
+type ListRead = 'loading' | 'failed'
+
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1324,6 +1350,8 @@ const EMAIL_SUCCESS_MS = 600
 export const VERIFY_TIMED_OUT = 'verifying timed out'
 const AUTH_PROFILE_WAIT_MS = 30_000
 export const BRIDGE_CALL_TIMEOUT_MS = 30_000
+/** Whether two answers of the bridge say the same: a read that brings nothing new changes nothing on screen. */
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 /** A slower world access check is `failed`: Jump in shows and the world decides on arrival. */
 export const WORLD_ACCESS_TIMEOUT_MS = 8_000
 export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
@@ -1800,6 +1828,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
+  const previewPending = useRef(false)
+  // A trip released by welcome is the host's to retry until the player enters.
+  const releasedTrip = useRef<{ dest: Destination; refused: boolean; cleared: boolean } | undefined>(undefined)
+  const finishLink = useCallback(() => {
+    urlDestination.current = null
+    releasedTrip.current = undefined
+  }, [])
   // Native only: the engine holds the world on its own realm rather than enter the launch's, which
   // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
   // the realm through by the time a session exists, so it is travelled to, like a link held for the
@@ -1896,6 +1931,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [banConfirmed, setBanConfirmed] = useState(false)
   const platformBanRef = useRef(platformBan)
   platformBanRef.current = platformBan
+  // A ban keeps a linked World held. Its lift and the refusal can arrive in either order.
+  // Wait for both, then release this trip once. A new travel or sign-out retires the trip.
+  const updateLinkBan = useCallback((event: 'refused' | 'banned' | 'cleared') => {
+    const trip = releasedTrip.current
+    if (trip?.dest?.kind !== 'world') return
+    if (event === 'refused') trip.refused = true
+    else trip.cleared = event === 'cleared'
+    if (!trip.refused || !trip.cleared) return
+    setBanRefusedTravel(false)
+    heldDest.current = trip.dest
+    releaseLinkRef.current()
+  }, [])
   // the `signOuts` value of the re-check in flight
   const banRecheckPending = useRef<number | null>(null)
   const [editorMode, setEditorModeState] = useState<EditorHudMode>('off')
@@ -2070,6 +2117,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const lookTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
+  // A page asked for and not answered yet (queryCatalog), and the request of a quiet read again (refreshCatalog).
+  const catalogAsked = useRef(false)
+  const quietCatalogReqId = useRef(0)
+  // The Backpack's quiet read again (rereadBackpack), one at a time: whether one is running, its page's and its emotes'
+  // requests until each is answered (0 once it is, or when it asked none), whether a part failed, when it started, and how
+  // many reads in a row failed, each read counted once.
+  const quietRead = useRef({ running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 })
+  const quietEmotesReqId = useRef(0)
+  // A quiet read whose parts are all answered counts once: failed if any part failed.
+  const settleQuietRead = (): void => {
+    const read = quietRead.current
+    if (!read.running || read.page !== 0 || read.emotes !== 0) return
+    read.running = false
+    read.failures = read.failed ? read.failures + 1 : 0
+  }
   // Equip and unequip send the entire look. Keep both the grid and category slots waiting
   // for the equipped set on open and after Revert, even when the catalog page arrived first.
   const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
@@ -2081,7 +2143,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Mirror of catalogItems for equipWearables' optimistic equipped-set rebuild (avoids stale closure).
   const catalogItemsRef = useRef<Wearable[]>([])
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
-  const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
+  const [outfits, setOutfits] = useState<OutfitsMetadata>(NO_OUTFITS)
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
   const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | 'confirmRow' | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
@@ -2117,6 +2179,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
   const communityPostsPage = useRef(0)
+  // The announcement sent last that has not gone through: the same text sent again keeps its key, until the list
+  // shows it. `before` is the user's announcements with that text that were listed when it was first sent.
+  const unsentPost = useRef<{ id: string; content: string; idempotencyKey: string; before: string[] } | null>(null)
   const updateCommunityPosts = useCallback((next: (prev: CommunityPosts | null) => CommunityPosts | null) => {
     communityPostsRef.current = next(communityPostsRef.current)
     setCommunityPosts(communityPostsRef.current)
@@ -2327,6 +2392,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const skyboxSentAt = useRef(0)
   // Catalog fetches done once per session (cache; relays re-emit on change).
   const fetchedRef = useRef<Set<string>>(new Set())
+  // The Backpack's emotes and saved outfits that are being read or could not be. A read nobody answers
+  // counts as failed, and after a failed one the next opening asks again, as Retry does.
+  const [listReads, setListReads] = useState<Partial<Record<ListRequest, ListRead | null>>>({})
+  const emotesTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const outfitsTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const setListRead = useCallback((kind: ListRequest, read: ListRead | null) => {
+    const timer = kind === 'getEmotes' ? emotesTimer : outfitsTimer
+    timer.clear()
+    if (read === 'loading') timer.start(() => setListRead(kind, 'failed'))
+    if (read === 'failed') fetchedRef.current.delete(kind)
+    setListReads((prev) => ({ ...prev, [kind]: read }))
+  }, [emotesTimer, outfitsTimer])
+  // `nav` for the engine message handler, which is set up once, before `nav` is declared.
+  const navRef = useRef<(action: NavAction, options?: { preAuth?: true }) => void>(() => undefined)
 
   useEffect(() => {
     const driver = createDriver()
@@ -2458,6 +2537,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'textureOptimization':
           // a scene preview's texture import; Reload drops the scene as a preview file save does
           showTextureOptimization(msg, (scene) => driver.send({ kind: 'reloadScene', scene }))
+          break
+        case 'performanceIssue':
+          // an unattended run has nobody to ask
+          if (unattendedRun() != null) break
+          offerPerformanceIssueReport(msg.issue, { popupOpen: hasOpenPopup(), report: () => openBugReport(navRef.current) })
           break
         case 'hover': {
           const next = msg.actions
@@ -2856,7 +2940,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'emotes':
-          setEmotes(msg.emotes)
+          // Only this quiet read's own answer ends its emotes part; one from the list read before (`stale`) is a failure.
+          if (msg.requestId !== undefined && msg.requestId === quietRead.current.emotes) {
+            quietRead.current.emotes = 0
+            if (msg.failed === true || msg.stale === true) quietRead.current.failed = true
+            settleQuietRead()
+          }
+          // The same list again changes nothing on screen. A list read is the session's: the wheel won't ask again.
+          setEmotes((shown) => (sameJson(shown, msg.emotes) ? shown : msg.emotes))
+          if (!msg.failed) fetchedRef.current.add('getEmotes')
+          setListRead('getEmotes', msg.failed ? 'failed' : null)
           break
         case 'skyTime': {
           // read before the engine applied what the footer just sent
@@ -2886,6 +2979,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             lookTimer.clear()
             setLookRequest('failed')
           }
+          if (msg.request === 'getEmotes' || msg.request === 'getOutfits') setListRead(msg.request, 'failed')
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2921,15 +3015,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setCatalogItems((list) =>
             list.map((w) => ({
               ...w,
-              equipped: msg.equipped.some((e) => e.urn === w.urn || e.urn.startsWith(`${w.urn}:`))
+              equipped: msg.equipped.some((e) => isWornItem(e.urn, w.urn))
             }))
           )
           break
         case 'catalogPage':
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
-          if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current) {
+          if (msg.catalog === 'wearables' && msg.requestId === quietRead.current.page) {
+            quietRead.current.page = 0
+            if (msg.failed) quietRead.current.failed = true
+            settleQuietRead()
+          }
+          // A quiet read again that failed keeps the page shown, and one that brings nothing new changes nothing on screen.
+          if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current && !(msg.failed && msg.requestId === quietCatalogReqId.current)) {
+            catalogAsked.current = false
             catalogTimer.clear()
-            setCatalogItems(msg.items)
+            const quiet = msg.requestId === quietCatalogReqId.current
+            setCatalogItems((shown) => (quiet && sameJson(shown, msg.items) ? shown : msg.items))
             setCatalogTotal(msg.total)
             setCatalogFailed(msg.failed)
             setCatalogLoading(false)
@@ -2938,7 +3040,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'outfits':
           if (msg.savedWearables != null) track('save_outfit', { wearables_urn: msg.savedWearables })
           setOutfits(msg.metadata)
-          setOutfitsLoaded(true)
+          setOutfitsLoaded(!msg.failed)
+          setListRead('getOutfits', msg.failed ? 'failed' : null)
           setOutfitFailure(msg.needsRowConfirmation ? 'confirmRow' : null)
           break
         case 'outfitEquipped':
@@ -3001,6 +3104,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const current = communityPostsRef.current
           if (current == null || current.id !== msg.id) break
           communityPostsPage.current = msg.page
+          const unsent = unsentPost.current
+          if (unsent?.id === msg.id && msg.page === 1 && postsOf(profileRef.current, unsent.content, msg.posts).some((p) => !unsent.before.includes(p))) unsentPost.current = null
           seedProfiles(msg.posts.map((p) => ({ address: p.authorAddress, name: p.hasClaimedName || p.author.includes('#') ? p.author : `${p.author}#${p.authorAddress.slice(-4)}`, picture: p.authorPicture, claimed: p.hasClaimedName })))
           updateCommunityPosts((prev) => {
             if (prev == null || prev.id !== msg.id) return prev
@@ -3027,6 +3132,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'communityPostCreated':
+          if (msg.ok && unsentPost.current?.idempotencyKey === msg.idempotencyKey) unsentPost.current = null
           updateCommunityPosts((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, posting: false, posted: prev.posted + (msg.ok ? 1 : 0) }))
           if (!msg.ok) showToast(COMMUNITY_ERROR.createPost, { tone: 'error' })
           break
@@ -3061,7 +3167,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // the requesters' names and faces, for their menu and the passport they open
           seedProfiles(memberProfiles(msg.requestsReceived.flatMap((g) => g.requests)))
           setCommunityInvites({ ...msg, invites: msg.invites.map(withSavedPicture), requestsSent: msg.requestsSent.map(withSavedPicture) })
-          setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
+          if (!msg.partial) setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
           // the section lists the communities with requests whose read succeeded: every other one shows none,
           // including one whose read failed, until the next read
           if (!msg.failed.includes('requestsReceived')) setRequestsReceived(Object.fromEntries(msg.requestsReceived.map((g) => [g.community.id, g.total])))
@@ -3075,8 +3181,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'communityInvitesCount':
-          setPendingCount(msg.count)
-          if (msg.received != null) setRequestsReceived(msg.received)
+          if (msg.count != null) setPendingCount(msg.count)
+          if (msg.received != null) setRequestsReceived((prev) => ({ ...(msg.count == null ? prev : {}), ...msg.received }))
           break
         case 'communityMemberSection':
           // only the card open now
@@ -3316,8 +3422,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.travelId !== travelSeq.current) break
           setTravellingTo(null)
           if (!msg.ok) {
-            if (banned) setBanRefusedTravel(true)
-            else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            if (banned) {
+              setBanRefusedTravel(true)
+              updateLinkBan('refused')
+            } else {
+              // A final refusal consumes the link even before Genesis has loaded.
+              if (releasedTrip.current != null) finishLink()
+              if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            }
           }
           if (lobbyRef.current) {
             if (msg.ok) setLobby(false)
@@ -3380,6 +3492,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // rule does not trust (src/lib.rs): either way the link is released by travelling there
           if ((msg.terms || realmHeld.current) && driver.launch == null && welcomeLink.current != null) heldDest.current = welcomeLink.current
           if (!msg.terms) termsOk.current = true
+          // A real preview ignores the web hold. A hosted World disables preview and asks
+          // for terms, so a later login with no terms still has to release that World.
+          if (previewPending.current && !msg.terms && !msg.newProfile) heldDest.current = undefined
+          previewPending.current = false
           if (!msg.terms && !msg.newProfile) {
             releaseLinkRef.current()
             break
@@ -3410,6 +3526,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'welcomeAccepted': {
+          // Sign-out retires this page. A late reply cannot release the next login's link.
+          if (!submittedRef.current || welcomeRef.current == null) break
           setWelcomeSaving(false)
           setWelcomePending(false)
           if (!msg.ok) {
@@ -3444,9 +3562,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           welcomeRef.current = null
           break
         }
-        case 'sceneInfo':
+        case 'sceneInfo': {
           setSceneTitle(msg.title)
-          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
+          const sceneWorld = worldOfRealmReport(msg.baseUrl ?? '', msg.realm ?? '')
+          setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: sceneWorld ?? msg.realm ?? '' })
           {
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
@@ -3465,14 +3584,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             setSceneHash(msg.scene)
             setPermissionRules(null)
           }
-          if (msg.title !== '' && msg.parcel != null && msg.realm && !msg.preview && (msg.genesis || msg.realm.includes('.'))) {
-            const key = `${msg.realm}|${msg.title}`
-            if (key !== visitedTitle.current) {
+          if (msg.title !== '' && msg.parcel != null && !msg.preview) {
+            const realm = msg.genesis ? msg.realm : sceneWorld
+            const key = `${realm ?? ''}|${msg.title}`
+            if (realm && key !== visitedTitle.current) {
               visitedTitle.current = key
-              recordVisit({ realm: msg.realm, genesis: msg.genesis === true, parcel: msg.parcel }).catch(() => undefined)
+              recordVisit({ realm, genesis: msg.genesis === true, parcel: msg.parcel }).catch(() => undefined)
             }
           }
           break
+        }
         case 'placesAt':
         case 'placeSearch':
         case 'placeLike':
@@ -3564,6 +3685,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
+          updateLinkBan(msg.ban.banned ? 'banned' : 'cleared')
           if (!msg.ban.banned) setBanConfirmed(false)
           break
         case 'autoGraphics':
@@ -3706,11 +3828,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // Same-document engine (no iframe): the crash watchdog in engine/boot.js calls this directly
     // instead of rendering any overlay — React owns the error UI.
     const w = window as Window & {
-      __onEngineCrash?: (message: string, source: string) => void
+      __onEngineCrash?: (message: string, source: string, cause?: FatalError['cause']) => void
       __onScenePolicyMissing?: (message: string) => void
     }
-    w.__onEngineCrash = (message) => {
-      setFatalError((prev) => preferFatalError(prev, { message: message || 'The engine stopped responding.', source: 'runtime' }))
+    w.__onEngineCrash = (message, _source, cause) => {
+      const crash: FatalError = { message: message || 'The engine stopped responding.', source: 'runtime' }
+      if (cause) crash.cause = cause
+      setFatalError((prev) => preferFatalError(prev, crash))
     }
     w.__onScenePolicyMissing = (message) => showToast(message, { tone: 'error' })
     return () => {
@@ -3796,6 +3920,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A realm change from the HUD: the loader shows from the request until the engine reports the
   // outcome (it validates the destination before leaving the current realm).
   const travel = useCallback((msg: ChangeRealmRequest | (TeleportRequest & { realm: string })) => {
+    // A player choice replaces even a link the engine launched without a welcome trip.
+    finishLink()
     setLobbyOpen(false)
     const travelId = ++travelSeq.current
     for (const id of gotoReplies.current.keys()) {
@@ -3807,7 +3933,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setTravellingTo(msg.realm)
     driverRef.current?.send({ ...msg, travelId })
     return travelId
-  }, [])
+  }, [finishLink])
   const changeRealm = useCallback((realm: string) => void travel({ kind: 'changeRealm', realm }), [travel])
   const dismissTravelError = useCallback(() => setTravelError(null), [])
   const dismissBanRefusedTravel = useCallback(() => setBanRefusedTravel(false), [])
@@ -3998,8 +4124,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     []
   )
   // Cache catalog-style fetches: only request once per session. Equip/join/setSetting
-  // re-emit fresh data through the relay, so we never need to re-pull on reopen. Avoids
-  // hammering the catalyst every time a menu is reopened.
+  // re-emit fresh data through the relay, so the rest needn't be pulled again on reopen. Avoids
+  // hammering the catalyst every time a menu is reopened. The Backpack's emotes are the exception: each
+  // opening reads them again (loadBackpack).
   const ensure = useCallback(
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
@@ -4011,10 +4138,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setLookRequest('failed')
         })
       }
+      if (kind === 'getEmotes' || kind === 'getOutfits') setListRead(kind, 'loading')
+      // an answer to the account before this one may have come after its sign-out
+      if (kind === 'getOutfits') setOutfitsLoaded(false)
       if (kind === 'getCommunities') requestCommunities()
       else driverRef.current?.send({ kind })
     },
-    [lookTimer, requestCommunities]
+    [lookTimer, requestCommunities, setListRead]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
@@ -4252,12 +4382,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
   const loadLook = useCallback(() => ensure('getWearables'), [ensure])
+  const retryEmotes = useCallback(() => ensure('getEmotes'), [ensure])
+  const retryOutfits = useCallback(() => ensure('getOutfits'), [ensure])
   const loadBackpack = useCallback(() => {
     ensure('getWearables')
-    ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
+    // The Backpack's Emotes tab reuses the emotes list, read fresh at every opening so that an emote bought, received or
+    // sent away since shows, also after signing out and in again as the same account: quietly once read (the list shown
+    // staying until the new one comes), else with its loading state, as after a failed read.
+    if (!fetchedRef.current.has('getEmotes')) {
+      fetchedRef.current.add('getEmotes')
+      setListRead('getEmotes', 'loading')
+    }
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true })
     ensure('getOutfits') // Backpack's Outfits tab.
     driverRef.current?.send({ kind: 'getOwnedNames' })
-  }, [ensure])
+  }, [ensure, setListRead])
   const toggleBackpack = useCallback(() => {
     if (playerReadyRef.current) exclusive(setBackpackOpen, loadBackpack)
   }, [exclusive, loadBackpack])
@@ -4528,11 +4667,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         return
       }
       setPlatformBan(ban.banned ? ban : null)
+      updateLinkBan(ban.banned ? 'banned' : 'cleared')
       setBanConfirmed(ban.banned)
     } finally {
       if (banRecheckPending.current === signOut) banRecheckPending.current = null
     }
-  }, [bridgeCall])
+  }, [bridgeCall, updateLinkBan])
   const fetchSatelliteTile = useCallback(
     async (path: string): Promise<string | null> => {
       const msg = await bridgeCall('satelliteTile', (requestId) => ({ kind: 'getSatelliteTile', requestId, path }))
@@ -4762,7 +4902,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
   }, [])
   // Runs the login captured at Jump In, once the engine is up.
-  const runPendingLogin = useCallback((driver: NonNullable<typeof driverRef.current>): void => {
+  const runPendingLogin = useCallback((driver: NonNullable<typeof driverRef.current>, afterLogin?: () => void): void => {
     const login = pendingLogin.current
     pendingLogin.current = null
     const type = pendingLoginType.current
@@ -4799,7 +4939,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         // the lobby asked for the home before the engine knew the account: ask again for its own
         if (login != null) driver.send({ kind: 'getHomeScene' })
         welcomeLink.current = urlDestination.current
-        urlDestination.current = null
+        if (urlDestination.current?.kind !== 'world') urlDestination.current = null
         // only a sign-in that ran lands it: a run with nothing pending answers no /hud_login, and
         // one whose command was already answered keeps the stored sign-in it set
         if (login != null && hudStored.current != null) hudStored.current.landed = true
@@ -4809,6 +4949,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setHudLoginTick((n) => n + 1)
         }
         setBusy(false)
+        if (driverRef.current === driver) afterLogin?.()
         if (welcomeShown()) askWelcome(driver)
       })
       .catch((e: unknown) => {
@@ -4891,8 +5032,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const driver = driverRef.current
     if (!engineReady || submitted || status !== 'sign-in-or-guest' || driver?.launch == null || launchedRef.current) return
     if (urlDestination.current != null || boot.current.autoLogin != null) return
-    const home = driver.homeScene?.()
-    launchEngine(driver, home?.realm ?? DEFAULT_REALM, home?.parcel ?? '0,0', { holdWorld: true })
+    // Only a link boots with a destination. A pinned home waits for the player's
+    // choice, so refusing it keeps the lobby and its sign-out available.
+    launchEngine(driver, DEFAULT_REALM, '0,0', { holdWorld: true })
   }, [engineReady, submitted, status, launchEngine])
 
   // A destination for an engine already running at its own start realm (native, mock): runtime
@@ -4948,7 +5090,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const dest = heldDest.current
     heldDest.current = undefined
     welcomeLink.current = null
-    if (dest !== undefined && !lobbyRef.current) travelFromLobby(dest)
+    if (dest === undefined || lobbyRef.current) return
+    // This is the link's own trip. Keep it for a retry after sign-out or a ban.
+    const link = urlDestination.current
+    travelFromLobby(dest)
+    urlDestination.current = link
+    releasedTrip.current = { dest, refused: false, cleared: false }
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
   releaseLinkRef.current = releaseLink
@@ -4985,8 +5132,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // signed out before the deferred run: neither the launch nor the sign-in runs
       if (signOuts.current !== signOut) return setBusy(false)
       if (driver.launch == null) {
-        travelInPlace(driver, dest)
-        runPendingLogin(driver)
+        // A native guest can have a link held for realm consent. Admission needs the guest wallet.
+        runPendingLogin(driver, () => travelInPlace(driver, dest))
         return
       }
       // World by realm, parcel by spawn position, skip at 0,0 (Genesis). Nothing loaded before this,
@@ -5027,9 +5174,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const welcomeShown = (): boolean =>
     !boot.current.hideHud && boot.current.autoLogin !== 'guest' && boot.current.autoLogin !== 'unattended'
   // A destination launched straight in (a link) holds the world while the terms wait for the page.
-  // Not in preview, which refuses the realm change that would release it.
+  // The engine decides whether preview applies and ignores the hold when it does.
   const holdForTerms = (driver: LoginDriver, dest: Destination): LaunchHostOptions | undefined => {
-    if (!welcomeShown() || new URLSearchParams(location.search).has('preview') || driver.termsAccepted?.() !== false) return undefined
+    if (!welcomeShown() || driver.termsAccepted?.() !== false) return undefined
+    previewPending.current = new URLSearchParams(location.search).has('preview')
     heldDest.current = dest
     return { holdWorld: true }
   }
@@ -5038,9 +5186,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // ?position shadow ?realm made a reload in a custom realm respawn in Genesis at the same
   // coordinates (a parcel launch passes DEFAULT_REALM explicitly). The engine's URL sync only
   // writes ?position when the realm honours one; realms with fixed scene urns (worlds) spawn at
-  // their base scene and ignore it anyway. Consumed by the first successful login — a failed one
-  // retries to the same destination, the engine having already launched there unheld, where the
-  // lobby can't work; after a sign-out the picker shows normally.
+  // their base scene and ignore it anyway. Keep a realm link until entry. Back from welcome or
+  // signing out under a ban must leave the next login on the link the engine still holds.
   const urlDestination = useRef<Destination>(
     (() => {
       const q = new URLSearchParams(location.search)
@@ -5126,13 +5273,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // mirroring bevy-ui-scene's local-store-is-source-of-truth model. Otherwise a stale equipped set
   // makes each subsequent equip drop the previously-equipped items from the deploy.
   const applyEquippedOptimistic = useCallback((urns: string[]) => {
-    const matches = (u: string, urn: string): boolean => u === urn || u.startsWith(`${urn}:`)
-    setCatalogItems((list) => list.map((w) => ({ ...w, equipped: urns.some((u) => matches(u, w.urn)) })))
+    setCatalogItems((list) => list.map((w) => ({ ...w, equipped: urns.some((u) => isWornItem(u, w.urn)) })))
     setEquippedWearables((prev) => {
       const pool = new Map<string, Wearable>([...catalogItemsRef.current, ...prev].map((w) => [w.urn, w]))
       return urns
         .map((u): Wearable | null => {
-          const w = pool.get(u) ?? [...pool.values()].find((x) => u.startsWith(`${x.urn}:`))
+          const w = pool.get(u) ?? [...pool.values()].find((x) => isWornItem(u, x.urn))
           return w != null ? { ...w, equipped: true } : null
         })
         .filter((w): w is Wearable => w != null)
@@ -5220,15 +5366,61 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const queryCatalog = useCallback((q: CatalogQuery) => {
     catalogReqId.current += 1
     lastCatalogQuery.current = q
+    catalogAsked.current = true
     setCatalogLoading(true)
     // A bridge reload can lose both replies. Neither wait should hide Retry indefinitely.
     catalogTimer.start(() => {
       catalogReqId.current += 1
+      catalogAsked.current = false
       setCatalogLoading(false)
       setCatalogFailed(true)
     })
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
   }, [catalogTimer])
+  // The page shown, asked again with no loading state: it stays until the answer comes, and stays if that fails. Not
+  // while a page is being asked for, which brings the newest one anyway.
+  // Returns the request it sent, or 0.
+  const refreshCatalog = useCallback((): number => {
+    const q = lastCatalogQuery.current
+    if (q == null || catalogAsked.current) return 0
+    catalogReqId.current += 1
+    quietCatalogReqId.current = catalogReqId.current
+    driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
+    return catalogReqId.current
+  }, [])
+  // The open Backpack read again quietly (../backpack/boughtRefresh): after a purchase in this page, on coming back to
+  // the tab, and on the desktop HUD every 30 s. One at a time: false, reading nothing, while the last is unanswered, until
+  // the time a bridge call has, after which it counts as failed.
+  // A quiet read unanswered for the time a bridge call has is over, as a failure: an answer that comes later ends nothing.
+  const expireQuietRead = useCallback((now: number): void => {
+    const read = quietRead.current
+    if (read.running && now - read.at >= BRIDGE_CALL_TIMEOUT_MS) quietRead.current = { ...read, running: false, page: 0, emotes: 0, failures: read.failures + 1 }
+  }, [])
+  const rereadBackpack = useCallback((): boolean => {
+    const now = Date.now()
+    expireQuietRead(now)
+    const read = quietRead.current
+    if (read.running) return false
+    quietEmotesReqId.current += 1
+    quietRead.current = { running: true, page: refreshCatalog(), emotes: quietEmotesReqId.current, failed: false, at: now, failures: read.failures }
+    driverRef.current?.send({ kind: 'getEmotes', fresh: true, requestId: quietEmotesReqId.current })
+    return true
+  }, [refreshCatalog, expireQuietRead])
+  // Counted with a read that ran out of time, so the next wait already includes it.
+  const quietReadFailures = useCallback((): number => {
+    expireQuietRead(Date.now())
+    return quietRead.current.failures
+  }, [expireQuietRead])
+  useBoughtRefresh({
+    account: chatAccount,
+    open: backpackOpen,
+    wearables: catalogItems,
+    emotes,
+    reread: rereadBackpack,
+    failures: quietReadFailures,
+    // The desktop HUD's window can't tell the page that the player came back (/play's tab can).
+    poll: host.pageAlwaysVisible === true
+  })
   const retryCatalog = useCallback(() => {
     if (lookRequest === 'failed') {
       ensure('getWearables')
@@ -5452,7 +5644,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const current = communityPostsRef.current
     if (current == null || current.id !== id || current.posting) return
     updateCommunityPosts((prev) => (prev == null ? prev : { ...prev, posting: true }))
-    driverRef.current?.send({ kind: 'createCommunityPost', id, content })
+    if (unsentPost.current?.id !== id || unsentPost.current.content !== content) {
+      unsentPost.current = { id, content, idempotencyKey: crypto.randomUUID(), before: postsOf(profileRef.current, content, current.posts) }
+    }
+    driverRef.current?.send({ kind: 'createCommunityPost', id, content, idempotencyKey: unsentPost.current.idempotencyKey })
   }, [updateCommunityPosts])
   const deleteCommunityPost = useCallback((id: string, postId: string) => {
     const current = communityPostsRef.current
@@ -5653,6 +5848,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (action === 'support') track('open_support', {}, options)
     driverRef.current?.send({ kind: 'navAction', action })
   }, [closeAllPanels])
+  navRef.current = nav
 
   const setEditorMode = useCallback((mode: EditorHudMode) => {
     if (mode !== 'off') panelSetters.forEach((set) => set(false))
@@ -5750,7 +5946,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setWelcomeSaving(false)
     setWelcomeError(null)
     welcomeLink.current = null
-    heldDest.current = undefined
+    // Re-arm only a trip sent by welcome. The engine retries a direct link itself.
+    if (urlDestination.current?.kind !== 'world') heldDest.current = undefined
+    else heldDest.current ??= releasedTrip.current?.dest
+    releasedTrip.current = undefined
     visitedTitle.current = ''
     pendingLogin.current = null
     // nothing to put back: a /hud_login's sign-in the engine still holds goes with the rest
@@ -5778,11 +5977,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogTimer.clear()
     catalogReqId.current += 1
     lastCatalogQuery.current = null
+    catalogAsked.current = false
+    quietRead.current = { running: false, page: 0, emotes: 0, failed: false, at: 0, failures: 0 }
     setCatalogLoading(false)
     setCatalogFailed(false)
     setCatalogItems([])
     setCatalogTotal(0)
     setLookRequest(null)
+    setListRead('getEmotes', null)
+    setEmotes([])
+    setListRead('getOutfits', null)
+    setOutfits(NO_OUTFITS)
+    setOutfitsLoaded(false)
     setEquippedWearables([])
     setBodyShape(undefined)
     setForceRenderState([])
@@ -5791,6 +5997,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearNotificationToasts()
     clearRewardPopups()
     clearGiftPopups()
+    // the offer reports the session that is ending
+    dismissToast(PERFORMANCE_ISSUE_TOAST_KEY)
     // the hosts the signed-out account chose to always allow
     resetTrustedLinks()
     // the engine sends its state again after an account change
@@ -5844,7 +6052,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     travelSeq.current++
     setPendingTeleport(null)
     setTravellingTo(null)
-  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setUiHidden])
+  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setListRead, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -5935,6 +6143,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // desktop that is every sign-in: the engine puts its own realm in the address.
       if (urlDestination.current != null) {
         setWelcomePending(welcomeShown())
+        // The engine still has this link. Resume login without another web
+        // preflight or launch, either of which could strand the existing hold.
+        if (urlDestination.current.kind === 'world' && launchedRef.current) {
+          setDestinationPicked(true)
+          setBusy(true)
+          runPendingLogin(driver)
+        }
         return true
       }
       // Otherwise the lobby: launch now holding the world back, so signing in, the avatar and
@@ -5955,8 +6170,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         // a mock capture's hold: the sign-in stays ahead, its wait on screen
         if (MOCK_HOLD === 'verifying') return
         if (driver.launch != null && !launchedRef.current) {
-          const home = driver.homeScene?.()
-          if (!launchEngine(driver, home?.realm ?? DEFAULT_REALM, home?.parcel ?? '0,0', { holdWorld: true })) {
+          if (!launchEngine(driver, DEFAULT_REALM, '0,0', { holdWorld: true })) {
             setWelcomePending(false) // no sign-in to answer it
             // a /hud_login's sign-in never ran: answered with that, its stored sign-in put back
             restoreHudSignIn()
@@ -6189,14 +6403,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         resolveLogin({ cached: false, method: 'ANY' }, welcomeShown())
         // at once: the welcome page's answer may come before the next render
         submittedRef.current = true
-        welcomeLink.current = urlDestination.current
+        // The player can already be ready. Keep the link until the deferred
+        // destination pick asks for welcome, just as it does for a stored login.
+        setWelcomePending(welcomeShown())
+        if (urlDestination.current != null) return
         if (welcomeShown() && driverRef.current != null) askWelcome(driverRef.current)
         // the engine booted holding the world, as for Jump in: the pick is the lobby's
-        if (urlDestination.current == null) {
-          setLobby(true)
-          setLobbyStageReady(false)
-          setWelcomePending(welcomeShown())
-        }
+        setLobby(true)
+        setLobbyStageReady(false)
       })
       .catch((e: unknown) => {
         if (attempt !== authAttempt.current) return // cancelled: the rejection is expected
@@ -6206,7 +6420,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         const msg = e instanceof Error ? e.message : String(e)
         setError(msg !== '' ? msg : 'Sign-in failed')
       })
-  }, [busy, resolveLogin])
+  }, [askWelcome, busy, resolveLogin])
 
   // Abort an in-flight fresh sign-in: drop the engine's login task and invalidate the pending
   // loginNew promise (it settles late — as cancelled from the relay or rejected — and is ignored).
@@ -6260,7 +6474,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // No state received yet (sceneLoading == null) counts as loading: the loading stream is the
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
-  const loadingNow = travellingTo != null || editorTravelling || sceneLoading?.visible !== false || !playerReady || revealing
+  // A World held for a platform ban can already have a player and a hidden scene loader.
+  // Keep the link until clearance sends its retry, even on engines that hide the loader.
+  const loadingNow = travellingTo != null || editorTravelling || releasedTrip.current?.refused === true || sceneLoading?.visible !== false || !playerReady || revealing
   const [holdingLoader, setHoldingLoader] = useState(true)
   // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
   const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
@@ -6314,6 +6530,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       : loaderActive
         ? 'entering'
         : 'world'
+
+  useEffect(() => {
+    // A ready player can still be held behind a platform ban on a direct link.
+    if (phase === 'world' && platformBan == null) finishLink()
+  }, [phase, platformBan, finishLink])
 
   // Verifying your account: signed in to the lobby's held world, waiting for the sign-in and the
   // account's welcome answer (and an existing account's terms, answered for it). It gives up after
@@ -6890,7 +7111,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       close: closeNotifications,
       markAllRead: markNotificationsRead
     },
-    emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
+    emotes: {
+      list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote,
+      loading: listReads.getEmotes === 'loading', failed: listReads.getEmotes === 'failed', retry: retryEmotes
+    },
     queryGifting,
     backpack: {
       list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal,
@@ -6899,6 +7123,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       query: queryCatalog, retry: retryCatalog,
       loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
+      outfitsFailed: listReads.getOutfits === 'failed', retryOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },

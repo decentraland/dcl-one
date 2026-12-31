@@ -1911,6 +1911,79 @@ async fn direct_owner_conflicts_only_with_a_running_rent_since_the_land_transfer
     );
 }
 
+/// LAND held by the Rentals contract: an extension's days come after the
+/// period it extends, not after the extension itself.
+#[tokio::test]
+async fn an_extended_rent_in_custody_ends_after_all_of_its_days() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    publish_land(&pool).await;
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id) VALUES ('rentals','ethereum',0,100,100,timezone('UTC',now()),true,1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let signer = wallet();
+    let state = state_over(pool.clone(), Some(market()), true);
+    let path = "/v1/rentals-listings";
+    let now = chrono::Utc::now().timestamp();
+    // One day, rented 25 hours ago. An older rent's days count for neither.
+    let (old, day) = ((4, now - 900_000, 30, false), (5, now - 90_000, 1, false));
+    let extension = |block, ago| (block, now - ago, 1, true);
+    for (token, block, rents, expected) in [
+        ("51", 3, vec![old, day], StatusCode::CREATED),
+        (
+            "52",
+            4,
+            vec![old, day, extension(6, 88_000)],
+            StatusCode::CONFLICT,
+        ),
+        // Two extensions: three days, 49 hours of them gone.
+        (
+            "53",
+            5,
+            vec![
+                (5, now - 176_400, 1, false),
+                extension(6, 176_000),
+                extension(7, 175_000),
+            ],
+            StatusCode::CONFLICT,
+        ),
+        // A new rent after an extended one counts its own day alone.
+        (
+            "54",
+            6,
+            vec![
+                (4, now - 900_000, 30, false),
+                extension(5, 890_000),
+                (6, now - 90_000, 1, false),
+            ],
+            StatusCode::CREATED,
+        ),
+    ] {
+        let of = rents.len();
+        transfer(&pool, LAND, token, RENTALS, block, now - 900_000).await;
+        for (block, time, days, extension) in rents {
+            sqlx::query("INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,signer,tenant,rental_days,price_per_day,is_extension,signature,tx_hash)
+                VALUES ('ethereum',$1,'rented',$2,$3::numeric,$4,$3::int,$5,$6,$7,$8,1,$9,'0x01','0x02')")
+                .bind(RENTALS).bind(LAND).bind(token).bind(block).bind(time)
+                .bind(&signer.address).bind(ESTATE).bind(days).bind(extension)
+                .execute(&pool).await.unwrap();
+        }
+        let mut listing = creation(token, "");
+        listing.signature = sign_listing(&signer, &listing).await;
+        let (status, _, body) = send(
+            router(state.clone()),
+            "POST",
+            path,
+            signed_headers(&signer, "post", path).await,
+            Some(creation_json(&listing)),
+        )
+        .await;
+        assert_eq!(status, expected, "LAND {token}, {of} rents: {body}");
+    }
+}
+
 #[tokio::test]
 async fn post_rejects_custody_from_a_replaced_rentals_publication() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -2053,6 +2126,53 @@ async fn a_signed_mainnet_listing_cannot_use_sepolia_registry_rights() {
         .await,
         Err(super::nft::NftReadError::MetadataUnavailable)
     ));
+}
+
+/// An Estate holding a reported parcel can't be offered for rent, nor can the
+/// parcel itself; the Estate can once the parcel leaves it.
+#[tokio::test]
+async fn an_estate_holding_a_reported_parcel_is_not_listed_for_rent() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let parcel = crate::reported::a_reported_parcel();
+    let w = wallet();
+    publish_land(&pool).await;
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,folded_at,full_history,chain_id) VALUES ('rentals','ethereum',0,100,100,timezone('UTC',now()),true,1)")
+        .execute(&pool).await.unwrap();
+    transfer(&pool, ESTATE, "7", &w.address, 1, 1_600_000_000).await;
+    sqlx::query("INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) VALUES ($1::text::numeric, 7, 2, 0), (5, 7, 2, 1)")
+        .bind(&parcel).execute(&pool).await.unwrap();
+    let state = state_over(pool.clone(), Some(market()), true);
+    let path = "/v1/rentals-listings";
+    let post = async |contract: &str, token: &str| {
+        let mut body = creation(token, "");
+        body.contract_address = contract.into();
+        body.signature = sign_listing(&w, &body).await;
+        send(
+            router(state.clone()),
+            "POST",
+            path,
+            signed_headers(&w, "post", path).await,
+            Some(creation_json(&body)),
+        )
+        .await
+    };
+    for (contract, token) in [(ESTATE, "7"), (LAND, parcel.as_str())] {
+        let (status, _, out) = post(contract, token).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+        assert_eq!(
+            out["message"],
+            crate::reported::Refusal::Reported.to_string()
+        );
+    }
+    sqlx::query("DELETE FROM land_authz.estate_land WHERE land_token_id = $1::text::numeric")
+        .bind(&parcel)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, out) = post(ESTATE, "7").await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
 }
 
 #[tokio::test]
@@ -2663,10 +2783,15 @@ async fn expired_offer_is_hidden_before_pagination_and_relisting_has_one_winner(
             .is_none()
     );
     assert!(
-        crate::market::rentals::newest_listings(&own.pool, 1, &["open".to_owned()])
-            .await
-            .unwrap()
-            .is_empty()
+        crate::market::rentals::newest_listings(
+            &own.pool,
+            1,
+            &["open".to_owned()],
+            &Default::default()
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     // A duplicate signature must roll back the physical close as well.
     assert!(insert(&db, "27", LESSOR, "old").await.is_err());

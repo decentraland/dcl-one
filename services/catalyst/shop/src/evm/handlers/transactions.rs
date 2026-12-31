@@ -156,9 +156,17 @@ async fn relay(
         Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
     };
     if let Err(err) = state.transaction.check_transaction(&tx, &authorized).await {
-        super::super::metrics::validation("simulation");
+        super::super::metrics::validation(match err {
+            ApiError::RelayerUnavailable(_) => "simulation_unavailable",
+            _ => "simulation",
+        });
         return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
+
+    let settles = match super::super::transaction::settled_assets(&state.settings, &tx) {
+        Ok(assets) => assets,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
+    };
 
     let session_id = uuid::Uuid::new_v4().to_string();
 
@@ -189,6 +197,7 @@ async fn relay(
             &tx.params[0],
             crate::evm::now(),
             replay.as_ref(),
+            &settles,
         )
         .await
     {
@@ -218,7 +227,16 @@ async fn relay(
         Err(err) => return Err(failed_send(state, &session_id, &sender, claim, err).await),
     };
 
-    record_relay_hash(state, &session_id, claim, &tx_hash).await;
+    let committed = record_relay_hash(state, &session_id, claim, &tx_hash).await;
+    // Forwarded and replayed calls returned earlier. The local relay
+    // never waits for notification delivery or index publication.
+    if committed
+        && verified.is_some()
+        && free_budget.is_none()
+        && auth_relays::tx_hash(&tx_hash).is_some()
+    {
+        crate::jobs::hint(&state.pool, crate::market::chain_jobs::PURCHASE);
+    }
     Ok(Json(json!({ "ok": true, "txHash": tx_hash })).into_response())
 }
 
@@ -538,16 +556,16 @@ async fn record_relay_hash(
     session_id: &str,
     claim: Option<&RequestClaim>,
     tx_hash: &str,
-) {
+) -> bool {
     if let (Some(claim), Some(hash)) = (claim, auth_relays::tx_hash(tx_hash)) {
-        settle_named_sent(&state.pool, session_id, claim, &hash).await;
-        return;
+        return settle_named_sent(&state.pool, session_id, claim, &hash).await;
     }
     if claim.is_none() {
         super::super::recovery::record_response(&state.pool, session_id, tx_hash).await;
     }
-    confirm_reservation_hash(state, session_id, tx_hash, true).await;
+    let committed = confirm_reservation_hash(state, session_id, tx_hash, true).await;
     settle_sent(state, claim, Some(tx_hash)).await;
+    committed && claim.is_none()
 }
 
 /// Records `tx_hash`, the hash a relayer observed, on the quota reservation, which still counts
@@ -557,17 +575,21 @@ async fn confirm_reservation_hash(
     session_id: &str,
     tx_hash: &str,
     accepted: bool,
-) {
-    if let Err(err) = state
+) -> bool {
+    match state
         .transaction
         .confirm_reservation(session_id, tx_hash, accepted)
         .await
     {
-        tracing::error!(
-            %tx_hash,
-            error = %err,
-            "economy: could not record the relayed transaction hash on the quota reservation"
-        );
+        Ok(matched) => matched,
+        Err(err) => {
+            tracing::error!(
+                %tx_hash,
+                error = %err,
+                "economy: could not record the relayed transaction hash on the quota reservation"
+            );
+            false
+        }
     }
 }
 
@@ -607,7 +629,7 @@ async fn settle_named_sent(
     session_id: &str,
     claim: &RequestClaim,
     hash: &str,
-) {
+) -> bool {
     // A provider response is independent of the final multi-table write.
     // Retain its validated result if that write or this process fails.
     let checkpoint = ClaimRef {
@@ -627,11 +649,11 @@ async fn settle_named_sent(
     }
     for attempt in 0..SETTLE_ATTEMPTS {
         match try_settle_named_sent(pool, session_id, claim, hash).await {
-            Ok(()) => {
+            Ok(committed) => {
                 if attempt > 0 {
                     settle_retried(claim, "settled");
                 }
-                return;
+                return committed;
             }
             Err(err) => {
                 tracing::warn!(
@@ -654,6 +676,7 @@ async fn settle_named_sent(
         kept_until: claim.kept_until,
     };
     tokio::spawn(async move { retry_named_sent(pool, session_id, claim, hash).await });
+    false
 }
 
 /// [`settle_named_sent`]'s background retries, every [`SETTLE_RETRY_EVERY`] doubling up to
@@ -683,7 +706,7 @@ async fn retry_named_sent(
             return;
         }
         match try_settle_named_sent(&pool, &session_id, &claim, &hash).await {
-            Ok(()) => {
+            Ok(_) => {
                 settle_retried(&claim, "settled");
                 tracing::info!(
                     request_id = %claim.request_id,
@@ -720,10 +743,11 @@ async fn try_settle_named_sent(
     session_id: &str,
     claim: &RequestClaim,
     hash: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let mut settlement =
         auth_relays::begin_settlement(pool, &claim.request_id, &claim.token).await?;
-    confirm_reservation_with(settlement.conn(), session_id, hash, true).await?;
+    let owned = settlement.owns_unsettled();
+    let matched = confirm_reservation_with(settlement.conn(), session_id, hash, true).await?;
     // A failure between the confirmation and the settlement drops the transaction: neither
     // commits.
     #[cfg(test)]
@@ -732,7 +756,7 @@ async fn try_settle_named_sent(
     }
     settlement.finish(Settled::Sent(hash)).await?;
     crate::jobs::hint(pool, crate::shared::notifications::wake::AUTH_OUTCOMES);
-    Ok(())
+    Ok(owned && matched)
 }
 
 #[derive(sqlx::FromRow)]
@@ -1154,6 +1178,54 @@ pub async fn get_user_transactions(
 mod tests {
     use super::{Probe, refunds_quota_slot};
     use tokio::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn only_the_first_owned_commit_can_offer_a_purchase() {
+        use super::{RequestClaim, failpoint, settle_named_sent, try_settle_named_sent};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        for (n, owner, reserve) in [(1, "ours", true), (2, "other", true), (3, "ours", false)] {
+            let hash = format!("0x{n:064x}");
+            let id = uuid::Uuid::new_v4().to_string();
+            let at = crate::evm::now();
+            let until = at + chrono::TimeDelta::minutes(5);
+            let session = format!("ours{n}");
+            let claim = RequestClaim {
+                request_id: id.clone(),
+                token: session.clone(),
+                kept_until: until,
+            };
+            sqlx::query("INSERT INTO explore_api.auth_requests(request_id,method,params,sender,code,challenge,created_at,expiration,requires_validation,status)
+                VALUES($1,'eth_sendTransaction','[]','sender',1,'c',$2,$3,false,'pending')")
+                .bind(&id).bind(at).bind(until).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO explore_api.auth_request_relays(request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
+                VALUES($1,'call','reviewed','verified',$2,'in_flight',$3,$4)")
+                .bind(&id).bind(format!("{owner}{n}")).bind(at).bind(until).execute(&pool).await.unwrap();
+            if reserve {
+                sqlx::query("INSERT INTO economy.transactions(user_address,session_id,chain_id,contract_address) VALUES ('sender',$1,137,'contract')")
+                    .bind(&session).execute(&pool).await.unwrap();
+            }
+            if n == 1 {
+                failpoint::fail_settlements(&id, 1);
+                assert!(settle_named_sent(&pool, &session, &claim, &hash).await);
+                assert_eq!(failpoint::retry_results(&id), ["settled"]);
+            }
+            assert!(
+                !try_settle_named_sent(&pool, &session, &claim, &hash)
+                    .await
+                    .unwrap()
+            );
+            let saved = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM economy.transactions WHERE tx_hash=$1)",
+            )
+            .bind(&hash)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(saved, reserve);
+        }
+    }
 
     #[tokio::test]
     async fn queue_poll_times_out_on_the_server_and_restores_the_worker_session() {
