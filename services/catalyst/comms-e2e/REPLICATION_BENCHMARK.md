@@ -92,9 +92,12 @@ Before a load the processor is at most 35 % and the graphics card at most 20 % b
   sender out of the server's area of interest;
 - under the same condition, over every two seconds in which the sender went at least a metre (one
   stretch begins every second), the player the observer drew went at least 75 % as far, counted
-  until a second, plus what the case stops a hop, after the stretch ends. A drawn player that
-  stands still changes no velocity and would otherwise count as smooth. On 50 live web loads the
-  drawn way was never shorter than the sender's;
+  until a second, plus the case's `delay_ms` on both hops and the longest it stops one, after the
+  stretch ends: a second and a half with 250 ms on each hop. The hops' delay tails do not count, so
+  an observer that a tail holds back for longer may be refused; counting them would let a player pass
+  that stands for a whole four-second leg. A drawn player that stands still changes no velocity and
+  would otherwise count as smooth. On 50 live web loads the drawn way was never shorter than the
+  sender's;
 - while each direction key was down, the sender went at least 0.25 m for every second of it: a key that
   the page's chat took leaves it standing. This does not tell
   on a moving platform, which carries it anyway, or of one key of two held at once, when the other

@@ -19,7 +19,7 @@ pub const HELD_MIN: f64 = 0.25;
 /// of it.
 pub const FOLLOW_SPAN_MS: f64 = 2000.0;
 /// How much later than the sender the observer may draw a stretch of its way, past what the case
-/// stops, milliseconds.
+/// itself delays and stops, milliseconds.
 pub const FOLLOW_LAG_MS: f64 = 1000.0;
 /// How much shorter the way the observer drew may be than the sender's own, as a share of it. On
 /// live loads the drawn way was never shorter: playback smooths the sender's turns without cutting
@@ -166,13 +166,13 @@ pub fn drawn(unseen_ms: f64, stopped_ms: f64) -> Option<String> {
 }
 
 /// Why the way the observer drew the sender refuses a case that ran from `from_ms` to `to_ms` and
-/// stops a hop for `stopped_ms` at most: over a stretch of the sender's way, `went`, the player the
-/// observer drew in that stretch and the lag after it, `drew`, went less. A drawn player that stands
-/// while the sender walks changes no velocity, so it would otherwise count as smooth.
+/// itself makes the observer `late_ms` late: over a stretch of the sender's way, `went`, the player
+/// the observer drew in that stretch and the lag after it, `drew`, went less. A drawn player that
+/// stands while the sender walks changes no velocity, so it would otherwise count as smooth.
 pub fn followed(
     from_ms: f64,
     to_ms: f64,
-    stopped_ms: f64,
+    late_ms: f64,
     went: impl Fn(f64, f64) -> f64,
     drew: impl Fn(f64, f64) -> f64,
 ) -> Option<String> {
@@ -181,7 +181,7 @@ pub fn followed(
     while at + FOLLOW_SPAN_MS <= to_ms {
         let sent = went(at, at + FOLLOW_SPAN_MS);
         if sent >= FOLLOW_MIN_M {
-            let seen = drew(at, at + FOLLOW_SPAN_MS + FOLLOW_LAG_MS + stopped_ms);
+            let seen = drew(at, at + FOLLOW_SPAN_MS + FOLLOW_LAG_MS + late_ms);
             if seen < sent * (1.0 - FOLLOW_SHORTFALL) {
                 short.push((at, sent, seen));
             }
