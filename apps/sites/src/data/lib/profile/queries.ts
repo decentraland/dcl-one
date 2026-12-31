@@ -4,6 +4,7 @@ import { fetchMemberProfiles } from "../catalyst/social/member-profiles";
 
 import type { AuthIdentity } from "../auth/types";
 import {
+  fetchAssetCreators,
   fetchProfileAssetCount,
   fetchProfileAssets,
   fetchProfileCreations,
@@ -49,6 +50,8 @@ export const profileKeys = {
   /** `all` is the unfiltered list. */
   assets: (address: string, category: AssetCategory | null) =>
     ["profile", "assets", normalizeAddress(address), category ?? "all"] as const,
+  assetCreators: (urns: readonly string[]) =>
+    ["profile", "asset-creators", [...new Set(urns)].sort()] as const,
   assetCount: (address: string, category: OptionalAssetCategory) =>
     ["profile", "asset-count", normalizeAddress(address), category] as const,
   /** The catalogue cards of a set of worn items; the same set, in the same order, is one entry. */
@@ -133,6 +136,15 @@ export const assetCountQuery = (address: string, category: OptionalAssetCategory
     staleTime: PROFILE_STALE_MS,
     queryFn: ({ signal }) => fetchProfileAssetCount(normalizeAddress(address), category, { signal }),
   });
+
+export const assetCreatorsQuery = (urns: readonly string[]) => {
+  const queryKey = profileKeys.assetCreators(urns);
+  return queryOptions({
+    queryKey,
+    staleTime: PROFILE_STALE_MS,
+    queryFn: ({ signal }) => fetchAssetCreators(queryKey[2], { signal }),
+  });
+};
 
 /** The catalogue cards of the collectibles an avatar wears. */
 export const wornCollectiblesQuery = (urns: readonly string[]) => {

@@ -150,7 +150,7 @@ fn message(e: &SignedFetchError) -> &'static str {
     }
 }
 
-fn to_api(e: SignedFetchError) -> ApiError {
+pub(super) fn to_api(e: SignedFetchError) -> ApiError {
     match e {
         SignedFetchError::EipNotImplemented => ApiError::http(501, message(&e)),
         // The EIP-1654 check could not run (the RPC failed): refused, as

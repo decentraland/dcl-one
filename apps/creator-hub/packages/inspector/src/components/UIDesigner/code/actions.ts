@@ -1,6 +1,7 @@
 import { markerFor } from './bindings';
 import { afterImports, type Edit } from './emit-adapter';
 import { ensurePropsParamEdit } from './props-convention';
+import { stateTypeText } from './state-convention';
 
 interface AstNode {
   type: string;
@@ -43,6 +44,16 @@ function findActionBody(program: AstNode, name: string): AstNode | undefined {
     }
   }
   return undefined;
+}
+
+/** Whether the module declares `name` as a function without parameters, which a call must pass nothing. */
+export function takesNothing(program: AstNode, name: string): boolean {
+  return ((program.body ?? []) as AstNode[]).some(stmt => {
+    const decl = declOf(stmt);
+    return (
+      decl?.type === 'FunctionDeclaration' && decl.id?.name === name && decl.params?.length === 0
+    );
+  });
 }
 
 interface Ref {
@@ -242,7 +253,7 @@ export function uiActionTypeEdit(program: AstNode, componentName: string): Edit 
   return {
     start: at,
     end: at,
-    text: `\n\ntype UiAction = { state: State; props: Parameters<typeof ${componentName}>[0]; value?: unknown }`,
+    text: `\n\ntype UiAction = { state: ${stateTypeText(program)}; props: NonNullable<Parameters<typeof ${componentName}>[0]>; value?: unknown }`,
   };
 }
 

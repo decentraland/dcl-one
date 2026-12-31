@@ -10,10 +10,10 @@ import { planCartSplit, type CartSplitResult } from "./splitPlan";
 const s = web3();
 let nextItem = ITEM;
 
-type Terms = { cents: number | null; mana?: number | null; splittable?: boolean; available?: number | null };
+type Terms = { cents: number | null; mana?: number | null; splittable?: boolean; available?: number | null; belowMinimum?: boolean };
 
 /** A store mint (Polygon, one Credits group for all of them) with the given quotes; null means that method is out. */
-function mint({ cents, mana = 1, splittable = true, available = null }: Terms): PurchaseOffer {
+function mint({ cents, mana = 1, splittable = true, available = null, belowMinimum = false }: Terms): PurchaseOffer {
   const base = storeMint(s, "wearable", nextItem++);
   const quotes: Quote[] = [];
   const unavailable: { method: PaymentMethod; missing: MissingFact }[] = [];
@@ -21,7 +21,7 @@ function mint({ cents, mana = 1, splittable = true, available = null }: Terms): 
   else quotes.push({ method: "credits", quoted: usdCents(cents) });
   if (mana === null) unavailable.push({ method: "mana", missing: "manaUsdRate" });
   else quotes.push({ method: "mana", amount: manaFromWhole(mana) });
-  return { ...base, quotes, unavailable, available, splittable };
+  return { ...base, quotes, unavailable, available, splittable, ...(belowMinimum ? { mana: { nativeGasRequired: true } } : {}) };
 }
 
 function line(id: string, offer: PurchaseOffer | null, quantity = 1, method: PaymentMethod | null = null): PricedLine {
@@ -127,6 +127,57 @@ describe("planCartSplit: a cart's Credits and MANA parts", () => {
       split: { lineId: "b", legCents: 110, priceCents: 201 },
       mana: ["c", "e"],
       creditsCents: 250,
+    });
+  });
+
+  describe("with lines below the relay's minimum price, which MANA never pays whole", () => {
+    const cheap = line("cheap", mint({ cents: 50, belowMinimum: true }));
+    const dear = line("dear", mint({ cents: 201 }));
+    const inBothOrders = (a: PricedLine, b: PricedLine) => [[a, b], [b, a]];
+
+    it("pays the cheap one in Credits first, wherever it is in the cart, and splits the other", () => {
+      for (const cart of inBothOrders(cheap, dear)) {
+        expect(planned(plan(cart, 100))).toEqual({
+          credits: ["cheap"],
+          split: { lineId: "dear", legCents: 50, priceCents: 201 },
+          mana: [],
+          creditsCents: 100,
+        });
+      }
+    });
+
+    it("splits the cheap one when the Credits don't cover it, and MANA pays the other", () => {
+      for (const cart of inBothOrders(cheap, dear)) {
+        expect(planned(plan(cart, 30))).toEqual({
+          credits: [],
+          split: { lineId: "cheap", legCents: 30, priceCents: 50 },
+          mana: ["dear"],
+          creditsCents: 30,
+        });
+      }
+      expect(planned(plan([cheap], 30)).split, "alone in the cart").toEqual({ lineId: "cheap", legCents: 30, priceCents: 50 });
+    });
+
+    it("splits the dearest of several, or offers no split when the Credits don't reach it", () => {
+      const cheaper = line("cheaper", mint({ cents: 20, belowMinimum: true }));
+      for (const cart of inBothOrders(cheap, cheaper)) {
+        expect(planned(plan(cart, 60))).toEqual({
+          credits: ["cheaper"],
+          split: { lineId: "cheap", legCents: 40, priceCents: 50 },
+          mana: [],
+          creditsCents: 60,
+        });
+        expect(plan(cart, 20)).toEqual({ ok: false, refusal: { reason: "noMethod", lineId: "cheap" } });
+      }
+    });
+
+    it("needs the Credits for the whole of one that cannot be split", () => {
+      const pair = line("pair", mint({ cents: 50, belowMinimum: true }), 2);
+      const whole = line("whole", mint({ cents: 100, belowMinimum: true, splittable: false }));
+      for (const uncut of [pair, whole]) {
+        expect(planned(plan([dear, uncut], 130))).toMatchObject({ credits: [uncut.line.id], split: { lineId: "dear", legCents: 30 } });
+        expect(plan([dear, uncut], 90)).toEqual({ ok: false, refusal: { reason: "creditsShort", required: 100, balance: 90 } });
+      }
     });
   });
 

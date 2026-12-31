@@ -1,4 +1,4 @@
-import { ColliderLayer, engine, Entity, InputAction, inputSystem, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
+import { ColliderLayer, engine, Entity, InputAction, inputSystem, PointerEventType, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math';
 import { capsuleHitThisTick, castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, GroundHit, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, setPrevGrounded, steepAngle } from './ground';
 import {
@@ -202,7 +202,6 @@ export function initialVState(): VState {
   };
 }
 const vstate: VState = initialVState();
-var jumpWasPressed = false;
 var prevJumpPressed = false;
 var prevRunning = false;
 
@@ -605,13 +604,12 @@ function applyJumpAndGravity(noGravity: boolean) {
     jumpStartHeight = playerPosition.y;
   }
 
-  // a press is due on the first step after this frame
-  if (pressed && !jumpWasPressed) {
+  // a press is due on the first step after this frame, also one released before this tick
+  if (inputSystem.isTriggered(InputAction.IA_JUMP, PointerEventType.PET_DOWN)) {
     vstate.triggerT = vstate.t;
     // the frames of this tick before the current one
     vstate.pressBack = Math.max(0, tickAdvance - frameTime);
   }
-  jumpWasPressed = pressed;
   prevJumpPressed = pressed;
   prevRunning = running;
 

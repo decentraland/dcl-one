@@ -48,8 +48,8 @@ impl LiveDeploymentRepository {
         crate::sync_deployer::is_entity_deployed(&self.pool, entity_id, timestamp_ms).await
     }
 
-    /// The persisted global frontier, for tests: nothing in the node reads it back (a peer resumes
-    /// from its own cursor, and the in-memory copy follows the writes).
+    /// The persisted global frontier, for tests. The node reads it with the shared status
+    /// (`status_mirror`); a peer resumes from its own cursor.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn get_sync_frontier(&self) -> Result<Timestamp, SyncError> {
         let row: Option<String> = sqlx::query_scalar(
@@ -63,19 +63,6 @@ impl LiveDeploymentRepository {
             self.status.set_sync_frontier_ms(ts);
         }
         Ok(ts)
-    }
-
-    pub async fn set_sync_frontier(&self, timestamp: Timestamp) -> Result<(), SyncError> {
-        sqlx::query(
-            "INSERT INTO content.system_properties (key, value) VALUES ('sync_frontier', $1)
-             ON CONFLICT (key) DO UPDATE SET value = $1",
-        )
-        .bind(timestamp.to_string())
-        .execute(&self.pool)
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
-        self.status.set_sync_frontier_ms(timestamp);
-        Ok(())
     }
 
     /// Raises the persisted frontier and never lowers it: a stale offer can never rewind it.

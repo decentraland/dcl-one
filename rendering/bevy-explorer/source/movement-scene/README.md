@@ -53,7 +53,8 @@ volumes and where they play (`src/glider-sound.ts`), the files the scene preload
 every audio file under `assets/` (`src/index.ts`), the locomotion effects' events, intervals and
 places (`src/locomotion-vfx.ts`), and the pool of lumps they throw (`src/lumps.ts`). The lumps'
 tests run the SDK's own tween system against a stand-in for the engine's half
-(`test/lump-engine.ts`).
+(`test/lump-engine.ts`). `test/short-jump.test.ts` instead runs the scene's `main()` through
+`engine.update` and the SDK input system, to cover Jump events that share one update.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

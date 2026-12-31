@@ -72,24 +72,50 @@ function thumbUrl(base: string, el: CatalogElement): string {
 // owned catalog (below), unlike the wearables map which accumulates.
 const tokenUrnByItem = new Map<string, string>()
 
-// The owned-emotes catalog rarely changes within a session, so cache it (and the item→token map it
-// feeds) per address — re-opening the backpack then costs nothing. Equipped SLOTS are NOT cached;
-// they're recomputed from the Backpack's look on every getEmotes, so assignments stay current.
+// The owned-emotes catalog, cached (with the item→token map it feeds) per address: the emote wheel
+// answers from it. A `fresh` read (each Backpack opening, and after a purchase) asks again, so an
+// emote bought, received or sent away since shows; when that read fails, the cached list stands.
+// Equipped SLOTS are NOT cached; they're recomputed from the Backpack's look on every getEmotes, so
+// assignments stay current.
 let ownedCache: { address: string; elements: CatalogElement[] } | null = null
 identity.onChange(() => {
   ownedCache = null
   tokenUrnByItem.clear()
 })
-async function getOwned(base: string, address: string): Promise<CatalogElement[]> {
-  if (ownedCache?.address === address) return ownedCache.elements
-  const elements = await fetchOwned(base, address)
+/** The player a request is for, as the identity hub guards a pending reply: false once that account is gone (another
+ *  player, a sign-out, the same address signing in again). */
+const playerSession = (): (() => boolean) => identity.session(() => getPlayer()?.userId ?? null)
+// Reads overlap (an opening's and the one after a purchase): each is numbered, and one that answers after a newer one
+// caches nothing and answers the newer list.
+let reads = 0
+let newestAnswered = 0
+// A read whose account is gone (`current`) caches nothing and keeps no token. `stale`: a fresh read that failed, which
+// answers the list read before.
+async function getOwned(base: string, address: string, current: () => boolean, fresh = false): Promise<{ elements: CatalogElement[]; stale: boolean }> {
+  const cached = (): CatalogElement[] | null => (ownedCache?.address === address ? ownedCache.elements : null)
+  const before = cached()
+  if (before != null && !fresh) return { elements: before, stale: false }
+  const read = ++reads
+  let elements: CatalogElement[]
+  try {
+    elements = await fetchOwned(base, address)
+  } catch (e) {
+    // the list as it stands now: another read may have filled it meanwhile
+    const stands = current() ? cached() : null
+    if (stands == null) throw e
+    console.error('[emotes] read again failed, the list read before stands', e)
+    return { elements: stands, stale: true }
+  }
+  if (!current()) return { elements, stale: false }
+  if (read < newestAnswered) return { elements: cached() ?? elements, stale: false }
+  newestAnswered = read
   ownedCache = { address, elements }
   tokenUrnByItem.clear()
   for (const el of elements) {
     const full = tokenUrnOf(el)
     if (full !== el.urn) tokenUrnByItem.set(el.urn, full)
   }
-  return elements
+  return { elements, stale: false }
 }
 
 // Resolve a slot value for equip: clear → '', base emote → as-is, collection emote → token form.
@@ -139,23 +165,51 @@ export function registerEmotes(ctx: Ctx): void {
   // Assign an emote to a wheel slot: rebuild the 10-slot emoteUrns array (preserving the rest) with
   // the chosen emote (token form for collection emotes) at `slot`, in the Backpack's draft.
   ctx.on('equipEmote', async (msg) => {
+    const current = playerSession()
     const me = getPlayer()
     if (me == null) return
-    if (!isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
+    // A collection emote needs its token, read once; a cleared slot or a base emote needs none. An account change while it
+    // is read (the player whose look it was for is gone) edits nothing.
+    if (msg.urn !== '' && !isBase(msg.urn) && tokenUrnByItem.size === 0) {
+      const base = await catalystBase()
+      if (!current()) return
+      await getOwned(base, me.userId, current).catch(() => null)
+      if (!current()) return
+    }
     const look = currentLook()
     if (look == null) return
     // Seed from the effective slots (base defaults for a fresh profile's empty wheel) so equipping
     // into a fresh profile persists the defaults alongside the new one, instead of blanking the
     // other 9 slots.
     const slots = lookSlots(look.emotes, me.emotes)
+    // A move, as the HUD shows it: the emote leaves any other slot it was in, or the next read would answer the old one.
+    if (msg.urn !== '') {
+      const item = itemUrn(fullEmoteUrn(msg.urn))
+      slots.forEach((urn, i) => {
+        if (urn !== '' && itemUrn(fullEmoteUrn(urn)) === item) slots[i] = ''
+      })
+    }
     slots[msg.slot] = equipUrn(msg.urn)
     editLook({ emotes: slots })
   })
 
-  ctx.on('getEmotes', async () => {
+  ctx.on('getEmotes', async (msg) => {
+    // The account this answer is for: an account change while it is read (a sign-out, another sign-in, the same address
+    // signing in again) drops it whole, a failure too, so the next account's list is never replaced by the last one's.
+    const current = playerSession()
     const player = getPlayer()
     const base = await catalystBase()
+    if (!current()) return
 
+    // Owned custom emotes from the catalog (cached per address; read again when `fresh`).
+    const read = player != null ? await getOwned(base, player.userId, current, msg.fresh === true).catch((e: unknown) => {
+      if (current()) console.error('[emotes] read failed', e)
+      return null
+    }) : null
+    if (!current()) return
+    const owned = read?.elements ?? null
+
+    // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
     // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
     const slotByItem = new Map<string, number>()
@@ -172,9 +226,7 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    // + owned custom emotes from the catalog (cached per address)
-    const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
-    const customEmotes: Emote[] = owned.map((el) => ({
+    const customEmotes: Emote[] = (owned ?? []).map((el) => ({
       urn: el.urn,
       name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
       // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
@@ -194,6 +246,6 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    ctx.send({ kind: 'emotes', emotes })
+    ctx.send({ kind: 'emotes', emotes, ...(owned == null ? { failed: true } : {}), ...(read?.stale ? { stale: true as const } : {}), ...(msg.requestId !== undefined ? { requestId: msg.requestId } : {}) })
   })
 }

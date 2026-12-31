@@ -224,8 +224,8 @@ describe('buildStoreStats', () => {
       catalogue: [item({ blockchainItemId: '0' })]
     })
     const trend = stats.collections[0]!.trend
-    expect(trend[0]!).toBe(1)
-    expect(trend[TREND_POINTS - 1]).toBe(1)
+    expect(trend![0]!).toBe(1)
+    expect(trend![TREND_POINTS - 1]).toBe(1)
   })
 
   it('counts a resale in the totals but not against an item, because it is not part of the run', () => {
@@ -249,7 +249,7 @@ describe('buildStoreStats', () => {
     })
     const collection = stats.collections[0]!
     expect(collection.sold).toBe(1)
-    expect(collection.trend.reduce((n, b) => n + b, 0)).toBe(1)
+    expect(collection.trend!.reduce((n, b) => n + b, 0)).toBe(1)
     expect(stats.unattributed).toBe(1)
   })
 
@@ -285,7 +285,18 @@ describe('buildStoreStats', () => {
     const stats = build({ rows, total: 5000, truncated: true, catalogue: [item({ blockchainItemId: '0' })] })
 
     expect(stats.trendDays).toBeLessThan(30)
-    expect(stats.collections[0]!.trend.filter(n => n > 0).length).toBeGreaterThan(1)
+    expect(stats.collections[0]!.trend!.filter(n => n > 0).length).toBeGreaterThan(1)
+  })
+
+  it("keeps the network each collection's items are on, which its amounts are marked with", () => {
+    const stats = build({
+      catalogue: [
+        item({ blockchainItemId: '0', network: 'ETHEREUM' }),
+        item({ blockchainItemId: '0', contractAddress: '0x00000000000000000000000000000000000000c2', network: 'MATIC' })
+      ]
+    })
+
+    expect(stats.collections.map(c => c.network).sort()).toEqual(['ETHEREUM', 'MATIC'])
   })
 
   it('keeps the whole period when the rows do cover it, so a quiet stretch reads as quiet', () => {
@@ -296,7 +307,7 @@ describe('buildStoreStats', () => {
     })
 
     expect(stats.trendDays).toBe(30)
-    expect(stats.collections[0]!.trend.filter(n => n > 0)).toHaveLength(1)
+    expect(stats.collections[0]!.trend!.filter(n => n > 0)).toHaveLength(1)
   })
 
   it('gives a collection with no sales a flat trend rather than none', () => {
@@ -340,6 +351,32 @@ describe('a collection with nothing left to sell', () => {
   it('is not marked while one copy is still buyable', () => {
     const stats = build({ catalogue: [soldOut('0'), item({ blockchainItemId: '1' })] })
     expect(stats.collections[0]!.exhausted).toBe(false)
+  })
+})
+
+describe('buildStoreStats when the sales could not be read', () => {
+  const unread = { rows: null, total: null, mints: null, catalogue: [item({ blockchainItemId: '1' })] }
+
+  it('should tell no figure as zero', () => {
+    const stats = build(unread)
+    expect([stats.sold, stats.mints, stats.resales, stats.earningsWei, stats.fetched, stats.royalties]).toEqual([null, null, null, null, null, null])
+    expect(stats.unattributed).toBe(0)
+    const [collection] = stats.collections
+    expect([collection!.sold, collection!.earningsWei, collection!.trend]).toEqual([null, null, null])
+    expect([collection!.items[0]!.sold, collection!.items[0]!.earnedWei]).toEqual([null, null])
+  })
+
+  it('should keep what the aggregate tells, where a collection it leaves out sold nothing', () => {
+    const summary = { total: 4, mints: 3, resales: 1, earnedWei: '7', earnedUsd: null, unpricedSales: 0, byCollection: [], byItem: [], royalties: { resales: 0, volumeWei: '0', royaltiesWei: null } }
+    const stats = build({ ...unread, summary: summary as never })
+    expect([stats.sold, stats.mints, stats.resales, stats.earningsWei]).toEqual([4, 3, 1, 7n])
+    const [collection] = stats.collections
+    expect([collection!.sold, collection!.earningsWei, collection!.trend, collection!.items[0]!.sold]).toEqual([0, 0n, null, null])
+  })
+
+  it('should not call every sale a resale when only the first sales are uncounted', () => {
+    const stats = build({ total: 5, mints: null })
+    expect([stats.sold, stats.mints, stats.resales]).toEqual([5, null, null])
   })
 })
 

@@ -1,0 +1,707 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { Browser } from "playwright-core";
+import { stringToHex } from "viem";
+import { allSent, forwarding, leaked, lockWallet, openActor, passLogin, signIn, relayFull, switchAccount } from "./actor.mts";
+import { untraced } from "./evidence.mts";
+import { PAGE_PROVIDER, WalletRefusal } from "./wallet.mts";
+
+const KEY = `0x${"11".repeat(32)}` as const;
+const SITE = "https://testnet.example.com";
+
+it("keeps an isolated forward without a reply unknown and counts a confirmed result once", async () => {
+  const { actor } = await opened(true, { singlePage: true });
+  const recorded: string[] = [];
+  actor.wallet.onDispatched = (hash, via) => {
+    recorded.push(via + " " + hash);
+    return () => {};
+  };
+  forwarding(actor);
+  forwarding(actor)(504, {});
+  forwarding(actor)(500, { not_sent: true });
+  forwarding(actor)(429, { code: "rate_limited", not_sent: false });
+  const reply = forwarding(actor);
+  assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
+  const hash = "0x" + "12".repeat(32);
+  reply(200, { txHash: hash });
+  assert.deepEqual(recorded, ["relay " + hash]);
+  assert.deepEqual(await allSent(actor, 10), [null, null, null, hash]);
+});
+
+/** A window of a browser that opens nothing, and what became of each request its page made. */
+async function opened(holds: boolean, options: { singlePage?: boolean; originalPageOnly?: boolean; inWorld?: boolean } = {}, key: typeof KEY = KEY) {
+  type Route = { request: () => { method: () => string; url: () => string }; abort: () => void; fallback: () => void };
+  const routes: { matches: (url: URL) => boolean; handler: (r: Route) => void }[] = [];
+  type Source = { frame: { url: () => string; parentFrame?: () => unknown }; page: { mainFrame: () => unknown } };
+  let toWallet!: (source: Source, req: { method: string }) => Promise<unknown>;
+  const heard = new Map<string, (x: unknown) => void>();
+  const main = { url: (): string => SITE };
+  const page = { on: (event: string, hears: (x: unknown) => void) => void heard.set(event, hears), evaluate: async () => {}, mainFrame: () => main };
+  const context = {
+    setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
+    route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
+  };
+  const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key, allowedTo: [], sites: SITE, holds, ...options });
+  const ask = (method: string, path: string) => {
+    let end = "sent";
+    for (const { matches, handler } of routes) if (matches(new URL(path, SITE))) handler({ request: () => ({ method: () => method, url: () => `${SITE}${path}` }), abort: () => void (end = "cut off"), fallback: () => {} });
+    return end;
+  };
+  /** The wallet's answer to a page at `url`, or to a frame of it. */
+  const from = (url: string, main = true) => {
+    const frame = { url: () => url };
+    return toWallet({ frame, page: { mainFrame: () => (main ? frame : {}) } }, { method: "eth_chainId" });
+  };
+  /** A call that the page gives the relay, which then answers, or fails on its way, or neither. */
+  const relays = (path = "/transactions", method = "POST", body?: object, { site = SITE, frame = main }: { site?: string; frame?: object } = {}) => {
+    const request = { method: () => method, url: () => `${site}${path}`, postDataJSON: () => body, frame: () => frame };
+    heard.get("request")!(request);
+    return {
+      request,
+      answers: (status: number, body?: object) => heard.get("response")!({ request: () => request, status: () => status, json: async () => body ?? JSON.parse("<html>") }),
+      fails: () => heard.get("requestfailed")!(request),
+    };
+  };
+  return { actor, ask, from, relays, toWallet, page, main, routes };
+}
+
+it("records only complete transaction hashes from timeouts and never treats them as a receipt", async () => {
+  const { actor } = await opened(false);
+  const recorded: string[] = [];
+  actor.wallet.onDispatched = (hash, via) => {
+    recorded.push(via + " " + hash);
+    return () => {};
+  };
+  const hash = "0x" + "b1".repeat(32);
+  forwarding(actor)(500, { message: "transaction " + hash });
+  forwarding(actor)(504, { message: "transaction " + hash + "ff" });
+  forwarding(actor)(504, { message: "unrelated " + hash });
+  forwarding(actor)(504, { txHash: hash });
+  assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
+  assert.deepEqual(recorded, ["unconfirmed " + hash]);
+});
+
+it("saves a named relay timeout for reconciliation without confirming a console payment", async t => {
+  const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const { actor, relays } = await opened(false);
+  const journey = recordJourney(file, [actor]);
+  const hash = "0x" + "4a".repeat(32);
+  relays().answers(504, { message: "transaction " + hash + " may have been broadcast: private details" });
+  await new Promise(resolve => setImmediate(resolve));
+  const saved = () => JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(saved().unconfirmed, [{ hash, by: "the relay, for A" }]);
+  assert.deepEqual(await allSent(actor, 10), [null]);
+  assert.equal(actor.relay[0]!.hash, null);
+  await assert.rejects(journey.settle(), /reconcile/i);
+  assert.deepEqual(saved().tx, []);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /private details/);
+});
+
+it("requires a fresh relay hash for a console cancellation and saves direct sends before dispatch", async t => {
+  const { mkdtempSync, rmSync, mkdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const { dispatch } = await import("./wallet.mts");
+  const dir = mkdtempSync(join(tmpdir(), "console-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const { actor, relays } = await opened(false);
+  const journey = recordJourney(file, [actor]);
+  const hash = "0x" + "ab".repeat(32);
+  const cancellation = journey.expectRelay(actor);
+  relays().answers(200, { txHash: hash });
+  await cancellation();
+  assert.equal(journey.tx[0]!.hash, hash);
+  await assert.rejects(journey.expectRelay(actor)(), /relay/i);
+  rmSync(file);
+  mkdirSync(file);
+  let sends = 0;
+  await assert.rejects(dispatch("0x01", id => actor.wallet.onDispatched!(id, "wallet"), async () => {
+    sends++;
+    return "0x01";
+  }));
+  assert.equal(sends, 0);
+  assert.deepEqual(journey.tx.map(t => t.hash), [hash]);
+});
+
+for (const kind of ["lost reply", "late hash", "ordinary error"]) it("checks the buyer before discount cleanup after " + kind, async t => {
+  const { mkdtempSync, rmSync, mkdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "discount-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const seller = await opened(false), buyer = await opened(false);
+  const logs: string[] = [];
+  t.mock.method(console, "error", (message: string) => logs.push(message));
+  const journal = recordJourney(file, [seller.actor, buyer.actor]);
+  const error = new Error("checkout failed");
+  let reply!: ReturnType<typeof buyer.relays>, cleanup = 0, authorized = 0, sends = 0;
+  let warnedAtExit: boolean | undefined;
+  const end = async () => {
+    cleanup++;
+    await seller.actor.wallet.beforePayment!();
+    authorized++;
+    sends++;
+  };
+  const failed = assert.rejects(async () => {
+    try {
+      await journal.during(async () => {
+        reply = buyer.relays("/transactions-api/v1/transactions");
+        if (kind === "lost reply") reply.fails();
+        if (kind === "ordinary error") reply.answers(400, { not_sent: true });
+        throw error;
+      });
+    } finally {
+      warnedAtExit = logs.some(line => /reconcile/i.test(line));
+      await journal.cleanupDiscount(end);
+    }
+  }, e => e === error);
+  const hash = "0x" + "cd".repeat(32);
+  if (kind === "late hash") {
+    await new Promise(resolve => setImmediate(resolve));
+    const started = warnedAtExit !== undefined || cleanup > 0;
+    mkdirSync(file);
+    reply.answers(200, { txHash: hash });
+    assert.equal(started, false);
+  }
+  await failed;
+  assert.equal(warnedAtExit, kind !== "ordinary error");
+  if (kind === "ordinary error") {
+    assert.deepEqual([cleanup, authorized, sends, logs.length], [1, 1, 1, 0]);
+  } else {
+    assert.deepEqual([cleanup, authorized, sends], [0, 0, 0]);
+    assert.ok(logs.some(line => /reconcile/i.test(line) && (kind !== "late hash" || line.includes(hash))));
+    assert.ok(logs.some(line => /discount may still be live/i.test(line)));
+  }
+});
+
+for (const late of [false, true]) it("stops both console wallets after a failed relay rename" + (late ? " during shutdown" : ""), async t => {
+  const { mkdtempSync, rmSync, mkdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recordJourney } = await import("./evidence.mts");
+  const dir = mkdtempSync(join(tmpdir(), "console-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "transactions.json");
+  const { generatePrivateKey } = await import("viem/accounts");
+  const seller = await opened(false), buyer = await opened(false, {}, generatePrivateKey());
+  seller.actor.name = "seller";
+  buyer.actor.name = "buyer";
+  const logs: string[] = [];
+  t.mock.method(console, "error", (message: string) => logs.push(message));
+  const journey = recordJourney(file, [seller.actor, buyer.actor]);
+  const hash = "0x" + "9b".repeat(32);
+  const cancel = seller.relays("/transactions-api/v1/transactions");
+  mkdirSync(file);
+  const closing = late && assert.rejects(journey.settle(), /reconcile/i);
+  cancel.answers(200, { ok: true, txHash: hash });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(logs.some(message => message.includes(hash) && /reconcile/i.test(message)));
+  rmSync(file, { recursive: true });
+  if (closing) await closing;
+  const { AMOY } = await import("./places.mts");
+  const typed = JSON.stringify({ domain: { name: "MANA", chainId: AMOY.chain.id, verifyingContract: AMOY.mana },
+    types: { MetaTransaction: [{ name: "nonce", type: "uint256" }] }, primaryType: "MetaTransaction", message: { nonce: "1" } });
+  const ask = (a: typeof buyer.actor) => a.wallet.request({ method: "eth_signTypedData_v4", params: [a.wallet.address, typed] });
+  await assert.rejects(journey.during(() => ask(buyer.actor)), /reconcile/i);
+  assert.equal(buyer.actor.wallet.wanted.length, 0);
+  for (const actor of [buyer.actor, seller.actor]) {
+    await assert.rejects(ask(actor), WalletRefusal);
+    assert.match(actor.wallet.wanted.at(-1)!.why!, /reconcile/i);
+    assert.equal(actor.wallet.bound.length, 0);
+  }
+  await assert.rejects(journey.settle(), /reconcile/i);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).tx, [{ by: "the relay, for seller", hash }]);
+});
+
+for (const end of ["page closed", "request failed first", "answered twice", "write failed"]) it("records the checkout relay reply before fulfillment — " + end, async t => {
+  const { mkdtempSync, rmSync, mkdirSync, readFileSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { Evidence } = await import("./evidence.mts");
+  const { protectWorldBuy } = await import("./world-settlement.mts");
+  const dir = mkdtempSync(join(tmpdir(), "relay-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { actor, relays, routes, main } = await opened(false);
+  Object.assign(main, { url: () => SITE });
+  Object.assign(actor.context, { tracing: { start: async () => {}, stop: async () => {} }, close: async () => {} });
+  Object.assign(actor.page, { video: () => null, waitForLoadState: async () => {}, screenshot: async () => Buffer.of() });
+  const a = Object.assign(actor, { address: actor.wallet.address, key: KEY });
+  const gate = await protectWorldBuy(a, SITE);
+  const evidence = new Evidence(dir, { scenario: "checkout", uc: "checkout", title: "Checkout", site: SITE, commit: "abc",
+    startedAt: new Date().toISOString(), endedAt: null, planned: [{ name: "pay", part: "when" }],
+    windows: [{ name: "A", role: "buyer", address: "" }], steps: [] }, async () => {}, 1);
+  let stop = "";
+  await evidence.film([a], reason => { stop = reason; });
+  const hash = "0x" + "23".repeat(32);
+  const file = join(dir, "run.json"), temp = file + ".tmp";
+  let before: string | undefined;
+  const pay = evidence.step("pay", "A", async () => {
+    gate.startStore();
+    gate.queue({ to: a.address, data: "0xaa", nonce: 0n, call: "0x" });
+    const call = relays("/transactions-api/v1/transactions", "POST", { transactionData: { from: a.address, params: [a.address, "0xaa"] } });
+    Object.assign(call.request, { redirectedFrom: () => null });
+    if (end === "request failed first") call.fails();
+    if (end === "write failed") mkdirSync(temp);
+    await routes.at(-1)!.handler({
+      request: () => call.request,
+      fetch: async () => ({ ok: () => true, status: () => 200, json: async () => ({ txHash: hash }) }),
+      fulfill: async () => {
+        before = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).steps[0].tx[0]?.hash : undefined;
+        if (end !== "answered twice") throw new Error("closed");
+        call.answers(200, { txHash: hash });
+      },
+      abort: async () => call.fails(),
+    } as never);
+    if (end === "write failed") rmSync(temp, { recursive: true });
+  });
+  if (end === "answered twice") await pay;
+  else await assert.rejects(pay);
+  if (end === "write failed") assert.match(stop, /reconcile/i);
+  else assert.equal(before, hash);
+  await evidence.close(() => {});
+  assert.deepEqual(await allSent(a, 10), [hash]);
+  assert.equal(a.relay.length, 1);
+  const step = JSON.parse(readFileSync(file, "utf8")).steps[0];
+  assert.deepEqual(step.tx, [{ hash, by: "the relay, for A", fee: null }]);
+  assert.equal(step.unresolved, undefined);
+});
+
+describe("who reaches a window's wallet", () => {
+  for (const id of ["20o", "20l", "20s"]) it("allows only the second transfer tab during its step for UC-" + id, async () => {
+    const { localOrigin, localWallet } = await import("./relay-fixture.mts");
+    const { AMOY, SEPOLIA } = await import("./places.mts");
+    const { isolateRelay, envelope } = await import("./polygon-relay.mts");
+    const { generatePrivateKey } = await import("viem/accounts");
+    const { encodeFunctionData, erc721Abi } = await import("viem");
+    const frame = () => ({ url: () => localOrigin + "/shop" });
+    const tab = () => {
+      const main = frame();
+      return { mainFrame: () => main, url: () => main.url(), on() {}, async evaluate() {} };
+    };
+    const first = tab(), second = tab(), third = tab();
+    let pages = 0;
+    type Tab = ReturnType<typeof tab>;
+    type Call = (source: { page: Tab; frame: ReturnType<typeof frame> }, req: { method: string; params?: unknown[] }) =>
+      Promise<{ result?: unknown; error?: { code: number } }>;
+    let binding!: Call, post!: (route: unknown) => Promise<void>;
+    const context = {
+      setDefaultNavigationTimeout() {}, addInitScript: async () => {}, newPage: async () => ++pages === 1 ? first : second,
+      exposeBinding: async (name: string, handler: Call) => { if (name === "__e2eWallet") binding = handler; },
+      route: async (_: unknown, handler: typeof post) => { post = handler; },
+    };
+    const actor = await openActor({ newContext: async () => context } as unknown as Browser, {
+      name: "A", key: generatePrivateKey(), allowedTo: [], sites: localOrigin, holds: true, originalPageOnly: true,
+      transferCase: "UC-" + id, chainId: SEPOLIA.chain.id,
+    });
+    const { wallet } = actor;
+    localWallet(wallet);
+    const from = wallet.address;
+    const state = await isolateRelay(Object.assign(actor, { address: from }) as import("./scenarios.mts").Person, localOrigin, id);
+    const read = (page: Tab, source = page.mainFrame()) => binding({ page, frame: source }, { method: "eth_chainId" });
+    const call = encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [from, AMOY.mana, 1n] });
+    const typed = JSON.stringify({ domain: { name: "Transfer", chainId: AMOY.chain.id, verifyingContract: AMOY.marketplace },
+      types: { MetaTransaction: [{ name: "nonce", type: "uint256" }, { name: "functionSignature", type: "bytes" }] },
+      primaryType: "MetaTransaction", message: { nonce: "8", functionSignature: call } });
+    const submit = async (page: Tab) => {
+      const answer = await binding({ page, frame: page.mainFrame() }, { method: "eth_signTypedData_v4", params: [from, typed] });
+      assert.equal(answer.error, undefined);
+      const data = envelope(from, call, answer.result as import("viem").Hex, true);
+      await post({
+        request: () => ({ frame: page.mainFrame, method: () => "POST", url: () => localOrigin + "/transactions-api/v1/transactions",
+          postDataJSON: () => ({ transactionData: { from, params: [AMOY.marketplace, data] } }) }),
+        abort: async () => {}, fulfill: async () => {},
+      });
+    };
+    const inTab = async (run: () => Promise<void>) => actor.inTransferTab!(async page => {
+      assert.ok(page === (second as unknown));
+      assert.ok((await read(second)).result);
+      await run();
+    });
+    assert.ok((await read(first)).result);
+    if (id !== "20o") await inTab(async () => {});
+    const original = submit(first);
+    if (id !== "20l") await original;
+    else {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(state.posts, 1);
+    }
+    await inTab(async () => {
+      if (id === "20o") await submit(second);
+      assert.equal(actor.cut.length, 0);
+      assert.equal((await read(third)).error?.code, 4100);
+      assert.equal((await read(second, frame())).error?.code, 4100);
+      second.mainFrame().url = () => SITE;
+      assert.equal((await read(second)).error?.code, 4100);
+    });
+    state.release();
+    await original;
+    second.mainFrame().url = () => localOrigin;
+    assert.equal((await read(second)).error?.code, 4100);
+    assert.equal(actor.cut.length, 4);
+    assert.equal(pages, 2);
+    assert.equal(state.posts, id === "20o" ? 2 : 1);
+    assert.equal(state.finished, state.posts);
+    assert.deepEqual(state.signed.map(r => r.nonce), id === "20o" ? [8n, 8n] : [8n]);
+  });
+
+  for (const holds of [false, true]) describe(holds ? "in-world dry run" : "paid in-world run", () => {
+    const app = SITE + "/play/app.html";
+    it("lets the game read the connected accounts without connecting the wallet", async () => {
+      const { actor, page, main, toWallet } = await opened(holds, { inWorld: true });
+      const game = { url: () => app, parentFrame: () => main };
+      const read = () => toWallet({ page, frame: game }, { method: "eth_accounts" });
+      assert.deepEqual(await read(), { result: [] });
+      const connected = await toWallet({ page, frame: main }, { method: "eth_requestAccounts" });
+      assert.deepEqual(connected, { result: [actor.wallet.address] });
+      game.url = () => app + "?session=test#start";
+      assert.deepEqual(await read(), connected);
+      assert.deepEqual(actor.cut, []);
+    });
+
+    it("stops every other game request and account reads from other sources", async () => {
+      const { actor, page, main, toWallet } = await opened(holds, { inWorld: true });
+      const game = { url: () => app, parentFrame: () => main };
+      const refuse = async (method: string, frame: Parameters<typeof toWallet>[0]["frame"] = game, tab = page) => {
+        const before = actor.cut.length;
+        assert.deepEqual(await toWallet({ page: tab, frame }, { method }), { error: { code: 4100, message: "Unexpected wallet source" } });
+        assert.equal(actor.cut.length, before + 1);
+      };
+      for (const method of ["eth_requestAccounts", "eth_chainId", "eth_signTypedData_v4", "eth_sendTransaction"]) await refuse(method);
+      await refuse("eth_accounts", { ...game, parentFrame: () => game });
+      await refuse("eth_accounts", { ...game, url: () => app + "/extra" });
+      await refuse("eth_accounts", { ...game, url: () => "https://other.example.com/play/app.html" });
+      const other = { ...main, parentFrame: () => null };
+      const tab = { ...page, mainFrame: () => other };
+      await refuse("eth_accounts", { ...game, parentFrame: () => other }, tab);
+      await refuse("eth_accounts", other, tab);
+      main.url = () => "https://other.example.com/play";
+      await refuse("eth_accounts");
+      assert.deepEqual(actor.wallet.wanted, []);
+    });
+  });
+
+  it("keeps the game read out of both stricter page modes", async () => {
+    for (const mode of [{ singlePage: true }, { originalPageOnly: true }]) {
+      const { actor, page, main, toWallet } = await opened(true, { inWorld: true, ...mode });
+      const frame = { url: () => SITE + "/play/app.html", parentFrame: () => main };
+      await toWallet({ page, frame }, { method: "eth_accounts" });
+      assert.equal(actor.cut.length, 1);
+    }
+  });
+
+  it("restricts an isolated purchase to the original page, its main frame and the site's own origin", async () => {
+    const { toWallet, page, main, from, actor } = await opened(true, { singlePage: true });
+    const frame = Object.assign(main, { url: (): string => SITE });
+    const ask = () => toWallet({ page, frame }, { method: "eth_chainId" });
+    assert.match(JSON.stringify(await ask()), /0x13882/);
+    await from(SITE);
+    await toWallet({ page, frame: { url: () => SITE } }, { method: "eth_chainId" });
+    frame.url = () => "https://other.example.test";
+    await ask();
+    assert.equal(actor.cut.length, 3);
+  });
+  it("is the site's own page, and no frame or other site", async () => {
+    const { from } = await opened(true);
+    const refused = async (...who: Parameters<typeof from>) => JSON.stringify(await from(...who));
+    assert.match(await refused(`${SITE}/shop`), /0x13882/);
+    assert.match(await refused(`${SITE}/preview`, false), /a frame of https:\/\/testnet\.example\.com is not the Shop's page/);
+    assert.match(await refused("https://other.example.com/shop"), /https:\/\/other\.example\.com is not the Shop's page/);
+    assert.match(await refused("about:blank"), /is not the Shop's page/);
+  });
+});
+
+describe("a private browser window", () => {
+  it("allows the engine worker only in the world and never records video or a trace", async () => {
+    for (const inWorld of [true, false]) {
+      const context = {
+        setDefaultNavigationTimeout() {}, exposeBinding() {}, route() {}, newPage: async () => ({ on() {} }), addInitScript: async () => ({}),
+      };
+      const browser = { newContext: async (o: { serviceWorkers?: string; recordVideo?: unknown }) => {
+        assert.equal(o.serviceWorkers, inWorld ? undefined : "block");
+        assert.equal(o.recordVideo, undefined);
+        return context;
+      } } as unknown as Browser;
+      const actor = await openActor(browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, privateWindow: true, inWorld, videoDir: "unused", holds: true });
+      const { untraced } = await import("./evidence.mts");
+      assert.ok(untraced.has(actor.page));
+    }
+  });
+});
+
+describe("a window whose browser loses its wallet", () => {
+  it("has none in the pages that it opens next", async () => {
+    const [added, removed] = [[] as string[], [] as string[]];
+    const context = {
+      setDefaultNavigationTimeout: () => {}, exposeBinding: async () => {}, route: async () => {}, newPage: async () => ({ on: () => {} }),
+      addInitScript: async (script: string) => (added.push(script), { dispose: async () => void removed.push(script) }),
+    };
+    const actor = await openActor({ newContext: async () => context } as unknown as Browser, { name: "A", key: KEY, allowedTo: [], sites: SITE, initScript: "covers", holds: true });
+    assert.deepEqual([added, removed], [[PAGE_PROVIDER, "covers"], []]);
+    await actor.losesWallet!();
+    assert.deepEqual(removed, [PAGE_PROVIDER]);
+  });
+});
+
+describe("a window of an account that signs in by email", () => {
+  const account = { address: `0x${"ab".repeat(20)}` as const, storage: { cookies: [], origins: [] } };
+  const mail = { address: "tests+buyer@example.com", watch: () => Promise.reject(new Error("not here")) };
+  async function byEmail(o: { account?: typeof account; signedIn?: boolean }) {
+    const got = { binding: 0, scripts: 0, routes: [] as ((url: URL) => boolean)[], context: {} as { storageState?: unknown } };
+    const page = { on: () => {}, evaluate: async () => {} };
+    const context = { setDefaultNavigationTimeout: () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
+    const browser = { newContext: async (options: object) => ((got.context = options), context) } as unknown as Browser;
+    return { got, actor: await openActor(browser, { name: "A", mail, allowedTo: [], sites: SITE, holds: true, ...o }) };
+  }
+  it("has no wallet for the page to find, answers for the site's signer, and leaves no trace", async () => {
+    const { got, actor } = await byEmail({ account, signedIn: true });
+    assert.equal(actor.losesWallet, undefined);
+    assert.deepEqual([got.binding, got.scripts, actor.mail, actor.wallet.address, untraced.has(actor.page)], [0, 0, mail, account.address, true]);
+    assert.equal(got.routes.some((matches) => matches(new URL("/internal/thirdweb-sign", SITE))), true);
+    assert.equal(got.context.storageState, account.storage);
+  });
+  it("starts signed out when its step is to sign in, as the account that it has to be", async () => {
+    const { got, actor } = await byEmail({ account });
+    assert.deepEqual([got.context.storageState, actor.wallet.address], [undefined, account.address]);
+  });
+});
+
+describe("a window of a run that may send nothing", () => {
+  it("cuts off what its page sends to the relay or signs for the Shop, and says so", async () => {
+    const { actor, ask } = await opened(true);
+    assert.equal(actor.wallet.holds, true);
+    assert.equal(leaked([actor]), null);
+    assert.deepEqual([ask("POST", "/transactions"), ask("POST", "/shop-api/v1/trades"), ask("GET", "/shop-api/v1/trades"), ask("POST", "/shop-api/v1/purchase-offers")], ["cut off", "cut off", "sent", "sent"]);
+    assert.equal(leaked([actor]), "A's page tried to send to /transactions; A's page tried to send to /shop-api/v1/trades");
+  });
+  it("cuts off a rental, a discount and the Credits a purchase would take too", async () => {
+    const { ask } = await opened(true);
+    for (const path of ["/shop-api/v1/rentals-listings", "/shop-api/v1/coupons", "/shop-api/v1/credit-authorizations", "/shop-api/v1/credit-authorizations/batch", "/shop-api/v1/credit-authorizations/publication", "/credits/credits/authorize", "/credits/credits/authorize-publication", "/shop-api/v1/pack-orders"]) assert.equal(ask("POST", path), "cut off", path);
+  });
+  it("tells of a call signed for the relay's stand-in that went somewhere else", async () => {
+    const { actor } = await opened(true);
+    const [first, second] = [`0x${"ab".repeat(65)}`, `0x${"cd".repeat(65)}`] as const;
+    // Asked for twice and sent twice, it is one call.
+    actor.wallet.standIn = { signed: [first, first], got: [`0x00${"AB".repeat(64)}1b`, `0x00${"ab".repeat(65)}`] };
+    assert.equal(leaked([actor]), null);
+    actor.wallet.standIn.signed.push(second);
+    assert.equal(leaked([actor]), "A's wallet signed a call that the relay's stand-in never got");
+  });
+  it("tells what its wallet agreed to all the same", async () => {
+    const { actor } = await opened(true);
+    actor.wallet.bound.push({ what: "to buy a new item" });
+    assert.equal(leaked([actor]), "A's wallet agreed to buy a new item");
+  });
+  it("is told from one that sends for real", async () => {
+    const { actor, ask } = await opened(false);
+    assert.deepEqual([actor.wallet.holds, ask("POST", "/transactions")], [false, "sent"]);
+  });
+});
+
+describe("what a window sent", () => {
+  const [mine, theirs, late] = ["1", "2", "3"].map((n) => `0x${n.repeat(64)}` as const) as [`0x${string}`, `0x${string}`, `0x${string}`];
+  it("holds what its wallet and the relay sent, and nothing for a call that the relay says it never sent", async () => {
+    const { actor, relays } = await opened(false);
+    actor.wallet.sent.push(mine);
+    relays().answers(200, { ok: true, txHash: theirs });
+    relays().answers(503, { ok: false, code: "expectation_failed", not_sent: true });
+    relays().answers(429, { ok: false, code: "rate_limited" });
+    relays("/shop-api/v1/trades").answers(200, { ok: true });
+    relays("/transactions", "GET").answers(200, {});
+    assert.deepEqual(await allSent(actor, 1000), [mine, theirs]);
+    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed", notSent: true }, { status: 429, hash: null, code: "rate_limited", notSent: true }]);
+  });
+  it("waits for an answer on its way", async () => {
+    const { actor, relays } = await opened(false);
+    const call = relays();
+    let signed!: () => void;
+    actor.wallet.wanted.push({ asked: { what: "to buy" }, answered: new Promise<void>((done) => (signed = done)) });
+    setTimeout(() => (actor.wallet.sent.push(mine), signed(), call.answers(200, { txHash: late })), 20);
+    assert.deepEqual(await allSent(actor, 5000), [mine, late]);
+  });
+  it("doesn't take another 429 for a call that was never read", async () => {
+    const { actor, relays } = await opened(false);
+    relays().answers(429, { ok: false, code: "quota_reached" });
+    assert.deepEqual(await allSent(actor, 1000), [null]);
+  });
+  it("counts each one that may have gone out and nobody knows", async () => {
+    const { actor, relays } = await opened(false);
+    relays();
+    relays().fails();
+    relays().answers(504);
+    relays().answers(500, { ok: false, code: "unknown" });
+    assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
+    actor.wallet.lost = 1;
+    actor.wallet.wanted.push({ asked: { what: "to buy" }, answered: new Promise(() => {}) });
+    assert.equal((await allSent(actor, 10)).length, 6);
+  });
+  it("holds nothing that a stand-in for the relay got", async () => {
+    const { actor, relays } = await opened(false);
+    actor.wallet.standIn = { signed: [], got: [] };
+    relays().fails();
+    assert.deepEqual([await allSent(actor, 10), actor.relay], [[], []]);
+  });
+});
+
+describe("passLogin", () => {
+  /** A login page that goes back to the Shop when its wallet is chosen, whether it asked the wallet to sign in or not. */
+  const loginPage = (chosen: () => Promise<unknown> = async () => {}) => {
+    const there = { first: () => there, isVisible: async () => true, waitFor: async () => {}, click: chosen };
+    return { waitForURL: async () => {}, waitForLoadState: async () => {}, waitForTimeout: async () => {}, getByTestId: () => there, getByRole: () => there, locator: () => there, url: () => "https://testnet.example.com/shop" };
+  };
+  const see = { shot: async () => {}, screen: async () => {} };
+  it("lets the wallet sign in from the press that chooses it, and only until the login ends", async () => {
+    const { actor } = await opened(true);
+    for (const ends of [async () => {}, () => Promise.reject(new Error("the page went away"))]) {
+      const seen: (boolean | undefined)[] = [];
+      actor.page = { ...loginPage(async () => (seen.push(actor.wallet.signsIn), ends())), waitForURL: async () => void seen.push(actor.wallet.signsIn) } as never;
+      await passLogin(actor, see).catch(() => {});
+      assert.deepEqual([seen.slice(0, 2), actor.wallet.signsIn], [[undefined, true], undefined]);
+    }
+  });
+  it("takes one automatic login on a returning wallet before the Sign in button, with no second press", async () => {
+    const { actor } = await opened(true);
+    const wallet = actor.wallet;
+    await wallet.request({ method: "eth_requestAccounts" });
+    wallet.allows = () => assert.fail("unexpected extra login");
+    const login = () => wallet.request({ method: "personal_sign", params: [stringToHex("Decentraland Login\nEphemeral address"), wallet.address] });
+    let pressed = 0;
+    actor.page = { ...loginPage(async () => { pressed++; }), goto: async () => {
+      await login();
+      await assert.rejects(login(), WalletRefusal);
+    } } as never;
+    let navigating = true;
+    Object.assign(actor.page, {
+      url: () => SITE + (navigating ? "/auth/login" : "/shop"),
+      getByRole: () => ({ first() { return this; }, isVisible: async () => false, waitFor: async () => {} }),
+      waitForTimeout: async () => { navigating = false; },
+    });
+    const notes: string[] = [];
+    const note = (how: string) => { notes.push(how); };
+    await signIn(actor, SITE, 1, { ...see, screen: async () => assert.fail("transient login page") }, true, note);
+    assert.deepEqual(notes, ["signed in automatically while the Shop reopened"]);
+    assert.equal(pressed, 0);
+    assert.equal(wallet.signsIn, undefined);
+    await assert.rejects(login(), WalletRefusal);
+    actor.page = { ...loginPage(), goto: async () => { throw new Error("gone"); } } as never;
+    await assert.rejects(signIn(actor, SITE, 1, see, true, note), /gone/);
+    actor.page = { ...loginPage(), goto: async () => { await assert.rejects(login(), WalletRefusal); } } as never;
+    await signIn(actor, SITE, 1, see, true);
+    const button = { first: () => button, click: async () => { pressed++; }, or: () => button, isVisible: async () => false, waitFor: async () => {} };
+    actor.page = { ...loginPage(login), goto: async () => {}, getByRole: () => button } as never;
+    await signIn(actor, SITE, 1, see, true, note);
+    assert.equal(notes.at(-1), "used the Sign in button");
+    assert.equal(pressed, 1);
+    assert.equal(wallet.signsIn, undefined);
+  });
+  it("waits for a login only until it ends, whether one came or not", async () => {
+    const { actor } = await opened(true);
+    const signs = () => actor.wallet.request({ method: "personal_sign", params: [stringToHex("Decentraland Login\nEphemeral address"), actor.wallet.address] });
+    actor.wallet.allows = () => assert.fail("not expected");
+    actor.page = loginPage() as never;
+    await passLogin(actor, see);
+    await assert.rejects(signs(), WalletRefusal);
+    actor.page = loginPage(() => Promise.reject(new Error("no button"))) as never;
+    await assert.rejects(passLogin(actor, see), /no button/);
+    await assert.rejects(signs(), WalletRefusal);
+    actor.page = loginPage(signs) as never;
+    await passLogin(actor, see);
+    assert.deepEqual(actor.wallet.wanted.map((w) => w.why), ["not expected", "not expected", undefined]);
+  });
+});
+
+describe("the account a wallet is switched to", () => {
+  it("may be asked to sign in once, until it is switched back", async () => {
+    const { actor } = await opened(false);
+    await switchAccount(actor, `0x${"bb".repeat(20)}`);
+    assert.equal(actor.wallet.signsIn, true);
+    await switchAccount(actor);
+    assert.deepEqual([actor.wallet.signsIn, actor.wallet.switchedTo], [undefined, undefined]);
+  });
+  it("may ask for nothing where no sign-in is expected, not even as it hears of the change", async () => {
+    const { actor } = await opened(false);
+    let answered: Promise<unknown> | undefined;
+    actor.page = { evaluate: async () => void (answered = actor.wallet.request({ method: "eth_requestAccounts" }).catch(() => "refused")) } as never;
+    const heard = async (o?: { signsIn: boolean }) => {
+      actor.wallet.wanted.length = 0;
+      await switchAccount(actor, `0x${"bb".repeat(20)}`, o);
+      return [await answered === "refused", actor.wallet.wanted.map((w) => w.asked.what)];
+    };
+    assert.deepEqual(await heard({ signsIn: false }), [true, ["to connect its other account"]]);
+    assert.deepEqual(await heard(), [false, []]);
+  });
+});
+
+describe("the credits that the site gives a page", () => {
+  const answer = { credit: { id: `0x${"AB".repeat(32)}`, amount: "5", expiresAt: 9, signature: "0xCD" }, maxCreditedValue: "7", usdCents: 60 };
+  const body = { items: [{ usdPriceCents: 60, contractAddress: "0xAA", itemId: "1" }] };
+  it("are told to a wallet that sends, whole, and one that can't be read as such", async () => {
+    const { actor, relays } = await opened(false);
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(200, answer);
+    relays("/shop-api/v1/credit-authorizations", "POST", body.items[0]).answers(200, { ok: true });
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(409, { message: "Price changed" });
+    relays("/shop-api/v1/credit-authorizations/cancel", "POST", { salts: [] }).answers(200, { released: 1 });
+    assert.deepEqual(await Promise.all(actor.wallet.credits), [{ salt: `0x${"ab".repeat(32)}`, value: 5n, expires: 9n, signature: "0xcd", most: 7n, cents: 60, items: ["0xaa:1"] }, null]);
+  });
+  it("are of the step that asked for them, whenever the answer comes", async () => {
+    const { actor, relays } = await opened(false);
+    const [before, late] = [actor.wallet.credits, relays("/shop-api/v1/credit-authorizations/batch", "POST", body)];
+    // As the next step begins.
+    actor.wallet.credits = [];
+    const now = relays("/shop-api/v1/credit-authorizations/batch", "POST", body);
+    late.answers(200, answer);
+    assert.deepEqual([before.length, actor.wallet.credits.length], [1, 0]);
+    now.answers(200, { ...answer, usdCents: 70 });
+    assert.deepEqual([before.length, (await Promise.all(actor.wallet.credits)).map((g) => g!.cents)], [1, [70]]);
+  });
+  it("are told while the relay is a stand-in too", async () => {
+    const { actor, relays } = await opened(false);
+    actor.wallet.standIn = { signed: [], got: [] };
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(200, answer);
+    assert.equal(actor.wallet.credits.length, 1);
+  });
+  it("come only from the site itself, to its own page, on the paths that give them", async () => {
+    const { actor, relays } = await opened(false);
+    const path = "/shop-api/v1/credit-authorizations";
+    relays(path, "POST", body, { site: "https://other.example.com" }).answers(200, answer);
+    relays(path, "POST", body, { frame: {} }).answers(200, answer);
+    for (const near of [`/other${path}`, `${path}/publication`, `${path}/`]) relays(near, "POST", body).answers(200, answer);
+    relays(path, "GET").answers(200, answer);
+    assert.deepEqual(actor.wallet.credits, []);
+    relays(path, "POST", body).answers(200, answer);
+    assert.equal(actor.wallet.credits.length, 1);
+  });
+  it("are left to the stand-in where nothing is sent", async () => {
+    const { actor, relays } = await opened(true);
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(200, answer);
+    assert.deepEqual(actor.wallet.credits, []);
+  });
+});
+
+describe("a wallet that locks", () => {
+  it("tells the page that it names no account", async () => {
+    const { actor } = await opened(false);
+    const told: unknown[] = [];
+    actor.page = { evaluate: async (_: unknown, accounts: unknown) => void told.push(accounts) } as never;
+    await lockWallet(actor);
+    assert.deepEqual([actor.wallet.locked, told], [true, [[]]]);
+  });
+});
+
+describe("relayFull", () => {
+  const relay = (...codes: (string | undefined)[]) => codes.map((code) => ({ status: 400, hash: null, ...(code ? { code } : {}) }));
+  it("tells a relay that takes no more calls from one that refuses a call", () => {
+    assert.equal(relayFull([{ name: "A", relay: relay(undefined, "expectation_failed") }]), null);
+    assert.match(relayFull([{ name: "A", relay: relay("expectation_failed") }, { name: "B", relay: relay("quota_reached") }])!, /no more calls from B/);
+    assert.match(relayFull([{ name: "A", relay: relay("relay_budget_spent") }])!, /no more free calls from anybody/);
+  });
+});

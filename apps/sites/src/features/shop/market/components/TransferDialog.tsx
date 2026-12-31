@@ -3,13 +3,14 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace, shop), Apache-2.0.
 // Sending a token to another account, in the purchase modal (Figma `shop-purchase-modal`) with its own steps: the address,
 // the same address to read once more with whose profile it is, the wallet and the network, and how it ended. A transfer
-// that went out, or may have, is never sent again from here.
+// that went out, or may have, is never sent again from here. An email account sends a token on Ethereum from its own
+// address (`useEthereumByEmail`): after the address, that is EthereumTransfer's.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
@@ -17,8 +18,11 @@ import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { isRefusedContract } from "@shop/market/lib/sendIntent";
+import { isSendable } from "@shop/market/lib/sendable";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import {
   DialogBody,
   DialogButton,
@@ -32,25 +36,34 @@ import {
   useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { useEthereumByEmail } from "../ethereum/capability";
+import { useEthereumAfterSignIn } from "../signerAway";
+import { keptTransfer } from "../ethereum/persisted";
+import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { otherChain, readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
-import { useShopProvider } from "./kit";
+import { EthereumTransfer } from "./EthereumTransfer";
+import { SIGN_IN_CHANGED, useShopProvider, useSignsInApp } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { AddressCard, AddressName, BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
 import styles from "./tokenDialog.module.css";
 
-const PROBLEM_TEXT: Record<TransferProblem, string> = {
+const PROBLEM_TEXT: Record<TransferProblem | "decentralandContract", string> = {
   invalidAddress: "That's not a valid address.",
   lost: "That address can't receive items.",
   sameAddress: "That's your own address. Enter a different one.",
   mistyped: "Check this address: one of its characters looks mistyped.",
+  // An email account's transfer on Ethereum only: its signature is refused for these (`isRefusedContract`).
+  decentralandContract: "That address is one of Decentraland's contracts. What you send to it can be lost.",
 };
 
 type Phase =
   | { kind: "address" }
+  /** An email account's transfer on Ethereum, from its own address, to `to`: EthereumTransfer's from here. */
+  | { kind: "ethereum"; to: string }
   | { kind: "review" }
   /** `sent`: the wallet answered, and the network has it. */
   | { kind: "working"; sent: boolean }
@@ -62,8 +75,11 @@ type Phase =
   | { kind: "error"; message: ReactNode }
   | { kind: "done"; txHash: string };
 
-/** How a transfer that threw ended. `sent`, its hash once it went out: unless it reverted it may still complete. `web3`: the wallet can send it itself. */
-function transferFailure(error: unknown, sent: string | null, token: TokenRecord, web3: boolean): Phase {
+/**
+ * How a transfer that threw ended. `sent`, its hash once it went out: unless it reverted it may still complete. `web3`: the
+ * wallet can send it itself. `inApp`: an email account's signer signed it, with no wallet to switch or unlock.
+ */
+function transferFailure(error: unknown, sent: string | null, token: TokenRecord, web3: boolean, inApp: boolean): Phase {
   const txHash = sent ?? (isTxPending(error) ? error.txHash : null);
   if (isTxReverted(error))
     return {
@@ -76,6 +92,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
     };
   if (txHash) return { kind: "pending", txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  if (error instanceof WalletAccountChangedError && inApp) return { kind: "error", message: SIGN_IN_CHANGED };
   if (error instanceof WalletAccountChangedError)
     return {
       kind: "error",
@@ -99,18 +116,22 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
   if (throttle) return { kind: "error", message: throttle };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
-  if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
+  if (declined(error)) return { kind: "error", message: "The request was cancelled. Nothing was sent." };
   if (noFundsForFee(error)) return { kind: "error", message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee. Nothing was sent.` };
-  return { kind: "error", message: friendlyError(error, "Nothing was sent. Try again in a moment.") };
+  return { kind: "error", message: friendlyError(error, "Nothing was sent. Try again in a moment.", { inApp }) };
 }
 
-/** Why this account can't send the token now; null when it can. `sendsItself`: its wallet sends it, so it needs the network. */
-function useTransferBlock(token: TokenRecord, relayed: boolean, sendsItself: boolean): Block | null {
+/**
+ * Why this account can't send the token now; null when it can. `managed`: an email account's signer signs it, once it signs in
+ * again if it is gone. `sendsItself`: its wallet sends it, so it needs the network.
+ * `byEmail`: an email account sends it from its own address, with no wallet to ask for.
+ */
+function useTransferBlock(token: TokenRecord, managed: boolean, sendsItself: boolean, byEmail: boolean): Block | null {
   const navigate = useNavigate();
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const name = <TokenNameText token={token} />;
-  const signer = useSignerBlock({ what: <>Transferring {name}</>, managed: relayed, sendsOn: sendsItself ? token.chainId : null });
+  const signer = useSignerBlock({ what: <>Transferring {name}</>, managed, sendsOn: sendsItself ? token.chainId : null });
   if (!account) return signer;
   if (!owner) return { text: <>You don&apos;t own {name}, so you can&apos;t transfer it.</> };
   if (token.isOnSale)
@@ -122,10 +143,10 @@ function useTransferBlock(token: TokenRecord, relayed: boolean, sendsItself: boo
         </DialogButton>
       ),
     };
-  return signer;
+  return byEmail ? null : signer;
 }
 
-function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions }) {
+function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account, session, host } = useShopWallet();
@@ -134,17 +155,34 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
   const provider = useShopProvider({ managed: relayed });
   // As useShopProvider decides whose wallet signs: an in-app signer sends nothing itself, so it has only the relay.
   const web3 = marketplaceSession(session, host?.web3Usable !== false).kind === "web3";
+  const inApp = useSignsInApp();
   const [to, setTo] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "address" });
+  // Only what the signing guard sends from an email account (`isSendable`): anything else keeps the wallet's way.
+  const sendable = !relayed && token.chainId === landChainId() && isSendable(token.contractAddress, token.chainId);
+  const byEmail = useEthereumByEmail() && sendable;
+  // With its signer gone, it signs in again first.
+  const afterSignIn = useEthereumAfterSignIn() && sendable;
+  // A transfer this browser sent and hasn't seen end, or a NAME's left halfway: the dialog opens on it, once.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !byEmail || !account) return;
+    resumed.current = true;
+    const kept = keptTransfer(account, token, env?.records);
+    if (kept) setPhase((now) => (now.kind === "address" ? { kind: "ethereum", to: kept.to } : now));
+  }, [byEmail, account, token, env]);
   const pays = phase.kind === "pays";
-  const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && !pays);
+  // A wallet's send stays on screen for the account that made it. An email account's transfer on Ethereum doesn't: another
+  // account in the same dialog starts over, with its own records and none of this one's recipient or review, and what this
+  // one sent stays in its records, to come back to it.
+  const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && phase.kind !== "ethereum" && !pays);
   const attempts = useReviewAttempts(moved);
-  const block = useTransferBlock(token, relayed, !relayed || pays);
+  const block = useTransferBlock(token, relayed || afterSignIn, (!relayed && !afterSignIn) || pays, byEmail);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);
   const recipient = to.trim();
-  const problem = recipient ? transferProblem(recipient, account) : null;
+  const problem = !recipient ? null : (transferProblem(recipient, account) ?? (byEmail && isRefusedContract(recipient) ? "decentralandContract" : null));
   const busy = phase.kind === "working";
   useLeaveHold(busy);
   // Read for the review, which waits for it: what it says has to be seen before confirming. Without an answer it goes on.
@@ -179,15 +217,30 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
           setPhase({ kind: "working", sent: true });
         },
       });
-      patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+      patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, chainId: token.chainId, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       // It may have moved from another tab: another try starts from the token as it is now.
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      setPhase(transferFailure(error, sent, token, web3));
+      setPhase(transferFailure(error, sent, token, web3, inApp));
     }
   }
+
+  if (phase.kind === "ethereum")
+    return (
+      <EthereumTransfer
+        token={token}
+        to={phase.to}
+        onBack={() => {
+          setTo(phase.to);
+          setPhase({ kind: "address" });
+        }}
+        onClose={onClose}
+        env={env}
+        block={block}
+      />
+    );
 
   const working = phase.kind === "working" && !phase.sent && web3 ? "Confirm the transfer in your wallet…" : `Sending ${name}…`;
   const fee = !relayed
@@ -201,7 +254,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
       View transaction
     </DialogLinkButton>
   ) : null;
-  const title: Record<Phase["kind"], string> = {
+  const title: Record<Exclude<Phase["kind"], "ethereum">, string> = {
     address: `Transfer ${tokenKind(token)}`,
     review: "Check the address",
     working: `Transfer ${tokenKind(token)}`,
@@ -211,7 +264,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
     error: "Oops! Something went wrong",
     done: "Transfer complete!",
   };
-  const status: Partial<Record<Phase["kind"], string>> = {
+  const status: Partial<Record<Exclude<Phase["kind"], "ethereum">, string>> = {
     working,
     pending: `${network} hasn't confirmed the transfer of ${name} yet.`,
     unknown: `We couldn't tell whether the transfer of ${name} went out.`,
@@ -239,7 +292,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
             className={styles.form}
             onSubmit={(event) => {
               event.preventDefault();
-              if (recipient && !problem) setPhase({ kind: "review" });
+              if (recipient && !problem) setPhase(byEmail ? { kind: "ethereum", to: recipient } : { kind: "review" });
             }}
           >
             <InputWebCreatorTools
@@ -383,10 +436,10 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
 }
 
 /** The transfer of a token, over its page. */
-export function TransferDialog({ contractAddress, tokenId, onClose, wait }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions }) {
+export function TransferDialog({ contractAddress, tokenId, onClose, wait, env }: { contractAddress: string; tokenId: string; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
   return (
     <TokenDialog contractAddress={contractAddress} tokenId={tokenId} title="Transfer" testId="shop-transfer" onClose={onClose}>
-      {(token, { key, keep }) => <Transfer key={key} token={token} keep={keep} onClose={onClose} wait={wait} />}
+      {(token, { key, keep }) => <Transfer key={key} token={token} keep={keep} onClose={onClose} wait={wait} env={env} />}
     </TokenDialog>
   );
 }

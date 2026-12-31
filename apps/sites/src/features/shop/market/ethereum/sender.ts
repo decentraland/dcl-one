@@ -11,8 +11,9 @@
 //     its way, from any confirmation, is refused; one the network never got may be replaced, only at its own nonce, so at
 //     most one of the two can be mined;
 //  4. pins a block no older than the purchase's last mined step and simulates the step there (an estimate that reverts
-//     signs nothing), after checking, before the first step, that the venue would still sell (before every step of a
-//     transfer, and before a NAME's record goes, that the NAME itself would go to its recipient); its gas must fit the step's;
+//     signs nothing), after checking that no step's gas is past its fixed limit on this chain (`gasLimitsAt`) and, before the
+//     first step, that the venue would still sell (before every step of a transfer, and before a NAME's record goes, that the
+//     NAME itself would go to its recipient); its gas must fit the step's;
 //  5. builds the whole type-2 transaction at the account's next nonce, never past a step of its own that the node doesn't
 //     know, signs it through the in-app wallet, and parses the signed bytes back: they must be exactly that transaction,
 //     from the account, or nothing is broadcast. Signing can take a while too: 1 and 2 are checked again right before the
@@ -35,11 +36,12 @@ import { deployedOffChainMarketplaces, ERC20_ABI } from "@shop/market/lib/contra
 import { signedTradeTypedData } from "@shop/market/lib/resaleIntent";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
+import { sellsReported, tokenReported } from "../lib/reported";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import { SignInEndedError, type SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, rivals, venueState, whyItFailed } from "./venue";
+import { ethereumMana, gasLimitsAt, intentPurchaseKey, isUsdPegged, pairedCause, recordRent, recordToken, rentFactsOf, readsStand, rivals, saleFloor, sellsToken, venueState, whyItFailed, type VenueState } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -178,13 +180,18 @@ export function createEthereumSender(deps: SenderDeps) {
       if (mined(step) || !before.every(mined)) throw new SendRefusedError("intent");
 
       // Simulated where every step of the account that was mined shows, whichever node answers.
-      const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
+      const block = await readable(() => headAtLeast(chainId, () => saleFloor(intent.venue.kind, chainId, minedFloor(all, chainId)), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
+      // Every step's gas, by this read of the chain and not by the page's, before any of them: the first is never paid for when
+      // a later one asks for more than it may carry.
+      const limits = await readable(() => gasLimitsAt(intent.venue, chainId, block, deps.sleep));
+      if (intent.fee.gas.buy > limits.buy || (intent.fee.gas.approve ?? 0n) > limits.approve) throw new SendRefusedError("fee");
       // Before the first step: a purchase's own call is simulated below, but a cancel's or an action's can go through even when it is late.
-      // A transfer is read before each of its steps (`transferHolds`).
+      // A transfer, and a purchase of a token somebody owns, are read before each of their steps (`transferHolds`, `stillHolds`).
       if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, block, deps.sleep);
+      else if (sellsToken(intent.venue.kind)) await stillHolds(intent, self, chainId, block, deps.sleep);
       else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel" || intent.venue.kind === "action")) {
-        const state = await venueState(intent.venue, self, chainId, block, deps.sleep);
+        const state = await venueState(intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "over") throw new SendRefusedError("simulation");
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
@@ -194,12 +201,18 @@ export function createEthereumSender(deps: SenderDeps) {
         const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
         if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
       }
+      // The sale this step is for, not only the sale itself: a MANA approval would be paid for one that is then refused.
+      const sale = stepCall(intent, "buy");
+      // No call names the token an offer's approval, or a permission to sell or rent, is for: its venue does.
+      const named = intent.venue.kind === "offer" || intent.venue.kind === "action" ? intent.venue.token : undefined;
+      const reported = named ? await tokenReported({ chainId, contractAddress: named.contract, tokenId: named.tokenId.toString() }) : sale ? await sellsReported({ chainId, ...sale }) : false;
+      if (reported) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep) : venueState(intent.venue, self, chainId, block, deps.sleep));
+        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase)) : venueState(intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase)));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -214,6 +227,11 @@ export function createEthereumSender(deps: SenderDeps) {
       if (!expected || expected.data.toLowerCase() !== tx.data.toLowerCase() || expected.to !== tx.to) throw new SendRefusedError("intent");
       const signable = { chainId, nonce, to: tx.to as Hex, data: tx.data, value: 0n, gas: tx.gas, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas };
 
+      let readAt = block;
+      // A sale read before the newest block seen by now may be over: nothing is signed or sent on it.
+      const stillStands = () => {
+        if (!readsStand(intent.venue.kind, chainId, readAt)) throw new SendRefusedError("unreadable");
+      };
       let raw: Hex;
       try {
         raw = await withDeadline(SIGNER_DEADLINE_MS, async (signal) => {
@@ -223,6 +241,7 @@ export function createEthereumSender(deps: SenderDeps) {
           return signer.signTransaction(signable, () => {
             if (signal.aborted) throw new DeadlineError();
             stillAllowed();
+            stillStands();
           });
         });
       } catch (e) {
@@ -234,22 +253,26 @@ export function createEthereumSender(deps: SenderDeps) {
         throw new SendRefusedError(e instanceof SignInEndedError ? "capability" : "signer");
       }
       const exact = await signedExactly(raw, signable, self);
-      // The token can have changed while the wallet signed (an Estate's parcels, a NAME's record, whose it is): read as it is
-      // now, at a block no older than the one simulated, and the signature is dropped when it no longer holds.
-      if (exact && intent.venue.kind === "transfer") {
-        const now = await readable(() => headAtLeast(chainId, block, deps.sleep));
+      // The token can have changed while the wallet signed (an Estate's parcels, a NAME's record, whose it is), or its seller
+      // can have stopped selling it: read as it is now, at a block no older than the one simulated, and the signature is
+      // dropped when it no longer holds.
+      if (exact && (intent.venue.kind === "transfer" || sellsToken(intent.venue.kind))) {
+        const now = await readable(() => headAtLeast(chainId, () => saleFloor(intent.venue.kind, chainId, block), deps.sleep));
         if (now === null) throw new SendRefusedError("unreadable");
-        await transferHolds(intent, step, self, chainId, now, deps.sleep);
+        readAt = now;
+        if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, now, deps.sleep);
+        else await stillHolds(intent, self, chainId, now, deps.sleep);
       }
       // From here to the broadcast nothing is waited for. A wrong signature is the wallet's only while the attempt still
       // holds, as in the catch.
       stillAllowed();
+      stillStands();
       if (!exact) throw new SendRefusedError("signer");
 
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
       const same = all.find((r) => r.hash === hash);
-      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
+      const record: SendRecord = { purchase, ...recordToken(intent.venue), ...recordRent(intent), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
       const others = all.filter((r) => r !== same);
       try {
         deps.records.write(self, [...others, record]);
@@ -276,6 +299,15 @@ export function createEthereumSender(deps: SenderDeps) {
   };
 }
 
+/** Whether what `intent` is for still holds at `block`, or the refusal that says why not. */
+async function stillHolds({ venue }: EthereumPurchaseIntent, account: string, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<Extract<VenueState, { kind: "live" }>> {
+  const state = await venueState(venue, account, chainId, block, sleep);
+  if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, venue));
+  if (state.kind === "over") throw new SendRefusedError("simulation");
+  if (state.kind === "unknown" || !readsStand(venue.kind, chainId, block)) throw new SendRefusedError("unreadable");
+  return state;
+}
+
 /**
  * Whether a transfer's `step` still holds at `block`, or the refusal that says why not: the token is still the account's, an
  * Estate holds the parcels reviewed, and a NAME's record is its recipient's when the NAME goes after it (`record-moved`
@@ -284,10 +316,7 @@ export function createEthereumSender(deps: SenderDeps) {
  */
 async function transferHolds(intent: EthereumPurchaseIntent, step: SendStep, account: string, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<void> {
   const { venue } = intent;
-  const state = await venueState(venue, account, chainId, block, sleep);
-  if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, venue));
-  if (state.kind === "over") throw new SendRefusedError("simulation");
-  if (state.kind === "unknown") throw new SendRefusedError("unreadable");
+  const state = await stillHolds(intent, account, chainId, block, sleep);
   if (!handsRecord(venue)) return;
   if (step === "buy") {
     if (!state.given) throw new SendRefusedError("simulation", "record-moved");
@@ -305,8 +334,15 @@ async function transferHolds(intent: EthereumPurchaseIntent, step: SendStep, acc
   if (gas > intent.fee.gas.buy) throw new SendRefusedError("fee");
 }
 
-/** Whether the intent's signed trade has run out by now, by the chain's clock: the one part of an intent that stops holding on its own. */
-const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && clock !== null && venue.trade.checks.expiration <= chainTime(clock, now);
+/**
+ * Whether the intent's signed trade or rental listing has run out by now, by the chain's clock: the one part of an intent
+ * that stops holding on its own. Both expirations are in seconds.
+ */
+const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => {
+  if (clock === null) return false;
+  const expiration = venue.kind === "trade" ? venue.trade.checks.expiration : venue.kind === "rent" ? venue.listing.expiration : null;
+  return expiration !== null && expiration <= chainTime(clock, now);
+};
 
 /** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
 async function readable<T>(read: () => Promise<T>): Promise<T> {

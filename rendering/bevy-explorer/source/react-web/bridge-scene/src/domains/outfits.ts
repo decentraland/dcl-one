@@ -4,7 +4,8 @@
 //   save/delete → BevyApi.deployOutfits: the engine signs and deploys the `outfits` entity
 //                 (slots past FREE_SLOTS carry names the player owns now)
 //                 (a guest's saves last until the scene restarts)
-//                 a save only fills an empty slot
+//                 a save only fills an empty slot, with the player's own look: an outfit on preview
+//                 comes off the avatar first
 //                 without a NAME, deleting one of several extra outfits keeps them all
 //                 until the player confirms deleting the whole second row
 //                 a refused single delete → outfits with needsRowConfirmation
@@ -22,7 +23,7 @@
 //           it keeps a previewed look
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
-import { catalystBase, getJson, HttpError } from '../http'
+import { catalystBase, getJson, HttpError, signedBody } from '../http'
 import { readOwnedNames } from './profile'
 import { sendEquipped } from './wearables'
 import { itemUrn } from './urns'
@@ -54,6 +55,8 @@ const MAX_THUMBNAIL_LENGTH = 1024 * 1024
 
 // The catalyst's lambdas lag a deploy, so this session's last known outfits win over a fresh read.
 const known = new Map<string, OutfitsMetadata>()
+// The engine timestamps the entity after the bridge requests deployment, on the same device clock.
+const lastDeployStart = new Map<string, number>()
 
 // One picture per slot, so a save rewrites one image. It is kept with the outfit it shows: another
 // device or explorer can refill the slot, and then the picture counts as missing.
@@ -169,7 +172,12 @@ async function store(
   if (!isGuest) {
     kept = { ...next, namesForExtraSlots: await namesFor(address, next) }
     if (!current()) return null
+    if (kept.namesForExtraSlots.length === 0 && kept.outfits.some((o) => o.slot >= FREE_SLOTS)) {
+      throw new Error('Extra outfits require an owned NAME')
+    }
+    const started = Date.now()
     await BevyApi.deployOutfits(address, toDeploy(kept))
+    lastDeployStart.set(address.toLowerCase(), started)
   }
   known.set(address.toLowerCase(), kept)
   return kept
@@ -204,10 +212,55 @@ async function loadMetadata(address: string, isGuest: boolean): Promise<OutfitsM
   return metadata
 }
 
+type OutfitEntity = { id: string; timestamp: number; metadata: OutfitsData }
+
+// The outfits service filters wearables by ownership and can lag the active content pointer.
+// Reuse our last deploy while it is still active. Otherwise edit only the matching filtered list.
+async function currentMetadata(
+  address: string,
+  shown: OutfitsMetadata
+): Promise<{ metadata: OutfitsMetadata; hiddenShownSlot: boolean }> {
+  const base = await catalystBase()
+  const pointer = address.toLowerCase() + ':outfits'
+  const entities = await signedBody<OutfitEntity[]>(`${base}/content/entities/active`, 'POST', { pointers: [pointer] })
+  if (!Array.isArray(entities) || entities.length > 1) throw new Error('Invalid active outfits response')
+  if (entities.length === 0 && shown.outfits.length === 0) return { metadata: shown, hiddenShownSlot: false }
+  const active = entities[0]
+  if (typeof active?.id !== 'string' || !active.id || !Array.isArray(active.metadata?.outfits)) throw new Error('Missing active outfits')
+  const slots = normalizedMetadata(active.metadata).outfits
+  if (sameSlots(slots, shown.outfits)) return { metadata: shown, hiddenShownSlot: false }
+  // Both reads can agree on a previous entity while this node catches up with the one we wrote to.
+  const started = lastDeployStart.get(address.toLowerCase())
+  if (started != null && (!Number.isFinite(active.timestamp) || active.timestamp <= started)) {
+    throw new Error('Waiting for the last outfit deployment')
+  }
+  const latest = await getJson<OutfitEntity>(`${base}/lambdas/outfits/${address}`)
+  if (latest?.id !== active.id) throw new Error('Waiting for the latest outfits')
+  const filtered = normalizedMetadata(latest.metadata)
+  // Losing the last NAME hides the extra row even on the first read. Keep
+  // those slots visible for explicit deletion instead of silently dropping them.
+  if (filtered.namesForExtraSlots?.length === 0 && !filtered.outfits.some((o) => o.slot >= FREE_SLOTS)) {
+    filtered.outfits.push(...slots.filter((o) => o.slot >= FREE_SLOTS))
+  }
+  // A sold wearable can hide a slot that is still stored. Let the player
+  // see the filtered list before an edit removes that slot from storage.
+  const hiddenShownSlot = shown.outfits.some(({ slot }) =>
+    slots.some((o) => o.slot === slot) && !filtered.outfits.some((o) => o.slot === slot)
+  )
+  return { metadata: filtered, hiddenShownSlot }
+}
+
+function sameSlots(a: OutfitsMetadata['outfits'], b: OutfitsMetadata['outfits']): boolean {
+  return a.length === b.length && a.every(({ slot, outfit }) => b.some((o) => o.slot === slot && sameOutfit(o.outfit, outfit)))
+}
+
 // The outfit's look whatever the key order. Outfits are normalized: opaque colours, a forceRender list.
 function outfitPrint(o: Outfit): string {
-  const color = ({ r, g, b, a }: OutfitColor): number[] => [r, g, b, a]
-  return JSON.stringify([o.bodyShape, color(o.eyes.color), color(o.hair.color), color(o.skin.color), o.wearables, o.forceRender])
+  // Match the engine's f32 colours for comparisons and stored thumbnail keys.
+  const color = ({ r, g, b, a }: OutfitColor): number[] => [r, g, b, a].map(Math.fround)
+  // The filtered list lowercases wearable URNs.
+  const wearables = o.wearables.map((urn) => urn.toLowerCase())
+  return JSON.stringify([o.bodyShape, color(o.eyes.color), color(o.hair.color), color(o.skin.color), wearables, o.forceRender])
 }
 
 function sameOutfit(a: Outfit, b: Outfit): boolean {
@@ -226,10 +279,13 @@ function currentOutfit(look: OutfitLook): Outfit {
   }
 }
 
-// What an outfit changes on the Backpack's look as it was before the first preview: what leaving the
-// Saved Outfits puts back. An equip keeps the previewed look, so it forgets this.
+// What an outfit changes on the Backpack's look as it was before the preview: what leaving the Saved
+// Outfits puts back. Previews that follow one another keep the first one's; a look changed over a
+// preview (a roll) is the player's own, so the next preview takes it. An equip keeps the previewed look, so it forgets this.
 type OutfitLook = Pick<AvatarLook, 'bodyShape' | 'eyes' | 'hair' | 'skin' | 'wearables' | 'forceRender'>
 let beforePreview: OutfitLook | null = null
+// The outfit the last preview put on: while the look still is that one, it is not the player's own.
+let previewed: Outfit | null = null
 // Counts previews and restores: a preview still reading its outfit when a later one, or the restore,
 // arrives puts nothing on.
 let previews = 0
@@ -268,7 +324,7 @@ export function registerOutfits(ctx: Ctx): void {
   const emit = async (
     address: string | null,
     metadata: OutfitsMetadata,
-    result: Pick<OutfitsMessage, 'savedWearables' | 'needsRowConfirmation'> = {}
+    result: Pick<OutfitsMessage, 'failed' | 'savedWearables' | 'needsRowConfirmation'> = {}
   ): Promise<void> => {
     ctx.send({
       kind: 'outfits',
@@ -283,14 +339,22 @@ export function registerOutfits(ctx: Ctx): void {
     me: { userId: string; isGuest: boolean },
     change: { slot: number; action: 'save' | 'delete' },
     current: () => boolean,
-    edit: (metadata: OutfitsMetadata) => OutfitsMetadata
+    edit: (metadata: OutfitsMetadata, shown: OutfitsMetadata) => OutfitsMetadata
   ): Promise<OutfitsMetadata | null> => {
     if (!current()) return null
     let metadata: OutfitsMetadata | undefined
     try {
       metadata = await loadMetadata(me.userId, me.isGuest)
       if (!current()) return null
-      const next = edit(metadata)
+      const shown = metadata
+      if (!me.isGuest) {
+        const latest = await currentMetadata(me.userId, shown)
+        if (!current()) return null
+        metadata = latest.metadata
+        known.set(me.userId.toLowerCase(), metadata)
+        if (latest.hiddenShownSlot) throw new Error('An outfit is no longer available')
+      }
+      const next = edit(metadata, shown)
       return next === metadata ? metadata : await store(me.userId, me.isGuest, next, current)
     } catch (e) {
       if (metadata != null && current()) await emit(me.userId, metadata)
@@ -312,16 +376,17 @@ export function registerOutfits(ctx: Ctx): void {
   ctx.on('getOutfits', async () => {
     const me = getPlayer()
     if (me == null) {
-      await emit(null, EMPTY)
+      await emit(null, EMPTY, { failed: true })
       return
     }
-    // Shown, not kept: a save or delete reads again, and a save never replaces an outfit.
+    // A save or delete checks the active entity again before editing these slots.
     const metadata = await loadMetadata(me.userId, me.isGuest).catch((e: unknown) => {
       console.error('[outfits] read failed', e)
-      return EMPTY
+      // another read may have brought them meanwhile
+      return known.get(me.userId.toLowerCase()) ?? null
     })
     const open = storageOpen()
-    await emit(me.userId, metadata)
+    await emit(me.userId, metadata ?? EMPTY, metadata == null ? { failed: true } : {})
     if (open) return
     // The page asks once: the pictures follow when the storage opens, if it does. A save or delete
     // meanwhile has shown its own.
@@ -330,7 +395,7 @@ export function registerOutfits(ctx: Ctx): void {
     await serially(async () => {
       const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
       if (now == null || account !== accounts) return
-      if (!now.outfits.some((o) => thumbnailOf(me.userId, o.slot, o.outfit) != null)) return
+      if (metadata != null && !now.outfits.some((o) => thumbnailOf(me.userId, o.slot, o.outfit) != null)) return
       await emit(me.userId, now)
     })
   })
@@ -365,18 +430,41 @@ export function registerOutfits(ctx: Ctx): void {
     }
   })
 
-  // Save the current look into the empty `slot`, then re-emit. The page offers only empty slots; one
-  // that holds another outfit by the time the save runs is refused, and the page sees what it holds.
-  // One that already holds this look (a repeated click) is left as it is.
+  // Puts back the look from before the first preview, before anything is awaited: the commitAvatar that
+  // follows a closing Backpack's restore deploys it.
+  const restorePreview = async (): Promise<void> => {
+    previews++
+    if (beforePreview == null) return
+    editLook(beforePreview)
+    beforePreview = null
+    await sendEquipped(ctx)
+  }
+
+  // Save the player's look into the empty `slot`, then re-emit. An outfit on preview is put away first,
+  // so the picture and the saved outfit are the player's own look; a look changed since (a roll) is saved
+  // as it is. The page offers only empty slots; one that holds another outfit by the time the save runs
+  // is refused, and the page sees what it holds. One that already holds this look (a repeated click) is
+  // left as it is.
   ctx.on('saveOutfit', async (msg) => {
     await busy(msg.slot, 'save', async () => {
       const me = getPlayer()
-      const look = currentLook()
-      if (me == null || look == null) return
+      const onShow = currentLook()
+      if (me == null || onShow == null) return
       const current = identity.session(() => getPlayer()?.userId ?? null)
-      const thumbnail = await captureAvatarThumbnail()
+      const previewing = beforePreview != null && previewed != null && sameOutfit(currentOutfit(onShow), previewed)
+      const restored = previewing ? restorePreview() : null
+      const look = currentLook() ?? onShow
+      if (restored != null) {
+        const shown = lookShown()
+        await restored.catch((e: unknown) => console.error('[outfits] refresh equipped wearables', e))
+        await shown
+      }
+      const outfit = currentOutfit(look)
+      const picture = await captureAvatarThumbnail()
+      // Changed meanwhile: the picture may not show the saved look. The tab takes it when it next opens.
+      const now = currentLook()
+      const thumbnail = now != null && sameOutfit(currentOutfit(now), outfit) ? picture : null
       await serially(async () => {
-        const outfit = currentOutfit(look)
         let changed = false
         const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
           const held = metadata.outfits.find((o) => o.slot === msg.slot)
@@ -407,13 +495,16 @@ export function registerOutfits(ctx: Ctx): void {
           msg.slot >= FREE_SLOTS && !me.isGuest ? await readOwnedNames(me.userId).catch(() => undefined) : undefined
         let slots: number[] = []
         let needsRowConfirmation = false
-        const next = await apply(me, { slot: msg.slot, action: 'delete' }, current, (metadata) => {
+        const next = await apply(me, { slot: msg.slot, action: 'delete' }, current, (metadata, shown) => {
           const plan = planOutfitDeletion(metadata.outfits, msg, names)
           if (plan === 'missing') return metadata
           if (plan === 'confirmRow') {
             needsRowConfirmation = true
             return metadata
           }
+          // A confirmation only covers the looks the player saw, including a whole extra row.
+          const removed = (list: OutfitsMetadata) => list.outfits.filter((o) => plan.removed.includes(o.slot))
+          if (!sameSlots(removed(shown), removed(metadata))) throw new Error('Outfits changed before deletion')
           slots = plan.removed
           return { ...metadata, outfits: plan.remaining }
         })
@@ -447,6 +538,7 @@ export function registerOutfits(ctx: Ctx): void {
       const change = lookOf(found)
       editLook(change)
       put = currentOutfit(change)
+      if (action === 'preview') previewed = put
       // Re-emit the equipped set resolved from the outfit's wearables (by urn, independent of the
       // loaded catalog page). Otherwise off-page outfit items never reach the HUD's category slots
       // and the next single-item equip drops them.
@@ -477,7 +569,7 @@ export function registerOutfits(ctx: Ctx): void {
 
   ctx.on('previewOutfit', async (msg) => {
     const look = currentLook()
-    if (beforePreview == null && look != null) {
+    if (look != null && (beforePreview == null || previewed == null || !sameOutfit(currentOutfit(look), previewed))) {
       const { bodyShape, eyes, hair, skin, wearables, forceRender } = look
       beforePreview = { bodyShape, eyes, hair, skin, wearables, forceRender }
     }
@@ -493,13 +585,5 @@ export function registerOutfits(ctx: Ctx): void {
   // The draft is dropped (./avatarDraft): a restore would put it back for the next close to deploy.
   ctx.on('revertAvatar', forgetPreview)
 
-  // The look is put back before anything is awaited: the commitAvatar that follows a closing
-  // Backpack's restore deploys it.
-  ctx.on('restoreOutfitPreview', async () => {
-    previews++
-    if (beforePreview == null) return
-    editLook(beforePreview)
-    beforePreview = null
-    await sendEquipped(ctx)
-  })
+  ctx.on('restoreOutfitPreview', restorePreview)
 }

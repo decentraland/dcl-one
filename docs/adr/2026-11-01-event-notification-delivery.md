@@ -71,7 +71,12 @@ remains in the notification metadata. Titles, descriptions and links are the
 old events service's (`Notifications/index.ts`): the reminder is "Event starts in
 an hour" and links the jump-in site (`JUMP_IN_SITE_URL`), as that service sent it,
 even for an occurrence approved with less than an hour to go (its cursor skipped
-those; this node reminds them once).
+those; this node reminds them once). One difference: the jump-in link leaves out
+`realm` for an event whose `world` is false. That service sent any `server` text
+there, and a client travels to the World a link's `realm` names. The notice's
+metadata carries the event's `world` flag so that a client need not infer it from
+the link. A moderation or community intent queued before its snapshot kept the
+flag has neither change; reminders and starts read the current event on delivery.
 
 All six event notice kinds retain one identity per event, type and recipient.
 Occurrence intents remain scan checkpoints and retain per-occurrence Slack work;

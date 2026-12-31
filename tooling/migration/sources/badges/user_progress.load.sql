@@ -106,6 +106,10 @@ BEGIN
   WHERE r.is_tier
   GROUP BY r.address, r.badge_id, t.tier_id, t.ordinal;
 
+  -- The full dry run looks up the last tier once per wallet and badge.
+  CREATE INDEX ON progress_tier (address, badge_id, ordinal DESC) INCLUDE (tier_id);
+  ANALYZE progress_tier;
+
   INSERT INTO social.user_achieved_tiers (address, badge_id, tier_id, completed_at)
   SELECT address, badge_id, tier_id, completed_at FROM progress_tier
   ON CONFLICT (address, badge_id, tier_id) DO UPDATE

@@ -3,7 +3,7 @@
 // full and never relayed, and never a second one while the first may still land (a late one could restore an allowance a
 // sale has spent since).
 
-import { reviewAttempt } from "@shop/model/review";
+import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +16,8 @@ import { requireContracts } from "../chain/contracts";
 import { createRpcReader, type ChainReader } from "../chain/rpc";
 import { isNoSender } from "../chain/sender";
 import { RefusedBeforeWallet, TxRevertedError } from "../chain/wallet";
-import { createFakeChain, createFakeLocks, createFakeRelay, createFakeWallet } from "../fakes";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { createFakeChain, createFakeLocks, createFakeRelay, createFakeWallet, NOTHING_LOGGED } from "../fakes";
 import {
   AuthorizationKind,
   encodeAuthorizationCall,
@@ -37,6 +38,9 @@ import {
   type DirectGrantLeg,
   type NonceLookup,
 } from "./directGrant";
+
+/** `NOTHING_LOGGED` as a node says it. */
+const RAW = { blockHash: NOTHING_LOGGED.blockHash, transactionIndex: "0x0", logs: [] };
 
 const MANA = 10n ** 18n;
 const BUYER = BOOK.buyer.toLowerCase();
@@ -261,7 +265,7 @@ async function nodeAnswer(chain: ChainReader, chainId: typeof CHAIN.ETHEREUM, me
       return hex(await chain.blockNumber!(chainId));
     case "eth_getTransactionReceipt": {
       const r = await chain.receipt(chainId, first as Hex);
-      return r && { transactionHash: r.transactionHash, status: r.status === "success" ? "0x1" : "0x0", blockNumber: hex(r.blockNumber) };
+      return r && { transactionHash: r.transactionHash, status: r.status === "success" ? "0x1" : "0x0", blockNumber: hex(r.blockNumber), ...RAW };
     }
     case "eth_getTransactionByHash": {
       const tx = await chain.transactionSender!(chainId, first as Hex);
@@ -754,12 +758,12 @@ describe("what the RPC answers", () => {
   });
 
   it.each([
-    ["another transaction's", () => ({ transactionHash: HASH(87), status: "0x1", blockNumber: "0x7" })],
-    ["one with no hash", () => ({ status: "0x1", blockNumber: "0x7" })],
-    ["one with no block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: null })],
-    ["one with an empty block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: "" })],
-    ["one with no status", (hash: string) => ({ transactionHash: hash, blockNumber: "0x7" })],
-    ["one whose status is neither", (hash: string) => ({ transactionHash: hash, status: "0x2", blockNumber: "0x7" })],
+    ["another transaction's", () => ({ transactionHash: HASH(87), status: "0x1", blockNumber: "0x7", ...RAW })],
+    ["one with no hash", () => ({ status: "0x1", blockNumber: "0x7", ...RAW })],
+    ["one with no block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: null, ...RAW })],
+    ["one with an empty block", (hash: string) => ({ transactionHash: hash, status: "0x1", blockNumber: "", ...RAW })],
+    ["one with no status", (hash: string) => ({ transactionHash: hash, blockNumber: "0x7", ...RAW })],
+    ["one whose status is neither", (hash: string) => ({ transactionHash: hash, status: "0x2", blockNumber: "0x7", ...RAW })],
   ])("takes %s receipt for none, waiting and on the next attempt: no purchase goes on and nothing more is sent", async (_name, receipt) => {
     const s = setup({ mines: false, rpc: (method, params) => (method === "eth_getTransactionReceipt" ? receipt(params[0] as string) : undefined) });
     // The first wait reads it: no success, and an outcome it can't know.
@@ -1124,11 +1128,16 @@ describe("a send the page's own guard refuses before the wallet gets it", () => 
     };
   }
 
-  it("holds nothing when it is the guard's own refusal, which goes on as it is: the next try sends", async () => {
+  it.each<[string, Error, string]>([
+    ["the guard's own refusal, which goes on as it is", new RefusedBeforeWallet("Your sign-in changed meanwhile."), "as it is"],
+    ["another error it marks as one, which goes on too", refusedBeforeWallet(new WrongNetworkError(137, 1)), "as it is"],
+    ["a purchase that ended, marked as one: the grant's cancellation", refusedBeforeWallet(new ReviewEndedError()), "The approval was cancelled, so nothing was sent."],
+  ])("holds nothing when it is %s: the next try sends", async (_what, error, thrown) => {
     const s = setup();
-    const refusal = new RefusedBeforeWallet("Your sign-in changed meanwhile.");
-    guardNextSend(s, refusal);
-    await expect(s.grant()).rejects.toBe(refusal);
+    guardNextSend(s, error);
+    const failed = await s.grant().catch((e: unknown) => e);
+    if (thrown === "as it is") expect(failed).toBe(error);
+    else expect(failed).toMatchObject({ name: "GrantCancelledError", message: thrown });
     expect(record()).toBe(null);
     expect(s.wallet.sent).toHaveLength(0);
     await s.grant();
@@ -1138,6 +1147,7 @@ describe("a send the page's own guard refuses before the wallet gets it", () => 
   it.each([
     ["an error that only shares its name", () => Object.assign(new Error("Your sign-in changed meanwhile."), { name: "RefusedBeforeWallet" })],
     ["a 4100 alone", () => Object.assign(new Error("Unauthorized"), { code: 4100 })],
+    ["a review's end the guard didn't mark", () => new ReviewEndedError()],
     ["one nested as another error's cause", () => new Error("The wallet failed.", { cause: new RefusedBeforeWallet("Your sign-in changed meanwhile.") })],
   ])("stays held for %s, which proves nothing", async (_name, error) => {
     const s = setup();

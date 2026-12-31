@@ -1,4 +1,6 @@
 //! Source uses real PostgreSQL for pending-page, visibility and permission facts.
+//! It pages and counts every pending request and then drops the rows of closed or
+//! banning communities; here the page and the total hold only the rows that stay.
 use super::*;
 
 fn replace_seed_facts(value: &mut Value, replacements: &std::collections::HashMap<String, String>) {
@@ -23,7 +25,7 @@ fn replace_seed_facts(value: &mut Value, replacements: &std::collections::HashMa
 }
 
 #[tokio::test]
-async fn raw_request_pages_keep_source_visibility_order_totals_and_friendship_failure_boundary() {
+async fn request_pages_and_totals_hold_the_listed_requests_in_source_order() {
     let _permissions = DATABASE_PERMISSIONS.lock().await;
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
@@ -140,19 +142,39 @@ async fn raw_request_pages_keep_source_visibility_order_totals_and_friendship_fa
             viewer.address
         );
         let (status, body) = hit(&app, Case::new("get", path).signed(&viewer).await).await;
-        assert_eq!(
-            status.as_u16(),
-            case["response"]["status"].as_u64().unwrap() as u16,
-            "{} {version} limit{limit} offset{offset}: {body}",
-            case["phase"]
-        );
-        let mut expected = case["response"]["body"].clone();
+        let listed = fixture["cases"].as_array().unwrap().iter().find(|whole| {
+            whole["phase"] == "healthy"
+                && whole["version"] == case["version"]
+                && (&whole["limit"], &whole["offset"]) == (&json!(3), &json!(1))
+        });
+        let listed = &listed.unwrap()["response"]["body"]["data"]["results"];
+        let listed = listed.as_array().unwrap();
+        let page: Vec<_> = listed
+            .iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        let denied = |table: &str| {
+            let message = format!("permission denied for table {table}");
+            (500, json!({ "message": message }))
+        };
+        let (expected_status, mut expected) = match phase {
+            "community-permission-error" => denied("communities"),
+            "friendship-permission-error" if !page.is_empty() => denied("friendships"),
+            _ => (
+                200,
+                json!({ "data": {
+                    "results": page, "total": listed.len(), "limit": limit,
+                    "page": case["response"]["body"]["data"]["page"].as_i64()
+                        .unwrap_or((offset + limit - 1) / limit + 1),
+                    "pages": (listed.len() as i64 + limit - 1) / limit,
+                }}),
+            ),
+        };
         replace_seed_facts(&mut expected, &replacements);
-        assert_eq!(
-            body, expected,
-            "{} {version} limit{limit} offset{offset}",
-            case["phase"]
-        );
+        let case = format!("{phase} {version} limit{limit} offset{offset}");
+        assert_eq!(status.as_u16(), expected_status, "{case}: {body}");
+        assert_eq!(body, expected, "{case}");
         compared += 1;
     }
     assert_eq!(compared, 36);
