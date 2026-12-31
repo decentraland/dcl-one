@@ -213,6 +213,7 @@ fn accepted_windows_reach_the_inner_observer_even_without_a_shadow() {
         }
         async fn window(
             &self,
+            _: Option<&BlockHeader>,
             _: u64,
             _: u64,
             _: &[LogGroup],

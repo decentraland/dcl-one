@@ -4286,6 +4286,7 @@ pub(super) mod tests {
         }
         async fn window(
             &self,
+            _branch: Option<&BlockHeader>,
             from: u64,
             to: u64,
             groups: &[LogGroup],
@@ -5407,12 +5408,13 @@ pub(super) mod tests {
         }
         async fn window(
             &self,
+            branch: Option<&BlockHeader>,
             from: u64,
             to: u64,
             groups: &[LogGroup],
             chunk: &mut usize,
         ) -> Result<Window, RpcError> {
-            self.chain.window(from, to, groups, chunk).await
+            self.chain.window(branch, from, to, groups, chunk).await
         }
         async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
             self.chain.block_times(logs).await
@@ -5844,12 +5846,13 @@ pub(super) mod tests {
         }
         async fn window(
             &self,
+            branch: Option<&BlockHeader>,
             from: u64,
             to: u64,
             groups: &[LogGroup],
             chunk: &mut usize,
         ) -> Result<Window, RpcError> {
-            self.chain.window(from, to, groups, chunk).await
+            self.chain.window(branch, from, to, groups, chunk).await
         }
         async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
             self.chain.block_times(logs).await

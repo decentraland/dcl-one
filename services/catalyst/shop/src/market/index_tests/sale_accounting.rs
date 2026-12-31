@@ -850,9 +850,10 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
         addresses: vec![CARL.into(), DAVE.into()],
         topics: json!([[sales_index::TOPIC_ISSUE]]),
     }];
-    let budget_error = chain_walk::LogSource::archive_window(&source, s, s, &groups, &mut 1, 1)
-        .await
-        .unwrap_err();
+    let budget_error =
+        chain_walk::LogSource::archive_window(&source, None, s, s, &groups, &mut 1, 1)
+            .await
+            .unwrap_err();
     assert!(matches!(
         budget_error,
         crate::chain_index::rpc::RpcError::Budget { requests: 1, .. }
@@ -871,6 +872,30 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
     .await
     .unwrap();
     assert_eq!(charged, chain_walk::Spent::default());
+    // An empty answer from another branch does not count as a repaired window.
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    let error = sale_history::repair(
+        &db.pool,
+        &source,
+        &sales_index::POLYGON,
+        &owner,
+        Some((tip, &anchor)),
+        150,
+        &mut 100,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(&format!("another block {tip}")),
+        "{error:#}"
+    );
+    assert_eq!(
+        sale_history::pending(&db.pool, &sales_index::POLYGON)
+            .await
+            .unwrap(),
+        Some(s as i64)
+    );
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
     for (expected, calls) in [(Some((s + 10_000) as i64), 0), (None, 5)] {
         let owner = chain_walk::test_owner(&db.pool, &sales_index::POLYGON, &settings).await;
         sale_history::repair(
@@ -2723,6 +2748,11 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
     // Two-block windows: the repaired creations stay out of the book until
     // the last window refolds it.
     let small = state_over(db.pool.clone(), &url, index_settings(20, 2), false);
+    // An empty answer from a node on another branch repairs nothing.
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    assert!(pass(&small, &url, &ix).await.published);
+    assert_eq!(marker().await.unwrap(), (DEPLOYMENT - 1, last as i64));
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
     // A creation the repair cannot decode fails its window, as the forward
     // walk fails, and the marker holds before it: the history is never
     // called complete without that bid.

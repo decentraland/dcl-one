@@ -785,7 +785,16 @@ impl<'a> Backfill<'a> {
         } else {
             None
         };
-        let window = self.source.window(from, to, groups, self.chunk).await?;
+        let window = self
+            .source
+            .window(
+                bracket.as_ref().map(|(_, opening)| opening),
+                from,
+                to,
+                groups,
+                self.chunk,
+            )
+            .await?;
         self.spent.window(&window);
         self.source.lane_read();
         check_coverage(from, to, window.reached, &window.logs)?;

@@ -224,6 +224,10 @@ pub enum RpcError {
     /// The provider explicitly returned a null result for this numbered block.
     #[error("eth_getBlockByNumber {0} returned null")]
     BlockUnavailable(u64),
+    /// The node that read the logs has another block at this height than the
+    /// one the caller trusts ([`Rpc::on_branch`]).
+    #[error("eth_getLogs came from a node with another block {0}")]
+    OtherBranch(u64),
     #[error("rpc transport: {0}")]
     Transport(String),
     #[error("rpc returned an error that carries no usable block range: {0}")]
@@ -362,6 +366,7 @@ pub struct Rpc<'a> {
     timestamp_flights: Option<&'a crate::logs::TimestampFlights>,
     cooldowns: Option<&'a Cooldowns>,
     cost: Option<&'a RpcCost>,
+    branch: Option<&'a BlockHeader>,
 }
 
 impl<'a> Rpc<'a> {
@@ -377,6 +382,7 @@ impl<'a> Rpc<'a> {
             timestamp_flights: None,
             cooldowns: None,
             cost: None,
+            branch: None,
         }
     }
 
@@ -411,6 +417,15 @@ impl<'a> Rpc<'a> {
     /// Charge attempts at handoff, even if the caller drops the future.
     pub fn with_cost(mut self, cost: &'a RpcCost) -> Self {
         self.cost = Some(cost);
+        self
+    }
+
+    /// Take logs only from a node that has this block. Such a node is on the
+    /// block's branch and has every block below it, so `block` must be at or
+    /// above the ranges read. Without one, the node only has to have some
+    /// block at the end of the range.
+    pub fn on_branch(mut self, block: Option<&'a BlockHeader>) -> Self {
+        self.branch = block;
         self
     }
 
@@ -550,18 +565,25 @@ impl<'a> Rpc<'a> {
     ///
     /// An endpoint is often several nodes, and one that has not reached
     /// `upper` answers with the logs it has and no error. One node answers a
-    /// batch, so the header of `upper` in the same batch shows that the node
-    /// had the whole range. Logs without that header are never accepted.
+    /// batch, so a header in the same batch shows what that node had: the
+    /// caller's block ([`Self::on_branch`]), or else any block at `upper`.
+    /// Logs without that header, or with another hash, are never accepted.
     async fn logs_with_end(&self, filter: Value, upper: u64) -> Result<Value, RpcError> {
         const METHOD: &str = "eth_getLogs";
         let is_refusal = |reply: &Value| reply.get("error").is_some_and(|e| !e.is_null());
+        let last = self.branch.map_or(upper, |block| block.number);
+        if last < upper {
+            return Err(RpcError::Rpc(format!(
+                "block {last} says nothing about logs through {upper}"
+            )));
+        }
         // The header goes first: a node runs a batch in order, so it had the
         // block before it searched the logs, not only after.
         let batch = [
             crate::http::jsonrpc::request(
                 2,
                 "eth_getBlockByNumber",
-                json!([format!("0x{upper:x}"), false]),
+                json!([format!("0x{last:x}"), false]),
             ),
             crate::http::jsonrpc::request(1, METHOD, json!([filter])),
         ];
@@ -629,22 +651,31 @@ impl<'a> Rpc<'a> {
         if let Some(malformed) = malformed {
             return Err(RpcError::Malformed(malformed.into()));
         }
+        let mut end = end.unwrap_or_default();
+        let end_refused = is_refusal(&end);
+        // Checked for refused logs too: a node can refuse a range past its head.
+        if !end_refused && end.get("result") == Some(&Value::Null) {
+            self.record_refusal("log_end");
+            return Err(RpcError::BlockUnavailable(last));
+        }
         if answered {
-            let mut end = end.unwrap_or_default();
-            if is_refusal(&end) {
+            if end_refused {
                 // A limit on the whole batch can fall on the header. It is
                 // the read's refusal, so a narrower range is asked next.
                 end["result"] = Value::Null;
                 return Ok(end);
             }
-            if end.get("result") == Some(&Value::Null) {
-                self.record_refusal("log_end");
-                return Err(RpcError::BlockUnavailable(upper));
-            }
-            if numbered_header(&end["result"], upper).is_none() {
+            let Some(end) = numbered_header(&end["result"], last) else {
                 return Err(RpcError::Malformed(format!(
-                    "eth_getLogs came without the header of block {upper}"
+                    "eth_getLogs came without the header of block {last}"
                 )));
+            };
+            if self
+                .branch
+                .is_some_and(|block| !block.hash.eq_ignore_ascii_case(&end.hash))
+            {
+                self.record_refusal("log_branch");
+                return Err(RpcError::OtherBranch(last));
             }
         }
         Ok(logs)
@@ -1060,7 +1091,7 @@ fn read_logs(result: Value) -> Result<Vec<RpcLog>, RpcError> {
 }
 
 /// Numbered reads require the same witness whether sent alone or in a batch.
-fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
+pub fn numbered_header(block: &Value, number: u64) -> Option<BlockHeader> {
     let quantity = |key: &str| {
         let digits = block[key].as_str()?.strip_prefix("0x")?;
         if digits.starts_with(['+', '-']) {

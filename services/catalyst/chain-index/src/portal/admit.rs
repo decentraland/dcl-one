@@ -645,6 +645,7 @@ impl<S: LogSource> AdmittedPortal<'_, S> {
     async fn whole_from_rpc(
         &self,
         net: &'static str,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
@@ -660,7 +661,7 @@ impl<S: LogSource> AdmittedPortal<'_, S> {
                 sent: &whole,
             };
             self.inner
-                .window_counted(from, to, groups, chunk, &whole)
+                .window_counted(branch, from, to, groups, chunk, &whole)
                 .await?
         };
         let whole = whole.load(Ordering::SeqCst);
@@ -698,13 +699,14 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
 
     async fn window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
         chunk: &mut usize,
     ) -> Result<Window, RpcError> {
         let Some(admission) = self.admission else {
-            return self.inner.window(from, to, groups, chunk).await;
+            return self.inner.window(branch, from, to, groups, chunk).await;
         };
         let net = admission.net;
         let logical = requests_for(groups, *chunk);
@@ -712,13 +714,31 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
         if verified != Some(admission.reader.chain()) {
             record(net, Outcome::OtherChain);
             return self
-                .whole_from_rpc(net, from, to, groups, chunk, logical, Sent::default())
+                .whole_from_rpc(
+                    net,
+                    branch,
+                    from,
+                    to,
+                    groups,
+                    chunk,
+                    logical,
+                    Sent::default(),
+                )
                 .await;
         }
         let Some(ticket) = admission.enter() else {
             record(net, Outcome::Cooling);
             return self
-                .whole_from_rpc(net, from, to, groups, chunk, logical, Sent::default())
+                .whole_from_rpc(
+                    net,
+                    branch,
+                    from,
+                    to,
+                    groups,
+                    chunk,
+                    logical,
+                    Sent::default(),
+                )
                 .await;
         };
         let reader = admission.reader.with_own_sends();
@@ -763,7 +783,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
                 drop(ticket);
                 record(net, outcome);
                 return self
-                    .whole_from_rpc(net, from, to, groups, chunk, logical, sent)
+                    .whole_from_rpc(net, branch, from, to, groups, chunk, logical, sent)
                     .await;
             }
         };
@@ -780,7 +800,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
                     sent: &split,
                 };
                 self.inner
-                    .window_counted(from, reached, &plan.rpc_groups, chunk, &split)
+                    .window_counted(branch, from, reached, &plan.rpc_groups, chunk, &split)
                     .await?
             };
             sent.logs = split.load(Ordering::SeqCst);
@@ -834,7 +854,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
             drop(ticket);
             record(net, outcome);
             return self
-                .whole_from_rpc(net, from, to, groups, chunk, logical, sent)
+                .whole_from_rpc(net, branch, from, to, groups, chunk, logical, sent)
                 .await;
         }
         admission.settle(plan.outcome, &ticket);
@@ -855,6 +875,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
 
     async fn archive_window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
@@ -862,7 +883,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
         budget: usize,
     ) -> Result<Window, RpcError> {
         self.inner
-            .archive_window(from, to, groups, chunk, budget)
+            .archive_window(branch, from, to, groups, chunk, budget)
             .await
     }
 

@@ -273,6 +273,8 @@ struct FakeRpc {
     caps: Mutex<VecDeque<u64>>,
     fail_windows: AtomicBool,
     calls: Mutex<Vec<Call>>,
+    /// The block each window had to find on its node.
+    branches: Mutex<Vec<Option<u64>>>,
 }
 
 fn rpc_log(block: u64, index: u64, address: &str, topics: &[&str]) -> RpcLog {
@@ -348,6 +350,7 @@ impl LogSource for &FakeRpc {
     }
     async fn window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
@@ -358,6 +361,10 @@ impl LogSource for &FakeRpc {
             .lock()
             .unwrap()
             .push(Call::Window(from, to, addresses));
+        self.branches
+            .lock()
+            .unwrap()
+            .push(branch.map(|block| block.number));
         if self.fail_windows.load(Ordering::SeqCst) {
             return Err(RpcError::Rpc("down".into()));
         }
@@ -423,7 +430,7 @@ fn admission_within(origin: &str, rps: f64, cooldown: Duration, deadline: Durati
 async fn window_of(rpc: &FakeRpc, adm: &Admission, groups: &[LogGroup]) -> Window {
     verified(rpc, adm)
         .await
-        .window(100, 200, groups, &mut 1_000)
+        .window(None, 100, 200, groups, &mut 1_000)
         .await
         .unwrap()
 }
@@ -447,7 +454,7 @@ async fn a_covered_window_reads_its_logs_from_the_portal_and_one_anchor_from_the
     let source = verified(&rpc, &adm).await;
     let mut chunk = 1_000;
     let w = source
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut chunk)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut chunk)
         .await
         .unwrap();
     assert_eq!(w.reached, 150, "clamped to the answer's finalized block");
@@ -483,7 +490,7 @@ async fn the_durable_anchor_not_the_page_upper_binds_the_lake_to_the_rpc() {
         let source = verified(&rpc, &adm).await;
         let mut chunk = 1_000;
         let w = source
-            .window(100, 200, &[group(&[A], json!([T0]))], &mut chunk)
+            .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut chunk)
             .await
             .unwrap();
         assert_eq!(
@@ -513,7 +520,7 @@ async fn the_anchor_read_falls_inside_the_deadline_including_on_readmission() {
     let started = std::time::Instant::now();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert!(started.elapsed() < DEADLINE * 3, "{:?}", started.elapsed());
@@ -537,7 +544,7 @@ async fn the_anchor_read_falls_inside_the_deadline_including_on_readmission() {
     let started = std::time::Instant::now();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert!(started.elapsed() < DEADLINE * 3, "{:?}", started.elapsed());
@@ -587,7 +594,7 @@ async fn a_revision_change_on_the_second_batch_admits_the_window_again() {
     ];
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &groups, &mut 1_000)
+        .window(None, 100, 200, &groups, &mut 1_000)
         .await
         .unwrap();
     assert_eq!(w.reached, 140, "the new answer's finalized block");
@@ -595,6 +602,38 @@ async fn a_revision_change_on_the_second_batch_admits_the_window_again() {
     assert_eq!(rpc.headers(), [150, 140], "each revision's own anchor");
     assert_eq!(rpc.windows(), [Call::Window(100, 140, vec![X.into()])]);
     assert_eq!(portal.page_count(), 4, "two batches, then two again");
+}
+
+/// The walk's block goes with every log read left to the RPC: a window with
+/// no portal, one the portal refuses, and the groups it does not cover.
+#[tokio::test]
+async fn the_walks_block_reaches_every_rpc_read_of_a_window() {
+    let (_portal, origin) = lake_at(Lake::new(R1, 150, &[(A, 0)])).await;
+    let adm = admission(&origin, 1_000.0, COOLDOWN);
+    let rpc = FakeRpc::default();
+    let opening = (&rpc).header(200).await.unwrap().value;
+    let mut read = 0;
+    for (portal, addresses, from_rpc) in [
+        (None, &[A][..], Call::Window(100, 200, vec![A.into()])),
+        (Some(&adm), &[X], Call::Window(100, 200, vec![X.into()])),
+        (Some(&adm), &[A, X], Call::Window(100, 150, vec![X.into()])),
+    ] {
+        let source = AdmittedPortal::new(&rpc, portal);
+        source.chain_id().await.unwrap();
+        source
+            .window(
+                Some(&opening),
+                100,
+                200,
+                &[group(addresses, json!([T0]))],
+                &mut 1_000,
+            )
+            .await
+            .unwrap();
+        read += 1;
+        assert_eq!(rpc.windows().last(), Some(&from_rpc));
+        assert_eq!(*rpc.branches.lock().unwrap(), vec![Some(200); read]);
+    }
 }
 
 /// The portal reaches 120 with a log at 115; the RPC, for the address not
@@ -612,9 +651,15 @@ async fn a_window_reaches_the_lower_end_and_the_next_one_delivers_the_rest_once(
     };
     let source = verified(&rpc, &adm).await;
     let groups = [group(&[A, X], json!([T0]))];
-    let w = source.window(100, 200, &groups, &mut 1_000).await.unwrap();
+    let w = source
+        .window(None, 100, 200, &groups, &mut 1_000)
+        .await
+        .unwrap();
     assert_eq!((w.reached, positions(&w)), (110, vec![]));
-    let w = source.window(111, 200, &groups, &mut 1_000).await.unwrap();
+    let w = source
+        .window(None, 111, 200, &groups, &mut 1_000)
+        .await
+        .unwrap();
     assert_eq!((w.reached, positions(&w)), (120, vec![(115, 0)]));
     assert_eq!(
         rpc.windows(),
@@ -636,7 +681,7 @@ async fn pages_naming_another_revision_twice_read_the_window_from_the_rpc() {
     };
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert_eq!(
@@ -661,7 +706,7 @@ async fn a_log_the_filters_do_not_keep_is_drift_and_an_arity_only_log_is_dropped
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert_eq!((w.reached, positions(&w)), (200, vec![]));
@@ -677,7 +722,13 @@ async fn a_log_the_filters_do_not_keep_is_drift_and_an_arity_only_log_is_dropped
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0, null]))], &mut 1_000)
+        .window(
+            None,
+            100,
+            200,
+            &[group(&[A], json!([T0, null]))],
+            &mut 1_000,
+        )
         .await
         .unwrap();
     assert_eq!((w.reached, positions(&w)), (150, vec![(116, 0)]));
@@ -693,7 +744,7 @@ async fn an_rpc_failure_after_a_portal_failure_fails_the_window() {
     rpc.fail_windows.store(true, Ordering::SeqCst);
     let r = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await;
     assert!(r.is_err());
 }
@@ -710,7 +761,7 @@ async fn a_stalled_coverage_read_ends_at_the_deadline_and_the_rpc_window_advance
     let started = std::time::Instant::now();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert!(started.elapsed() < DEADLINE * 3, "{:?}", started.elapsed());
@@ -730,7 +781,7 @@ async fn a_held_limiter_with_concurrent_walks_falls_back_within_the_deadline() {
     let read = || async {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+            .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
             .await
             .unwrap()
     };
@@ -755,7 +806,7 @@ async fn three_failures_cool_the_portal_and_one_probe_runs_after() {
     let read = || async {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &groups, &mut 1_000)
+            .window(None, 100, 200, &groups, &mut 1_000)
             .await
             .unwrap()
     };
@@ -777,7 +828,7 @@ async fn three_failures_cool_the_portal_and_one_probe_runs_after() {
     let probing = async {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &groups, &mut 1_000)
+            .window(None, 100, 200, &groups, &mut 1_000)
             .await
     };
     let concurrent = async {
@@ -830,7 +881,7 @@ async fn coverage_answers_that_name_another_chain_or_dataset_or_fail_read_from_t
         let rpc = FakeRpc::default();
         let w = verified(&rpc, &adm)
             .await
-            .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+            .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
             .await
             .unwrap();
         assert_eq!(w.reached, 200);
@@ -848,7 +899,7 @@ async fn a_split_window_charges_what_its_filters_cost_as_rpc_logs() {
     let mut chunk = 1;
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
+        .window(None, 100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
         .await
         .unwrap();
     assert_eq!(rpc.windows(), [Call::Window(100, 150, vec![X.into()])]);
@@ -861,7 +912,7 @@ async fn a_split_window_charges_what_its_filters_cost_as_rpc_logs() {
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
         .await
-        .window(120, 200, &[group(&[A, X], json!([T0]))], &mut 1)
+        .window(None, 120, 200, &[group(&[A, X], json!([T0]))], &mut 1)
         .await
         .unwrap();
     assert!(rpc.windows().is_empty());
@@ -872,7 +923,7 @@ async fn a_split_window_charges_what_its_filters_cost_as_rpc_logs() {
 async fn without_an_admission_it_is_the_rpc() {
     let rpc = FakeRpc::default();
     let w = AdmittedPortal::new(&rpc, None)
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert_eq!((w.reached, w.requests, w.charge), (200, 1, 1));
@@ -888,7 +939,7 @@ async fn a_window_above_the_coverage_is_read_from_the_rpc() {
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
         .await
-        .window(151, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 151, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert_eq!(w.reached, 200);
@@ -907,7 +958,7 @@ async fn a_cooling_origin_sends_windows_straight_to_the_rpc() {
     let read = || async {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+            .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
             .await
             .unwrap()
     };
@@ -939,14 +990,14 @@ async fn a_walk_on_another_chain_reads_everything_from_the_rpc() {
     for _ in 0..4 {
         let w = verified(&amoy, &adm)
             .await
-            .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+            .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
             .await
             .unwrap();
         assert_eq!(w.reached, 200);
     }
     let unread = FakeRpc::default();
     let w = AdmittedPortal::new(&unread, Some(&adm))
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert_eq!((w.reached, w.requests), (200, 1));
@@ -961,7 +1012,7 @@ async fn a_walk_on_another_chain_reads_everything_from_the_rpc() {
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+        .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
         .await
         .unwrap();
     assert_eq!((w.reached, positions(&w)), (150, vec![(115, 0)]));
@@ -1002,7 +1053,7 @@ async fn one_block_with_two_times_reads_the_window_from_the_rpc() {
     ];
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &groups, &mut 1_000)
+        .window(None, 100, 200, &groups, &mut 1_000)
         .await
         .unwrap();
     assert_eq!(portal.page_count(), 2);
@@ -1031,7 +1082,7 @@ async fn a_success_older_than_the_cooling_does_not_end_it() {
     let older = async {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &groups, &mut 1_000)
+            .window(None, 100, 200, &groups, &mut 1_000)
             .await
             .unwrap()
     };
@@ -1042,7 +1093,7 @@ async fn a_success_older_than_the_cooling_does_not_end_it() {
         // An anchor on another hash cools the portal at once.
         let w = verified(&forked, &adm)
             .await
-            .window(100, 200, &groups, &mut 1_000)
+            .window(None, 100, 200, &groups, &mut 1_000)
             .await
             .unwrap();
         gate.add_permits(10);
@@ -1054,7 +1105,7 @@ async fn a_success_older_than_the_cooling_does_not_end_it() {
     let seen = portal.seen.lock().unwrap().len();
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &groups, &mut 1_000)
+        .window(None, 100, 200, &groups, &mut 1_000)
         .await
         .unwrap();
     assert_eq!(w.reached, 200, "still cooling");
@@ -1077,7 +1128,7 @@ async fn a_probe_that_reads_no_page_leaves_the_cooling() {
         async move {
             verified(rpc, adm)
                 .await
-                .window(from, 200, groups, &mut 1_000)
+                .window(None, from, 200, groups, &mut 1_000)
                 .await
                 .unwrap()
         }
@@ -1112,7 +1163,7 @@ async fn an_origin_hold_ends_with_one_probe() {
     let read = || async {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &groups, &mut 1_000)
+            .window(None, 100, 200, &groups, &mut 1_000)
             .await
             .unwrap()
     };
@@ -1158,7 +1209,7 @@ async fn a_duplicate_charges_the_discarded_split_and_counts_once() {
     let groups = [group(&[A, X], json!([T0]))];
     let w = verified(&rpc, &adm)
         .await
-        .window(100, 200, &groups, &mut 1)
+        .window(None, 100, 200, &groups, &mut 1)
         .await
         .unwrap();
     assert_eq!(
@@ -1177,14 +1228,14 @@ async fn a_duplicate_charges_the_discarded_split_and_counts_once() {
     for _ in 0..2 {
         verified(&rpc, &adm)
             .await
-            .window(100, 200, &groups, &mut 1)
+            .window(None, 100, 200, &groups, &mut 1)
             .await
             .unwrap();
     }
     let seen = portal.seen.lock().unwrap().len();
     verified(&rpc, &adm)
         .await
-        .window(100, 200, &groups, &mut 1)
+        .window(None, 100, 200, &groups, &mut 1)
         .await
         .unwrap();
     assert_eq!(
@@ -1267,7 +1318,7 @@ async fn a_block_the_two_sources_disagree_on_reads_the_window_from_the_rpc() {
         };
         let w = verified(&rpc, &adm)
             .await
-            .window(100, 200, &[group(&[A, X], json!([T0]))], &mut 1)
+            .window(None, 100, 200, &[group(&[A, X], json!([T0]))], &mut 1)
             .await
             .unwrap();
         assert_eq!(
@@ -1867,9 +1918,9 @@ async fn second_group_deadline(archive: bool) -> RpcError {
     tokio::time::pause();
     // Keep the clock under the server's control while loopback I/O is pending.
     let mut read = if archive {
-        source.archive_window(100, 10_099, &groups, &mut chunk, 8)
+        source.archive_window(None, 100, 10_099, &groups, &mut chunk, 8)
     } else {
-        source.window(100, 10_099, &groups, &mut chunk)
+        source.window(None, 100, 10_099, &groups, &mut chunk)
     };
     tokio::select! {
         result = &mut read => panic!("read ended before the stall: {result:?}"),
@@ -1903,7 +1954,7 @@ async fn a_slow_archive_read_keeps_its_narrowed_range_for_the_next_pass() {
     let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
     let groups = [group(&[A], json!([T0])), group(&[B], json!([T1]))];
     let window = source
-        .archive_window(100, upper, &groups, &mut 1000, 8)
+        .archive_window(None, 100, upper, &groups, &mut 1000, 8)
         .await
         .unwrap();
     assert_eq!((window.reached, window.requests), (2599, 2));
@@ -2078,7 +2129,7 @@ async fn a_throttled_address_filter_is_not_split() {
     let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
     let mut chunk = 2;
     let read = source
-        .window(100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
+        .window(None, 100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
         .await;
     assert!(read.is_err());
     assert_eq!((seen.load(Ordering::SeqCst), chunk), (1, 2));
@@ -2149,7 +2200,13 @@ async fn a_window_rejects_malformed_positions_and_accepts_the_highest_block() {
         .await;
         let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
         let read = source
-            .window(100, i64::MAX as u64, &[group(&[A], json!([T0]))], &mut 1)
+            .window(
+                None,
+                100,
+                i64::MAX as u64,
+                &[group(&[A], json!([T0]))],
+                &mut 1,
+            )
             .await;
         assert_eq!(seen.load(Ordering::SeqCst), 1);
         match read {
@@ -2218,7 +2275,7 @@ async fn an_rpc_window_counts_every_request_it_sent() {
     let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
     let mut chunk = 2;
     let w = source
-        .window(100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
+        .window(None, 100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
         .await
         .unwrap();
     // The refusal drops the narrowed range: each address is read over the
@@ -2366,7 +2423,7 @@ fn a_failed_rpc_read_counts_the_requests_it_sent() {
             );
             source.chain_id().await.unwrap();
             let r = source
-                .window(100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
+                .window(None, 100, 200, &[group(&[A], json!([T0]))], &mut 1_000)
                 .await;
             assert!(r.is_err(), "the second log request got a 500");
             assert_eq!(
@@ -2419,7 +2476,7 @@ fn a_dropped_rpc_read_counts_the_request_it_sent() {
             );
             let groups = [group(&[A], json!([T0]))];
             let mut chunk = 1_000;
-            let window = source.window(100, 200, &groups, &mut chunk);
+            let window = source.window(None, 100, 200, &groups, &mut chunk);
             tokio::pin!(window);
             let received = async {
                 while seen.load(Ordering::SeqCst) < 1 {
@@ -2584,7 +2641,10 @@ async fn a_window_above_an_old_answer_reads_it_again() {
         let rpc = FakeRpc::default();
         let source = verified(&rpc, &adm).await;
         let groups = [group(&[A], json!([T0]))];
-        let w = source.window(100, 200, &groups, &mut 1_000).await.unwrap();
+        let w = source
+            .window(None, 100, 200, &groups, &mut 1_000)
+            .await
+            .unwrap();
         assert_eq!(w.reached, 150);
         // The lake finalizes further.
         *portal.lake.lock().unwrap() = Some(
@@ -2592,7 +2652,10 @@ async fn a_window_above_an_old_answer_reads_it_again() {
                 .log(115, 0, A, &[T0])
                 .log(200, 0, A, &[T0]),
         );
-        let w = source.window(151, 300, &groups, &mut 1_000).await.unwrap();
+        let w = source
+            .window(None, 151, 300, &groups, &mut 1_000)
+            .await
+            .unwrap();
         if follows {
             assert_eq!((w.reached, positions(&w)), (300, vec![(200, 0)]));
             assert_eq!(contracts(&portal), 2);

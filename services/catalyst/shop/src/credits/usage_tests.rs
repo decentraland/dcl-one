@@ -46,6 +46,8 @@ struct ChainStub {
     /// The highest block the answering node has: it leaves out later logs
     /// and gives no error.
     behind: Option<u64>,
+    /// The answering node is on another branch, which holds no log.
+    strays: bool,
     get_logs: usize,
     /// The `address` and `topics` of the last `eth_getLogs`.
     last_filter: Option<(Value, Value)>,
@@ -62,13 +64,16 @@ async fn chain_rpc(
         None => (req, None),
     };
     let mut c = chain.lock().unwrap();
-    let t_base = c.t_base;
+    let (t_base, strays) = (c.t_base, c.strays);
     let respond = |answer: Value| {
         axum::Json(match logs_end {
             Some(end) => crate::chain_index::rpc::log_batch_answer(
                 Some(BlockHeader {
                     number: end,
-                    hash: format!("0x{end:064x}"),
+                    hash: match strays {
+                        true => format!("0x57{end:062x}"),
+                        false => format!("0x{end:064x}"),
+                    },
                     timestamp: t_base + 2 * end as i64,
                 }),
                 answer,
@@ -107,7 +112,8 @@ async fn chain_rpc(
             json!(
                 c.logs
                     .iter()
-                    .filter(|l| addresses.contains(&l["address"])
+                    .filter(|l| !strays
+                        && addresses.contains(&l["address"])
                         && topics.contains(&l["topics"][0])
                         && c.behind.is_none_or(|has| parse(&l["blockNumber"]) <= has)
                         && (from..=to).contains(&parse(&l["blockNumber"])))
@@ -469,6 +475,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             ),
         ],
         behind: None,
+        strays: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1358,6 +1365,7 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
             10u128.pow(19),
         )],
         behind: None,
+        strays: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1477,6 +1485,7 @@ async fn used_credits_index(
             })
             .collect(),
         behind: None,
+        strays: false,
         get_logs: 0,
         last_filter: None,
     }));
@@ -1600,6 +1609,43 @@ async fn a_use_left_out_by_a_node_that_is_behind_is_debited_by_the_next_pass() {
         (0, 0, 2_000)
     );
     assert_eq!(chain.lock().unwrap().get_logs, asked + 1);
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
+    db.drop().await;
+}
+
+/// An empty answer from a node on another branch fails the pass before the
+/// cursor moves. A finalized block below the cursor, from a node that is
+/// behind, fails nothing.
+#[tokio::test]
+async fn logs_come_only_from_a_node_with_the_finalized_block() {
+    let Some(db) = OwnDatabase::create("usage_branch").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "100").await;
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
+    let contract = format!("0x{}", &uuid::Uuid::new_v4().simple().to_string()[..32]) + "00000000";
+    let mana = 10u128.pow(19);
+    let log = credit_used_log(&contract, 1_950, 0, &wallet.address, &pledge, mana, mana);
+    let (index, chain) = stub_index(&pool, 137, &contract, vec![log]).await;
+    chain.lock().unwrap().strays = true;
+    let error = index.run_pass(None, true).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("another block 1990"),
+        "{error:#}"
+    );
+    let cursor = super::usage::cursor(&pool, 137).await.unwrap().unwrap();
+    assert!(cursor.last_block < 1_950, "{cursor:?}");
+
+    chain.lock().unwrap().strays = false;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published && out.consumed == 1, "{out:?}");
+    chain.lock().unwrap().finalized = 1_980;
+    let out = index.run_pass(None, true).await.unwrap();
+    assert_eq!((out.indexed_to, out.usages_written), (1_990, 0), "{out:?}");
     assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
     db.drop().await;
 }
@@ -2274,6 +2320,7 @@ async fn stub_index(
         t_base: chrono::Utc::now().timestamp() - 20_000,
         logs,
         behind: None,
+        strays: false,
         get_logs: 0,
         last_filter: None,
     }));

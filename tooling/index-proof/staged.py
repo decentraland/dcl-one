@@ -54,7 +54,7 @@ def lean():
              '!= position.0) { evidence = BlockEvidence::default(); }',
              'evidence.observe(position.0, log.block_hash.as_deref(), timestamp)?;')
     sequence(rust(RUNTIME / 'walker.rs'), 'before.number == to',
-             'check_coverage(from, to, window.reached, &window.logs)?',
+             '.window(Some(&before), from, to, groups, chunk)', 'check_coverage(from, to, window.reached, &window.logs)?',
              'let reached = if window.reached == to { None } else {',
              'header.value.number == window.reached', 'before.same_block(&after.value)',
              'let header = reached.unwrap_or(after.value);', 'check_end_evidence(&window.logs, &times.value, &header)?', 'Ok(VerifiedWindow',
@@ -144,6 +144,18 @@ def verified_reads():
              'let predecessor = async {', 'read.value.number == number',
              'tokio::try_join!(biased; prefix, predecessor)?;', 'let after = source.header(to).await?;',
              'before.same_block(&after.value)', 'check_end_evidence(')
+    sequence(rust(RUNTIME.parent / 'rpc.rs'), 'let last = self.branch.map_or(upper, |block| block.number);',
+             'if last < upper {', 'let batch = [',
+             '"eth_getBlockByNumber", json!([format!("0x{last:x}"), false]),',
+             'crate::http::jsonrpc::request(1, METHOD, json!([filter])),',
+             'return Err(RpcError::BlockUnavailable(last));',
+             'let Some(end) = numbered_header(&end["result"], last) else {',
+             '.is_some_and(|block| !block.hash.eq_ignore_ascii_case(&end.hash))',
+             'return Err(RpcError::OtherBranch(last));', 'Ok(logs)', 'async fn get_logs_with_cause(',
+             'self.logs_with_end(filter, upper)')
+    sequence(rust(RUNTIME.parent / 'logs.rs'), 'async fn window_counted(', 'let rpc = self.rpc.on_branch(branch);',
+             'fetch_window(&rpc, from, to, groups, chunk, sent, usize::MAX).await', 'async fn archive_window(',
+             'let rpc = self.rpc.on_branch(branch);', 'fetch_window(&rpc, from, to, groups, chunk, &sent, budget)')
     sequence(rust(RUNTIME.parent / 'logs/timestamps.rs'),
              'conflicting log hashes', 'let hash = self.hashes.get(&n)?;',
              '(n, hash.to_ascii_lowercase())', 'Some(Arc::new((url.to_owned(), blocks)))',

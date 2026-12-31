@@ -16,6 +16,14 @@ fn hash(number: u64) -> String {
     format!("0x{number:064x}")
 }
 
+fn header(number: u64, hash: String) -> BlockHeader {
+    BlockHeader {
+        number,
+        hash,
+        timestamp: 16,
+    }
+}
+
 fn quantity(value: &Value) -> u64 {
     u64::try_from(hex_to_i64(value.as_str().unwrap()).unwrap()).unwrap()
 }
@@ -108,35 +116,41 @@ async fn a_block_that_arrives_during_the_batch_is_never_left_out() {
 }
 
 /// Another node answers the next request. The range is the same, so the
-/// caller sees one read of the whole range.
+/// caller sees one read of the whole range, also when the lagging node
+/// refuses a range past its head.
 #[tokio::test]
 async fn a_lagging_node_costs_one_more_request() {
-    let (handle, recorder) = recorded();
-    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-    let seen = Arc::new(AtomicUsize::new(0));
-    let url = serve({
-        let seen = seen.clone();
-        move |body| {
-            let head = [199, 200][seen.fetch_add(1, Ordering::SeqCst).min(1)];
-            let answers = body.as_array().unwrap().iter();
-            (
-                StatusCode::OK,
-                answers.map(|call| node(call, head, &[200])).collect(),
-            )
-        }
-    })
-    .await;
     let http = crate::http::Outbound::for_tests();
-    let holds = Cooldowns::default();
-    let rpc = Rpc::at(&http, &url).with_cooldowns(&holds);
-    let read = rpc
-        .get_logs_bounded(100, 200, &json!([ADDRESS]), &json!([TOPIC]), 2)
+    for refuses in [false, true] {
+        let (handle, recorder) = recorded();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let url = serve({
+            let seen = seen.clone();
+            move |body| {
+                let head = [199, 200][seen.fetch_add(1, Ordering::SeqCst).min(1)];
+                let answers = body.as_array().unwrap().iter().map(|call| {
+                    if refuses && head < 200 && call["method"] == "eth_getLogs" {
+                        let message = "block range extends beyond current head block";
+                        return error(call["id"].clone(), -32602, message);
+                    }
+                    node(call, head, &[200])
+                });
+                (StatusCode::OK, answers.collect())
+            }
+        })
         .await;
-    let (logs, upper, sent) = read.unwrap();
-    assert_eq!((logs.len(), upper, sent), (1, 200, 2));
-    assert_eq!(seen.load(Ordering::SeqCst), 2);
-    assert_eq!(refusals(&handle, "log_end"), 1);
-    assert!(holds.until(&url).is_none(), "a lagging node holds nothing");
+        let holds = Cooldowns::default();
+        let rpc = Rpc::at(&http, &url).with_cooldowns(&holds);
+        let read = rpc
+            .get_logs_bounded(100, 200, &json!([ADDRESS]), &json!([TOPIC]), 2)
+            .await;
+        let (logs, upper, sent) = read.unwrap();
+        assert_eq!((logs.len(), upper, sent), (1, 200, 2));
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+        assert_eq!(refusals(&handle, "log_end"), 1);
+        assert!(holds.until(&url).is_none(), "a lagging node holds nothing");
+    }
 }
 
 /// The repeats end with the request budget, or after two.
@@ -168,6 +182,111 @@ async fn an_endpoint_that_stays_behind_is_refused() {
         refused += u64::try_from(expected).unwrap();
         assert_eq!(refusals(&handle, "log_end"), refused);
     }
+}
+
+/// The node has a block at the end of the range, but not the caller's. Its
+/// empty answer says nothing about the caller's branch.
+#[tokio::test]
+async fn empty_logs_from_another_branch_are_refused() {
+    let (handle, recorder) = recorded();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let url = serve(|body| {
+        let answers = body.as_array().unwrap().iter();
+        (
+            StatusCode::OK,
+            answers.map(|call| node(call, 1_000, &[])).collect(),
+        )
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let holds = Cooldowns::default();
+    let rpc = Rpc::at(&http, &url).with_cooldowns(&holds);
+    let sent = AtomicUsize::new(0);
+    for height in [200, 210] {
+        let trusted = header(height, hash(height + (1 << 60)));
+        let read = rpc
+            .on_branch(Some(&trusted))
+            .counting(&sent)
+            .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+            .await;
+        assert!(
+            matches!(read, Err(RpcError::OtherBranch(n)) if n == height),
+            "{read:?}"
+        );
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 2, "no answer is asked again");
+    assert_eq!(refusals(&handle, "log_branch"), 2);
+    assert!(holds.until(&url).is_none(), "other walks keep the endpoint");
+
+    let canonical = header(200, hash(200).to_uppercase().replace("0X", "0x"));
+    let read = rpc.on_branch(Some(&canonical));
+    let (logs, upper, _) = read
+        .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+        .await
+        .unwrap();
+    assert_eq!((logs.len(), upper), (0, 200));
+}
+
+/// Every request of a window names the caller's block, also after its range
+/// narrows, so all of them agree on one branch. The block adds no request.
+#[tokio::test]
+async fn every_request_of_a_window_names_the_same_block() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = serve({
+        let asked = asked.clone();
+        move |body| {
+            let calls = body.as_array().unwrap();
+            asked
+                .lock()
+                .unwrap()
+                .push((quantity(&calls[0]["params"][0]), width(&body)));
+            let answers = calls.iter().map(|call| {
+                if width(&body) > 60 && call["method"] == "eth_getLogs" {
+                    return error(call["id"].clone(), -32000, "block range is too wide");
+                }
+                node(call, 1_000, &[120])
+            });
+            (StatusCode::OK, answers.collect())
+        }
+    })
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let source = crate::logs::RpcSource::new(Rpc::at(&http, &url));
+    let groups = [crate::logs::LogGroup {
+        addresses: vec![ADDRESS.into(), format!("0x{:040x}", 0xbb)],
+        topics: json!([TOPIC]),
+    }];
+    let trusted = header(300, hash(300));
+    use crate::logs::LogSource;
+    let window = source
+        .window(Some(&trusted), 100, 200, &groups, &mut 1)
+        .await
+        .unwrap();
+    assert_eq!((window.reached, window.requests), (150, 3));
+    let archive = source
+        .archive_window(Some(&trusted), 100, 150, &groups, &mut 2, 1)
+        .await
+        .unwrap();
+    assert_eq!((archive.reached, archive.requests), (150, 1));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [(300, 101), (300, 51), (300, 51), (300, 51)]
+    );
+}
+
+/// A block below the end of the range proves nothing about its last blocks.
+#[tokio::test]
+async fn a_block_below_the_range_end_is_no_proof() {
+    let http = crate::http::Outbound::for_tests();
+    let sent = AtomicUsize::new(0);
+    let trusted = header(199, hash(199));
+    let read = Rpc::at(&http, "http://127.0.0.1:9")
+        .on_branch(Some(&trusted))
+        .counting(&sent)
+        .get_logs_matching(100, 200, &json!([ADDRESS]), &json!([TOPIC]))
+        .await;
+    assert!(matches!(read, Err(RpcError::Rpc(_))), "{read:?}");
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
 }
 
 /// A limit on the whole batch can refuse the header and leave good logs. A

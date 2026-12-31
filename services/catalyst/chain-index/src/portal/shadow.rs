@@ -328,16 +328,18 @@ impl<S: LogSource> LogSource for Shadowed<'_, S> {
 
     async fn window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
         chunk: &mut usize,
     ) -> Result<Window, RpcError> {
-        self.inner.window(from, to, groups, chunk).await
+        self.inner.window(branch, from, to, groups, chunk).await
     }
 
     async fn archive_window(
         &self,
+        branch: Option<&BlockHeader>,
         from: u64,
         to: u64,
         groups: &[LogGroup],
@@ -345,7 +347,7 @@ impl<S: LogSource> LogSource for Shadowed<'_, S> {
         budget: usize,
     ) -> Result<Window, RpcError> {
         self.inner
-            .archive_window(from, to, groups, chunk, budget)
+            .archive_window(branch, from, to, groups, chunk, budget)
             .await
     }
 

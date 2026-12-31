@@ -2129,6 +2129,8 @@ struct FakeChain {
     hold_next_logs: AtomicBool,
     /// So many log reads land on a node without the last block of the range.
     logs_node_lags: AtomicUsize,
+    /// Log reads land on a node on another branch, which holds no log.
+    logs_node_strays: AtomicBool,
     logs_held: tokio::sync::Notify,
     release_logs: tokio::sync::Notify,
     /// Header requests for blocks in `header_block_from..header_block_until`
@@ -2175,6 +2177,7 @@ impl FakeChain {
             logs_reverse: AtomicBool::new(false),
             hold_next_logs: AtomicBool::new(false),
             logs_node_lags: AtomicUsize::new(0),
+            logs_node_strays: AtomicBool::new(false),
             logs_held: Default::default(),
             release_logs: Default::default(),
             header_block_from: AtomicU64::new(u64::MAX),
@@ -2221,7 +2224,11 @@ impl FakeChain {
         let lags = self
             .logs_node_lags
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-        lags.is_err().then(|| self.header(number))
+        let mut header = self.header(number);
+        if self.logs_node_strays.load(Ordering::SeqCst) {
+            header.hash = format!("0x57{number:062x}");
+        }
+        lags.is_err().then_some(header)
     }
 
     fn header_hash(&self, number: u64) -> String {
@@ -2258,6 +2265,10 @@ async fn rpc(
     };
     let respond = |answer: Value| {
         axum::Json(match &batch {
+            Some(end) if chain.logs_node_strays.load(Ordering::SeqCst) => {
+                let none = json!({ "jsonrpc": "2.0", "id": body["id"], "result": [] });
+                crate::chain_index::rpc::log_batch_answer(end.clone(), none)
+            }
             Some(end) => crate::chain_index::rpc::log_batch_answer(end.clone(), answer),
             None => answer,
         })
@@ -4649,6 +4660,43 @@ async fn a_log_node_without_the_last_block_pauses_the_pass() {
     assert_eq!(outcome.indexed_to, START as i64 - 1);
     assert_eq!(event_count(&db.pool).await, 0);
     assert_eq!(chain.logs_node_lags.load(Ordering::SeqCst), 0);
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert_eq!(event_count(&db.pool).await, 1);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
+/// The header node and the log node are on two branches. An empty answer
+/// from the other one must not pass a block that holds a transfer.
+#[tokio::test]
+async fn an_empty_log_read_from_another_branch_moves_no_cursor() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let token = land_token(1, 1);
+    let chain = FakeChain::new(
+        START,
+        vec![transfer(START, 0, LAND, ZERO_ADDR, ALICE, &token)],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    chain.logs_node_strays.store(true, Ordering::SeqCst);
+    let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains(&format!("another block {START}")),
+        "{error:#}"
+    );
+    let last_block = cursor(&db.pool, NETWORK_MAINNET)
+        .await
+        .unwrap()
+        .unwrap()
+        .last_block;
+    assert_eq!(last_block, START as i64 - 1);
+    chain.logs_node_strays.store(false, Ordering::SeqCst);
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
     assert_eq!(event_count(&db.pool).await, 1);
     jobs.shutdown(std::time::Duration::from_secs(1)).await;

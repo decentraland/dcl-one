@@ -536,6 +536,7 @@ async fn enrich(
     );
     if f.kind == "collection" {
         let (logs, _, _) = rpc
+            .on_branch(Some(&header))
             .get_logs_matching(
                 number,
                 number,

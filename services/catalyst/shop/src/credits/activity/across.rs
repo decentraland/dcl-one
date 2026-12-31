@@ -142,6 +142,7 @@ async fn lookup(
     // One bounded, indexed deposit lookup. Never search the full history.
     let from = tip.number.saturating_sub(2047);
     let (found, _, _) = rpc
+        .on_branch(Some(tip))
         .get_logs_bounded(
             from,
             tip.number,

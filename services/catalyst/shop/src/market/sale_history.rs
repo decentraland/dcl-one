@@ -413,7 +413,14 @@ async fn repair_window(
     let before = source.header(anchor).await?;
     used.read(before.requests);
     let mut window = match source
-        .archive_window(from, to, &groups, chunk, budget - used.charge - 1)
+        .archive_window(
+            Some(&before.value),
+            from,
+            to,
+            &groups,
+            chunk,
+            budget - used.charge - 1,
+        )
         .await
     {
         Ok(window) => window,
@@ -486,6 +493,7 @@ async fn repair_window(
             };
             let issues = match source
                 .archive_window(
+                    Some(&before.value),
                     from,
                     window.reached,
                     &[issuers],

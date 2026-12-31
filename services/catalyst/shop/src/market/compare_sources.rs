@@ -326,7 +326,9 @@ async fn rpc_read(
     chunk: &mut usize,
 ) -> anyhow::Result<AcceptedRead> {
     let before = source.header(to).await?.value;
-    let window = source.window(from, to, groups, chunk).await?;
+    let window = source
+        .window(Some(&before), from, to, groups, chunk)
+        .await?;
     let times = walker::window_times(source, &window.logs, &before)
         .await?
         .value;
