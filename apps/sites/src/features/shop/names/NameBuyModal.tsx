@@ -6,6 +6,7 @@ import { ERROR_COPY, relayLimitText, relayWaitText } from "@shop/checkout/lib/er
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 
 import {
@@ -68,7 +69,10 @@ import {
 } from "./names";
 import { lookAtName, type NameWait } from "./lookAtName";
 import { clearNameResume, stashNameResume } from "./resume";
+import { noteSpentCredits } from "@shop/credits/spentCredits";
+import { pageLocalStorage } from "@web-core/pageStorage";
 import { useCardSwitch } from "../credits/cardSwitch";
+import { readCreditsAgain } from "../credits/hooks";
 import { grantedPackArt } from "../credits/packArt";
 import { bindTopUpReturn, clearTopUpHandoffs, stashTopUpReturn } from "../credits/returns";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -195,10 +199,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const cardSwitch = useCardSwitch(!wallet.account ? "open" : (card ?? (credits.status === "error" ? "open" : undefined)), wallet.account);
   const cardClosed = cardSwitch === "paused" ? cardSwitch : null;
   const cardPending = cardSwitch === undefined;
+  const queries = useQueryClient();
   const readBalanceAgain = () => {
     balanceReads.current += 1;
     setBalanceRead("stale");
     credits.reload();
+    readCreditsAgain(queries);
   };
   const ethMana = useResource<bigint>(
     wallet.session.kind === "web3" && wallet.account ? (signal) => readContract<bigint>(reader(ethChain), landNetwork(ethChain).mana, erc20Abi, "balanceOf", [wallet.account], signal) : null,
@@ -418,6 +424,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     }
   }
 
+  /** The credit of a purchase sent and not known to be done: once it is, it no longer shows as on hold. */
+  const creditSent = useRef<string | null>(null);
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
@@ -491,11 +499,17 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           acrossPoll: timing?.acrossPoll,
           onProgress: setStage,
         });
+        creditSent.current = out.status === "registered" ? null : out.creditId;
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : out.status);
         readBalanceAgain();
       }
     } catch (e) {
+      // The node may hold its Credits a while. Nothing waits for this read: a try before it answers is the node's to judge.
+      if (rail !== "mana") {
+        credits.reload();
+        readCreditsAgain(queries);
+      }
       // A purchase that was sent is answered as `unconfirmed`: what is thrown as still confirming is the MANA approval.
       if (e instanceof TxPendingError) {
         setTxHash(e.txHash);
@@ -573,7 +587,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         return setPhase("confirm");
       }
       if (withMana) settlePendingRegistration(buyer!, name);
-      else readBalanceAgain();
+      else {
+        if (end === "confirmed" && creditSent.current) noteSpentCredits(pageLocalStorage(), buyer!, [creditSent.current]);
+        readBalanceAgain();
+      }
       if (end === "confirmed") return setPhase(waits === "payment" ? "pending" : "success");
       if (waits === "crossing") return failed(new NameNotRegisteredError());
       if (end === "reverted") return failed(new TxRevertedError(txHash!));

@@ -24,6 +24,7 @@ import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { readCreditsAgain } from "../../credits/hooks";
 import { noteSpentCredits } from "@shop/credits/spentCredits";
 import { pageLocalStorage } from "@web-core/pageStorage";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -657,6 +658,7 @@ export function useCombinedBuy({
     // The sale's terms, kept with the hold before it may leave: what tells its execution apart (purchase/splitEvidence.ts).
     // A holder, since the callbacks below set it: read after them, it is whatever they last wrote.
     const kept: { sale: SplitSale | null; reverted: string | null } = { sale: null, reverted: null };
+    let bought = false;
     // Set once the sale itself goes to the relay or the wallet: before it, a failure is the MANA approval's, and no sale left.
     let dispatched = false;
     // Kept with each record, so a purchase of another item this one holds back can say which item to check.
@@ -688,6 +690,7 @@ export function useCombinedBuy({
       }
       setSent(null);
       if (settled.kind === "spent") {
+        bought = true;
         setPhase({ kind: "success", txHash: settled.txHash });
         finished(ctx.buyer, settled.txHash, record.creditId);
         reportSold(settled.txHash, record);
@@ -836,6 +839,8 @@ export function useCombinedBuy({
         return;
       }
       setPhase({ kind: "error", message, final: overFor(e) });
+    } finally {
+      if (!bought) readCreditsAgain(qc);
     }
   }
 
