@@ -9,10 +9,14 @@ SELECT EXISTS (SELECT FROM shop.nft_event WHERE network=$1 AND block_number>$2 A
     OR EXISTS (SELECT FROM shop.store_sale_line WHERE $1='matic' AND block_number>$2 AND block_number<=$3)
     OR EXISTS (SELECT FROM shop.name_purchase WHERE $1='ethereum' AND block_number>$2 AND block_number<=$3)
     OR EXISTS (SELECT FROM land_authz.authz_event WHERE $1='ethereum' AND kind='transfer' AND block_number>$2 AND block_number<=$3)
-    OR EXISTS (SELECT FROM shop.sale_execution WHERE network=$1 AND NOT receipt_read
-        AND (receipt_attempted_at IS NULL OR receipt_attempted_at<timezone('UTC',now()) - interval '5 minutes'))
-    OR EXISTS (SELECT FROM shop.sale_execution WHERE network=$1 AND $1='matic' AND kind='store' AND NOT creator_checked
-        AND (creator_attempted_at IS NULL OR creator_attempted_at<timezone('UTC',now()) - interval '5 minutes'))
+    -- A retry is due when the first entry of its pending index is. An EXISTS
+    -- here can be planned as a scan of the table that expects an early match.
+    OR coalesce((SELECT receipt_attempted_at IS NULL OR receipt_attempted_at<timezone('UTC',now()) - interval '5 minutes'
+        FROM shop.sale_execution WHERE network=$1 AND NOT receipt_read
+        ORDER BY receipt_attempted_at NULLS FIRST,block_number LIMIT 1),false)
+    OR coalesce((SELECT creator_attempted_at IS NULL OR creator_attempted_at<timezone('UTC',now()) - interval '5 minutes'
+        FROM shop.sale_execution WHERE network=$1 AND $1='matic' AND kind='store' AND NOT creator_checked
+        ORDER BY creator_attempted_at NULLS FIRST,block_number LIMIT 1),false)
     OR NOT EXISTS (SELECT FROM shop.sale_publication p JOIN shop.sale_exclusion_coverage c USING(network,block_number,generation)
         WHERE p.network=$1)
     -- The creator standings answer only while they cover every change.

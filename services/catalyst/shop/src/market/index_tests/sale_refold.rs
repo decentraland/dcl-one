@@ -1218,6 +1218,13 @@ async fn accounting_owes_every_log_past_the_publication_and_every_due_repair() {
         ("ethereum", Some(105), format!("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account) VALUES(105,1,1,'{CARL}','transfer',1,'{BOB}')")),
         ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time) VALUES('matic',50,1,'{hash}','{CARL}','order',1)")),
         ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,creator_attempted_at) VALUES('matic',50,1,'{hash}','{CARL}','store',1,true,timezone('UTC',now())-interval '6 minutes')")),
+        // One due retry is owed whatever else waits for its own.
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_attempted_at)
+            SELECT 'matic',50+n,1,'{hash}','{CARL}','order',1,timezone('UTC',now())-n*interval '3 minutes' FROM generate_series(0,2) n")),
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_attempted_at)
+            VALUES('matic',50,1,'{hash}','{CARL}','order',1,timezone('UTC',now())),('matic',51,1,'{hash}','{CARL}','order',1,NULL)")),
+        ("matic", None, format!("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,creator_attempted_at)
+            VALUES('matic',50,1,'{hash}','{CARL}','store',1,true,timezone('UTC',now())),('matic',51,1,'{hash}','{CARL}','store',1,true,NULL)")),
         ("ethereum", None, "DELETE FROM shop.sale_exclusion_coverage WHERE network='ethereum'".into()),
         ("ethereum", None, "INSERT INTO shop.creator_rail_publication(network,window_start,changes) VALUES('ethereum',1,'{\"0\":\"1\"}')".into()),
     ] {
@@ -1245,6 +1252,12 @@ async fn accounting_owes_every_log_past_the_publication_and_every_due_repair() {
         format!(
             "INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_attempted_at) VALUES('matic',50,1,'{hash}','{CARL}','order',1,timezone('UTC',now())-interval '4 minutes')"
         ),
+        // Only a Polygon store sale waits for a creator.
+        format!(
+            "INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,creator_attempted_at)
+             VALUES('matic',51,1,'{hash}','{CARL}','store',1,true,timezone('UTC',now())-interval '4 minutes'),
+                ('matic',52,1,'{hash}','{CARL}','order',1,true,NULL),('ethereum',52,1,'{hash}','{CARL}','store',1,true,NULL)"
+        ),
         format!(
             "INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account) VALUES(105,1,1,'{CARL}','approval',1,'{BOB}')"
         ),
@@ -1265,5 +1278,73 @@ async fn accounting_owes_every_log_past_the_publication_and_every_due_repair() {
         }
     }
     drop(tx);
+    db.drop().await;
+}
+
+/// Neither retry check reads the ledger to learn that nothing is due, however
+/// many rows the planner expects: other kinds of sale never have their
+/// creator checked, and a provider can refuse many receipts at once.
+#[tokio::test]
+async fn the_retry_checks_read_their_pending_indexes_not_the_ledger() {
+    use sqlx::Row;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let mut conn = db.pool.acquire().await.unwrap();
+    for net in ChainNet::ALL {
+        sale_fold::test_support::publish(&db.pool, net, 100_000).await;
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.sale_exclusion_coverage(network,block_number,generation) SELECT network,block_number,generation FROM shop.sale_publication;
+         INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read,receipt_attempted_at,creator_checked)
+             SELECT CASE WHEN n%5=0 THEN 'ethereum' ELSE 'matic' END,n,1,'0x'||lpad(to_hex(n),64,'0'),'{CARL}',CASE WHEN n%4=0 THEN 'order' ELSE 'store' END,n,
+                 n%10>0,CASE WHEN n%10=0 THEN timezone('UTC',now()) END,n%4>0
+             FROM generate_series(1,20000) n;
+         ANALYZE shop.sale_execution;
+         PREPARE owed(text,bigint,bigint) AS {}",
+        include_str!("../sale_fold/owed.sql")
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    for mode in ["custom", "generic"] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET plan_cache_mode=force_{mode}_plan"
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        for net in ["ethereum", "matic"] {
+            let plan: Value = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE owed('{net}',100000,100010)"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+            .get(0);
+            let mut nodes = vec![&plan[0]["Plan"]];
+            let mut indexes = Vec::new();
+            while let Some(node) = nodes.pop() {
+                if node["Relation Name"] == "sale_execution" && node["Actual Loops"] != 0 {
+                    let read = node["Actual Rows"].as_f64().unwrap()
+                        + node["Rows Removed by Filter"].as_f64().unwrap_or_default();
+                    assert!(read <= 1.0, "{net}, {mode}: {plan:#}");
+                    indexes.push(node["Index Name"].as_str().unwrap_or("none"));
+                }
+                nodes.extend(node["Plans"].as_array().into_iter().flatten());
+            }
+            indexes.sort_unstable();
+            let expected = [
+                "sale_execution_pending_creator",
+                "sale_execution_pending_receipt",
+            ];
+            assert_eq!(
+                indexes,
+                &expected[usize::from(net == "ethereum")..],
+                "{net}, {mode}: {plan:#}"
+            );
+        }
+    }
+    drop(conn);
     db.drop().await;
 }
