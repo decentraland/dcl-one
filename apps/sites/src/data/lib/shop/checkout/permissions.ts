@@ -2,13 +2,13 @@
 // offer, sale or rental asks for its own; the settings page reads which are on, and turns them off.
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
-import { AuthorizationKind, getAuthorizationStatus, getManaSpendingAuthorization, readAllowance, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
-import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
+import { AuthorizationKind, getAuthorizationStatus, getManaSpendingAuthorization, openGrantsOf, readAllowance, settleOpenGrants, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { defaultSleep, minedThrough, shopChainReader } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import type { ShopServices } from "@dcl/one-ui/apps/shop/checkout-services";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { fetchCollection } from "@shop/discovery/api";
 import { orderMarketplaces } from "@shop/market/lib/contracts";
-import type { ChainId } from "@shop/model/chain";
+import { type ChainId, isPolygon } from "@shop/model/chain";
 import { ContractName, getContract } from "../../creators/chain/contracts";
 import { createLimiter } from "../../creators/limiter";
 import { withDeadline } from "../../request-deadline";
@@ -172,6 +172,49 @@ export const permissionSentQuery = (permission: Permission, account: string, rea
     staleTime: 0,
     refetchInterval: ({ state }) => (state.data ? 10_000 : false),
   });
+
+/** By permission, the requests to turn it on that may still land. */
+export type OpenGrants = Record<string, readonly string[]>;
+
+/**
+ * The permissions of `all` that an earlier request may still turn on, whatever they are now. Asked for again while there is
+ * one, and it is left out only once the permission was read after it ended.
+ */
+export const openGrantsQuery = (all: readonly Permission[], account: string, reader: ShopServices["reader"]) => {
+  const queryKey = ["private", account, "shop-permission-grants", all.length] as const;
+  return queryOptions({
+    queryKey,
+    queryFn: async ({ client }): Promise<OpenGrants> => {
+      const before = client.getQueryData<OpenGrants>(queryKey) ?? {};
+      const found = await Promise.all(
+        all
+          .filter(({ chainId }) => isPolygon(chainId))
+          .map(async (permission): Promise<[string, readonly string[]]> => {
+            const open = openGrantsOf(permission, account);
+            const known = open.length > 0 ? open : (before[permission.id] ?? []);
+            if (known.length === 0) return [permission.id, []];
+            if (open.length > 0) await settleOpenGrants(permission, account, reader).catch(() => {});
+            const left = openGrantsOf(permission, account);
+            if (left.length > 0) {
+              // On or off is read again too: the one that may still land is what changes it.
+              await readPermissionNow(client, permission, account, reader).catch(() => {});
+              return [permission.id, left];
+            }
+            // Never what a node says that is from before it ended.
+            const head = await (reader ?? shopChainReader()).blockNumber?.(permission.chainId).catch(() => null);
+            const mined = minedThrough(permission.chainId) ?? 0n;
+            raisePermissionBlock(account, permission.id, head && head > mined ? head : mined);
+            return [permission.id, (await readPermissionNow(client, permission, account, reader)) ? [] : known];
+          }),
+      );
+      return Object.fromEntries(found.filter(([, open]) => open.length > 0));
+    },
+    staleTime: 0,
+    // More collections found: what was known of this account stays while they are looked at too.
+    placeholderData: (known: OpenGrants | undefined, from) => (from?.queryKey[1] === account ? known : undefined),
+    refetchInterval: ({ state }) => (state.data && Object.keys(state.data).length > 0 ? 15_000 : false),
+  });
+};
 
 /** What a collection is called. */
 export const collectionNameQuery = (contract: string) =>

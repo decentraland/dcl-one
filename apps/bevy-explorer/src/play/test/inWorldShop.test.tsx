@@ -75,7 +75,7 @@ interface Routes {
   byIds?: Record<string, unknown>[]
   entity?: { description: string; hides: string[] }
   total?: number
-  /** The feature-flags service's dapps.json; without it the file is missing (every flag off). */
+  /** This site's reading of the flags (/internal/feature-flags); without it there is none (every flag off). */
   flags?: Record<string, boolean>
   /** shop-api's active campaign; none runs without it. */
   campaign?: Record<string, unknown>
@@ -106,7 +106,7 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
       const rows = await routes.resales
       return rows === 'down' ? new Response('', { status: 503 }) : Response.json({ data: rows, total: rows.length })
     }
-    if (path.endsWith('/dapps.json') && routes.flags != null) return Response.json({ flags: routes.flags })
+    if (path === '/internal/feature-flags' && routes.flags != null) return Response.json({ flags: routes.flags })
     if (path.endsWith('/content/entities/active') && init?.method === 'POST') {
       const e = routes.entity
       return Response.json(e == null ? [] : [{ metadata: { description: e.description, data: { hides: e.hides } } }])
@@ -2454,7 +2454,7 @@ describe('in-world shop', () => {
     const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
     let answer: () => void = () => {}
     f.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith('/dapps.json')) {
+      if (String(input).startsWith('/internal/feature-flags')) {
         await new Promise<void>((r) => (answer = r))
         return Response.json({ flags: {} })
       }

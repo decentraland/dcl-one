@@ -85,7 +85,7 @@ describe('RemoveListingFlow', () => {
   })
 
   it('keeps a social-login creator on the confirmation with a spinning button', async () => {
-    prepared = { kind: 'ready', order: ORDER, review: { live: () => true } }
+    prepared = { kind: 'ready', order: ORDER, review: { live: () => true, seen: undefined } }
     const { view } = renderFlow('managed')
     await userEvent.click(screen.getByTestId('remove-listing-confirm'))
     remove.isPending = true
@@ -103,7 +103,7 @@ describe('RemoveListingFlow', () => {
   })
 
   describe("when an email account's listing is read before it is taken down", () => {
-    const review = { live: () => true }
+    const review = { live: () => true, seen: undefined }
     it('should wait for it, saying so, then cancel the order it read, once', async () => {
       prepared = { kind: 'reading' }
       const { view } = renderFlow('managed')
@@ -127,7 +127,7 @@ describe('RemoveListingFlow', () => {
       await act(async () => last()[1].onError?.(new Error('relay down')))
       expect(asked).toBe(1)
       // Read again under a sign-in that has since changed.
-      prepared = { kind: 'ready', order: ORDER, review: { live: () => false } }
+      prepared = { kind: 'ready', order: ORDER, review: { live: () => false, seen: undefined } }
       await userEvent.click(screen.getByTestId('sale-error-retry'))
       await userEvent.click(screen.getByTestId('remove-listing-confirm'))
       expect(remove.mutate).toHaveBeenCalledTimes(1)

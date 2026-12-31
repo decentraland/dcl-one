@@ -3,6 +3,7 @@
 // shown: every path returns curated copy or the caller's own fallback. Wallet-state failures (wrong
 // network, an unauthorized wallet) are named on every screen, because "try again" is false for them.
 
+import { AttemptError } from "../chain/attempts";
 import { isShopApiError } from "../../api/client";
 import { isWalletUnauthorizedError, isWrongNetworkError } from "../chain/wallet-network";
 import { chainLabel } from "../../model/chain";
@@ -85,9 +86,13 @@ export function reportedText(e: unknown): string | null {
   return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown, ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown].find((line) => said.includes(line)) ?? null;
 }
 
-/** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
+/**
+ * The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. Never a relay's failure,
+ * whose words are the relay's own (a listing "cancelled"): a decline there comes as its own type.
+ */
 export function isRejection(e: unknown): boolean {
   const err = (e ?? {}) as ErrLike;
+  if (err.name === "GaslessUnavailableError") return false;
   return err.code === 4001 || err.code === "ACTION_REJECTED" || err.name === "AbortError" || /reject|denied|cancel/i.test(err.message ?? "");
 }
 
@@ -124,6 +129,7 @@ export function wrongNetworkText(current: number, required: number): string {
  */
 export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean; inApp?: boolean } = {}): string {
   if ((e as Refused | null)?.refusal?.error === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
+  if (e instanceof AttemptError) return e.message;
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;

@@ -43,9 +43,9 @@ export const CHECKING_MANA = "Checking your MANA balance…";
 
 /**
  * How the purchase is paid, or why it can't be yet: the balance couldn't be read, or falls short of the price.
- * `feeShort`: the wallet's ETH doesn't cover the network fee, and its own notice (`WalletFeeNote`) says how it is paid.
+ * `relayed`: the relay sends it, so the wallet pays no network fee. `feeShort`: the wallet's ETH doesn't cover the network fee, and its own notice (`WalletFeeNote`) says how it is paid.
  */
-export function ManaPaymentNote({ payment, chainId, feeShort = false }: { payment: ManaPayment; chainId: ChainId; feeShort?: boolean }) {
+export function ManaPaymentNote({ payment, chainId, relayed = false, feeShort = false }: { payment: ManaPayment; chainId: ChainId; relayed?: boolean; feeShort?: boolean }) {
   if (payment.failed) {
     return (
       <Alert
@@ -66,7 +66,7 @@ export function ManaPaymentNote({ payment, chainId, feeShort = false }: { paymen
   if (feeShort) return null;
   return (
     <Alert tone="info">
-      Paid with <ShopManaText network={manaNetworkOf(chainId)} /> from your wallet on <b>{chainLabel(chainId)}</b>. Your wallet also pays the network fee.
+      Paid with <ShopManaText network={manaNetworkOf(chainId)} /> from your wallet on <b>{chainLabel(chainId)}</b>. {relayed ? "There's no network fee." : "Your wallet also pays the network fee."}
     </Alert>
   );
 }

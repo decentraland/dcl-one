@@ -119,6 +119,15 @@ describe("the bridge's scene report", () => {
     expect(sceneReports(b.sent).at(-1)).toMatchObject({ genesis: false })
   })
 
+  it("names the realm's address with the scene, for a world whose realm goes by another name", async () => {
+    const baseUrl = 'https://worlds.example/world/boedo.dcl.eth'
+    getRealm.mockResolvedValue({ realmInfo: { baseUrl, realmName: 'boedo', isPreview: false } })
+    const b = bridge()
+    await b.tick(0.3)
+    await b.tick(0.3)
+    expect(sceneReports(b.sent).at(-1)).toMatchObject({ realm: 'boedo', baseUrl, genesis: false })
+  })
+
   // the native runtime answers null until a realm is set, the wasm one undefined
   it.each([null, undefined])('reports no Genesis City and a null kind until the engine has set a realm (%s)', async (answer) => {
     BevyApi.getRealmKind = vi.fn().mockResolvedValue(answer)

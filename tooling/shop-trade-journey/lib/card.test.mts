@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chargesNobody, formOf, leavesCardPage, noReceipts, ordersPacks } from "./card.mts";
+import { chargesNobody, formOf, leavesCardPage, noReceipts, ordersPacks, tellsAt } from "./card.mts";
 import { pictured, untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
 
@@ -27,6 +27,7 @@ describe("a card page", () => {
       process.env.E2E_ENV_FILE = join(dir, "e2e.env");
       writeFileSync(process.env.E2E_ENV_FILE, "E2E_INBOX_ADDRESS=tests@example.com\n");
       assert.equal(await noReceipts(), null);
+      assert.equal(tellsAt(), "tests+notify@example.com");
     } finally {
       for (const [name, was] of [["E2E_ENV_FILE", file], ["E2E_INBOX_ADDRESS", address]] as const) was === undefined ? delete process.env[name] : (process.env[name] = was);
       rmSync(dir, { recursive: true });

@@ -35,7 +35,8 @@ import {
   relaySignedMetaTransaction,
   SignatureDeclinedError,
 } from "./metatx";
-import { minedThrough, noteMined } from "../../../../../web-core/shop-rpc";
+import { mintedTokens, minedThrough, noteMined, transfers } from "../../../../../web-core/shop-rpc";
+import { mintLog, NOTHING_LOGGED } from "../fakes";
 import { createRpcReader, defaultSleep, waitForReceipt, type ChainReader } from "./rpc";
 import { RefusedBeforeWallet, accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
 
@@ -596,17 +597,17 @@ describe("the buyer-submitted rail", () => {
     const asked: object[] = [];
     const wallet = provider(137);
     const review = reviewAttempt();
-    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n }) });
+    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n, ...NOTHING_LOGGED }) });
     await sendAndConfirm({ review, ...opts, provider: { request: (args) => (asked.push(args), wallet.request(args)) }, reader: ok });
     expect(asked.map((request) => askedFor(request))).toEqual([undefined, expect.objectContaining({ review, chainId: 137 })]);
   });
 
   it("reports the broadcast, then resolves only on a successful receipt", async () => {
     const onBroadcast = vi.fn();
-    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n }) });
+    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n, ...NOTHING_LOGGED }) });
     await expect(sendAndConfirm({ review: reviewAttempt(), ...opts, provider: provider(137), reader: ok, onBroadcast })).resolves.toBe(`0x${"cd".repeat(32)}`);
     expect(onBroadcast).toHaveBeenCalledWith(`0x${"cd".repeat(32)}`);
-    const reverted = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "reverted", blockNumber: 1n }) });
+    const reverted = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "reverted", blockNumber: 1n, ...NOTHING_LOGGED }) });
     await expect(sendAndConfirm({ review: reviewAttempt(), ...opts, provider: provider(137), reader: reverted })).rejects.toBeInstanceOf(TxRevertedError);
     const sleep = async () => {};
     let t = 0;
@@ -616,6 +617,9 @@ describe("the buyer-submitted rail", () => {
   });
 });
 
+/** `NOTHING_LOGGED` as a node says it. */
+const RAW = { blockHash: NOTHING_LOGGED.blockHash, transactionIndex: "0x0", logs: [] };
+
 describe("the RPC reader", () => {
   it("speaks JSON-RPC to the chain's own endpoint and keeps polling through read errors", async () => {
     const calls: { url: string; method: string }[] = [];
@@ -623,20 +627,20 @@ describe("the RPC reader", () => {
       const { method } = JSON.parse(String(init?.body)) as { method: string };
       calls.push({ url, method });
       if (method === "eth_getTransactionReceipt") {
-        return new Response(JSON.stringify({ result: { transactionHash: "0x01", status: "0x1", blockNumber: "0x10" } }));
+        return new Response(JSON.stringify({ result: { transactionHash: "0x01", status: "0x1", blockNumber: "0x10", ...RAW } }));
       }
       return new Response(JSON.stringify({ result: "0x05" }));
     }) as unknown as typeof fetch;
     const reader = createRpcReader({ url: (c) => `https://rpc.example/${c}`, fetchImpl });
     expect(await reader.balance(137, "0x00")).toBe(5n);
-    expect(await reader.receipt(137, "0x01")).toEqual({ transactionHash: "0x01", status: "success", blockNumber: 16n });
+    expect(await reader.receipt(137, "0x01")).toEqual({ transactionHash: "0x01", status: "success", blockNumber: 16n, ...NOTHING_LOGGED });
     expect(calls[0]).toEqual({ url: "https://rpc.example/137", method: "eth_getBalance" });
     let n = 0;
     const flaky = fakeReader({
       receipt: async () => {
         n += 1;
         if (n < 3) throw new Error("rate limited");
-        return { transactionHash: "0x02", status: "success", blockNumber: 1n };
+        return { transactionHash: "0x02", status: "success", blockNumber: 1n, ...NOTHING_LOGGED };
       },
     });
     expect(await waitForReceipt(flaky, 137, "0x02", { sleep: async () => {} })).toMatchObject({ transactionHash: "0x02" });
@@ -746,7 +750,7 @@ describe("the RPC reader", () => {
     const waits = async (pollMs?: number) => {
       let clock = 0;
       const slept: number[] = [];
-      const reader = fakeReader({ receipt: async () => (clock >= 20_000 ? { transactionHash: "0x03", status: "success", blockNumber: 1n } : null) });
+      const reader = fakeReader({ receipt: async () => (clock >= 20_000 ? { transactionHash: "0x03", status: "success", blockNumber: 1n, ...NOTHING_LOGGED } : null) });
       const sleep = async (ms: number) => {
         slept.push(ms);
         clock += ms;
@@ -759,9 +763,45 @@ describe("the RPC reader", () => {
   });
 });
 
+describe("what a receipt says its transaction moved", () => {
+  const HAT = `0x${"Ab".repeat(20)}`;
+  const BUYER = `0x${"c1".repeat(20)}`;
+  const OTHER = `0x${"d2".repeat(20)}`;
+  const raw = ({ logIndex, ...log }: ReturnType<typeof mintLog>) => ({ ...log, logIndex: `0x${logIndex.toString(16)}` });
+  const mint = mintLog(HAT, "3", BUYER, 12, 5);
+  const read = (over: object) =>
+    createRpcReader({ url: () => "http://rpc.test", fetchImpl: (async () => Response.json({ result: { transactionHash: "0x01", status: "0x1", blockNumber: "0x1", ...RAW, ...over } })) as typeof fetch }).receipt(CHAIN.ETHEREUM, "0x01");
+
+  it("names the copies made for the buyer, apart from anyone else's, another collection's, a token that changed hands and a payment", async () => {
+    const moved = { ...mintLog(HAT, "3", BUYER, 13, 6), topics: [mint.topics[0]!, `0x${OTHER.slice(2).padStart(64, "0")}` as Hex, ...mint.topics.slice(2)] };
+    const paid = { ...mint, topics: mint.topics.slice(0, 3), data: `0x${"0".repeat(63)}1` as Hex, logIndex: 7 };
+    const receipt = (await read({ transactionIndex: "0x2", logs: [mint, moved, paid, mintLog(HAT, "3", OTHER, 14, 8), mintLog(OTHER, "3", BUYER, 15, 9)].map(raw) }))!;
+    expect(receipt.transactionIndex).toBe(2);
+    expect(mintedTokens(receipt, { contract: HAT.toUpperCase().replace("0X", "0x"), to: BUYER })).toEqual([((3n << 216n) | 12n).toString()]);
+    expect(transfers(receipt, HAT).map(({ from, to, logIndex }) => [from, to, logIndex])).toEqual([
+      [`0x${"0".repeat(40)}`, BUYER, 5],
+      [OTHER, BUYER, 6],
+      [`0x${"0".repeat(40)}`, OTHER, 8],
+    ]);
+  });
+
+  it.each([
+    ["no logs", { logs: undefined }],
+    ["a log with no place in its block", { logs: [{ ...raw(mint), logIndex: null }] }],
+    ["a log of no address", { logs: [{ ...raw(mint), address: "0x1" }] }],
+    ["a cut topic", { logs: [{ ...raw(mint), topics: ["0xddf2"] }] }],
+    ["data that is none", { logs: [{ ...raw(mint), data: 7 }] }],
+    ["an empty log", { logs: [null] }],
+    ["no block hash", { blockHash: null }],
+    ["no place in its block", { transactionIndex: "" }],
+  ])("is a failed read with %s, never a failed transaction", async (_what, over) => {
+    await expect(read(over)).rejects.toThrow(/answered no receipt/);
+  });
+});
+
 describe("the newest block a receipt told this page of", () => {
   const receiptIn = (blockNumber: string, status = "0x1") =>
-    createRpcReader({ url: () => "http://rpc.test", fetchImpl: (async () => Response.json({ result: { transactionHash: "0x01", status, blockNumber } })) as typeof fetch }).receipt(CHAIN.AMOY, "0x01");
+    createRpcReader({ url: () => "http://rpc.test", fetchImpl: (async () => Response.json({ result: { transactionHash: "0x01", status, blockNumber, ...RAW } })) as typeof fetch }).receipt(CHAIN.AMOY, "0x01");
 
   it("is kept by chain, a revert's too, and never goes back", async () => {
     expect(minedThrough(CHAIN.AMOY)).toBeUndefined();

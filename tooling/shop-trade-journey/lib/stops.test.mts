@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { encodeFunctionData, parseEther, zeroHash, type Hex } from "viem";
+import { encodeAbiParameters, encodeFunctionData, parseEther, zeroHash, type Hex } from "viem";
 import { askedToSend, askedToSign, CALLS, type Asked } from "./asked.mts";
-import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, AMOY_MANA } from "./contracts.mts";
-import { cancelCall } from "./direct.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_COUPON_MANAGER, AMOY_CREDITS_MANAGER, AMOY_DISCOUNTS, AMOY_FORWARDER, AMOY_MANA, SEPOLIA_NAME_SALES } from "./contracts.mts";
+import { cancelCall, endCall } from "./direct.mts";
 import { expecting, type Stops } from "./evidence.mts";
-import { accepts, cancels, either, inAnyOrder, letsSpendMana, MARKETPLACE, onlyThe, opensSales, payment, publishes, sellsNew, STORE } from "./stops.mts";
+import { accepts, cancels, either, endsDiscount, inAnyOrder, issues, letsSpendMana, MARKETPLACE, onlyThe, opensSales, payment, publishes, registers, rootOf, sellsNew, startsDiscount, STORE } from "./stops.mts";
 
 const asked = (what: string): Asked => ({ what });
 const only = (what: string): Stops => (a) => {
   if (a.what !== what) throw new Error(`not ${what}`);
   return what;
 };
+
+describe("registers", () => {
+  const [A, B] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
+  const wants = (name: string, owner: Hex, chain = 11155111) => askedToSend({ to: SEPOLIA_NAME_SALES, data: encodeFunctionData({ abi: CALLS, functionName: "register", args: [name, owner] }) }, { from: A, chain });
+  it("takes that NAME as the wallet's own, and no other name, owner or chain", () => {
+    assert.match(registers("dcl", A)(wants("dcl", A)), /declines/);
+    for (const other of [wants("dc1", A), wants("dcl", B), wants("dcl", A, 80002)]) assert.throws(() => registers("dcl", A)(other));
+  });
+});
 
 describe("either", () => {
   it("takes the first that fits, and says why none does", () => {
@@ -88,6 +97,49 @@ describe("what a creator's wallet is asked", () => {
     const data = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[MARKETPLACE], [true]] });
     assert.throws(() => stops(askedToSend({ to: COLLECTION, data }, by)), /with a signature/);
     for (const values of [[false, false], [true, false]]) assert.match(opens([MARKETPLACE, OTHER], values).what, /to change who may sell new items of a collection/);
+  });
+
+  it("issues that many copies of the item to that account, with a signature", () => {
+    const gives = (to: Hex[], ids: bigint[], at: string = COLLECTION) => relayed(at, encodeFunctionData({ abi: CALLS, functionName: "issueTokens", args: [to, ids] }));
+    const stops = issues({ contract: COLLECTION, itemId: "2" }, OTHER, 2);
+    assert.match(stops(gives([OTHER, OTHER], [2n, 2n])), /to issue 2 copies of items/);
+    for (const wrong of [gives([OTHER], [2n]), gives([OTHER, OTHER, OTHER], [2n, 2n, 2n])]) assert.throws(() => stops(wrong), /for 2 in all/);
+    for (const wrong of [gives([OTHER, COLLECTION as Hex], [2n, 2n]), gives([OTHER, OTHER], [2n, 1n])]) assert.throws(() => stops(wrong), /and no other/);
+    assert.throws(() => stops(gives([OTHER, OTHER], [2n, 2n], OTHER)), /to issue copies of the collection's items/);
+    assert.throws(() => stops(askedToSend({ to: COLLECTION, data: encodeFunctionData({ abi: CALLS, functionName: "issueTokens", args: [[OTHER, OTHER], [2n, 2n]] }) }, by)), /with a signature/);
+  });
+
+  it("starts a discount on that collection alone, for that part of the price and that long", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const signs = (o: { kind?: bigint; off?: bigint; of?: string; names?: string; at?: string; checks?: object }) =>
+      askedToSign({
+        domain: { verifyingContract: o.at ?? AMOY_COUPON_MANAGER }, types: {}, primaryType: "Coupon",
+        message: {
+          checks: { uses: "1000000", effective: String(now), expiration: String(now + 86_400), allowedRoot: zeroHash, externalChecks: [], ...o.checks },
+          couponAddress: o.names ?? AMOY_DISCOUNTS,
+          data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }], [o.kind ?? 1n, o.off ?? 200_000n, rootOf(o.of ?? COLLECTION)]),
+        },
+      }, by);
+    const stops = startsDiscount(COLLECTION, 20, 1);
+    assert.match(stops(signs({})), /to sign a discount of 20%/);
+    for (const wrong of [signs({ off: 210_000n }), signs({ kind: 2n })]) assert.throws(() => stops(wrong), /for 20% off/);
+    assert.throws(() => stops(signs({ of: OTHER })), /on the collection on the screen/);
+    for (const wrong of [signs({ at: MARKETPLACE }), signs({ names: OTHER })]) assert.throws(() => stops(wrong), /should be asked to sign a discount/);
+    for (const checks of [{ uses: "5" }, { externalChecks: [{}] }, { allowedRoot: rootOf(OTHER) }]) assert.throws(() => stops(signs({ checks })), /for anyone, with no limit/);
+    for (const checks of [{ effective: String(now + 3600) }, { expiration: String(now + 2 * 86_400) }, { expiration: "0" }]) assert.throws(() => stops(signs({ checks })), /from now on, for a day/);
+  });
+
+  it("ends the discount that it signed, and no other", () => {
+    const made = (byte: string) => ({
+      what: "", contract: AMOY_COUPON_MANAGER as Hex, signature: `0x${byte.repeat(65)}` as Hex,
+      message: { checks: { uses: "1000000", expiration: "2", effective: "1", salt: zeroHash, contractSignatureIndex: "0", signerSignatureIndex: "0", allowedRoot: zeroHash, externalChecks: [] }, couponAddress: AMOY_DISCOUNTS, data: "0x12" },
+    });
+    const sends = (byte: string, to: string = AMOY_COUPON_MANAGER) => askedToSend({ to, data: endCall(made(byte)) }, by);
+    const stops = endsDiscount(() => made("ab"));
+    assert.match(stops(sends("ab")), /to end a discount, and to pay the gas, and declines/);
+    assert.throws(() => stops(sends("cd")), /and no other/);
+    assert.throws(() => stops(sends("ab", MARKETPLACE)), /to end a discount/);
+    assert.throws(() => endsDiscount(() => undefined)(sends("ab")), /has signed no discount/);
   });
 
   it("puts one item on sale for its Credits", () => {

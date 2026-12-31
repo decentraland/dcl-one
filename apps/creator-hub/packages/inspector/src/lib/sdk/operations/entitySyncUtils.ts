@@ -1,6 +1,10 @@
-import type { Entity } from '@dcl/ecs';
+import type { Entity, IEngine } from '@dcl/ecs';
+import { Animator, AudioSource, Transform, Tween, VideoPlayer } from '@dcl/ecs';
 import { ActionType } from '@dcl/asset-packs';
+import type { EditorComponents, SdkComponents } from '../components';
+import { CoreComponents, EditorComponentNames } from '../components';
 import type { SdkContextValue } from '../context';
+import { addNetworkEntity } from '../enum-entity';
 
 type EntitySyncResult = {
   hasSyncComponents: boolean;
@@ -9,25 +13,27 @@ type EntitySyncResult = {
 };
 
 /**
- * Adds SyncComponents to multiple entities.
+ * Adds SyncComponents to multiple entities. It doesn't dispatch: the caller does, with the edit
+ * that calls for it.
  *
- * @param sdk - The SDK instance
+ * @param engine - The engine that holds the entities
  * @param entities - Array of entities to add SyncComponents to
  * @param componentIds - Optional array of component IDs to synchronize
  * @returns A record of results per entity
  */
 export function addSyncComponentsToEntities(
-  sdk: SdkContextValue,
+  engine: IEngine,
   entities: Entity[],
   componentIds: number[] = [],
 ): Record<Entity, boolean> {
   if (!entities.length) return {};
 
-  const { engine, enumEntity, operations } = sdk;
-  const { Actions, NetworkEntity, SyncComponents } = sdk.components;
+  const Actions = engine.getComponent(EditorComponentNames.Actions) as EditorComponents['Actions'];
+  const SyncComponents = engine.getComponent(
+    CoreComponents.SYNC_COMPONENTS,
+  ) as SdkComponents['SyncComponents'];
 
   const results: Record<Entity, boolean> = {};
-  let needsDispatch = false;
 
   // Precompute entity component presence map
   const getEntityComponentIds = (entity: Entity): Set<number> => {
@@ -45,22 +51,22 @@ export function addSyncComponentsToEntities(
         switch (action.type) {
           case ActionType.PLAY_ANIMATION:
           case ActionType.STOP_ANIMATION:
-            ids.add(sdk.components.Animator.componentId);
+            ids.add(Animator.componentId);
             break;
           case ActionType.START_TWEEN:
-            ids.add(sdk.components.Tween.componentId);
+            ids.add(Tween.componentId);
             break;
           case ActionType.PLAY_SOUND:
           case ActionType.STOP_SOUND:
-            ids.add(sdk.components.AudioSource.componentId);
+            ids.add(AudioSource.componentId);
             break;
           case ActionType.PLAY_AUDIO_STREAM:
           case ActionType.STOP_AUDIO_STREAM:
-            ids.add(sdk.components.AudioSource.componentId);
+            ids.add(AudioSource.componentId);
             break;
           case ActionType.PLAY_VIDEO_STREAM:
           case ActionType.STOP_VIDEO_STREAM:
-            ids.add(sdk.components.VideoPlayer.componentId);
+            ids.add(VideoPlayer.componentId);
             break;
           case ActionType.SET_POSITION:
           case ActionType.SET_ROTATION:
@@ -70,7 +76,7 @@ export function addSyncComponentsToEntities(
           case ActionType.ROTATE_AS_PLAYER:
           case ActionType.ROTATE_AS_CAMERA:
           case ActionType.FOLLOW_PLAYER:
-            ids.add(sdk.components.Transform.componentId);
+            ids.add(Transform.componentId);
             break;
         }
       }
@@ -79,8 +85,8 @@ export function addSyncComponentsToEntities(
     return ids;
   };
 
-  const transformId = sdk.components.Transform.componentId;
-  const tweenId = sdk.components.Tween.componentId;
+  const transformId = Transform.componentId;
+  const tweenId = Tween.componentId;
 
   for (const entity of entities) {
     if (entity === 0) {
@@ -104,10 +110,8 @@ export function addSyncComponentsToEntities(
         validComponentIds = validComponentIds.filter(id => id !== transformId);
       }
 
-      operations.addComponent(entity, SyncComponents.componentId);
-      operations.updateValue(SyncComponents, entity, { componentIds: validComponentIds });
+      SyncComponents.create(entity, { componentIds: validComponentIds });
       results[entity] = true;
-      needsDispatch = true;
     } else {
       const currentValue = SyncComponents.get(entity);
       const currentIds = new Set(currentValue.componentIds || []);
@@ -132,28 +136,14 @@ export function addSyncComponentsToEntities(
       }
 
       if (changed) {
-        operations.updateValue(SyncComponents, entity, { componentIds: updatedIds });
+        SyncComponents.getMutable(entity).componentIds = updatedIds;
         results[entity] = true;
-        needsDispatch = true;
       } else {
         results[entity] = false;
       }
     }
 
-    const hasNetworkEntity = NetworkEntity.has(entity);
-
-    if (!hasNetworkEntity) {
-      operations.addComponent(entity, NetworkEntity.componentId);
-      operations.updateValue(NetworkEntity, entity, {
-        entityId: enumEntity.getNextEnumEntityId(),
-        networkId: 0,
-      });
-      needsDispatch = true;
-    }
-  }
-
-  if (needsDispatch) {
-    void operations.dispatch();
+    addNetworkEntity(engine, entity);
   }
 
   return results;

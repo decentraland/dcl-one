@@ -7,6 +7,7 @@ import { getWorldMatrix } from '../../logic/math';
 import type { EditorComponents, Node } from '../components';
 import { EditorComponentNames } from '../components';
 import { getNodes, isRoot, toNode } from '../nodes';
+import { syncPlatformTween } from '../operations/platform-tween';
 import { createTokens } from '../smart-item-updates/composite';
 import { getTop } from '../stage';
 import { buildLevel, selectGroup } from './create';
@@ -107,10 +108,12 @@ export function pasteEntities(engine: IEngine, clip: Clip, parent: Entity): Enti
     const scale = Vector3.create();
     // One without a size has only its position to go by.
     const isWhole = Matrix.decompose(place, scale, rotation, position);
+    const entity = entities.get(part)!;
     Object.assign(
-      Transform.getMutable(entities.get(part)!),
+      Transform.getMutable(entity),
       isWhole ? { position, rotation, scale } : { position: Matrix.getTranslation(place) },
     );
+    syncPlatformTween(engine, entity);
   }
   const tops = contents.parts.get(TOP_PART)!.children.map(part => entities.get(part)!);
   const { children, ...node } = nodes.get(parent) ?? { entity: parent, children: [] };
