@@ -241,10 +241,14 @@ function stepsFor(id: WorldBuy, c: Context): Step[] {
     actor: "A", part: "then", async run(s) {
       guard();
       const tile = boughtTile(hud, card.name);
+      // The click can already start a read before it resolves, so the report counts from just before it.
+      let pressed: number | undefined;
       const said = await seesBought(s, tile, async () => {
+        const from = Date.now();
         await view().getByRole("button", { name: /^Go to backpack$/i }).click(wait);
+        pressed = from;
         listedFrom = Date.now() + UNLISTED_MS;
-      }, { owned: owned > 0, held: local, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted) s.note(readsSaid(unlisted.reads, listedFrom - UNLISTED_MS)); });
+      }, { owned: owned > 0, held: local, guard, unjudged: () => noList(unlisted) }).finally(() => { if (unlisted && pressed !== undefined) s.note(readsSaid(unlisted.reads, pressed)); });
       const unjudged = noList(unlisted);
       if (unjudged) throw new Error(unjudged);
       return said;

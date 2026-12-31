@@ -20,8 +20,8 @@ export function withoutItem(list: Listed, contract: string, itemId: string): { l
   return { list: left ? { ...list, elements, ...(typeof list.totalAmount === "number" ? { totalAmount: list.totalAmount - left } : {}) } : list, left };
 }
 
-/** One read of A's list: when it was asked for and answered, and whether the server's answer had the item. */
-export type Read = { list: string; from: number; to: number; had: boolean; hidden: boolean };
+/** One read of A's list: when it was asked for and answered, and whether the server's answer had the item. `failed`: the answer was no list. */
+export type Read = { list: string; from: number; to: number; had: boolean; hidden: boolean; failed?: string };
 
 /** Only on the fork: A's list of items leaves out the one being bought until `until()`. Every other answer is the server's own.
  * It keeps when each read was made and what the server knew by then. */
@@ -32,14 +32,18 @@ export async function listsLate(context: Pick<BrowserContext, "route">, owner: s
     const request = route.request();
     if (request.method() !== "GET") return route.continue();
     const from = now(), hidden = from < until(), response = await route.fetch();
+    const read = (had: boolean, failed?: string) => seen.reads.push({ list: path.exec(new URL(request.url()).pathname)![1]!.toLowerCase(), from, to: now(), had, hidden, ...(failed ? { failed } : {}) });
     if (!response.ok()) {
-      if (hidden) seen.failed = "HTTP " + response.status();
-      return route.fulfill({ response });
+      const failed = "HTTP " + response.status();
+      if (hidden) seen.failed = failed;
+      await route.fulfill({ response });
+      read(false, failed);
+      return;
     }
     const { list, left } = withoutItem(await response.json() as Listed, item.contract, item.itemId);
     if (hidden) seen.answers++;
     await route.fulfill(hidden ? { response, json: list } : { response });
-    seen.reads.push({ list: path.exec(new URL(request.url()).pathname)![1]!.toLowerCase(), from, to: now(), had: left > 0, hidden });
+    read(left > 0);
   }));
   return seen;
 }
@@ -48,7 +52,7 @@ export async function listsLate(context: Pick<BrowserContext, "route">, owner: s
 export function readsSaid(reads: Read[], pressed: number) {
   const after = reads.filter(r => r.from >= pressed), at = (ms: number) => ((ms - pressed) / 1000).toFixed(1);
   return after.length ? "Lists the Backpack read after Go to backpack: " + after.map(r => r.list + " at " + at(r.from) + " s, answered at " + at(r.to) + " s " +
-    (!r.had ? "without the item" : r.hidden ? "with the item, which the test took out" : "with the item")).join("; ") : "The Backpack read no list after Go to backpack";
+    (r.failed ? "with " + r.failed : !r.had ? "without the item" : r.hidden ? "with the item, which the test took out" : "with the item")).join("; ") : "The Backpack read no list after Go to backpack";
 }
 
 /** Why the run can't judge the Backpack: the fork's server never gave it a list to read. Nothing to do with the Shop. */

@@ -92,13 +92,17 @@ test("the item is off A's list until the moment given, and then the server's own
   assert.equal(seen.answers, 1);
   assert.equal(readsSaid(seen.reads, 0), "Lists the Backpack read after Go to backpack: emotes at 0.0 s, answered at 0.1 s with the item, which the test took out; emotes at 1.0 s, answered at 1.1 s with the item");
   assert.match(readsSaid(seen.reads, 5000), /read no list/);
+  // A failure after the hold isn't the test's own, and the report still tells of it.
+  await handle({ ...route, fetch: async () => ({ ok: () => false, status: () => 503 }) });
+  assert.equal(seen.failed, undefined);
+  assert.equal(readsSaid(seen.reads, 1100), "Lists the Backpack read after Go to backpack: emotes at 0.0 s, answered at 0.1 s with HTTP 503");
 });
 
 test("a server without the list is the test's failure and not the Shop's", async () => {
   let handle!: (route: unknown) => Promise<void>;
   const seen = await listsLate({ route: async (_: unknown, h: typeof handle) => { handle = h; } } as never, "0xAA", { contract, itemId: "1" }, () => Infinity);
   assert.match(noList(seen)!, /didn't see/);
-  await handle({ request: () => ({ method: () => "GET" }), fetch: async () => ({ ok: () => false, status: () => 404 }), fulfill: async () => {}, abort: async () => {} });
+  await handle({ request: () => ({ method: () => "GET", url: () => "https://x.test/explorer/0xaa/emotes" }), fetch: async () => ({ ok: () => false, status: () => 404 }), fulfill: async () => {}, abort: async () => {} });
   assert.match(noList(seen)!, /HTTP 404/);
   for (const says of [[[0, undefined]], [[0, undefined], [7000, listed]]] as [number, string | undefined][][])
     assert.match((await backpack(says, false, () => noList(seen)) as { error: string }).error, /test itself.*HTTP 404/);
