@@ -121,21 +121,59 @@ class BevyTestBinTests(unittest.TestCase):
         self.assertEqual(missing.returncode, 1)
         self.assertIn('Cargo did not invoke the expected avatar lib test', missing.stderr)
         for script, message in [(claim + '\n' + claim, 'Cannot claim the avatar invocation exactly once'),
-                                (claim + ' --ignored', 'Unexpected avatar test arguments')]:
+                                (claim + ' --ignored', 'Unexpected avatar test arguments'),
+                                ('"$runner" "$AVATAR_TEST" --ignored', 'Unexpected avatar test arguments')]:
             with self.subTest(script=script):
                 result = self.parallel_run(script)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
 
     @unittest.skipUnless(os.name == 'posix', 'Bash runner')
-    def test_parallel_avatar_propagates_either_failure(self):
+    def test_parallel_avatar_propagates_avatar_failure(self):
         claim = '"$runner" "$AVATAR_TEST" --test-threads=1'
         result = self.parallel_run(claim, avatar_status=23)
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertIn('Avatar library tests failed with exit status 23', result.stderr)
         self.assertIn('--test-threads=1', result.stdout)
-        result = self.parallel_run(claim + '\n"$runner" /bin/bash -c "exit 24"')
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash runner')
+    def test_parallel_avatar_propagates_workspace_failure_when_avatar_passes(self):
+        result = self.parallel_run('"$runner" "$AVATAR_TEST" --test-threads=1\n"$runner" /bin/bash -c "exit 24"')
         self.assertEqual(result.returncode, 24, result.stderr)
+        self.assertNotIn('Avatar library tests failed', result.stderr)
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash runner')
+    def test_parallel_avatar_prints_success_after_cargo_and_includes_stderr(self):
+        with self.bin.open('a') as f:
+            f.write("print('avatar stderr', file=sys.stderr)\n")
+        result = self.parallel_run('"$runner" "$AVATAR_TEST" --test-threads=1\nsleep 1\necho workspace done')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index('workspace done'), result.stdout.index('Avatar library tests'))
+        self.assertIn('avatar stderr', result.stdout)
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash runner')
+    def test_parallel_avatar_prints_failure_while_cargo_still_runs(self):
+        self.write_messages(self.artifact(name='avatar'))
+        with self.bin.open('a') as f:
+            f.write('raise SystemExit(23)\n')
+        out = self.root / 'out'
+        # The workspace succeeds only after it sees the avatar report in the helper's own output.
+        script = f'''"$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" "$AVATAR_TEST" --test-threads=1
+            for _ in {{1..100}}; do grep -q 'Avatar library tests' "{out}" && exit 0; sleep .1; done; exit 9'''
+        with out.open('w') as stdout:
+            result = subprocess.run([sys.executable, str(ROOT / 'tooling/bevy-test-bin.py'), '--parallel-avatar',
+                                     str(self.log), 'bash', '-ec', script], stdout=stdout, stderr=subprocess.PIPE,
+                                    text=True, timeout=15)
+        self.assertEqual(result.returncode, 23, result.stderr)
+
+    def test_parallel_avatar_requires_a_command_and_the_manifest_dir(self):
+        self.write_messages(self.artifact(name='avatar', manifest_path=self.root / 'gone/Cargo.toml'))
+        for command, message in [([], 'requires a Cargo command'), (['true'], 'Missing avatar manifest directory')]:
+            with self.subTest(message=message):
+                result = subprocess.run([sys.executable, str(ROOT / 'tooling/bevy-test-bin.py'), '--parallel-avatar',
+                                         str(self.log), *command], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
 
     @unittest.skipUnless(os.name == 'posix', 'Bash runner')
     def test_parallel_avatar_defaults_backtrace_and_respects_override(self):
