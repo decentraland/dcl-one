@@ -21,7 +21,7 @@ import { liveWhile } from "@shop/model/review";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useShopProvider, useSignsInApp } from "../../market/components/kit";
 import { PayFeeBody, type PayOffer } from "../../market/components/payFee";
-import { TryAgainBody } from "../../market/components/tryAgain";
+import { TRY_AGAIN_TITLE, TryAgainBody } from "../../market/components/tryAgain";
 import { BlockedBody, TokenAsset, TokenDoneBody, useSignerBlock, type DialogAsset } from "../../market/components/tokenDialog";
 import { markListingCancelled } from "../../market/lib/dead-listings";
 import type { CancelMode } from "../../market/lib/trades";
@@ -89,7 +89,7 @@ export function RemoveItemListing({ item, asset, chainId, onUnsure, onClose, wai
     review: "Remove from sale?",
     working: "Remove from sale",
     pays: "Remove from sale",
-    warned: "Check your last try",
+    warned: TRY_AGAIN_TITLE,
     pending: "Still confirming",
     unknown: "Check your listing",
     error: "Oops! Something went wrong",
