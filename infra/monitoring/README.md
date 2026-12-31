@@ -93,8 +93,9 @@ statement timeout. Failures more than 15 minutes apart warn for only part of
 each cycle. These are folds with a longer timeout and the Sepolia rentals
 history, which can wait half an hour between retries. A single failure stays
 silent unless no pass completes for about 15 minutes around it. The index
-process exposes zero for these results when a pass starts, so the first
-failure or publication after a restart counts.
+process exposes zero for these results when a pass starts. The first failure
+or publication after a restart counts if a scrape came between that start and
+its end.
 
 The cursor can keep advancing while every fold fails, so the lag alerts stay
 quiet. The index process's log carries the error. LAND reports its passes
