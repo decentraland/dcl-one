@@ -468,7 +468,16 @@ async fn handle_host_socket(socket: WebSocket, st: Arc<CommsState>, room_id: Str
                             break;
                         }
                 }
-                Some(PeerFrame::Kick(_)) | None => break,
+                // A displaced host has to hear why: it reconnects after any
+                // other close, and would displace its successor in turn.
+                Some(PeerFrame::Kick(bytes)) => {
+                    if let Some(json) = host_json(&st, &bytes) {
+                        let _ = sink.send(Message::Text(json.into())).await;
+                    }
+                    let _ = sink.send(Message::Close(None)).await;
+                    break;
+                }
+                None => break,
             },
             incoming = stream.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {

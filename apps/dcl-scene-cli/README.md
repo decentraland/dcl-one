@@ -287,7 +287,7 @@ links, QR code) as the address each request arrived at, so one running `start` s
 | Reached as | What to do | Notes |
 | --- | --- | --- |
 | `http://127.0.0.1:8000`, `http://localhost:8000` | open the `Edit:` link `start` prints to edit | the only addresses whose pages can get the write token ([Token](#token)), and a secure context for the web explorer. The link signs in the host it names, `127.0.0.1`: to edit at `localhost`, change the host in the link. A page opened without it shows `Read-only` in its bar |
-| `http://<LAN address>:8000` | nothing; `--mobile` prints the QR code | desktop and mobile clients join; the hosted web explorer cannot (below) |
+| `http://<LAN address>:8000` | nothing; `--mobile` prints the QR code | desktop and mobile clients join; the hosted web explorer cannot (below). The Bevy Explorer loads the scene there without connecting to the preview's rooms (the scene's server, voice): it takes plain `http`/`ws` room addresses on loopback only, so serve those over https (`--tunnel`, `--public-url`) |
 | `https://<your domain>` behind a reverse proxy | `--public-url https://<your domain>` (or `DCL_SCENE_CLI_PUBLIC_URL`) | prints that address's join links; voice needs `--livekit-url wss://…` |
 | a public URL with no proxy of your own | `--tunnel` ([Share it](#share-it)) | voice needs `--livekit-url` |
 
@@ -506,7 +506,8 @@ dcl-scene-cli host [--dir D] [--preview http://127.0.0.1:8000] [--room room-1]
 ```
 
 With `"authoritativeMultiplayer": true`, `start` also runs the bundle headless as the server (voice
-off); `--no-host` skips it; `host` runs only the server.
+off); `--no-host` skips it; `host` runs only the server. A room has one server: a second `host` on
+the same room takes it, and the server it replaces exits.
 
 ### Storage
 

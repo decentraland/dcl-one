@@ -211,6 +211,58 @@ async fn send_scene_frame(socket: &mut common::ws::Socket, body: Vec<u8>) {
         .unwrap();
 }
 
+/// A host's own connection to the door: JSON text frames, no subprotocol.
+async fn connect_door(addr: SocketAddr, room: &str) -> common::ws::Socket {
+    let (socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/mini-comms/{room}/host"))
+            .await
+            .expect("the door admits a loopback host");
+    socket
+}
+
+/// The door's next JSON frame, or `None` once it closed the socket.
+async fn next_door_frame(socket: &mut common::ws::Socket) -> Option<serde_json::Value> {
+    loop {
+        let msg = tokio::time::timeout(common::wait::HANG_GUARD, socket.next())
+            .await
+            .expect("timed out waiting on the host door");
+        match msg {
+            Some(Ok(Message::Text(text))) => {
+                return Some(serde_json::from_str(text.as_str()).expect("a JSON door frame"));
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
+            Some(Ok(other)) => panic!("unexpected door frame {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_displaced_host_is_told_before_its_socket_closes() {
+    let addr = spawn_comms().await;
+    let mut first = connect_door(addr, "room-1").await;
+    assert_eq!(
+        next_door_frame(&mut first).await.unwrap()["type"],
+        "welcome"
+    );
+
+    let mut second = connect_door(addr, "room-1").await;
+    assert_eq!(
+        next_door_frame(&mut second).await.unwrap()["type"],
+        "welcome"
+    );
+
+    let told = next_door_frame(&mut first)
+        .await
+        .expect("the first host hears why it lost the room");
+    assert_eq!(told["type"], "kicked");
+    assert_eq!(told["reason"], "Already logged in");
+    assert!(
+        next_door_frame(&mut first).await.is_none(),
+        "the door closes the displaced host's socket"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_host_answers_state_requests_and_registered_messages() {
     if node_bin().is_none() {
@@ -219,7 +271,8 @@ async fn the_host_answers_state_requests_and_registered_messages() {
     let root = build_flagged_scene().await;
     let addr = spawn_comms().await;
     let preview = format!("http://{addr}");
-    let _isolate = host::spawn_isolate(&root, &preview, "room-1", None).expect("spawning the host");
+    let mut isolate =
+        host::spawn_isolate(&root, &preview, "room-1", None).expect("spawning the host");
 
     let signer = common::wallet::random_wallet();
     let me = common::ws::wallet_address(&signer).to_lowercase();
@@ -272,6 +325,19 @@ async fn the_host_answers_state_requests_and_registered_messages() {
     };
     assert_eq!(n, 2, "the handler adds one");
     assert_eq!(from, me, "the server handler sees the asker's address");
+
+    // a second host takes the room: the first is told, and exits instead of
+    // reconnecting and taking the room back
+    let mut successor = connect_door(addr, "room-1").await;
+    assert_eq!(
+        next_door_frame(&mut successor).await.unwrap()["type"],
+        "welcome"
+    );
+    let status = tokio::time::timeout(common::wait::HANG_GUARD, isolate.child.wait())
+        .await
+        .expect("the displaced host concedes instead of reconnecting")
+        .expect("waiting on the host isolate");
+    assert!(status.success(), "a conceding host exits cleanly: {status}");
 }
 
 #[test]
