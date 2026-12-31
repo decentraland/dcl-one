@@ -213,15 +213,15 @@ export async function fetchNftResult(
 }
 
 /**
- * A started rental with the start and the days of its whole period. Its tenant can extend it by taking another listing,
- * whose days follow the end of the running one, and a listing knows only its own days. Without that answer, its own stay.
+ * A started rental with the tenant, the start and the days of its whole period. Its tenant can extend it by taking another
+ * listing, whose days follow the end of the running one, and a listing knows only its own. Without that answer, its own stay.
  */
 async function wholeRental(rental: RentalListing, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<RentalListing> {
   if (!rental.lessor) return rental;
   try {
     const { lessorRentals } = await fetchWalletRentals(rental.lessor, rental.chainId, { client, signal });
     const whole = lessorRentals.find((r) => r.tokenId === rental.tokenId && r.contractAddress.toLowerCase() === rental.contractAddress.toLowerCase());
-    return whole ? { ...rental, startedAt: whole.startedAt * 1000, rentedDays: ((whole.endsAt - whole.startedAt) * 1000) / DAY_MS } : rental;
+    return whole ? { ...rental, tenant: whole.tenant, startedAt: whole.startedAt * 1000, rentedDays: ((whole.endsAt - whole.startedAt) * 1000) / DAY_MS } : rental;
   } catch (error) {
     if (signal?.aborted) throw error;
     return rental;

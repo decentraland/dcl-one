@@ -50,6 +50,7 @@ export type WalletRental = {
   id: string;
   contractAddress: string;
   tokenId: string;
+  tenant: string;
   operator: string | null;
   /** Epoch seconds. */
   startedAt: number;

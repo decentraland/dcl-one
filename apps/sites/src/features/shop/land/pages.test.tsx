@@ -1673,6 +1673,18 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(reads[0]!.searchParams.get("chainId")).toBe("1");
   });
 
+  it("names the tenant whose days it shows when another one rented the LAND since the listing was read", async () => {
+    const { result, whole } = extended();
+    const next = `0x${"9b".repeat(20)}`;
+    renderManage(
+      "web3",
+      result,
+      { [`GET /shop-api/v1/rentals/${OWNER.toLowerCase()}`]: { body: { ok: true, data: { lessorRentals: [{ ...whole, tenant: next }], tenantRentals: [] } } } },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    expect(await screen.findByText(`Rented until ${dateText(whole.endsAt * 1000)} by ${shortAddress(next)}`)).toBeInTheDocument();
+  });
+
   it("goes by the listing's own days when the whole rental can't be read", async () => {
     const { rental } = extended();
     const over = { ...rental, startedAt: rental.startedAt! - 86_400_000 };
