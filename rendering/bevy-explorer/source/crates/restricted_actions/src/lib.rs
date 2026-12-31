@@ -2634,7 +2634,7 @@ fn validate_signed_fetch(
     uri: &str,
     body_hash: Option<&str>,
     preview: bool,
-) -> Result<(url::Url, Option<String>), String> {
+) -> Result<(url::Url, Uri, Option<String>), String> {
     if let Some(hash) = body_hash {
         if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("expected a 64-character lowercase hexadecimal body hash".to_owned());
@@ -2652,7 +2652,9 @@ fn validate_signed_fetch(
     }
     // Fetch applies WHATWG path normalization and strips fragments before transmission.
     parsed.set_fragment(None);
-    Ok((parsed, body_hash.map(str::to_owned)))
+    let uri =
+        Uri::try_from(parsed.as_str()).map_err(|e| format!("invalid signed fetch URL: {e}"))?;
+    Ok((parsed, uri, body_hash.map(str::to_owned)))
 }
 
 fn signed_fetch_tld(domain: &str) -> &'static str {
@@ -2769,7 +2771,7 @@ impl SceneSignatures<'_, '_> {
             else {
                 continue;
             };
-            let (url, hash_payload) = match validate_signed_fetch(
+            let (url, uri, hash_payload) = match validate_signed_fetch(
                 &request.uri,
                 request.body_hash.as_deref(),
                 self.preview_mode.is_preview,
@@ -2777,15 +2779,6 @@ impl SceneSignatures<'_, '_> {
                 Ok(inputs) => inputs,
                 Err(error) => {
                     request.response.send(Err(error));
-                    continue;
-                }
-            };
-            let uri = match Uri::try_from(url.as_str()) {
-                Ok(uri) => uri,
-                Err(error) => {
-                    request
-                        .response
-                        .send(Err(format!("invalid signed fetch URL: {error}")));
                     continue;
                 }
             };
@@ -3931,7 +3924,7 @@ mod signed_fetch_body_tests {
     fn ordinary_metadata_distinguishes_an_absent_body_from_an_empty_body() {
         let empty_body = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         for hash in [None, Some(empty_body)] {
-            let (_, hash_payload) =
+            let (_, _, hash_payload) =
                 validate_signed_fetch("https://example.org", hash, false).unwrap();
             let meta = serde_json::to_value(SignedFetchMeta {
                 hash_payload,
@@ -3944,7 +3937,7 @@ mod signed_fetch_body_tests {
 
     #[test]
     fn normalizes_fetch_url_before_signing() {
-        let (uri, _) = validate_signed_fetch(
+        let (_, uri, _) = validate_signed_fetch(
             "https://Example.org/assets/../API/Mixed?Q=Yes#fragment",
             None,
             false,
@@ -3952,7 +3945,7 @@ mod signed_fetch_body_tests {
         .unwrap();
         assert_eq!(uri.path(), "/API/Mixed");
         assert_eq!(uri.query(), Some("Q=Yes"));
-        assert_eq!(uri.authority(), "example.org");
+        assert_eq!(uri.authority().unwrap().as_str(), "example.org");
     }
 
     #[test]
