@@ -181,3 +181,46 @@ describe('the Backpack with an emote just bought', () => {
     expect(within(details()).getByText('Bow')).toBeInTheDocument()
   })
 })
+
+describe('NEW for a day after the newest copy came', () => {
+  const now = () => Math.floor(Date.now() / 1000)
+  const HOUR = 3600
+  const marked = (name: string) => within(screen.getByRole('button', { name })).queryByText('NEW') != null
+
+  it.each([
+    ['23 hours ago', -23 * HOUR, true],
+    ['25 hours ago', -25 * HOUR, false],
+    ['a few seconds ahead of this clock', 30, true],
+    ['five minutes ahead of this clock', 5 * 60, false],
+    ['at zero', null, false],
+    ['with no date', undefined, false]
+  ])('a wearable whose newest copy came %s is %s', (_when, offset, isNew) => {
+    const lastAcquiredAt = offset === undefined ? undefined : offset === null ? 0 : now() + offset
+    renderBackpack({ list: [wearable(1, lastAcquiredAt === undefined ? {} : { lastAcquiredAt })], total: 1 })
+    expect(marked('Item 1')).toBe(isNew)
+  })
+
+  it('never marks a body shape, however recent', () => {
+    renderBackpack({ list: [wearable(1, { name: 'Body', category: 'body_shape', lastAcquiredAt: now() - HOUR })], total: 1 })
+    expect(marked('Body')).toBe(false)
+  })
+
+  it('marks an emote that came within the day, not an older one', () => {
+    renderBackpack({}, [WAVE, { urn: 'urn:bow:1', name: 'Bow', rarity: 'epic', lastAcquiredAt: now() - HOUR }, { urn: 'urn:old:1', name: 'Old', rarity: 'epic', lastAcquiredAt: now() - 2 * 24 * HOUR }], 'emotes')
+    expect(marked('Bow')).toBe(true)
+    expect(marked('Old')).toBe(false)
+    expect(marked('Wave')).toBe(false)
+  })
+
+  it('keeps NEW, with no blink, when the card bought here becomes the server\'s', () => {
+    const { rerender } = renderBackpack({ list: [wearable(1)], total: 1, justBought: [hatBought] })
+    expect(marked('Top Hat')).toBe(true)
+    const listed = wearable(9, { urn: `${HAT_URN}:42`, name: 'Top Hat', category: 'hat', rarity: 'rare', lastAcquiredAt: now() - 5 })
+    // The render where the server lists it, while the purchase is still waited for, then the one after it is let go.
+    rerender({ list: [listed, wearable(1)], total: 2, justBought: [hatBought] })
+    expect(marked('Top Hat')).toBe(true)
+    rerender({ list: [listed, wearable(1)], total: 2, justBought: [] })
+    expect(marked('Top Hat')).toBe(true)
+    expect(within(screen.getByRole('button', { name: 'Top Hat' })).getByText('EQUIP')).toBeInTheDocument()
+  })
+})

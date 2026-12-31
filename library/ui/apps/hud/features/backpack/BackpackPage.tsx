@@ -73,10 +73,21 @@ type Bought<T> = T & { justBought: true }
 const isBought = (item: Wearable | Emote): boolean => 'justBought' in item
 const boughtWearable = ({ urn, name, rarity, category, smart }: BoughtItem, count: number): Bought<Wearable> => ({ urn, name, rarity, category, thumbnail: catalystThumbUrl(urn), equipped: false, isSmart: smart, amount: count, justBought: true })
 const boughtEmote = ({ urn, name, rarity }: BoughtItem, count: number): Bought<Emote> => ({ urn, name, rarity, thumbnail: catalystThumbUrl(urn), amount: count, justBought: true })
-/** Whether a card listed by the server is marked NEW: while the copies bought aren't all listed yet. */
-const markedBought = (awaited: ReadonlySet<string>, item: Wearable | Emote): boolean => {
+/** How long a card stays NEW after its newest copy came to the player (a purchase, a gift, a transfer), in seconds. */
+const NEW_FOR_S = 24 * 60 * 60
+/** How far past this clock a copy's transfer may be dated and still count: a clock a little behind the chain's. */
+const CLOCK_AHEAD_S = 60
+/**
+ * Whether a card listed by the server is marked NEW: while the copies bought here aren't all listed yet, or for a day after
+ * its newest copy came. A copy with no date, or one dated past this clock, makes nothing NEW; a body shape never is. The mark
+ * goes at the next read or page that renders it: nothing waits for the day to end.
+ */
+const markedNew = (awaited: ReadonlySet<string>, item: Wearable | Emote, nowS: number): boolean => {
   const key = boughtKey(item.urn)
-  return key != null && awaited.has(key)
+  if (key != null && awaited.has(key)) return true
+  const at = item.lastAcquiredAt
+  if ('category' in item && item.category === 'body_shape') return false
+  return at != null && Number.isFinite(at) && at > 0 && at <= nowS + CLOCK_AHEAD_S && nowS - at <= NEW_FOR_S
 }
 
 type SortKey = 'newest' | 'oldest' | 'rarest' | 'lessRare' | 'nameAZ' | 'nameZA'
@@ -595,6 +606,8 @@ export function BackpackPage({
   // already owned that was bought again). Where those and the cards bought don't fit the page, the grid scrolls.
   const justBought = backpack.justBought ?? NO_BOUGHT
   const awaited = useMemo(() => new Set(justBought.map((b) => b.key)), [justBought])
+  // Read at each render: a card's day as NEW ends at the next read or page that draws it.
+  const nowS = Date.now() / 1000
   const wearableRows = useMemo((): Wearable[] => {
     const listed = new Set(pageItems.map((w) => boughtKey(w.urn)))
     const search = searchDebounced.toLowerCase()
@@ -979,7 +992,7 @@ export function BackpackPage({
                             equipped={w.equipped}
                             isSmart={w.isSmart}
                             count={w.amount}
-                            isNew={markedBought(awaited, w)}
+                            isNew={markedNew(awaited, w, nowS)}
                             selected={selected != null && 'urn' in selected && selected.urn === w.urn}
                             selectedRing
                             size={120}
@@ -1080,7 +1093,7 @@ export function BackpackPage({
                             equipped={e.slot != null}
                             slotNumber={e.slot ?? undefined}
                             count={e.amount}
-                            isNew={markedBought(awaited, e)}
+                            isNew={markedNew(awaited, e, nowS)}
                             selected={selected != null && 'urn' in selected && selected.urn === e.urn}
                             selectedRing
                             size={120}
