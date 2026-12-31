@@ -30,6 +30,9 @@ export async function appears(page: Page, tools: StepTools, awaited: Locator, ti
   await awaited.waitFor({ timeout: 1000 });
 }
 
+/** When each window last said that what it was doing was done: on Ethereum, that its transaction was confirmed. */
+export const confirmedAt = new WeakMap<Page, number>();
+
 /**
  * From a pressed Buy to its success (`doneId`: the dialog's, or the cart's own page): MANA's authorization when it is asked
  * for, and a purchase still confirming.
@@ -44,7 +47,10 @@ export async function followPurchase(page: Page, tools: StepTools, doneId = "buy
   let approvals = 0;
   let pending = false;
   while (Date.now() < until) {
-    if (await done.isVisible()) return;
+    if (await done.isVisible()) {
+      confirmedAt.set(page, Date.now());
+      return;
+    }
     if (await failed.first().isVisible()) throw await said(failed);
     if (await approve.isVisible()) {
       if (++approvals > 3) throw new Error("the Shop asked for more than 3 authorizations");
@@ -95,6 +101,29 @@ export async function buyItem(page: Page, sites: string, item: Item, method: Met
   await payButton(page).click({ timeout: PAGE_MS });
   await followPurchase(page, tools);
   return amount;
+}
+
+/**
+ * Goes through `buy` when the relay won't send it: the Shop shows the network fee, and the wallet sends only after the buyer
+ * chooses to pay it. `sent`: how many transactions the wallet has sent.
+ */
+export async function choosesToPayFee(page: Page, tools: StepTools, sent: () => number, buy: () => Promise<unknown>): Promise<void> {
+  const before = sent(), choice = page.getByTestId("purchase-pays");
+  let over = false;
+  const bought = buy().finally(() => (over = true));
+  bought.catch(() => {});
+  while (!over && !(await choice.isVisible())) await page.waitForTimeout(LOOK_MS);
+  if (over) {
+    await bought;
+    throw new Error("the purchase went on without asking who pays the network fee");
+  }
+  if (sent() !== before) throw new Error("the wallet sent it before the buyer chose to pay the network fee");
+  await ready(choice, "Try again later").waitFor({ timeout: PAGE_MS });
+  await ready(choice, "Pay the fee yourself").waitFor({ timeout: PAGE_MS });
+  await tools.shot("the relay can't send it, and the Shop asks who pays the network fee");
+  if (sent() !== before) throw new Error("the wallet sent it before the buyer chose to pay the network fee");
+  await ready(choice, "Pay the fee yourself").click();
+  await bought;
 }
 
 /** The dialog's own Buy, with a way to pay chosen or with only one there. */
@@ -158,7 +187,10 @@ export async function finishWith(page: Page, tools: StepTools, flow: { what: str
   const until = Date.now() + SETTLED_MS;
   const pressed = new Set<string>();
   while (Date.now() < until) {
-    if (await done.first().isVisible()) return;
+    if (await done.first().isVisible()) {
+      confirmedAt.set(page, Date.now());
+      return;
+    }
     if (await failed.first().isVisible()) throw await said(failed);
     const label = (await next.first().isVisible()) ? (await next.first().innerText({ timeout: 2000 }).catch(() => "")).trim().toLowerCase() : "";
     // The button works through its step: pressed once each, never again while it settles.
@@ -355,8 +387,10 @@ export async function sendTo(page: Page, address: string, tools: StepTools): Pro
   await tools.shot("the transfer, before confirming it");
   await press(go);
 }
-export const finishSending = async (page: Page, tools: StepTools): Promise<void> =>
-  void (await tools.wait("the transfer to finish", async () => ((await page.getByTestId("shop-transfer-done").isVisible()) ? true : undefined), 4 * PAGE_MS));
+export async function finishSending(page: Page, tools: StepTools): Promise<void> {
+  await tools.wait("the transfer to finish", async () => ((await page.getByTestId("shop-transfer-done").isVisible()) ? true : undefined), 4 * PAGE_MS);
+  confirmedAt.set(page, Date.now());
+}
 
 /** Puts each item in the cart from its own page, and opens the cart. */
 export async function fillCart(page: Page, sites: string, items: Item[], tools: StepTools): Promise<void> {

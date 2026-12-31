@@ -22,6 +22,7 @@ import { AMOY, SEPOLIA } from "./places.mts";
 import { aboutNow, holdsOffer, offerNotice, accepted, landReceived, noOffersLeft, notified, listedAt, inMyItems, ownedAfter, PAGE_MS, shownAsOwner, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { acceptOffer, appears, buyButton, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, ownerAction, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { onlyOf, previewLandSale, previewListing, showStaged, showRental, stagedRental, type StagedRental } from "./staged.mts";
+import { seenByShop } from "./shop-node.mts";
 import { seesAllowance, seesApproval, seesGasBalance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, maskEnd, registers, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
 
@@ -163,7 +164,11 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
       return buysFromA(c, ownsLand, ON_LAND, {
         name: `B allowed ${formatEther(half)} MANA, less than it costs`, part: "given",
         actor: c.gas ? "Chain" : "Staged",
-        run: () => (c.gas ? permitMana(c, c.b, SEPOLIA.marketplace, half) : seesAllowance(c.b, SEPOLIA.marketplace, half, SEPOLIA)),
+        async run() {
+          if (!c.gas) return seesAllowance(c.b, SEPOLIA.marketplace, half, SEPOLIA);
+          await permitMana(c, c.b, SEPOLIA.marketplace, half);
+          await seenByShop(c.chain, "B's permission", async (chain) => (await chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.b.address, SEPOLIA.marketplace] })) === half);
+        },
       }, [stopsMana(SEPOLIA.marketplace, SEPOLIA), paysMarketplace(c)]);
     },
   },
@@ -489,7 +494,7 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
             await listToken(c.a.page, NEW_PRICE, s);
           },
         },
-        ownerPage(c.a, () => land, NEW_PRICE),
+        ownerPage(c.a, () => land, NEW_PRICE, "edit"),
         canBuyLand(c, c.b, () => land, NEW_PRICE),
       ];
     },
@@ -649,7 +654,7 @@ const RENT_OUT = variants("UC-28", "Rent out a LAND", [
           asks: [(asked) => stopsRenting(land)(asked), (asked) => rentsOut(land, ANOTHER!)(asked)],
           run: (s) => changesRental(c, c.a, land, ANOTHER!, s),
         },
-        rentalPage(c.a, () => land, ANOTHER!),
+        rentalPage(c.a, () => land, ANOTHER!, undefined, true),
         canRent(c, c.b, () => land, ANOTHER!),
       ];
     },
@@ -1153,7 +1158,7 @@ const repricesOne = (c: Context, token: () => Token, next = NEW_PRICE): Step[] =
         await listToken(c.a.page, next, s);
       },
     },
-    ownerPage(c.a, token, next),
+    ownerPage(c.a, token, next, "edit"),
     seesPrice(c, c.b, token, next),
     {
       name: "A takes it down", part: "when",
