@@ -8,7 +8,7 @@ import { outcome, type RunRecord } from "./report.mts";
 import { SEPOLIA } from "./places.mts";
 import { rents } from "./stops.mts";
 import { emailRentNotice, rentChoices } from "./land.mts";
-import { checkOwner, checkRentPrice, checkRentTerms, landSalePrice, observe, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
+import { checkOwner, checkRentPrice, checkRentTerms, justListedForRent, landSalePrice, observe, renterPage, watchAndReload, type OwnerView } from "./watch.mts";
 
 const listed: OwnerView = { view: "token", ready: true, price: "1.5", actions: ["Edit price", "Remove from sale"] };
 const off = { ...listed, price: "", actions: ["Transfer", "Resell item"] };
@@ -104,6 +104,13 @@ describe("what the owner sees", () => {
     assert.ok(!checkRentTerms(terms, rent.replace("2 MANA", "1 MANA")).ok);
     assert.ok(!checkRentTerms(terms, rent.replace("1 or 7", "1 or 30")).ok);
     assert.equal(checkRentTerms(terms, "").shown, "no rent price");
+  });
+  it("takes the word of a LAND just listed only with its listing's button", () => {
+    const said = "Fake Parcel is listed for rent.";
+    for (const button of ["EDIT RENT LISTING", "Remove rent listing"]) assert.ok(justListedForRent([said], button).ok);
+    for (const button of ["RENT", "List for rent again", ""]) assert.ok(!justListedForRent([said], button).ok);
+    assert.ok(!justListedForRent([], "EDIT RENT LISTING").ok);
+    assert.ok(!justListedForRent(["The rental listing was removed."], "EDIT RENT LISTING").ok);
   });
   it("separates the exact approval from the rental and watches the renter before other steps", () => {
     for (const id of ["29a", "29b", "29g", "30d", "44h"]) {

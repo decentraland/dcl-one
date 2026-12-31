@@ -239,6 +239,12 @@ export function checkRentTerms(terms: Period[], shown: string): Reading {
   return checkRentPrice(terms, amount, "/ day", `(${days})`);
 }
 
+/** Until it is reloaded, the page of a LAND just listed says that it is, in place of its terms, and what can be done with the listing. */
+export function justListedForRent(notices: string[], action: string): Reading {
+  const said = notices.find((text) => /\bis listed for rent\.$/i.test(text.trim())) ?? "";
+  return { ok: !!said && /^(edit|remove) rent listing$/i.test(action.trim()), shown: [said.trim() || "no rent price", action.trim()].filter(Boolean).join(", ") };
+}
+
 export function rentalPage(x: Person, token: () => Token, expected: Period[] | "claimed" | null): Step {
   const title = expected === "claimed" ? "the claimed LAND" : expected ? "the rental at " + expected[0]!.perDay + " MANA a day and its periods" : "the removal of the rental";
   return {
@@ -249,7 +255,9 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
       const path = pathFor(token());
       if (here(page) !== path) await follow(page, path, s, "the LAND page");
       const box = page.getByTestId("land-sale-box");
-      const failures = await watchAndReload(page, async () => {
+      let reloaded = false;
+      const reload = (options: { waitUntil: "domcontentloaded"; timeout: number }) => { reloaded = true; return page.reload(options); };
+      const failures = await watchAndReload({ reload }, async () => {
         if (here(page) !== path || !await page.getByTestId(LAND_ACTIONS).isVisible()) return { ok: false, shown: "what its owner can do is missing" };
         const terms = await landTerms(page);
         const offered = /rent it for/i.test(terms) || await box.getByTestId("land-rent").isVisible();
@@ -258,7 +266,9 @@ export function rentalPage(x: Person, token: () => Token, expected: Period[] | "
           const settled = await page.getByTestId("land-rent-out").isVisible();
           return { ok: settled && !offered && !ended, shown: offered ? "Rent is available" : ended ? "The rental is still shown" : settled ? "Rent, no rental" : "Waiting for the LAND" };
         }
-        return checkRentTerms(expected, terms);
+        if (terms || reloaded) return checkRentTerms(expected, terms);
+        const button = page.getByTestId("land-rent-out");
+        return justListedForRent(await page.getByTestId("land-branch").getByText(/is listed for rent\.$/).allInnerTexts(), await button.isVisible() ? await button.innerText() : "");
       }, s, "LAND rental");
       if (failures.length) throw new Error(failures.join(". "));
     },
